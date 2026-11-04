@@ -2,8 +2,11 @@ import json
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pathlib import Path
+from unittest.mock import patch
 
 from openpilot.common.test import OpenpilotTestCase
+from openpilot.common.api import Api
+from openpilot.common.parameterized import parameterized
 from openpilot.common.params import Params
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.system.athena.tests.helpers import MockResponse
@@ -93,3 +96,27 @@ class TestRegistration(OpenpilotTestCase):
     m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
     assert register() == UNREGISTERED_DONGLE_ID
     assert not m.called
+
+  @parameterized.expand([
+    (None, None, "https://api.commadotai.com"),   # PNW, the default
+    (0, None, "https://api.commadotai.com"),
+    (1, None, "https://backend.test"),
+    (2, "https://own.test", "https://backend.test"),
+    (2, "not a url", "https://api.commadotai.com"),   # counts as PNW, as in launch_env.sh
+  ])
+  def test_only_pilotauth_of_the_pnw_backend_goes_to_comma(self, backend, url, host):
+    self._generate_keys()
+    if backend is not None:
+      self.params.put("ConnectBackend", backend, block=True)
+    if url is not None:
+      self.params.put("ConnectCustomUrl", url, block=True)
+    resp = MockResponse(json.dumps({'dongle_id': "D"}), 200)
+    with patch("openpilot.common.api.API_HOST", "https://backend.test"), patch("openpilot.common.api.requests.request", return_value=resp) as request:
+      assert register() == "D"
+      request.assert_called_once()
+      assert request.call_args.args == ("POST", f"{host}/v2/pilotauth/")
+      assert "host" not in request.call_args.kwargs["params"]
+
+      # the uploader asks the selected backend, also after a registration at comma
+      Api("D").get("v1.4/D/upload_url/", path="qlog.zst")
+      assert request.call_args.args == ("GET", "https://backend.test/v1.4/D/upload_url/")
