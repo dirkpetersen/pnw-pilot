@@ -1,4 +1,5 @@
 """chargelog2pnw: the {"ev": "batt"} ces_events records (battlog.py + CESController._batt_step)."""
+import threading
 from types import SimpleNamespace
 
 from cereal import car
@@ -147,3 +148,36 @@ class TestTheController:
     recs = run(c, "park", 0.0, 5, 61, monkeypatch)
     assert [r["why"] for r in recs] == ["park", "park"]
     assert recs[0]["batt"] == {"socPct": 53.46} and recs[0]["edWhy"] == "absent"
+
+
+class TestDurable:
+  """The Tesla can lose power with no shutdown: each batt record is fsynced at once, on the writer thread."""
+
+  def test_each_batt_record_is_fsynced_on_the_writer_thread_after_it_is_written(self, tmp_path, monkeypatch):
+    log = tmp_path / "ces_events.jsonl"
+    monkeypatch.setattr(m, "CES_EVENT_LOG", str(log))
+    synced = []
+    real_fsync = m.os.fsync
+
+    def spy(fd):
+      synced.append((threading.current_thread().name, log.read_text() if log.exists() else ""))
+      real_fsync(fd)
+    monkeypatch.setattr(m.os, "fsync", spy)
+    c = make_controller(Mem(BattStatus={"ts": NOW, **TESLA}))
+    del c._append_event, c._enqueue_event      # the real queue and writer thread
+    c._event_log_ok, c._append_fail = True, 0
+    try:
+      run(c, "park", 0.0, 0, 1, monkeypatch)
+      assert c.flush_events(5.0)
+    finally:
+      c.close_events(2.0)
+    assert synced, "no fsync after the batt record"
+    assert {t for t, _ in synced} == {"ces_events_writer"}
+    assert '"why": "park"' in synced[0][1]      # the file already held the record when it was synced
+    assert len(synced) == 2                     # the file and its directory
+
+  def test_a_failing_sync_is_logged_not_raised(self, tmp_path, monkeypatch):
+    errors = []
+    monkeypatch.setattr(m.cloudlog, "error", lambda msg: errors.append(msg))
+    assert m.fsync_event_log(str(tmp_path / "missing" / "ces_events.jsonl")) is False
+    assert len(errors) == 1 and "fsync FAILED" in errors[0]

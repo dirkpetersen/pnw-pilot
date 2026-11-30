@@ -120,6 +120,7 @@ CES_EVENT_WRITER_MAX_RESTARTS = 5
 _REAL_MONOTONIC, _REAL_SLEEP = time.monotonic, time.sleep
 _EV_STOP = object()
 _EV_PARK_ROTATE = object()
+_EV_FSYNC = object()   # chargelog2pnw: make the appended lines durable (writer thread only)
 _EV_CONTROLLERS = weakref.WeakSet()
 
 
@@ -401,6 +402,24 @@ def rotate_event_log(path: str, generations: int) -> None:
 # after driving, if it holds at least this much. 64 KB is ~25 s of driving at the measured 9.1 MB/h:
 # enough that a park/unpark shuffle cannot spray the ring with tiny generations, small enough that
 # every real drive's tail qualifies.
+def fsync_event_log(path: str) -> bool:
+  """chargelog2pnw: fsync the event log and its directory (a line may have just created the file after a rotation).
+  Every line is written with open/close, so there is no user-space buffer left to flush. Writer thread only.
+  Never raises; a failure is logged, because it means the last records may not survive a power cut."""
+  try:
+    for p, flags in ((path, os.O_RDONLY), (os.path.dirname(path) or ".", os.O_RDONLY | os.O_DIRECTORY)):
+      fd = os.open(p, flags)
+      try:
+        os.fsync(fd)
+      finally:
+        os.close(fd)
+    return True
+  except OSError as e:
+    cloudlog.error(f"ces_pnw: ces_events fsync FAILED for {path} ({type(e).__name__}: {e}) -- the last battery " +
+                   "record may not survive a power cut")
+    return False
+
+
 CES_PARK_ROTATE_MIN_BYTES = 64 * 1024
 
 
@@ -6874,6 +6893,9 @@ class CESController:
       if clock_bad(now_wall):
         rec["clockBad"] = True
       self._append_event(rec)
+      # The Tesla can lose power with no shutdown (car off while it Supercharges): sync the file now, on the writer
+      # thread after this line, so the record is on disk rather than in the page cache. Never blocks this loop.
+      self._enqueue_event(_EV_FSYNC)
     except Exception as e:
       self._batt_err_n += 1
       if self._batt_err_t is None or now - self._batt_err_t >= CURVELEAD_ERR_LOG_S:
@@ -7222,13 +7244,16 @@ class CESController:
           t0 = time.monotonic()
           if item is _EV_PARK_ROTATE:
             rotate_at_park(CES_EVENT_LOG, CES_EVENT_LOG_GENERATIONS)    # never raises
+          elif item is _EV_FSYNC:
+            fsync_event_log(CES_EVENT_LOG)                              # never raises
           elif isinstance(item, tuple):               # curvedbasync2pnw: (shadow, line) -> the shadow's own file + cap logic
             item[0].write_line(item[1])               # never raises
           else:
             self._write_event_line(item)
           dt = time.monotonic() - t0
           if dt > CES_EVENT_SLOW_WRITE_S:
-            kind = 'park rotate' if item is _EV_PARK_ROTATE else ('curvedb append' if isinstance(item, tuple) else 'append')
+            kind = 'park rotate' if item is _EV_PARK_ROTATE else 'fsync' if item is _EV_FSYNC else \
+              ('curvedb append' if isinstance(item, tuple) else 'append')
             cloudlog.warning(f"ces_pnw writer: write took {dt * 1000:.0f} ms ({kind}, " +
                              f"{q.qsize()} queued) -- disk stall; this used to stall selfdrived")
         finally:
