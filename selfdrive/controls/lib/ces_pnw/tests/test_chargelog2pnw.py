@@ -43,7 +43,7 @@ class TestFields:
     assert f == {"batt": None, "battWhy": "stale60s"}
 
   def test_the_producers_field_reasons_reach_the_record(self):
-    f = bl.batt_fields(Mem(BattStatus={"ts": NOW, "socPct": None, "why": {"socPct": "range"}}), False, NOW)
+    f = bl.batt_fields(Mem(BattStatus={"ts": NOW, "socPct": None, "why": {"socPct": "range"}}), False, now_wall=NOW)
     assert f == {"batt": {"socPct": None}, "battWhy": {"socPct": "range"}}
 
   def test_an_unreadable_store_says_so(self):
@@ -60,6 +60,21 @@ class TestFields:
   def test_a_quiet_everdrive_is_null_with_the_reason_and_the_soc_still_logs(self):
     f = bl.batt_fields(Mem(BattStatus={"ts": NOW, "socPct": 53.46, "why": {}}), everdrive=True, now_wall=NOW)
     assert f == {"batt": {"socPct": 53.46}, "ed": None, "edWhy": "absent"}
+
+
+  def test_a_null_the_producer_did_not_explain_still_gets_a_reason(self):
+    f = bl.batt_fields(Mem(BattStatus={"ts": NOW, "socPct": None, "chgKwh": 1.0}), False, now_wall=NOW)
+    assert f == {"batt": {"socPct": None, "chgKwh": 1.0}, "battWhy": {"socPct": "nullNoReason"}}
+
+  def test_a_null_everdrive_field_gets_a_reason(self):
+    mem = Mem(BattStatus={"ts": NOW, "socPct": 53.46, "why": {}},
+              EverDriveStatus={"ts": NOW, "acKw": None, "acV": 240.1, "genState": "off"})
+    f = bl.batt_fields(mem, everdrive=True, now_wall=NOW)
+    assert f["ed"] == {"acKw": None, "acV": 240.1, "genState": "off"} and f["edWhy"] == {"acKw": "nullNoReason"}
+
+  def test_a_car_without_the_capability_says_unsupported_and_reads_nothing(self):
+    f = bl.batt_fields(Broken(), everdrive=False, battery_status=False, now_wall=NOW)
+    assert f == {"batt": None, "battWhy": "unsupported"}
 
 
 class TestSchedule:
@@ -97,7 +112,7 @@ def make_controller(mem, everdrive=False):
   c._batt_sched = bl.BattSchedule()
   c._batt_err_t, c._batt_err_n = None, 0
   c._car = "TESLA_MODEL_S_HW3"
-  c._veh = SimpleNamespace(everdrive=everdrive)
+  c._veh = SimpleNamespace(everdrive=everdrive, battery_status=True)
   c.mem_params = mem
   c.captured = []
   c._append_event = c.captured.append
@@ -181,3 +196,23 @@ class TestDurable:
     monkeypatch.setattr(m.cloudlog, "error", lambda msg: errors.append(msg))
     assert m.fsync_event_log(str(tmp_path / "missing" / "ces_events.jsonl")) is False
     assert len(errors) == 1 and "fsync FAILED" in errors[0]
+
+
+class TestNoSyncWithoutALine:
+  """Review finding 2: an fsync is queued only behind a line that was actually queued."""
+
+  def queued(self, monkeypatch, log_ok):
+    c = make_controller(Mem(BattStatus={"ts": NOW, **TESLA}))
+    del c._append_event                       # the real one: serialise + enqueue
+    c._event_log_ok, c._ev_drops = log_ok, 0
+    items = []
+    c._enqueue_event = lambda item: items.append(item) or True
+    run(c, "park", 0.0, 0, 1, monkeypatch)
+    return items
+
+  def test_a_written_record_is_followed_by_a_sync(self, monkeypatch):
+    items = self.queued(monkeypatch, True)
+    assert len(items) == 2 and '"ev": "batt"' in items[0] and items[1] is m._EV_FSYNC
+
+  def test_no_line_no_sync(self, monkeypatch):
+    assert self.queued(monkeypatch, False) == []

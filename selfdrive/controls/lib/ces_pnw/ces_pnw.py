@@ -6881,21 +6881,22 @@ class CESController:
       why = self._batt_sched.step(self._park_gate.parked, driving_gear, now)
       fields = None
       if why is None and self._batt_sched.start_pending:
-        fields = batt_fields(self.mem_params, self._veh.everdrive)
+        fields = batt_fields(self.mem_params, self._veh.everdrive, self._veh.battery_status)
         if self._batt_sched.start_due(has_reading(fields), now):
           why = "driveStart"
       if why is None:
         return
       if fields is None:
-        fields = batt_fields(self.mem_params, self._veh.everdrive)
+        fields = batt_fields(self.mem_params, self._veh.everdrive, self._veh.battery_status)
       now_wall = time.time()  # noqa: TID251 -- wall clock, for route/time correlation
       rec = {"t": round(now_wall, 1), "ev": "batt", "why": why, "car": self._car, "gear": self._gear_name, **fields}
       if clock_bad(now_wall):
         rec["clockBad"] = True
-      self._append_event(rec)
       # The Tesla can lose power with no shutdown (car off while it Supercharges): sync the file now, on the writer
-      # thread after this line, so the record is on disk rather than in the page cache. Never blocks this loop.
-      self._enqueue_event(_EV_FSYNC)
+      # thread after this line, so the record is on disk rather than in the page cache. Never blocks this loop. Only
+      # when the line was queued: a sync of nothing would log a spurious failure.
+      if self._append_event(rec):
+        self._enqueue_event(_EV_FSYNC)
     except Exception as e:
       self._batt_err_n += 1
       if self._batt_err_t is None or now - self._batt_err_t >= CURVELEAD_ERR_LOG_S:
@@ -7283,20 +7284,21 @@ class CESController:
     except Exception:
       self._note_append_fail()
 
-  def _append_event(self, rec: dict) -> None:
-    """selfdrived-loop side: serialise + enqueue only (loopdiag2pnw times this, now ~0). Best-effort; never breaks control."""
+  def _append_event(self, rec: dict) -> bool:
+    """selfdrived-loop side: serialise + enqueue only (loopdiag2pnw times this, now ~0). Best-effort; never breaks control.
+    True when the line was queued for the writer (chargelog2pnw uses it to queue an fsync only behind a real line)."""
     t0 = time.monotonic()
     try:
       if not self._event_log_ok:
-        return
+        return False
       try:
         if self._ev_drops:
           rec = dict(rec, evDrop=self._ev_drops)     # cumulative drops so far, visible in the data and not only swaglog
         line = json.dumps(rec) + "\n"
       except Exception:
         self._note_append_fail()
-        return
-      self._enqueue_event(line)
+        return False
+      return self._enqueue_event(line)
     finally:
       t1 = time.monotonic()
       if self._event_writes is None:

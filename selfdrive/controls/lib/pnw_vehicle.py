@@ -989,6 +989,10 @@ class PnwVehicle:
     # toggles2pnw (DISPLAY ONLY): the Lightning has an EverDrive charger box whose status the UI can show. Nothing actuates on it.
     self.everdrive: bool = fp == "FORD_F_150_LIGHTNING_MK1"
 
+    # chargelog2pnw: the car's carstate publishes BattStatus (opendbc battstatus_pnw.py). Mirrors opendbc/car/pnw_vehicle.py's
+    # battery_status; without it the ces_events batt records say "unsupported" instead of "absent".
+    self.battery_status: bool = fp in ("FORD_F_150_LIGHTNING_MK1", "TESLA_MODEL_S_HW3")
+
     # curveslow-lightning: the Lightning's EPS is physically weaker than the Tesla's and washes out of
     # curves the Tesla holds, so it must enter curves SLOWER. This is a steering-authority FACT, not a
     # config choice, so it applies in BOTH op-long (VTSC) and stock-ACC (ICBM) — both produce a curve

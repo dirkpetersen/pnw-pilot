@@ -41,20 +41,34 @@ def _read(mem_params, key: str, now_wall: float) -> tuple[dict | None, str | Non
   return v, None
 
 
-def batt_fields(mem_params, everdrive: bool, now_wall: float | None = None) -> dict:
-  """{"batt": {...} | None, "battWhy"?: ..., "ed"?: {...} | None, "edWhy"?: ...}. Never raises."""
+def _field_why(vals: dict, given) -> dict:
+  """A reason for every null field: the producer's own, else "nullNoReason" -- a null is never left unexplained."""
+  given = given if isinstance(given, dict) else {}
+  return {k: given.get(k) or "nullNoReason" for k, v in vals.items() if v is None}
+
+
+def batt_fields(mem_params, everdrive: bool, battery_status: bool = True, now_wall: float | None = None) -> dict:
+  """{"batt": {...} | None, "battWhy"?: ..., "ed"?: {...} | None, "edWhy"?: ...}. Never raises.
+  `everdrive` / `battery_status` are the capability view's: a car without battery_status has no publisher, so its
+  batt is null with "unsupported" (not "absent", which means the publisher of a supported car is missing)."""
   if now_wall is None:
     now_wall = time.time()  # noqa: TID251 -- compared against the producers' wall-clock ts
-  b, why = _read(mem_params, "BattStatus", now_wall)
-  out: dict = {"batt": None if b is None else {k: v for k, v in b.items() if k not in ("ts", "why")}}
-  why = why or (b or {}).get("why") or None   # the producer's per-field reasons ({} when every field is good)
+  if battery_status:
+    b, why = _read(mem_params, "BattStatus", now_wall)
+  else:
+    b, why = None, "unsupported"
+  vals = None if b is None else {k: v for k, v in b.items() if k not in ("ts", "why")}
+  out: dict = {"batt": vals}
+  why = why or _field_why(vals, b.get("why"))   # b is not None here whenever why is falsy
   if why:
     out["battWhy"] = why
   if everdrive:   # capability view: only a car that can carry an EverDrive gets the ed fields
     e, ewhy = _read(mem_params, "EverDriveStatus", now_wall)
-    out["ed"] = None if e is None else {k: e.get(k) for k in ED_KEYS}
+    ed = None if e is None else {k: e.get(k) for k in ED_KEYS}
+    out["ed"] = ed
+    ewhy = ewhy or _field_why(ed, None)   # "absent" = 0x2A7 not live: no AC input to the EverDrive, or no module
     if ewhy:
-      out["edWhy"] = ewhy   # "absent" = 0x2A7 not live: no AC input to the EverDrive, or no module
+      out["edWhy"] = ewhy
   return out
 
 
