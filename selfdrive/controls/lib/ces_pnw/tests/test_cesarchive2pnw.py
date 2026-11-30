@@ -295,6 +295,7 @@ def _decider(monkeypatch, tmp_path):
   c._park_gate_on = True
   c._park_err_t, c._park_err_n = None, 0
   c._gear, c._v_ego_raw = None, None
+  c._batt_step = lambda now: None   # chargelog2pnw: its own records are tested in test_chargelog2pnw.py
   monkeypatch.setattr(m, "CES_EVENT_LOG", str(tmp_path / BASE))
   return c
 

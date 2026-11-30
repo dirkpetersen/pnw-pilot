@@ -43,7 +43,9 @@ from openpilot.selfdrive.controls.lib.ces_pnw.ces2_core import Ces2Core, Diverge
 # parkgate2pnw: the ~1 Hz breadcrumb's GEAR gate (not speed, not IsOnroad — CLAUDE.md Rule 3).
 # 93.7% of the archived ces_events corpus was a PARKED truck; see park_tick_gate.py for the measurement.
 from openpilot.selfdrive.controls.lib.ces_pnw.park_tick_gate import (ParkTickGate, SUPPRESS as PARK_SUPPRESS,
-                                                                      LOG as PARK_LOG)
+                                                                      LOG as PARK_LOG, GearShifter)
+# chargelog2pnw: battery SoC / energy counters, once a minute in Park and at each drive's start and end.
+from openpilot.selfdrive.controls.lib.ces_pnw.battlog import BattSchedule, batt_fields, has_reading
 # curvedbshadow2pnw: CURVEDB2PNW.md Phase 2, SHADOW ONLY. The learned curve database predicts and
 # logs what it WOULD have done; no control path reads its answer, and that is enforced by
 # tests/test_curvedb_read_boundary.py rather than by this comment.
@@ -4701,6 +4703,9 @@ class CESController:
     self._park_gate = ParkTickGate()
     self._park_err_t = None         # monotonic time of the last logged park-gate failure
     self._park_err_n = 0            # park-gate failures since that log line
+    self._batt_sched = BattSchedule()  # chargelog2pnw: when an {"ev":"batt"} record is written
+    self._batt_err_t = None
+    self._batt_err_n = 0
     # True = the gate may suppress. Starts False so that until RecordWhileParked has been read even
     # once, the log keeps its old full-rate behaviour (Rule 2: an unread kill switch must not cost
     # telemetry). _read_params() sets it on the very first cycle (frame 0).
@@ -6841,11 +6846,41 @@ class CESController:
         self._park_err_t = now
         self._park_err_n = 0
       return PARK_LOG
+    self._batt_step(now)   # chargelog2pnw: before the park rotate, so a drive's end record closes that drive's file
     if self._park_gate.park_edge:
       # cesarchive2pnw: end of a drive -> rotate (and so archive) the drive's tail tonight, not days
       # from now. One tick per edge, so once per park transition. Never raises (see rotate_at_park).
       self._enqueue_event(_EV_PARK_ROTATE)    # cesasyncwrite2pnw: the writer thread rotates; never the loop
     return decision
+
+  def _batt_step(self, now: float) -> None:
+    """chargelog2pnw: an {"ev": "batt"} record once a minute in Park and at each drive's start and end (battlog.py).
+    Never raises (it runs inside _park_decision's never-raise contract); a failure is logged, rate-limited."""
+    try:
+      gear = self._gear
+      driving_gear = gear is not None and gear != GearShifter.park and gear != GearShifter.unknown
+      why = self._batt_sched.step(self._park_gate.parked, driving_gear, now)
+      fields = None
+      if why is None and self._batt_sched.start_pending:
+        fields = batt_fields(self.mem_params, self._veh.everdrive)
+        if self._batt_sched.start_due(has_reading(fields), now):
+          why = "driveStart"
+      if why is None:
+        return
+      if fields is None:
+        fields = batt_fields(self.mem_params, self._veh.everdrive)
+      now_wall = time.time()  # noqa: TID251 -- wall clock, for route/time correlation
+      rec = {"t": round(now_wall, 1), "ev": "batt", "why": why, "car": self._car, "gear": self._gear_name, **fields}
+      if clock_bad(now_wall):
+        rec["clockBad"] = True
+      self._append_event(rec)
+    except Exception as e:
+      self._batt_err_n += 1
+      if self._batt_err_t is None or now - self._batt_err_t >= CURVELEAD_ERR_LOG_S:
+        cloudlog.exception(f"ces_pnw: battery record failed ({type(e).__name__}) -- " +
+                           f"{self._batt_err_n} failure(s) since the last log")
+        self._batt_err_t = now
+        self._batt_err_n = 0
 
   def _event_record(self, kind: str, tele: dict) -> dict:
     """Build one rich, flat record for the persistent CES_EVENT_LOG. `kind` is "adopt" (a CES mode

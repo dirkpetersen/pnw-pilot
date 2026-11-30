@@ -310,6 +310,7 @@ def _make_controller(monkeypatch, **over):
   c._park_gate_on = True
   c._park_err_t, c._park_err_n = None, 0
   c._gear = c._gear_name = c._v_ego_raw = None
+  c._batt_step = lambda now: None   # chargelog2pnw: its own records are tested in test_chargelog2pnw.py
   c._enabled = False
   c._steer_tick_last = -1e9
   c._tick_last = -1e9
@@ -557,6 +558,7 @@ def _publish_controller(monkeypatch):
   c._append_event = c.captured.append
   c._event_record = cls._event_record.__get__(c)
   c._park_decision = cls._park_decision.__get__(c)
+  c._batt_step = lambda now: None   # chargelog2pnw: its own records are tested in test_chargelog2pnw.py
   c._publish = cls._publish_status.__get__(c)
   return c
 

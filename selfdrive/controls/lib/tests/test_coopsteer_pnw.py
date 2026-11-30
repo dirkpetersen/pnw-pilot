@@ -719,6 +719,7 @@ class TestTelemetryArrival:
     g._park_gate = park_tick_gate.ParkTickGate()
     g._park_gate_on = True
     g._park_decision = _ces_cls()._park_decision.__get__(g)
+    g._batt_step = lambda now: None   # chargelog2pnw: its own records are tested in test_chargelog2pnw.py
     car_state = type("CS", (), {"vEgo": 25.0})()
     sm = {"radarState": type("R", (), {"leadOne": type("L", (), {"status": False})()})()}
     _ces_cls()._steer_log_step.__get__(g)(car_state, sm)
