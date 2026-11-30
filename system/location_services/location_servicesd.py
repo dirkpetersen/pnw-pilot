@@ -42,6 +42,7 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import wall_time_valid
 from openpilot.system.location_services import geo
+from openpilot.system.location_services.charger_prices import ChargerPriceService
 
 # POI data is bundled IN the distribution next to this daemon (small enough to vendor). The daemon
 # reloads on file-mtime, so editing these on-device still works for quick testing.
@@ -339,7 +340,7 @@ class StaticData:
       try:
         lon, lat = feat["geometry"]["coordinates"][:2]
         p = feat.get("properties") or {}                   # properties may be null in external GIS data
-        out.append({"lat": float(lat), "lon": float(lon), "network": p.get("ev_network") or "",
+        out.append({"lat": float(lat), "lon": float(lon), "network": p.get("ev_network") or "", "afdc_id": p.get("id"),
                     "kw": p.get("ev_max_power_kw"), "town": p.get("city") or "", "fast": fast})
       except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         continue
@@ -1877,6 +1878,8 @@ def main():
   road_hold = RoadCtxHold()
   heading_track = HeadingTrack()
   rest_log = RestModeLog()
+  juice = ChargerPriceService()              # juiceprice2pnw: prices on the EV line + the price-drop banner
+  juice.updater.start()
 
   while True:
     # toggles-invert2pnw: DisableLocationServices is opt-out (ON == disabled); enabled by default.
@@ -1897,6 +1900,12 @@ def main():
     if now - last_car_check > 30.0:            # the one device moves between cars -> re-check the brand periodically
       is_tesla = _read_is_tesla(params)
       last_car_check = now
+
+    # juiceprice2pnw: opt-out; off = no fetch, no price, no banner. DisableLocationServices (above) stops all of it.
+    prices_on = not params.get_bool("DisableChargerPrices")
+    juice.set_enabled(prices_on)
+    wall = _now_epoch()
+    clock_ok = juice.clock_ok(wall_time_valid(wall)) if prices_on else False
 
     lat, lon, brg, path, ctx, wayref = _read_mem(mem)
     ctx = road_hold.update(ctx)                # mapsl2pnw: a cleared "" keeps the last verdict (see RoadCtxHold)
@@ -1931,7 +1940,7 @@ def main():
       r = rest_hold.update(r, now, lat, lon)   # debounce: anti-flicker on curves + drop-when-passed (distance-trend)
 
       # EV chargers: first DROP any charger we've left >EV_RECEDE_MI behind (so the next-nearest shows), then select.
-      ev_items = ev_recede.keep(static.ev, lat, lon)
+      ev_items = ev_recede.keep(juice.chargers(static.ev) if prices_on else static.ev, lat, lon)
       if is_tesla:
         # Tesla: ALTERNATE the EV line between the nearest Tesla SUPERCHARGER and the nearest OTHER charger
         # (driver req 2026-07-01), Supercharger first, toggling every EV_ALT_S. Each side anti-flickered.
@@ -1961,6 +1970,8 @@ def main():
               "fast": e[0].get("fast", True), "town": e[0].get("town", ""), "compass": compass}
         if e[0].get("kw"):                                  # omit kW for the ~2% lacking it (decision #6)
           ev["kw"] = e[0]["kw"]
+        if prices_on:
+          ev.update(juice.line_fields(e[0], wall, clock_ok))
         out["ev"] = ev
       else:
         out["ev"] = {"state": "nodata"}
@@ -1973,6 +1984,13 @@ def main():
       _, _pstate, _perr = police.snapshot()
       if _pstate != "ok" and _perr:
         out["police"] = {"state": "nodata", "err": _perr}
+
+    if prices_on:
+      out["prices"] = juice.status(wall) if clock_ok else {**juice.status(wall), "err": "clock not set"}
+      # police._cur_speed: the same fresh-or-None GPS speed the police gate uses (no carState subscription here)
+      banner = juice.banner(lat, lon, brg, police._cur_speed(), now, wall, clock_ok)
+      if banner:
+        out["juice"] = banner
 
     mem.put_nonblocking("LocationServices", out)
     rk.keep_time()

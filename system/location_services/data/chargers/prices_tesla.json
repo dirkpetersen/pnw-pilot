@@ -1,0 +1,764 @@
+{
+  "primary_key": "id",
+  "source": "Tesla app, per-kWh rates read on 2026-11-29 between 07:47 and 07:59 Pacific. Hours are local time, 24h clock. A band runs from 'from' up to 'to' (exclusive); if 'to' is smaller than 'from' the band wraps past midnight.",
+  "currency": "USD",
+  "congestion_fee_max_usd_per_min": 0.5,
+  "sites": [
+    {
+      "id": "tumwater_kingswood",
+      "name": "Tumwater, WA - Kingswood Drive SW",
+      "host": "Kingswood Commercial",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.21
+        },
+        {
+          "from": 9,
+          "to": 22,
+          "usd_per_kwh": 0.39
+        },
+        {
+          "from": 22,
+          "to": 4,
+          "usd_per_kwh": 0.21
+        }
+      ],
+      "lat": 47.00807,
+      "lon": -122.91037,
+      "coord_source": "approx: town centre, street not geocoded",
+      "min_usd_per_kwh": 0.21,
+      "max_usd_per_kwh": 0.39,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "lacey_target",
+      "name": "Lacey, WA",
+      "host": "Target",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.2
+        },
+        {
+          "from": 8,
+          "to": 18,
+          "usd_per_kwh": 0.49
+        },
+        {
+          "from": 18,
+          "to": 22,
+          "usd_per_kwh": 0.45
+        },
+        {
+          "from": 22,
+          "to": 4,
+          "usd_per_kwh": 0.2
+        }
+      ],
+      "lat": 47.02639,
+      "lon": -122.80723,
+      "coord_source": "approx: street geocode \"Lacey, WA\"",
+      "min_usd_per_kwh": 0.2,
+      "max_usd_per_kwh": 0.49,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "tacoma_elmers_s_hosmer",
+      "name": "Tacoma, WA - South Hosmer Street",
+      "host": "Elmer's",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.2
+        },
+        {
+          "from": 8,
+          "to": 20,
+          "usd_per_kwh": 0.47
+        },
+        {
+          "from": 20,
+          "to": 0,
+          "usd_per_kwh": 0.35
+        },
+        {
+          "from": 0,
+          "to": 4,
+          "usd_per_kwh": 0.2
+        }
+      ],
+      "lat": 47.21829,
+      "lon": -122.46193,
+      "coord_source": "approx: street geocode \"South Hosmer Street, Tacoma, WA\"",
+      "min_usd_per_kwh": 0.2,
+      "max_usd_per_kwh": 0.47,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "ridgefield_junction",
+      "name": "Ridgefield, WA - Junction Park & Ride",
+      "host": "Junction Park & Ride",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 11,
+          "usd_per_kwh": 0.29
+        },
+        {
+          "from": 11,
+          "to": 18,
+          "usd_per_kwh": 0.52
+        },
+        {
+          "from": 18,
+          "to": 23,
+          "usd_per_kwh": 0.28
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.21
+        }
+      ],
+      "lat": 45.81707,
+      "lon": -122.68301,
+      "coord_source": "approx: street geocode \"Junction Park & Ride, Ridgefield, WA\"",
+      "min_usd_per_kwh": 0.21,
+      "max_usd_per_kwh": 0.52,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "vancouver_fred_meyer",
+      "name": "Vancouver, WA",
+      "host": "Fred Meyer",
+      "max_kw": 150,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.23
+        },
+        {
+          "from": 9,
+          "to": 21,
+          "usd_per_kwh": 0.47
+        },
+        {
+          "from": 21,
+          "to": 4,
+          "usd_per_kwh": 0.23
+        }
+      ],
+      "lat": 45.6307,
+      "lon": -122.67446,
+      "coord_source": "approx: street geocode \"Vancouver, WA\"",
+      "min_usd_per_kwh": 0.23,
+      "max_usd_per_kwh": 0.47,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "vancouver_winco_hwy99",
+      "name": "Vancouver, WA - Northeast Highway 99",
+      "host": "WinCo Foods",
+      "max_kw": 500,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.23
+        },
+        {
+          "from": 9,
+          "to": 21,
+          "usd_per_kwh": 0.47
+        },
+        {
+          "from": 21,
+          "to": 4,
+          "usd_per_kwh": 0.23
+        }
+      ],
+      "lat": 45.65886,
+      "lon": -122.66469,
+      "coord_source": "approx: street geocode \"Northeast Highway 99, Vancouver, WA\"",
+      "min_usd_per_kwh": 0.23,
+      "max_usd_per_kwh": 0.47,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "tigard_fred_meyer",
+      "name": "Tigard, OR - Southwest Pacific Highway",
+      "host": "Fred Meyer",
+      "max_kw": 500,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.21
+        },
+        {
+          "from": 9,
+          "to": 13,
+          "usd_per_kwh": 0.54
+        },
+        {
+          "from": 13,
+          "to": 20,
+          "usd_per_kwh": 0.58
+        },
+        {
+          "from": 20,
+          "to": 0,
+          "usd_per_kwh": 0.35
+        },
+        {
+          "from": 0,
+          "to": 4,
+          "usd_per_kwh": 0.21
+        }
+      ],
+      "lat": 45.43952,
+      "lon": -122.75219,
+      "coord_source": "approx: street geocode \"Southwest Pacific Highway, Tigard, OR\"",
+      "min_usd_per_kwh": 0.21,
+      "max_usd_per_kwh": 0.58,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "wilsonville_argyle",
+      "name": "Wilsonville, OR - Argyle Square",
+      "host": "Argyle Square",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.25
+        },
+        {
+          "from": 9,
+          "to": 19,
+          "usd_per_kwh": 0.52
+        },
+        {
+          "from": 19,
+          "to": 23,
+          "usd_per_kwh": 0.38
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.25
+        }
+      ],
+      "lat": 45.33382,
+      "lon": -122.76253,
+      "min_usd_per_kwh": 0.25,
+      "max_usd_per_kwh": 0.52,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "woodburn_elmers",
+      "name": "Woodburn, OR",
+      "host": "Elmer's",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.38
+        },
+        {
+          "from": 9,
+          "to": 14,
+          "usd_per_kwh": 0.49
+        },
+        {
+          "from": 14,
+          "to": 18,
+          "usd_per_kwh": 0.56
+        },
+        {
+          "from": 18,
+          "to": 23,
+          "usd_per_kwh": 0.46
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.38
+        }
+      ],
+      "lat": 45.14373,
+      "lon": -122.85537,
+      "coord_source": "approx: street geocode \"Woodburn, OR\"",
+      "min_usd_per_kwh": 0.38,
+      "max_usd_per_kwh": 0.56,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "keizer_target",
+      "name": "Keizer, OR",
+      "host": "Target",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.22
+        },
+        {
+          "from": 8,
+          "to": 12,
+          "usd_per_kwh": 0.41
+        },
+        {
+          "from": 12,
+          "to": 19,
+          "usd_per_kwh": 0.46
+        },
+        {
+          "from": 19,
+          "to": 23,
+          "usd_per_kwh": 0.41
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.22
+        }
+      ],
+      "lat": 44.9969,
+      "lon": -123.02663,
+      "coord_source": "approx: street geocode \"Keizer, OR\"",
+      "min_usd_per_kwh": 0.22,
+      "max_usd_per_kwh": 0.46,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "salem_target",
+      "name": "Salem, OR",
+      "host": "Target",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.21
+        },
+        {
+          "from": 8,
+          "to": 12,
+          "usd_per_kwh": 0.41
+        },
+        {
+          "from": 12,
+          "to": 19,
+          "usd_per_kwh": 0.5
+        },
+        {
+          "from": 19,
+          "to": 0,
+          "usd_per_kwh": 0.41
+        },
+        {
+          "from": 0,
+          "to": 4,
+          "usd_per_kwh": 0.21
+        }
+      ],
+      "lat": 44.93916,
+      "lon": -123.03312,
+      "coord_source": "approx: street geocode \"Salem, OR\"",
+      "min_usd_per_kwh": 0.21,
+      "max_usd_per_kwh": 0.5,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "albany_winco",
+      "name": "Albany, OR",
+      "host": "WinCo Foods",
+      "max_kw": 500,
+      "flat_usd_per_kwh": 0.44,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 44.63651,
+      "lon": -123.10593,
+      "coord_source": "approx: street geocode \"Albany, OR\"",
+      "min_usd_per_kwh": 0.44,
+      "max_usd_per_kwh": 0.44,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "kelso_panera",
+      "name": "Kelso, WA",
+      "host": "Panera Bread",
+      "max_kw": 250,
+      "flat_usd_per_kwh": 0.42,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 46.14212,
+      "lon": -122.9053,
+      "coord_source": "approx: street geocode \"Kelso, WA\"",
+      "min_usd_per_kwh": 0.42,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "chehalis_home_depot",
+      "name": "Chehalis, WA",
+      "host": "Home Depot",
+      "max_kw": 250,
+      "flat_usd_per_kwh": 0.42,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 46.65997,
+      "lon": -122.96343,
+      "coord_source": "approx: street geocode \"Chehalis, WA\"",
+      "min_usd_per_kwh": 0.42,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "centralia_outlets",
+      "name": "Centralia, WA",
+      "host": "Centralia Outlets",
+      "max_kw": 150,
+      "flat_usd_per_kwh": 0.42,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 46.72973,
+      "lon": -122.97745,
+      "min_usd_per_kwh": 0.42,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "rochester_station88",
+      "name": "Rochester, WA",
+      "host": "Station 88",
+      "max_kw": 250,
+      "flat_usd_per_kwh": 0.42,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 46.82874,
+      "lon": -123.07263,
+      "coord_source": "approx: street geocode \"Rochester, WA\"",
+      "min_usd_per_kwh": 0.42,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "tumwater_pilot",
+      "name": "Tumwater, WA",
+      "host": "Pilot",
+      "max_kw": 250,
+      "flat_usd_per_kwh": 0.42,
+      "note": "App showed one flat rate, no time-of-day bands",
+      "lat": 47.00807,
+      "lon": -122.91037,
+      "coord_source": "approx: street geocode \"Tumwater, WA\"",
+      "min_usd_per_kwh": 0.42,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "flat"
+    },
+    {
+      "id": "tacoma_mall_s_steele",
+      "name": "Tacoma, WA - South Steele Street",
+      "host": "Tacoma Mall",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 10,
+          "usd_per_kwh": 0.24
+        },
+        {
+          "from": 10,
+          "to": 20,
+          "usd_per_kwh": 0.42
+        },
+        {
+          "from": 20,
+          "to": 0,
+          "usd_per_kwh": 0.38
+        },
+        {
+          "from": 0,
+          "to": 4,
+          "usd_per_kwh": 0.24
+        }
+      ],
+      "lat": 47.25276,
+      "lon": -122.46828,
+      "coord_source": "approx: street geocode \"South Steele Street, Tacoma, WA\"",
+      "min_usd_per_kwh": 0.24,
+      "max_usd_per_kwh": 0.42,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "tacoma_rainer_place",
+      "name": "Tacoma, WA - South 40th Street",
+      "host": "Rainer Place",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 9,
+          "usd_per_kwh": 0.22
+        },
+        {
+          "from": 9,
+          "to": 23,
+          "usd_per_kwh": 0.44
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.22
+        }
+      ],
+      "lat": 47.22087,
+      "lon": -122.436,
+      "coord_source": "approx: street geocode \"South 40th Street, Tacoma, WA\"",
+      "min_usd_per_kwh": 0.22,
+      "max_usd_per_kwh": 0.44,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "federal_way_center_plaza",
+      "name": "Federal Way, WA - South 320th Street",
+      "host": "Center Plaza",
+      "max_kw": 325,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.2
+        },
+        {
+          "from": 8,
+          "to": 20,
+          "usd_per_kwh": 0.46
+        },
+        {
+          "from": 20,
+          "to": 0,
+          "usd_per_kwh": 0.39
+        },
+        {
+          "from": 0,
+          "to": 4,
+          "usd_per_kwh": 0.2
+        }
+      ],
+      "lat": 47.31508,
+      "lon": -122.28395,
+      "coord_source": "approx: street geocode \"South 320th Street, Federal Way, WA\"",
+      "min_usd_per_kwh": 0.2,
+      "max_usd_per_kwh": 0.46,
+      "time_of_day_pricing": "banded"
+    },
+    {
+      "id": "tukwila_park_place",
+      "name": "Tukwila, WA - Southcenter Parkway",
+      "host": "Park Place",
+      "max_kw": 250,
+      "bands": [
+        {
+          "from": 4,
+          "to": 8,
+          "usd_per_kwh": 0.29
+        },
+        {
+          "from": 8,
+          "to": 23,
+          "usd_per_kwh": 0.45
+        },
+        {
+          "from": 23,
+          "to": 4,
+          "usd_per_kwh": 0.2
+        }
+      ],
+      "lat": 47.44738,
+      "lon": -122.26365,
+      "min_usd_per_kwh": 0.2,
+      "max_usd_per_kwh": 0.45,
+      "time_of_day_pricing": "banded"
+    }
+  ],
+  "analysis": {
+    "method": "For each clock hour, the price of every site was read, then min, median and max were taken across the sites.",
+    "site_count": 21,
+    "banded_site_count": 15,
+    "flat_site_count": 6,
+    "cheapest_hours_by_median": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "most_expensive_hours_by_median": [
+      12,
+      13,
+      14,
+      15,
+      16,
+      17
+    ],
+    "median_range_usd_per_kwh": [
+      0.23,
+      0.46
+    ],
+    "per_hour": [
+      {
+        "hour": 0,
+        "min": 0.2,
+        "median": 0.23,
+        "max": 0.44
+      },
+      {
+        "hour": 1,
+        "min": 0.2,
+        "median": 0.23,
+        "max": 0.44
+      },
+      {
+        "hour": 2,
+        "min": 0.2,
+        "median": 0.23,
+        "max": 0.44
+      },
+      {
+        "hour": 3,
+        "min": 0.2,
+        "median": 0.23,
+        "max": 0.44
+      },
+      {
+        "hour": 4,
+        "min": 0.2,
+        "median": 0.24,
+        "max": 0.44
+      },
+      {
+        "hour": 5,
+        "min": 0.2,
+        "median": 0.24,
+        "max": 0.44
+      },
+      {
+        "hour": 6,
+        "min": 0.2,
+        "median": 0.24,
+        "max": 0.44
+      },
+      {
+        "hour": 7,
+        "min": 0.2,
+        "median": 0.24,
+        "max": 0.44
+      },
+      {
+        "hour": 8,
+        "min": 0.21,
+        "median": 0.41,
+        "max": 0.49
+      },
+      {
+        "hour": 9,
+        "min": 0.24,
+        "median": 0.44,
+        "max": 0.54
+      },
+      {
+        "hour": 10,
+        "min": 0.29,
+        "median": 0.44,
+        "max": 0.54
+      },
+      {
+        "hour": 11,
+        "min": 0.39,
+        "median": 0.44,
+        "max": 0.54
+      },
+      {
+        "hour": 12,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.54
+      },
+      {
+        "hour": 13,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.58
+      },
+      {
+        "hour": 14,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.58
+      },
+      {
+        "hour": 15,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.58
+      },
+      {
+        "hour": 16,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.58
+      },
+      {
+        "hour": 17,
+        "min": 0.39,
+        "median": 0.46,
+        "max": 0.58
+      },
+      {
+        "hour": 18,
+        "min": 0.28,
+        "median": 0.45,
+        "max": 0.58
+      },
+      {
+        "hour": 19,
+        "min": 0.28,
+        "median": 0.42,
+        "max": 0.58
+      },
+      {
+        "hour": 20,
+        "min": 0.28,
+        "median": 0.42,
+        "max": 0.47
+      },
+      {
+        "hour": 21,
+        "min": 0.23,
+        "median": 0.41,
+        "max": 0.46
+      },
+      {
+        "hour": 22,
+        "min": 0.2,
+        "median": 0.41,
+        "max": 0.46
+      },
+      {
+        "hour": 23,
+        "min": 0.2,
+        "median": 0.35,
+        "max": 0.44
+      }
+    ]
+  }
+}

@@ -201,8 +201,12 @@ class SpeedLimitRenderer(Widget):
     # still actually >OVERSPEED_RATIO over the warned limit. The second check cancels
     # the blink the instant the driver slows back down, so the banner doesn't keep
     # flashing for the rest of the window after you've already obeyed it.
-    if time.monotonic() < self._warn_until and self._overspeeding(self._warn_value):
+    if self.warning_active():
       self._draw_warning(rect)
+
+  def warning_active(self) -> bool:
+    """The red lower-limit banner is up. juiceprice2pnw: the green price banner yields to it."""
+    return ui_state.show_speed_limit and time.monotonic() < self._warn_until and self._overspeeding(self._warn_value)
 
   # ---- normal sign -------------------------------------------------------
   def _draw_sign(self, rect):

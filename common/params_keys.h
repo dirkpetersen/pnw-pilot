@@ -308,6 +308,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // be silently re-flipped back by this code on a later boot.
     {"TogglesInvertedMigrated", {PERSISTENT, BOOL, "0"}},
     {"EvIncludeLevel2", {PERSISTENT, BOOL, "0"}},  // location2pnw: also surface slow Level 2 chargers (reads ev_other_chargers.geojson); default OFF
+    {"DisableChargerPrices", {PERSISTENT, BOOL, "0"}},  // juiceprice2pnw: opt-OUT; ON = no charger prices, no price-drop banner, no price download
     {"LocationServices", {CLEAR_ON_MANAGER_START, JSON}},  // mem: JSON the daemon publishes for the lower-left overlay
     {"LastManagerExitReason", {CLEAR_ON_MANAGER_START, STRING}},
     {"LastOffroadStatusPacket", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, JSON}},

@@ -106,6 +106,8 @@ class AugmentedRoadView(CameraView):
     self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
     self.ces_status_renderer.render(self._content_rect)  # ces2xnor
     self.everdrive_status_renderer.render(self._content_rect)  # everdrive2pnw (lower-right, below CES)
+    # juiceprice2pnw: the green price banner yields to the red speed-limit warning (drawn above, so read it here)
+    self.location_services_renderer.speed_warning_active = self.speed_limit_renderer.warning_active()
     self.location_services_renderer.render(self._content_rect)  # location2pnw (lower-left)
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)

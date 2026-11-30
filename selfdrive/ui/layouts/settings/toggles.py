@@ -229,6 +229,13 @@ DESCRIPTIONS = {
   "EvIncludeLevel2": tr_noop(
     "Also show slow Level 2 (AC) chargers in the EV line, not just DC-fast. Off by default."
   ),
+  # juiceprice2pnw: prices are ON by default; this is the opt-OUT toggle. Both cars.
+  "DisableChargerPrices": tr_noop(
+    "By default, the EV line shows the charger's price per kWh now (owner's price list, refreshed daily), " +
+    "and a green blinking banner shows when a charger ahead on I-5 will be cheaper when you get there " +
+    "or after a short wait. Display-only. Disable Location Services also turns this off. " +
+    "Turn this ON to hide prices and the banner."
+  ),
   # everdrive2pnw / toggles-invert2pnw: the EverDrive box is ON by default; this is the opt-OUT toggle.
   "DisableEverDrive": tr_noop(
     "By default, when an EverDrive auxiliary charger is connected, a small box in the lower-right " +
@@ -486,6 +493,12 @@ class TogglesLayout(Widget):
       "EvIncludeLevel2": (
         lambda: tr("Display slow Level 2 chargers"),
         DESCRIPTIONS["EvIncludeLevel2"],
+        "speed_limit.png",
+        False,
+      ),
+      "DisableChargerPrices": (
+        lambda: tr("Disable Charger Prices"),
+        DESCRIPTIONS["DisableChargerPrices"],
         "speed_limit.png",
         False,
       ),

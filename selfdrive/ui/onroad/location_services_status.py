@@ -14,6 +14,7 @@ import pyray as rl
 
 from cereal import log
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.onroad.hud_renderer import UI_CONFIG
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
@@ -43,6 +44,11 @@ _POLICE_NEAR_MI = 0.5    # banner shows when a police report is this close ahead
 _BLINK_PERIOD = 0.7   # s, one on+off cycle (~1.4 Hz), matching the speed-limit warning
 _POLICE_BANNER_MAX_S = 15.0   # blink the "POLICE AHEAD" banner for at most this long, then stop (driver req)
 # The DM head moved to the TOP header row (2026-07-06), so this box owns the true lower-left corner.
+# juiceprice2pnw: green blinking "CHEAPER CHARGING AHEAD" banner. The daemon decides when (once per charger
+# per price drop) and publishes it for 15 s; the red speed-limit warning and the police banner win.
+_JUICE_W, _JUICE_H, _JUICE_PAD = 1840, 520, 60   # 3X content rect is ~2100 px wide
+_JUICE_LINES = ((88, 95), (72, 215), (72, 325), (72, 435))   # (font size, center y offset) per line
+_PRICES_STALE_H = 48.0                              # say "prices Nd old" past this
 
 
 class _C:
@@ -58,6 +64,7 @@ class _C:
   DIM = rl.Color(140, 145, 142, 220)
   BG = rl.Color(0, 0, 0, 140)
   BLUE_BG = rl.Color(20, 90, 220, 235)   # "POLICE AHEAD" flashing banner
+  GREEN_BG = rl.Color(20, 150, 60, 235)  # juiceprice2pnw "CHEAPER CHARGING AHEAD" banner
 
 
 class LocationServicesStatusRenderer(Widget):
@@ -75,6 +82,7 @@ class LocationServicesStatusRenderer(Widget):
     self._banner_uuid = None
     self._banner_start = 0.0
     self._cached_layout = None            # (lines, fs, line_h, box_w, box_h) — rebuilt at poll time, not per frame
+    self.speed_warning_active = False     # set by augmented_road_view each frame (red speed-limit banner up)
 
   def _update_state(self):
     now = time.monotonic()
@@ -170,7 +178,8 @@ class LocationServicesStatusRenderer(Widget):
     e = self._st.get("ev", {})
     if e.get("state") == "ok":
       label = "EV fast" if e.get("fast", True) else "EV L2"   # DC-fast vs slow Level 2 (opt-in)
-      txt = f"{label}  {self._dist_text(e.get('dist_mi'))}"
+      approx = "~" if e.get("approx") else ""                  # juiceprice2pnw: position only approximate
+      txt = f"{label}  {approx}{self._dist_text(e.get('dist_mi'))}"
       c = e.get("compass")
       if c:                                                    # compass direction to the charger, e.g. "0.5 mi (NW)"
         txt += f" ({c})"
@@ -180,8 +189,27 @@ class LocationServicesStatusRenderer(Widget):
         txt += f" - {net}"
       if kw:
         txt += f" {int(kw)} kW"
+      txt += self._price_text(e)
       return txt + self._town(e.get("town")), _C.GREEN
     return "EV fast  -", _C.DIM
+
+  def _price_text(self, e):
+    """juiceprice2pnw: " $0.39", the next change if within the hour " ($0.21 in 25m)", and the data state
+    when it is not fresh, so a stale or failing price list is never shown as if it were current."""
+    p = e.get("price")
+    if p is None:
+      return ""
+    txt = f" ${p:.2f}"
+    if e.get("next_price") is not None and e.get("next_in_min") is not None:
+      txt += f" (${e['next_price']:.2f} in {int(e['next_in_min'])}m)"
+    st = self._st.get("prices") or {}
+    if st.get("err") == "clock not set":
+      txt += " (no clock)"
+    elif st.get("age_h") is not None and st["age_h"] > _PRICES_STALE_H:
+      txt += f" (prices {int(st['age_h'] // 24)}d old)"
+    elif st.get("age_h") is None:
+      txt += " (built-in prices)"
+    return txt
 
   def _wrap_px(self, text, font, fs, max_w):
     """Greedy PIXEL-measured wrap to max_w, breaking only at space runs and hanging-indenting
@@ -275,6 +303,7 @@ class LocationServicesStatusRenderer(Widget):
     # NOTE: dist_mi rounds to 0.0 when very close (falsy), so test `is not None`, never `or 99.0`.
     # Blink for at most _POLICE_BANNER_MAX_S (15 s) per report, then stop (driver req); a NEW report
     # (different uuid) or a fresh appearance restarts the window.
+    police_drawn = False
     p = self._st.get("police", {})
     # policetier2pnw: the big flashing banner is the most intrusive channel we have, so it follows the
     # CONTROL channel (`cap` = nearest CONFIRMED report), not the displayed line -- which is
@@ -289,12 +318,53 @@ class LocationServicesStatusRenderer(Widget):
         self._banner_uuid = uuid
       self._banner_active = True
       if time.monotonic() - self._banner_start < _POLICE_BANNER_MAX_S:
+        police_drawn = True
         # Render the CONFIRMED report end to end. Taking only its distance and inheriting dir/town
         # from the proximity-picked display line spliced two different reports into one banner.
         self._draw_police_banner(rect, {**p, **{k: v for k, v in cap.items() if k != "key"}}
                                  if cap is not p else p)
     else:
       self._banner_active = False
+    j = self._st.get("juice")
+    if isinstance(j, dict) and not police_drawn and not self.speed_warning_active:
+      self._draw_juice_banner(rect, j)
+
+  @staticmethod
+  def juice_lines(j):
+    """The four banner lines (pure; ASCII only, the font atlas is chr 32..126)."""
+    where = f"{float(j['dist_mi']):.0f} mi, ETA {int(j['eta_min'])} min"
+    if int(j.get("wait_min", 0)) > 0:
+      where += f", wait {int(j['wait_min'])} min"
+      price = f"${float(j['price']):.2f} after wait (${float(j['arrival']):.2f} on arrival)"
+    else:
+      price = f"${float(j['price']):.2f} on arrival (now ${float(j['now']):.2f})"
+    return ["CHEAPER CHARGING AHEAD", str(j["name"]), where, price]
+
+  def _fit_size(self, font, text, size, max_w):
+    while size > 40 and measure_text_cached(font, text, size).x > max_w:
+      size -= 4
+    return size
+
+  def _draw_juice_banner(self, rect: rl.Rectangle, j: dict):
+    if (time.monotonic() % _BLINK_PERIOD) >= _BLINK_PERIOD / 2:
+      return
+    try:
+      lines = self.juice_lines(j)
+    except (KeyError, TypeError, ValueError) as e:
+      if j.get("key") != getattr(self, "_juice_bad_key", None):
+        self._juice_bad_key = j.get("key")
+        cloudlog.error(f"location_services UI: malformed price banner payload ({e!r}): {j}")
+      return
+    w = min(_JUICE_W, rect.width - 40)          # the sidebar can narrow the onroad view to ~1800 px
+    bx = rect.x + (rect.width - w) / 2
+    by = rect.y + UI_CONFIG.header_height + 60
+    banner = rl.Rectangle(bx, by, w, _JUICE_H)
+    rl.draw_rectangle_rounded(banner, 0.12, 10, _C.GREEN_BG)
+    rl.draw_rectangle_rounded_lines_ex(banner, 0.12, 10, 12, _C.WHITE)
+    cx = bx + w / 2
+    for text, (size, dy) in zip(lines, _JUICE_LINES, strict=True):
+      fs = self._fit_size(self.font_bold, text, size, w - 2 * _JUICE_PAD)
+      self._text_centered(self.font_bold, text, fs, cx, by + dy, _C.WHITE)
 
   @staticmethod
   def _text_centered(font, text, size, cx, cy, color):
