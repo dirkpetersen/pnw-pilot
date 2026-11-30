@@ -45,8 +45,10 @@ def test_ev_line_price_next_change_and_data_state():
   assert "(prices 3d old)" in w._ev_line()[0]
   w._st["prices"] = {"src": "bundled"}
   assert "(built-in prices)" in w._ev_line()[0]
-  w._st["prices"] = {"src": "download", "age_h": 1.0, "err": "clock not set"}
-  assert "(no clock)" in w._ev_line()[0]
+  w._st["prices"] = {"src": "download"}
+  assert "(price age unknown)" in w._ev_line()[0]
+  w._st = {"ev": {**e, "price": None, "price_unknown": "no clock"}, "prices": {"err": "clock not set"}}
+  assert w._ev_line()[0].endswith("250 kW $? (no clock) (Salem)")
   w._st = {"ev": {**e, "approx": True, "price": None}}
   assert w._ev_line()[0].startswith("EV fast  ~2.0 mi") and "$" not in w._ev_line()[0]
 

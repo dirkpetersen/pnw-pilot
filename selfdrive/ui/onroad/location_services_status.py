@@ -198,17 +198,18 @@ class LocationServicesStatusRenderer(Widget):
     when it is not fresh, so a stale or failing price list is never shown as if it were current."""
     p = e.get("price")
     if p is None:
-      return ""
+      return " $? (no clock)" if e.get("price_unknown") == "no clock" else ""
     txt = f" ${p:.2f}"
     if e.get("next_price") is not None and e.get("next_in_min") is not None:
       txt += f" (${e['next_price']:.2f} in {int(e['next_in_min'])}m)"
     st = self._st.get("prices") or {}
-    if st.get("err") == "clock not set":
-      txt += " (no clock)"
-    elif st.get("age_h") is not None and st["age_h"] > _PRICES_STALE_H:
-      txt += f" (prices {int(st['age_h'] // 24)}d old)"
-    elif st.get("age_h") is None:
+    if st.get("age_h") is not None:
+      if st["age_h"] > _PRICES_STALE_H:
+        txt += f" (prices {int(st['age_h'] // 24)}d old)"
+    elif "bundled" in str(st.get("src", "")):
       txt += " (built-in prices)"
+    else:
+      txt += " (price age unknown)"           # downloaded or cached before the clock synced
     return txt
 
   def _wrap_px(self, text, font, fs, max_w):

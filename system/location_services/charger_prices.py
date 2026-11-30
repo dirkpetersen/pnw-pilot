@@ -27,6 +27,7 @@ import zoneinfo
 from datetime import UTC, datetime
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.time_helpers import wall_time_valid
 from openpilot.system.location_services import geo
 
 PT = zoneinfo.ZoneInfo("America/Los_Angeles")
@@ -342,16 +343,19 @@ def _load_file(kind, path):
 class PriceUpdater(threading.Thread):
   """Holds the current validated site lists and refreshes them in the background. Never raises out of
   run(); every failure is logged, and the last good data stays."""
-  def __init__(self, cache_dir=CACHE_DIR, urls=None, opener=None):
+  def __init__(self, cache_dir=CACHE_DIR, urls=None, opener=None, clock_valid=wall_time_valid):
     super().__init__(daemon=True, name="charger_prices")
     self.cache_dir = cache_dir
+    self._clock_valid = clock_valid
     self.urls = urls or URLS
     self._open = opener or (lambda req: urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S))
     self._lock = threading.Lock()
     self.enabled = threading.Event()
     self.sites = {}           # kind -> [site]
     self.src = {}             # kind -> "download" | "cache" | "bundled"
-    self.fetched_at = None    # wall epoch of the last successful download of BOTH files (or the cache's)
+    self.fetched_at = None    # wall epoch of the last successful download of BOTH files (or the cache's);
+                              # None = age unknown (never on a pre-sync clock, see restamp)
+    self._restamp = False     # downloaded on an untrusted clock: stamp it once the clock is valid
     self.err = ""             # last refresh failure, "" after a success
     self.version = 0
     self._load_initial()
@@ -377,7 +381,11 @@ class PriceUpdater(threading.Thread):
       self.sites[kind], self.src[kind] = sites, src
     if all(s == "cache" for s in self.src.values()):
       try:
-        self.fetched_at = min(os.path.getmtime(self._cache_path(k)) for k in self.src)
+        t = min(os.path.getmtime(self._cache_path(k)) for k in self.src)
+        if self._clock_valid(t):
+          self.fetched_at = t
+        else:                   # written before the clock synced (dead RTC): the mtime is not a real date
+          cloudlog.warning("charger_prices: cache mtime %.0f is not a valid wall time: age unknown", t)
       except OSError as e:
         cloudlog.error("charger_prices: cannot read cache age (%s)", e)
     self.version += 1
@@ -427,18 +435,40 @@ class PriceUpdater(threading.Thread):
     with self._lock:
       for kind, (_, sites) in got.items():
         self.sites[kind], self.src[kind] = sites, "download"
-      self.fetched_at = datetime.now(UTC).timestamp()
+      t = datetime.now(UTC).timestamp()
+      self._restamp = not self._clock_valid(t)
+      self.fetched_at = None if self._restamp else t
       self.err = ""
       self.version += 1
-    cloudlog.info("charger_prices: refreshed %s", {k: len(v[1]) for k, v in got.items()})
+    cloudlog.info("charger_prices: refreshed %s%s", {k: len(v[1]) for k, v in got.items()},
+                  " (clock not valid yet: age stamped once it is)" if self._restamp else "")
     return True
+
+  def restamp(self, wall):
+    """A download made before the clock synced gets its age (about 0) once the clock is valid, and the
+    cache files get a real mtime, so a reboot does not read the pre-sync date as the age."""
+    with self._lock:
+      if not self._restamp or not self._clock_valid(wall):
+        return
+      self._restamp, self.fetched_at = False, wall
+    for kind in ("tesla", "extra"):
+      try:
+        os.utime(self._cache_path(kind), (wall, wall))
+      except OSError as e:
+        cloudlog.error("charger_prices: cannot restamp %s cache (%s): next boot reads its age as unknown", kind, e)
 
   def run(self):
     next_t = 0.0
     while True:
       self.enabled.wait()
-      if time.monotonic() >= next_t:
-        next_t = time.monotonic() + (REFRESH_S if self.refresh() else RETRY_S)
+      try:
+        if time.monotonic() >= next_t:
+          next_t = time.monotonic() + (REFRESH_S if self.refresh() else RETRY_S)
+      except Exception as e:                 # never let the thread die silently; keep the last good data
+        with self._lock:
+          self.err = type(e).__name__
+        cloudlog.exception("charger_prices: refresh crashed; retry in %d s", RETRY_S)
+        next_t = time.monotonic() + RETRY_S
       time.sleep(5.0)
 
 
@@ -528,8 +558,10 @@ class ChargerPriceService:
 
   def line_fields(self, poi, wall, clock_ok):
     site = self._by_id.get(poi.get("price_id"))
-    if site is None or not clock_ok:
+    if site is None:
       return {}
+    if not clock_ok:
+      return {"price_unknown": "no clock"}  # the line says why the price is missing
     out = line_price(site, wall)
     if poi.get("approx"):
       out["approx"] = True
@@ -549,7 +581,9 @@ class ChargerPriceService:
         offer = best_offer(self._on_route, m, direction, speed_ms, wall)
     return self.gate.update(offer, mono, wall)
 
-  def status(self, wall):
+  def status(self, wall, clock_ok=True):
+    if clock_ok:
+      self.updater.restamp(wall)
     _, _, src, fetched_at, err = self.updater.snapshot()
     st = {"src": "+".join(sorted(set(src.values())))}
     if fetched_at is not None:

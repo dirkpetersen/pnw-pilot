@@ -1885,6 +1885,7 @@ def main():
     # toggles-invert2pnw: DisableLocationServices is opt-out (ON == disabled); enabled by default.
     enabled = not params.get_bool("DisableLocationServices")
     if not enabled:
+      juice.set_enabled(False)               # juiceprice2pnw: no price download while Location Services is off
       mem.put_nonblocking("LocationServices", {"enabled": False, "ts": int(_now_epoch())})
       rk.keep_time()
       continue
@@ -1986,7 +1987,7 @@ def main():
         out["police"] = {"state": "nodata", "err": _perr}
 
     if prices_on:
-      out["prices"] = juice.status(wall) if clock_ok else {**juice.status(wall), "err": "clock not set"}
+      out["prices"] = juice.status(wall, clock_ok) if clock_ok else {**juice.status(wall, False), "err": "clock not set"}
       # police._cur_speed: the same fresh-or-None GPS speed the police gate uses (no carState subscription here)
       banner = juice.banner(lat, lon, brg, police._cur_speed(), now, wall, clock_ok)
       if banner:

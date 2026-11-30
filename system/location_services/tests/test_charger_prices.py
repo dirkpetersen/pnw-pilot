@@ -3,6 +3,8 @@
 import io
 import json
 import os
+import socket
+import time
 import urllib.error
 from datetime import datetime
 
@@ -14,6 +16,15 @@ from openpilot.system.location_services import location_servicesd as lsd
 
 PT = cp.PT
 MI = geo.M_PER_MILE
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+  """Tests never reach the network (the police proxy is a paid call; the price site is real)."""
+  def refuse(*a, **k):
+    raise AssertionError("a test tried to open a network connection")
+  monkeypatch.setattr(socket.socket, "connect", refuse)
+  monkeypatch.setattr(socket, "create_connection", refuse)
 
 
 def pt(y, mo, d, h, mi=0):
@@ -214,6 +225,40 @@ class TestRefresh:
                         opener=lambda req: pytest.fail("must not even open a non-https url"))
     assert u.refresh() is False
 
+  def test_download_on_a_presync_clock_is_stamped_once_the_clock_is_valid(self, tmp_path):
+    files = {cp.URLS["tesla"]: bundled("tesla"), cp.URLS["extra"]: bundled("extra")}
+    valid = {"now": False}
+    u = cp.PriceUpdater(cache_dir=str(tmp_path), opener=_opener(files), clock_valid=lambda t: valid["now"])
+    assert u.refresh() is True
+    assert u.fetched_at is None                          # never the pre-sync date
+    u.restamp(1796000000.0)
+    assert u.fetched_at is None                          # clock still invalid: nothing stamped
+    valid["now"] = True
+    u.restamp(1796000000.0)
+    assert u.fetched_at == 1796000000.0
+    assert os.path.getmtime(tmp_path / "tesla.json") == 1796000000.0
+    u.restamp(1796009999.0)
+    assert u.fetched_at == 1796000000.0                  # once only
+
+  def test_cache_with_a_presync_mtime_has_unknown_age(self, tmp_path):
+    files = {cp.URLS["tesla"]: bundled("tesla"), cp.URLS["extra"]: bundled("extra")}
+    assert cp.PriceUpdater(cache_dir=str(tmp_path), opener=_opener(files)).refresh()
+    for k in ("tesla", "extra"):
+      os.utime(tmp_path / f"{k}.json", (1785250000.0, 1785250000.0))
+    u = cp.PriceUpdater(cache_dir=str(tmp_path), clock_valid=lambda t: t > 1790000000.0)
+    assert u.src == {"tesla": "cache", "extra": "cache"} and u.fetched_at is None
+
+  def test_unexpected_error_does_not_kill_the_thread(self, tmp_path):
+    def boom(req):
+      raise RuntimeError("not a URLError")
+    u = cp.PriceUpdater(cache_dir=str(tmp_path), opener=boom)
+    u.enabled.set()
+    u.start()
+    t0 = time.monotonic()
+    while u.err == "" and time.monotonic() - t0 < 3.0:
+      time.sleep(0.01)
+    assert u.err == "RuntimeError" and u.is_alive()
+
   def test_corrupt_cache_falls_back_to_bundled(self, tmp_path):
     (tmp_path / "tesla.json").write_text("{garbage")
     u = cp.PriceUpdater(cache_dir=str(tmp_path))
@@ -355,7 +400,7 @@ class TestService:
   def test_line_fields_only_for_priced_chargers(self, svc):
     albany = next(c for c in self.ev if c.get("price_id") == "albany_winco")
     assert svc.line_fields(albany, pt(2026, 11, 30, 12), True) == {"price": 0.44}
-    assert svc.line_fields(albany, pt(2026, 11, 30, 12), False) == {}
+    assert svc.line_fields(albany, pt(2026, 11, 30, 12), False) == {"price_unknown": "no clock"}
     other = next(c for c in self.ev if not c.get("price_id"))
     assert svc.line_fields(other, pt(2026, 11, 30, 12), True) == {}
 
@@ -378,3 +423,70 @@ class TestService:
     assert all(svc.banner(45.12514, -122.90734, 190.0, 5.0, float(t), wall, True) is None for t in range(8))
     assert all(svc.banner(45.12514, -122.90734, 190.0, 29.0, float(t), wall, False) is None for t in range(8))
 
+
+
+# ----------------------------------------------------------------------------- the daemon loop
+def test_disable_location_services_stops_the_price_download(monkeypatch, tmp_path):
+  """Turning ON Disable Location Services must clear the updater's enable flag (no more downloads)."""
+  made = []
+
+  class Svc(cp.ChargerPriceService):
+    def __init__(self):
+      super().__init__(updater=cp.PriceUpdater(cache_dir=str(tmp_path), opener=lambda r: pytest.fail("network")))
+      self.updater.start = lambda: None                 # no thread in a test
+      made.append(self)
+
+  class NoNet:
+    def __init__(self, *a):
+      pass
+
+    def start(self):
+      pass
+
+    def armed(self):
+      return False
+
+    def snapshot(self):
+      return [], "nodata", ""
+
+    def _cur_speed(self):
+      return None
+
+  ticks = {"n": 0}
+  enabled_seen = []
+
+  class Stop(Exception):
+    pass
+
+  class RK:
+    def __init__(self, *a, **k):
+      pass
+
+    def keep_time(self):
+      enabled_seen.append(made[0].updater.enabled.is_set())
+      ticks["n"] += 1
+      if ticks["n"] >= 4:
+        raise Stop
+
+  class P:
+    def get_bool(self, k):
+      return k == "DisableLocationServices" and ticks["n"] >= 2   # ON from the third tick
+
+    def get(self, k):
+      return None
+
+  class Mem:
+    def get(self, k, return_default=True):
+      return None
+
+    def put_nonblocking(self, k, v):
+      pass
+
+  monkeypatch.setattr(lsd, "ChargerPriceService", Svc)
+  monkeypatch.setattr(lsd, "PoliceUpdater", NoNet)
+  monkeypatch.setattr(lsd, "NetLogger", NoNet)
+  monkeypatch.setattr(lsd, "Ratekeeper", RK)
+  monkeypatch.setattr(lsd, "Params", lambda *a: Mem() if a else P())
+  with pytest.raises(Stop):
+    lsd.main()
+  assert enabled_seen == [True, True, False, False]

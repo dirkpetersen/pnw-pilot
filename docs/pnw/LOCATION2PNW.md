@@ -60,3 +60,25 @@ One daemon merges three "what's ahead on the highway" sources into one lower-lef
 ## Open verification (design §9)
 OpenWeb Ninja proxy `magvar`?; mapd path populates at highway speed on WA/OR tiles?; proxy free-tier rate
 limit vs ~1/min; real POLICE lateral precision vs OSM carriageway separation; lower-left region free (it is).
+
+## Charger prices and the price-drop banner (juiceprice2pnw, 2026-11-29)
+Display and data only. Code: `system/location_services/charger_prices.py`; toggle **Disable Charger Prices**
+(`DisableChargerPrices`, default `0`, both cars). Disable Location Services also turns it off, including the download.
+
+- **Data:** the owner's `prices-tesla.json` (Supercharger time-of-day bands, Pacific clock hours, `to` exclusive,
+  may wrap midnight; member prices, used for both cars) and `extra-stations.json` (flat prices) from
+  `https://dirkpetersen.github.io/juice-heist/data/`. Fetched at start, then daily; retry every 30 min after a failure.
+  Strict validation (whole file rejected on any bad field, 256 KB cap, https only). Last good copy in
+  `/data/pnw/location/juice/`; bundled snapshot in `data/chargers/` as fallback. A download made before the clock
+  synced gets its age stamped once the clock is valid.
+- **EV line:** `$0.41 ($0.21 in 25m)`; `~` before the distance = position approximate; `(prices Nd old)` past 48 h,
+  `(built-in prices)`, `(price age unknown)`, or `$? (no clock)` before the wall clock is valid.
+- **Charger positions:** reviewed site-id -> AFDC-id table `SITE_AFDC` (the owner's Tesla coordinates are mostly
+  town geocodes). Unmatched: `vancouver_winco_hwy99` (approximate) and `cowlitz_crossing_evcs` (address).
+- **Banner** (green, blinking, silent, 15 s, once per charger per price drop): only on the bundled Seattle-Corvallis
+  route `data/chargers/i5_route.json`, direction from GPS heading vs the route; off the route, no banner. Fires
+  when, at the current speed, the arrival price is >= $0.05 below the price now, or the price drops >= $0.05 more
+  within 20 min after arrival (says how long to wait). Ahead only, within 60 min, 25/20 mph speed hysteresis,
+  5 qualifying ticks. The police banner and the red speed-limit warning win.
+- **Charger DB:** `ev_dc_fast.geojson` refreshed from AFDC 2026-11-29 (1776 -> 1835; same filters as
+  `other/places/ev-stations/merge_ev_stations.py`). The L2 file on `l2-charger-data` is still the 2026-06 one.
