@@ -308,6 +308,9 @@ class TestOffer:
     assert offer(pt(2026, 11, 30, 3, 40)) is None        # 0.21 -> 0.39 at 04:00
     assert offer(pt(2026, 11, 30, 12, 0)) is None
 
+  def test_early_box_has_the_old_price(self):
+    assert offer(pt(2026, 11, 30, 21, 40))["old"] == 0.39 and offer(pt(2026, 11, 30, 21, 20))["old"] == 0.39
+
   def test_biggest_saving_wins(self):
     small = make_site([(4, 22, 0.30), (22, 4, 0.21)], sid="small")
     o = cp.best_offer([(small, 20 * MI), (NIGHT, 30 * MI)], 0.0, 1, SPEED, pt(2026, 11, 30, 21, 50))
@@ -316,14 +319,29 @@ class TestOffer:
 
 class TestGate:
   def _o(self, key="s1@1"):
-    return {"key": key, "drop_t": 1.0, "name": "X", "dist_mi": 1.0, "eta_min": 1, "now": 0.4, "arrival": 0.4,
-            "wait_min": 0, "price": 0.2}
+    return {"key": key, "drop_t": 1.0, "name": "X", "dist_mi": 1.0, "eta_min": 1, "old": 0.4, "wait_min": 0,
+            "price": 0.2, "phase": "now" if key.endswith("@now") else "arrival", "rows": []}
 
-  def test_fires_after_5_ticks_once_for_15_s(self):
+  def test_fires_after_5_ticks_once_for_15_s_plus_the_defer_window(self):
     g = cp.BannerGate()
-    shown = [g.update(self._o(), float(t), 100.0) is not None for t in range(40)]
+    shown = [g.update(self._o(), float(t), 100.0) is not None for t in range(60)]
     assert shown.index(True) == cp.QUALIFY_TICKS - 1
-    assert sum(shown) == cp.BANNER_S                      # 15 ticks at 1 Hz, then never again for this key
+    assert sum(shown) == cp.BANNER_S + cp.DEFER_S         # published 30 s (the UI shows 15 s), then never again
+
+  def test_a_box_that_is_up_is_never_replaced(self):
+    g = cp.BannerGate()
+    out = [g.update(self._o("a@1") if t < 10 else self._o("b@2"), float(t), 100.0 + t) for t in range(60)]
+    keys = [b["key"] if b else None for b in out]
+    first_b = keys.index("b@2")
+    assert set(keys[4:first_b]) == {"a@1"} and first_b == 4 + cp.BANNER_S + cp.DEFER_S   # b waits, then fires
+
+  def test_just_dropped_box_merges_with_a_recent_early_box_for_the_same_drop(self):
+    g = cp.BannerGate()
+    for t in range(5):
+      g.update(self._o("s1@1"), float(t), 100.0 + t)
+    assert g.done(self._o("s1@1@now"), 104.0 + cp.MERGE_S - 1)
+    assert not g.done(self._o("s1@1@now"), 104.0 + cp.MERGE_S + 1)   # early box long ago: show it again
+    assert not g.done(self._o("s2@1@now"), 110.0)
 
   def test_flapping_offer_never_fires(self):
     g = cp.BannerGate()
@@ -344,6 +362,89 @@ class TestGate:
     assert g.speed_ok(21 * mph) is True                   # still armed inside the band
     assert g.speed_ok(19 * mph) is False
     assert g.speed_ok(24 * mph) is False                  # needs 25 again
+
+
+# ----------------------------------------------------------------------------- just dropped + the rows between
+def now_offer(now, since=0.0, s_mi=30.0, site=NIGHT, direction=1, car_mi=0.0, speed=SPEED):
+  return cp.change_offer([(site, s_mi * MI)], car_mi * MI, direction, speed, now, since)
+
+
+class TestJustDropped:
+  def test_fires_inside_the_window_after_the_hour_boundary(self):
+    t22 = pt(2026, 11, 30, 22)
+    assert now_offer(t22 - 1) is None
+    o = now_offer(t22)
+    assert o["phase"] == "now" and o["old"] == 0.39 and o["price"] == 0.21 and o["key"] == f"s1@{int(t22)}@now"
+    assert now_offer(t22 + cp.CHANGE_WINDOW_S - 1) is not None and now_offer(t22 + cp.CHANGE_WINDOW_S) is None
+
+  def test_midnight_and_a_flat_price_never(self):
+    salem = make_site([(0, 4, 0.21), (4, 0, 0.41)])                 # 00:00 drop, band wraps the day
+    t0 = pt(2026, 12, 1, 0)
+    assert now_offer(t0 + 5, site=salem)["old"] == 0.41
+    assert now_offer(pt(2026, 12, 1, 4) + 5, site=salem) is None  # a rise
+    assert now_offer(t0 + 5, site=make_site(flat=0.30)) is None
+
+  def test_dst_days(self):
+    # fall back 2026-11-01: 01:00-02:00 happens twice; a drop at 02:00 PST must fire once, at 10:00 UTC
+    s = make_site([(2, 1, 0.21), (1, 2, 0.45)])
+    hits = [t for t in range(int(pt(2026, 11, 1, 0)), int(pt(2026, 11, 1, 4)), 30) if now_offer(float(t), site=s)]
+    first = {now_offer(float(t), site=s)["drop_t"] for t in hits}
+    assert len(first) == 1 and datetime.fromtimestamp(first.pop(), PT).hour == 2
+    # spring forward 2026-03-08: 02:00 does not exist; the drop at 03:00 PDT fires once, and a band that is
+    # only the missing hour never raises a box
+    day = range(int(pt(2026, 3, 8, 0)), int(pt(2026, 3, 8, 5)), 30)
+    s = make_site([(3, 1, 0.21), (1, 3, 0.45)])
+    hits = {now_offer(float(t), site=s)["drop_t"] for t in day if now_offer(float(t), site=s)}
+    assert len(hits) == 1 and datetime.fromtimestamp(hits.pop(), PT).hour == 3
+    s = make_site([(3, 2, 0.21), (2, 3, 0.45)])
+    assert not any(now_offer(float(t), site=s) for t in day)
+
+  def test_never_for_a_change_before_since(self):
+    t22 = pt(2026, 11, 30, 22)
+    assert now_offer(t22 + 10, since=t22 + 5) is None              # booted / clock valid after the change
+    assert now_offer(t22 + 10, since=t22 - 5) is not None
+
+  def test_only_ahead_and_within_60_min(self):
+    t22 = pt(2026, 11, 30, 22)
+    assert now_offer(t22, direction=-1) is None
+    assert now_offer(t22, s_mi=68.0) is None                        # 60.8 min at 30 m/s
+
+  def test_several_drops_same_minute_biggest_then_nearest(self):
+    a = make_site([(4, 22, 0.39), (22, 4, 0.21)], sid="a")
+    b = make_site([(4, 22, 0.49), (22, 4, 0.21)], sid="b")
+    c = make_site([(4, 22, 0.49), (22, 4, 0.21)], sid="c")
+    t22 = pt(2026, 11, 30, 22)
+    assert cp.change_offer([(a, 5 * MI), (c, 20 * MI), (b, 10 * MI)], 0.0, 1, SPEED, t22, 0.0)["id"] == "b"
+
+
+class TestRows:
+  def _sites(self):
+    mk = lambda sid, p_day, p_night: make_site([(4, 22, p_day), (22, 4, p_night)], sid=sid)   # noqa: E731
+    return [(mk("target", 0.49, 0.21), 40 * MI), (mk("cheap", 0.30, 0.30), 10 * MI), (mk("mid", 0.40, 0.40), 20 * MI),
+            (mk("dear", 0.45, 0.45), 30 * MI), (mk("dearest", 0.48, 0.48), 35 * MI), (mk("behind", 0.10, 0.10), -5 * MI),
+            (mk("past", 0.10, 0.10), 45 * MI), (mk("here", 0.10, 0.10), 0.1 * MI), (mk("night", 0.15, 0.11), 25 * MI)]
+
+  def test_cheapest_three_strictly_between_sorted_by_price_now(self):
+    o = cp.change_offer(self._sites(), 0.0, 1, SPEED, pt(2026, 11, 30, 22), 0.0)
+    assert o["id"] == "target" and [r["id"] for r in o["rows"]] == ["night", "cheap", "mid"]
+    assert [r["price"] for r in o["rows"]] == [0.11, 0.30, 0.40] and o["rows"][1]["dist_mi"] == 10.0
+
+  def test_early_box_compares_at_each_ones_arrival(self):
+    # 21:45: 'night' (25 mi, ETA 22.4 min -> 22:07) is $0.11 on arrival though $0.15 now
+    o = cp.best_offer(self._sites(), 0.0, 1, SPEED, pt(2026, 11, 30, 21, 45))
+    assert o["id"] == "target" and [(r["id"], r["price"]) for r in o["rows"]][:1] == [("night", 0.11)]
+    o = cp.best_offer(self._sites(), 0.0, 1, SPEED, pt(2026, 11, 30, 21, 20))   # night arrives 21:42: $0.15
+    assert [(r["id"], r["price"]) for r in o["rows"]] == [("night", 0.15), ("cheap", 0.30), ("mid", 0.40)]
+
+  def test_northbound_uses_the_same_between_rule(self):
+    sites = [(s, 50 * MI - m) for s, m in self._sites()]
+    o = cp.change_offer(sites, 50 * MI, -1, SPEED, pt(2026, 11, 30, 22), 0.0)
+    assert [r["id"] for r in o["rows"]] == ["night", "cheap", "mid"]
+
+  def test_fewer_than_three_shows_what_exists(self):
+    o = cp.change_offer(self._sites()[:2], 0.0, 1, SPEED, pt(2026, 11, 30, 22), 0.0)
+    assert [r["id"] for r in o["rows"]] == ["cheap"]
+    assert cp.change_offer(self._sites()[:1], 0.0, 1, SPEED, pt(2026, 11, 30, 22), 0.0)["rows"] == []
 
 
 # ----------------------------------------------------------------------------- route + whole service
@@ -416,6 +517,26 @@ class TestService:
     svc2.chargers(self.ev)
     north = [svc2.banner(lat, lon, 10.0, 29.0, float(t), wall + t, True) for t in range(8)]
     assert all(x is None or x["id"] != "salem_target" for x in north)
+
+  def test_salem_early_box_then_just_dropped_box_at_midnight(self, svc):
+    lat, lon = 45.12514, -122.90734                      # I-5 southbound near Woodburn, 14 mi to Salem Target
+    t0 = pt(2026, 11, 30, 23, 50)
+    boxes = {}
+    for t in range(15 * 60):
+      b = svc.banner(lat, lon, 190.0, 29.0, float(t), t0 + t, True)   # (the car is held still: same distances)
+      if b and b["key"] not in boxes:
+        boxes[b["key"]] = (t, b)
+    mid = int(pt(2026, 12, 1, 0))
+    assert list(boxes) == [f"salem_target@{mid}", f"salem_target@{mid}@now"]
+    t_now, b = boxes[f"salem_target@{mid}@now"]
+    assert 600 <= t_now < 600 + cp.CHANGE_WINDOW_S and b["old"] == 0.41 and b["price"] == 0.21 and b["kw"] == 250
+    assert all(r["kw"] for r in b["rows"]) and all(0 < r["dist_mi"] < b["dist_mi"] for r in b["rows"])
+
+  def test_no_just_dropped_box_for_a_change_before_boot(self, svc):
+    lat, lon = 45.12514, -122.90734
+    t0 = pt(2026, 12, 1, 0, 0) + 20                       # booted 20 s after the midnight drop
+    out = [svc.banner(lat, lon, 190.0, 29.0, float(t), t0 + t, True) for t in range(60)]
+    assert all(b is None or b["phase"] != "now" for b in out)
 
   def test_no_banner_off_route_slow_or_without_clock(self, svc):
     wall = pt(2026, 11, 30, 23, 50)

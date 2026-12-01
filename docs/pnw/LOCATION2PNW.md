@@ -1,5 +1,5 @@
 ---
-updated: 2026-07-13          # git-derived; bump when you edit this file
+updated: 2026-12-01          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
@@ -75,10 +75,26 @@ Display and data only. Code: `system/location_services/charger_prices.py`; toggl
   `(built-in prices)`, `(price age unknown)`, or `$? (no clock)` before the wall clock is valid.
 - **Charger positions:** reviewed site-id -> AFDC-id table `SITE_AFDC` (the owner's Tesla coordinates are mostly
   town geocodes). Unmatched: `vancouver_winco_hwy99` (approximate) and `cowlitz_crossing_evcs` (address).
-- **Banner** (green, blinking, silent, 15 s, once per charger per price drop): only on the bundled Seattle-Corvallis
-  route `data/chargers/i5_route.json`, direction from GPS heading vs the route; off the route, no banner. Fires
-  when, at the current speed, the arrival price is >= $0.05 below the price now, or the price drops >= $0.05 more
-  within 20 min after arrival (says how long to wait). Ahead only, within 60 min, 25/20 mph speed hysteresis,
-  5 qualifying ticks. The police banner and the red speed-limit warning win.
+- **Banner** (green, **steady** since juicebox2pnw 2026-12-01, silent, 15 s): only on the bundled Seattle-Corvallis
+  route `data/chargers/i5_route.json`, direction from GPS heading vs the route; off the route, no banner. Ahead
+  only, within 60 min at the current speed, drops of >= $0.05 only, 25/20 mph speed hysteresis, 5 qualifying ticks.
+  The police banner, the red speed-limit warning and openpilot alerts win. Two triggers, each once per charger per
+  price drop:
+  - **Early box:** the arrival price is >= $0.05 below the price now, or the price drops >= $0.05 more within
+    20 min after arrival.
+  - **Just-dropped box:** the clock price of a charger ahead dropped >= $0.05 less than 60 s ago. Never for a change
+    from before the first tick with a valid clock and prices (boot, clock sync). When several drop in the same
+    minute: one box, biggest drop, then nearest. No just-dropped box when the early box for the same drop fired
+    less than 2 min ago.
+  - **Content:** header; the charger in large bold (`Salem Target  250 kW  14 mi`, then
+    `$0.41 -> $0.21 on arrival (ETA 14 min)`, `... after 13 min wait ...` or `... now ...`); then up to 3 rows,
+    the cheapest OTHER priced chargers strictly between the car and it, sorted by price, each name, kW, distance,
+    price. Rows use the same price moment as the box: each one's own arrival time (early box) or now
+    (just-dropped box). Unknown kW shows `? kW`. Fewer than 3: only those; none: no sub-header. Content is frozen
+    when the box fires. Long names shrink, then end in `...`; tested with the real Inter fonts for every bundled
+    site at 2100 px and 1800 px (sidebar open).
+  - **Timing:** a box that is up is never replaced; the next event fires when it ends. The daemon publishes a box
+    for 30 s; the UI shows it for 15 s from the first frame it can be drawn, so a box hidden by a higher-priority
+    banner shows once that clears if that happens within 15 s; else it is dropped and the UI logs it.
 - **Charger DB:** `ev_dc_fast.geojson` refreshed from AFDC 2026-11-29 (1776 -> 1835; same filters as
   `other/places/ev-stations/merge_ev_stations.py`). The L2 file on `l2-charger-data` is still the 2026-06 one.

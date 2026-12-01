@@ -53,7 +53,12 @@ WAIT_MAX_S = 20 * 60            # a drop up to 20 min after arrival counts ("sho
 ARM_MS = 25 * 0.44704           # evaluate only at >= 25 mph (a stop light gives nonsense ETAs) ...
 DISARM_MS = 20 * 0.44704        # ... and stop below 20 mph (hysteresis)
 QUALIFY_TICKS = 5               # the same event must qualify on 5 consecutive 1 Hz ticks before it fires
-BANNER_S = 15.0                 # like the police banner
+BANNER_S = 15.0                 # like the police banner (the UI counts it from the first frame it is drawn)
+DEFER_S = 15.0                  # juicebox2pnw: a box hidden by a higher-priority banner may still show this long
+                                # after it fired; the daemon publishes it for BANNER_S + DEFER_S
+CHANGE_WINDOW_S = 60.0          # the "price just dropped" box: the clock change must be at most this old
+MERGE_S = 120.0                 # no "just dropped" box when the early box for the same drop fired this recently
+BETWEEN_ROWS = 3                # cheapest other chargers between the car and the box's charger
 ROUTE_MAX_OFF_M = 1000.0        # car farther than this from the route = off the route
 SITE_MAX_OFF_M = 5000.0         # chargers farther than this from the route never banner
 DIR_TOL_DEG = 60.0
@@ -289,20 +294,69 @@ def best_offer(sites, car_m, direction, speed_ms, now):
       continue
     offer.update({"id": site["id"], "name": site["short"], "network": site["network"], "now": p_now,
                   "arrival": p_arr, "dist_mi": round(dist_m / geo.M_PER_MILE, 1), "eta_min": round(eta / 60.0),
-                  "key": f"{site['id']}@{int(offer['drop_t'])}"})
+                  "key": f"{site['id']}@{int(offer['drop_t'])}", "phase": "arrival", "_m": dist_m,
+                  "old": p_arr if offer["wait_min"] else p_now})
     if best is None or (offer["saving"], -offer["dist_mi"]) > (best["saving"], -best["dist_mi"]):
       best = offer
-  return best
+  return _with_rows(best, sites, car_m, direction, speed_ms, now)
+
+
+def change_offer(sites, car_m, direction, speed_ms, now, since):
+  """juicebox2pnw: a charger ahead (reachable within LOOKAHEAD_S) whose clock price dropped >= MIN_SAVING in
+  the last CHANGE_WINDOW_S, and not before `since` (first tick with a valid clock and prices). Biggest drop
+  wins, then nearest. Pure."""
+  best = None
+  lo = max(now - CHANGE_WINDOW_S, since)
+  for site, s_m in sites:
+    dist_m = (s_m - car_m) * direction
+    if dist_m < MIN_AHEAD_MI * geo.M_PER_MILE or dist_m / speed_ms > LOOKAHEAD_S:
+      continue
+    for t, p in changes(site, lo, now):
+      old = price_at(site, t - 1)
+      if old - p < MIN_SAVING - 1e-9:
+        continue
+      offer = {"phase": "now", "id": site["id"], "name": site["short"], "network": site["network"], "old": old,
+               "price": p, "saving": old - p, "wait_min": 0, "drop_t": t, "dist_mi": round(dist_m / geo.M_PER_MILE, 1),
+               "eta_min": round(dist_m / speed_ms / 60.0), "key": f"{site['id']}@{int(t)}@now", "_m": dist_m}
+      if best is None or (offer["saving"], -offer["dist_mi"]) > (best["saving"], -best["dist_mi"]):
+        best = offer
+  return _with_rows(best, sites, car_m, direction, speed_ms, now)
+
+
+def _with_rows(offer, sites, car_m, direction, speed_ms, now):
+  """Add the up to BETWEEN_ROWS cheapest OTHER priced chargers strictly between the car and the offer's charger,
+  priced like the offer: at each one's own arrival time (early box) or now (just-dropped box)."""
+  if offer is None:
+    return None
+  target_m = offer.pop("_m")
+  rows = []
+  for site, s_m in sites:
+    d = (s_m - car_m) * direction
+    if site["id"] == offer["id"] or not MIN_AHEAD_MI * geo.M_PER_MILE <= d < target_m:
+      continue
+    p = price_at(site, now + d / speed_ms if offer["phase"] == "arrival" else now)
+    rows.append({"id": site["id"], "name": site["short"], "dist_mi": round(d / geo.M_PER_MILE, 1), "price": p})
+  rows.sort(key=lambda r: (r["price"], r["dist_mi"]))
+  offer["rows"] = rows[:BETWEEN_ROWS]
+  return offer
 
 
 class BannerGate:
-  """Once per charger per price-drop event (key = site@drop time), after QUALIFY_TICKS consecutive
-  qualifying ticks, shown for BANNER_S. Speed hysteresis ARM_MS / DISARM_MS."""
+  """Once per charger per price-drop event per phase (key = site@drop time, + "@now" for the just-dropped box),
+  after QUALIFY_TICKS consecutive qualifying ticks, published for BANNER_S + DEFER_S. A box that is up is never
+  replaced: the next event keeps qualifying and fires when it ends. Speed hysteresis ARM_MS / DISARM_MS."""
   def __init__(self):
     self.armed = False
     self.streak_key, self.streak = None, 0
-    self.fired: dict[str, float] = {}       # key -> drop time (pruned once the drop is long past)
+    self.fired: dict[str, tuple[float, float]] = {}   # key -> (drop time, wall time fired); pruned long after
     self.banner, self.until = None, 0.0
+
+  def done(self, offer, wall_now):
+    """Already shown, or a just-dropped box whose early box for the same drop fired < MERGE_S ago."""
+    if offer["key"] in self.fired:
+      return True
+    early = self.fired.get(offer["key"].removesuffix("@now")) if offer.get("phase") == "now" else None
+    return early is not None and wall_now - early[1] < MERGE_S
 
   def speed_ok(self, speed_ms):
     if speed_ms is None or speed_ms < DISARM_MS:
@@ -313,24 +367,24 @@ class BannerGate:
 
   def update(self, offer, mono_now, wall_now):
     """offer = best_offer(...) or None (None also when disarmed / off the route). -> banner dict or None."""
-    for k, t in list(self.fired.items()):
+    for k, (t, _) in list(self.fired.items()):
       if wall_now - t > 6 * 3600:
         del self.fired[k]
-    if offer is None or offer["key"] in self.fired:
+    if self.banner is not None and mono_now >= self.until:
+      self.banner = None
+    if offer is None or self.done(offer, wall_now):
       self.streak_key, self.streak = None, 0
     elif offer["key"] == self.streak_key:
       self.streak += 1
     else:
       self.streak_key, self.streak = offer["key"], 1
-    if offer is not None and self.streak >= QUALIFY_TICKS and offer["key"] not in self.fired:
-      self.fired[offer["key"]] = offer["drop_t"]
-      self.banner, self.until = dict(offer), mono_now + BANNER_S
+    if offer is not None and self.banner is None and self.streak >= QUALIFY_TICKS and not self.done(offer, wall_now):
+      self.fired[offer["key"]] = (offer["drop_t"], wall_now)
+      self.banner, self.until = dict(offer), mono_now + BANNER_S + DEFER_S
       self.streak_key, self.streak = None, 0
-      cloudlog.info("charger_prices: BANNER %s %s %.1f mi eta %d min now $%.2f arrival $%.2f wait %d min -> $%.2f",
-                    offer["key"], offer["name"], offer["dist_mi"], offer["eta_min"], offer["now"], offer["arrival"],
-                    offer["wait_min"], offer["price"])
-    if self.banner is not None and mono_now >= self.until:
-      self.banner = None
+      cloudlog.info("charger_prices: BANNER %s %s %.1f mi eta %d min $%.2f -> $%.2f wait %d min, between: %s",
+                    offer["key"], offer["name"], offer["dist_mi"], offer["eta_min"], offer["old"], offer["price"],
+                    offer["wait_min"], [(r["id"], r["price"]) for r in offer.get("rows", [])])
     return self.banner
 
 
@@ -526,6 +580,8 @@ class ChargerPriceService:
     self.gate = BannerGate()
     self._merged_for = None
     self._extra, self._by_id, self._on_route = [], {}, []
+    self._kw = {}             # site id -> max stall kW of its DB rows; absent = unknown ("? kW")
+    self._since = None        # wall time from which a clock price change may raise the just-dropped box
     self._route_state = None
     self._clock_logged = False
 
@@ -540,6 +596,10 @@ class ChargerPriceService:
     if self._merged_for != (ver, id(ev)):
       self._merged_for = (ver, id(ev))
       self._extra, self._by_id, unmatched, pos = merge(ev, sites)
+      self._kw = {}
+      for c in ev:
+        if c.get("price_id") and c.get("kw"):
+          self._kw[c["price_id"]] = max(self._kw.get(c["price_id"], 0), c["kw"])
       self._on_route = []
       if self.route is not None:
         for s in sites:
@@ -569,6 +629,9 @@ class ChargerPriceService:
 
   def banner(self, lat, lon, brg, speed_ms, mono, wall, clock_ok):
     offer = None
+    if self._since is None and clock_ok and self._on_route:
+      self._since = wall      # a price change before this (before boot, clock or prices) never raises a box
+      cloudlog.info("charger_prices: clock and prices valid at %.0f: price changes after this can raise a box", wall)
     if self.gate.speed_ok(speed_ms) and clock_ok and self.route is not None and lat is not None:
       m, off, seg_brg = self.route.project(lat, lon)
       direction = travel_dir(seg_brg, brg) if off <= ROUTE_MAX_OFF_M else None
@@ -578,7 +641,14 @@ class ChargerPriceService:
                       self._route_state, state, off)
         self._route_state = state
       if direction:
-        offer = best_offer(self._on_route, m, direction, speed_ms, wall)
+        # the just-dropped box first (it is time-critical), then the early prediction; skip one already shown
+        since = wall if self._since is None else self._since
+        offers = (change_offer(self._on_route, m, direction, speed_ms, wall, since),
+                  best_offer(self._on_route, m, direction, speed_ms, wall))
+        offer = next((o for o in offers if o is not None and not self.gate.done(o, wall)), None)
+        if offer is not None:
+          for x in (offer, *offer["rows"]):
+            x["kw"] = self._kw.get(x["id"])
     return self.gate.update(offer, mono, wall)
 
   def status(self, wall, clock_ok=True):

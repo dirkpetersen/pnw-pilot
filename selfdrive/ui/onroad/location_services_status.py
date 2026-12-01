@@ -44,10 +44,13 @@ _POLICE_NEAR_MI = 0.5    # banner shows when a police report is this close ahead
 _BLINK_PERIOD = 0.7   # s, one on+off cycle (~1.4 Hz), matching the speed-limit warning
 _POLICE_BANNER_MAX_S = 15.0   # blink the "POLICE AHEAD" banner for at most this long, then stop (driver req)
 # The DM head moved to the TOP header row (2026-07-06), so this box owns the true lower-left corner.
-# juiceprice2pnw: green blinking "CHEAPER CHARGING AHEAD" banner. The daemon decides when (once per charger
-# per price drop) and publishes it for 15 s; the red speed-limit warning and the police banner win.
-_JUICE_W, _JUICE_H, _JUICE_PAD = 1840, 520, 60   # 3X content rect is ~2100 px wide
-_JUICE_LINES = ((88, 95), (72, 215), (72, 325), (72, 435))   # (font size, center y offset) per line
+# juiceprice2pnw / juicebox2pnw: steady green "CHEAPER CHARGING AHEAD" box. The daemon decides when (once per
+# charger per price drop per phase) and publishes it for BANNER_S + DEFER_S; the UI shows it for BANNER_S from
+# the first frame it can be drawn. The red speed-limit warning, the police banner and openpilot alerts win.
+_JUICE_W, _JUICE_PAD, _JUICE_TOP = 1840, 60, 24   # 3X content rect is 2100 px wide, 1800 with the sidebar open
+_J_HEAD, _J_BIG, _J_SUB, _J_ROW, _J_MIN = 60, 72, 40, 52, 44   # font sizes; _J_MIN = shrink floor, then ellipsize
+_J_LINE = 1.45                                     # line height = size * this (draw scale is ~1.24)
+_JUICE_SHOW_S = 15.0                               # = charger_prices.BANNER_S
 _PRICES_STALE_H = 48.0                              # say "prices Nd old" past this
 
 
@@ -83,6 +86,7 @@ class LocationServicesStatusRenderer(Widget):
     self._banner_start = 0.0
     self._cached_layout = None            # (lines, fs, line_h, box_w, box_h) — rebuilt at poll time, not per frame
     self.speed_warning_active = False     # set by augmented_road_view each frame (red speed-limit banner up)
+    self._juice_key, self._juice_t0, self._juice_cache = None, None, None   # price box: key, first drawn, layout
 
   def _update_state(self):
     now = time.monotonic()
@@ -327,45 +331,98 @@ class LocationServicesStatusRenderer(Widget):
     else:
       self._banner_active = False
     j = self._st.get("juice")
-    if isinstance(j, dict) and not police_drawn and not self.speed_warning_active:
-      self._draw_juice_banner(rect, j)
+    key = j.get("key") if isinstance(j, dict) else None
+    if key != self._juice_key:
+      if self._juice_key is not None and self._juice_t0 is None:
+        cloudlog.info(f"location_services UI: price box {self._juice_key} was never shown: a higher-priority " +
+                      "banner or alert covered its whole window")
+      self._juice_key, self._juice_t0 = key, None
+    if key is not None and not police_drawn and not self.speed_warning_active:
+      now = time.monotonic()
+      if self._juice_t0 is None:
+        self._juice_t0 = now                   # the 15 s start at the first frame the box can be drawn
+      if now - self._juice_t0 < _JUICE_SHOW_S:
+        self._draw_juice_banner(rect, j)
 
   @staticmethod
-  def juice_lines(j):
-    """The four banner lines (pure; ASCII only, the font atlas is chr 32..126)."""
-    where = f"{float(j['dist_mi']):.0f} mi, ETA {int(j['eta_min'])} min"
-    if int(j.get("wait_min", 0)) > 0:
-      where += f", wait {int(j['wait_min'])} min"
-      price = f"${float(j['price']):.2f} after wait (${float(j['arrival']):.2f} on arrival)"
-    else:
-      price = f"${float(j['price']):.2f} on arrival (now ${float(j['now']):.2f})"
-    return ["CHEAPER CHARGING AHEAD", str(j["name"]), where, price]
+  def juice_layout(j, inner_w, measure):
+    """juicebox2pnw: the box contents, pure. measure(bold, text, size) -> drawn width in px. Returns
+    ([(text, size, bold, align 'l'|'r'|'c', center y)], content height). ASCII only (font atlas chr 32..126).
+    Long names shrink to _J_MIN, then lose characters behind "..."; prices, kW and distances never do."""
+    items, y = [], 0.0
 
-  def _fit_size(self, font, text, size, max_w):
-    while size > 40 and measure_text_cached(font, text, size).x > max_w:
+    def add(parts, line_h):
+      nonlocal y
+      items.extend((t, s, b, a, y + line_h / 2) for t, s, b, a in parts)
+      y += line_h
+
+    def ellip(text, size, bold, max_w):
+      if measure(bold, text, size) <= max_w:
+        return text
+      while text and measure(bold, text + "...", size) > max_w:
+        text = text[:-1]
+      return text.rstrip() + "..."
+
+    def kw(x):
+      return f"{int(x['kw'])} kW" if x.get("kw") else "? kW"
+
+    def dist(d):
+      return f"{float(d):.0f} mi" if float(d) >= 10 else f"{float(d):.1f} mi"
+
+    def usd(p):
+      return f"${float(p):.2f}"
+
+    add([("CHEAPER CHARGING AHEAD", _J_HEAD, True, "c")], _J_HEAD * _J_LINE)
+    name, tail = str(j["name"]), f"  {kw(j)}  {dist(j['dist_mi'])}"
+    size = _J_BIG
+    while size > _J_MIN and measure(True, name + tail, size) > inner_w:
       size -= 4
-    return size
+    add([(ellip(name, size, True, inner_w - measure(True, tail, size)) + tail, size, True, "c")], _J_BIG * _J_LINE)
+    eta = f"ETA {int(j['eta_min'])} min"
+    if j["phase"] == "now":
+      price, rows_at = f"{usd(j['old'])} -> {usd(j['price'])} now ({eta})", "price now"
+    elif int(j.get("wait_min", 0)) > 0:
+      price, rows_at = f"{usd(j['old'])} -> {usd(j['price'])} after {int(j['wait_min'])} min wait ({eta})", "price on arrival"
+    else:
+      price, rows_at = f"{usd(j['old'])} -> {usd(j['price'])} on arrival ({eta})", "price on arrival"
+    size = _J_BIG
+    while size > _J_MIN and measure(True, price, size) > inner_w:
+      size -= 4
+    add([(price, size, True, "c")], _J_BIG * _J_LINE)
+    rows = j.get("rows") or []
+    if rows:
+      add([(f"Cheapest on the way ({rows_at}):", _J_SUB, False, "l")], _J_SUB * _J_LINE)
+    for r in rows:
+      right = f"{kw(r)}   {dist(r['dist_mi'])}   {usd(r['price'])}"
+      name_w = inner_w - measure(False, right, _J_ROW) - measure(False, "   ", _J_ROW)
+      add([(ellip(str(r["name"]), _J_ROW, False, name_w), _J_ROW, False, "l"), (right, _J_ROW, False, "r")],
+          _J_ROW * _J_LINE)
+    return items, y
 
   def _draw_juice_banner(self, rect: rl.Rectangle, j: dict):
-    if (time.monotonic() % _BLINK_PERIOD) >= _BLINK_PERIOD / 2:
-      return
-    try:
-      lines = self.juice_lines(j)
-    except (KeyError, TypeError, ValueError) as e:
-      if j.get("key") != getattr(self, "_juice_bad_key", None):
-        self._juice_bad_key = j.get("key")
-        cloudlog.error(f"location_services UI: malformed price banner payload ({e!r}): {j}")
-      return
-    w = min(_JUICE_W, rect.width - 40)          # the sidebar can narrow the onroad view to ~1800 px
+    w = min(_JUICE_W, rect.width - 40)          # the sidebar narrows the onroad view to 1800 px
+    inner = w - 2 * _JUICE_PAD
+    cache = self._juice_cache
+    if cache is None or cache[0] != (j.get("key"), inner):
+      try:
+        laid = self.juice_layout(j, inner, lambda b, t, s: measure_text_cached(self.font_bold if b else self.font, t, s).x)
+      except (KeyError, TypeError, ValueError) as e:
+        if j.get("key") != getattr(self, "_juice_bad_key", None):
+          self._juice_bad_key = j.get("key")
+          cloudlog.error(f"location_services UI: malformed price banner payload ({e!r}): {j}")
+        return
+      self._juice_cache = cache = ((j.get("key"), inner), laid)
+    items, h = cache[1]
     bx = rect.x + (rect.width - w) / 2
     by = rect.y + UI_CONFIG.header_height + 60
-    banner = rl.Rectangle(bx, by, w, _JUICE_H)
+    banner = rl.Rectangle(bx, by, w, h + 2 * _JUICE_TOP)
     rl.draw_rectangle_rounded(banner, 0.12, 10, _C.GREEN_BG)
     rl.draw_rectangle_rounded_lines_ex(banner, 0.12, 10, 12, _C.WHITE)
-    cx = bx + w / 2
-    for text, (size, dy) in zip(lines, _JUICE_LINES, strict=True):
-      fs = self._fit_size(self.font_bold, text, size, w - 2 * _JUICE_PAD)
-      self._text_centered(self.font_bold, text, fs, cx, by + dy, _C.WHITE)
+    for text, size, bold, align, cy in items:   # steady: no blink (owner 2026-12-01)
+      font = self.font_bold if bold else self.font
+      sz = measure_text_cached(font, text, size)
+      x = bx + _JUICE_PAD if align == "l" else (bx + w - _JUICE_PAD - sz.x if align == "r" else bx + (w - sz.x) / 2)
+      rl.draw_text_ex(font, text, rl.Vector2(x, by + _JUICE_TOP + cy - sz.y / 2), size, 0, _C.WHITE)
 
   @staticmethod
   def _text_centered(font, text, size, cx, cy, color):
