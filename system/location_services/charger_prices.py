@@ -264,11 +264,12 @@ def travel_dir(seg_brg, car_brg):
 
 
 # ----------------------------------------------------------------------------- the banner decision
-def best_offer(sites, car_m, direction, speed_ms, now):
+def best_offer(sites, car_m, direction, speed_ms, now, skip=None):
   """The best price drop ahead, or None. `sites`: [(site, route_m)]. Pure.
   Fires when, at the current speed, (a) the price on arrival is >= MIN_SAVING below the price now, or
   (b) it drops >= MIN_SAVING below the arrival price within WAIT_MAX_S after arrival. Only chargers ahead
-  in the direction of travel and reachable within LOOKAHEAD_S. Biggest saving wins, then nearest."""
+  in the direction of travel and reachable within LOOKAHEAD_S. Biggest saving wins, then nearest. `skip(offer)`
+  True = already shown: the next best competes instead, so a shown charger never hides the others."""
   best = None
   for site, s_m in sites:
     dist_m = (s_m - car_m) * direction
@@ -296,6 +297,8 @@ def best_offer(sites, car_m, direction, speed_ms, now):
                   "arrival": p_arr, "dist_mi": round(dist_m / geo.M_PER_MILE, 1), "eta_min": round(eta / 60.0),
                   "key": f"{site['id']}@{int(offer['drop_t'])}", "phase": "arrival", "_m": dist_m,
                   "old": p_arr if offer["wait_min"] else p_now})
+    if skip is not None and skip(offer):
+      continue
     if best is None or (offer["saving"], -offer["dist_mi"]) > (best["saving"], -best["dist_mi"]):
       best = offer
   return _with_rows(best, sites, car_m, direction, speed_ms, now)
@@ -304,7 +307,8 @@ def best_offer(sites, car_m, direction, speed_ms, now):
 def change_offer(sites, car_m, direction, speed_ms, now, since):
   """juicebox2pnw: a charger ahead (reachable within LOOKAHEAD_S) whose clock price dropped >= MIN_SAVING in
   the last CHANGE_WINDOW_S, and not before `since` (first tick with a valid clock and prices). Biggest drop
-  wins, then nearest. Pure."""
+  wins, then nearest. Pure. Deliberately no `skip`: one just-dropped box per clock change (owner: several
+  chargers dropping in the same minute -> pick one), so a shown or merged winner leaves that minute silent."""
   best = None
   lo = max(now - CHANGE_WINDOW_S, since)
   for site, s_m in sites:
@@ -644,7 +648,7 @@ class ChargerPriceService:
         # the just-dropped box first (it is time-critical), then the early prediction; skip one already shown
         since = wall if self._since is None else self._since
         offers = (change_offer(self._on_route, m, direction, speed_ms, wall, since),
-                  best_offer(self._on_route, m, direction, speed_ms, wall))
+                  best_offer(self._on_route, m, direction, speed_ms, wall, skip=lambda o: self.gate.done(o, wall)))
         offer = next((o for o in offers if o is not None and not self.gate.done(o, wall)), None)
         if offer is not None:
           for x in (offer, *offer["rows"]):

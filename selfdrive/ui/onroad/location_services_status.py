@@ -86,7 +86,8 @@ class LocationServicesStatusRenderer(Widget):
     self._banner_start = 0.0
     self._cached_layout = None            # (lines, fs, line_h, box_w, box_h) — rebuilt at poll time, not per frame
     self.speed_warning_active = False     # set by augmented_road_view each frame (red speed-limit banner up)
-    self._juice_key, self._juice_t0, self._juice_cache = None, None, None   # price box: key, first drawn, layout
+    # price box: key, seconds on screen so far (None = never drawn), last frame drawn, cached layout
+    self._juice_key, self._juice_shown, self._juice_last, self._juice_cache = None, None, None, None
 
   def _update_state(self):
     now = time.monotonic()
@@ -289,9 +290,18 @@ class LocationServicesStatusRenderer(Widget):
   def _render(self, rect: rl.Rectangle):
     if self._cached_layout is None or not self._st.get("enabled"):
       return
+    # Track the price box key BEFORE the alert gate below: an alert covering its whole window must still log.
+    j = self._st.get("juice")
+    key = j.get("key") if isinstance(j, dict) else None
+    if key != self._juice_key:
+      if self._juice_key is not None and self._juice_shown is None:
+        cloudlog.info(f"location_services UI: price box {self._juice_key} was never shown: a higher-priority " +
+                      "banner or alert covered its whole window")
+      self._juice_key, self._juice_shown, self._juice_last = key, None, None
     # Yield the (bottom-anchored) space to openpilot alerts — same gate the DM head uses. At the true
     # bottom of the screen the box would otherwise sit under the alert text.
     if ui_state.sm["selfdriveState"].alertSize != AlertSize.none:
+      self._juice_last = None                  # the price box is hidden: its 15 s pause
       return
     lines, fs, line_h, box_w, box_h = self._cached_layout
     bx = rect.x + _MARGIN                       # true LOWER-LEFT (DM head moved to the top header row)
@@ -330,19 +340,16 @@ class LocationServicesStatusRenderer(Widget):
                                  if cap is not p else p)
     else:
       self._banner_active = False
-    j = self._st.get("juice")
-    key = j.get("key") if isinstance(j, dict) else None
-    if key != self._juice_key:
-      if self._juice_key is not None and self._juice_t0 is None:
-        cloudlog.info(f"location_services UI: price box {self._juice_key} was never shown: a higher-priority " +
-                      "banner or alert covered its whole window")
-      self._juice_key, self._juice_t0 = key, None
     if key is not None and not police_drawn and not self.speed_warning_active:
+      # 15 s of time ON SCREEN: hidden frames (police, speed-limit warning, alert) pause the count; a frame gap
+      # (onroad view not rendered) counts at most 0.2 s
       now = time.monotonic()
-      if self._juice_t0 is None:
-        self._juice_t0 = now                   # the 15 s start at the first frame the box can be drawn
-      if now - self._juice_t0 < _JUICE_SHOW_S:
+      self._juice_shown = (self._juice_shown or 0.0) + (min(now - self._juice_last, 0.2) if self._juice_last is not None else 0.0)
+      self._juice_last = now
+      if self._juice_shown < _JUICE_SHOW_S:
         self._draw_juice_banner(rect, j)
+    else:
+      self._juice_last = None
 
   @staticmethod
   def juice_layout(j, inner_w, measure):

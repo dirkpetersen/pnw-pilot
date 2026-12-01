@@ -30,7 +30,7 @@ def _widget(st):
   w.speed_warning_active = False
   w._cached_layout = ([], 48, 60, 100, 100)
   w.font = w.font_bold = "font"
-  w._juice_key, w._juice_t0, w._juice_cache = None, None, None
+  w._juice_key, w._juice_shown, w._juice_last, w._juice_cache = None, None, None, None
   return w
 
 
@@ -165,31 +165,50 @@ def test_box_is_steady_not_blinking(monkeypatch, stub_draw):
   assert drawn.count(lss._C.GREEN_BG) == 6
 
 
-def test_box_shows_15_s_from_its_first_visible_frame(monkeypatch, stub_draw):
-  """Hidden by the police banner when it arrives, it shows once that clears, for the full 15 s, then stops."""
-  w = _widget({"enabled": True, "juice": ARRIVAL})
-  calls = []
+def _run(monkeypatch, w, frames, hidden):
+  """Render `frames` frames at 20 Hz; hidden(i) -> None | "police" | "alert". Returns the times the box drew."""
+  calls, clock = [], {"t": 1000.0}
+  sd = types.SimpleNamespace(alertSize=lss.AlertSize.none)
+  monkeypatch.setattr(lss, "ui_state", types.SimpleNamespace(sm={"selfdriveState": sd}))
+  monkeypatch.setattr(lss, "time", types.SimpleNamespace(monotonic=lambda: clock["t"]))
   w._draw_juice_banner = lambda rect, j: calls.append(clock["t"])
   w._draw_police_banner = lambda rect, p: None
-  clock = {"t": 1000.0}
-  monkeypatch.setattr(lss, "time", types.SimpleNamespace(monotonic=lambda: clock["t"]))
   police = {"state": "alert", "dist_mi": 0.3, "tier": "confirmed", "cap": {"dist_mi": 0.3, "uuid": "u"}}
-  for i in range(60):
-    clock["t"] = 1000.0 + i * 0.5
-    w._st["police"] = police if i < 10 else {}                 # police banner up for the first 5 s
+  for i in range(frames):
+    clock["t"] = 1000.0 + i * 0.05
+    h = hidden(i)
+    w._st["police"] = police if h == "police" else {}
+    sd.alertSize = lss.AlertSize.small if h == "alert" else lss.AlertSize.none
     w._render(types.SimpleNamespace(x=0, y=0, width=2100, height=1020))
-  assert calls[0] == 1005.0 and calls[-1] < 1020.0 and len(calls) == 30
+  return calls
+
+
+def test_box_gets_15_s_on_screen_around_police_and_alerts(monkeypatch, stub_draw):
+  """Hidden by police for 5 s, 5 s shown, 10 s under an openpilot alert, 2 s shown, 3 s police again, then the
+  rest: the box is on screen for 15 s in total, and the hidden spans do not eat that time."""
+  w = _widget({"enabled": True, "juice": ARRIVAL})
+  def hidden(i):
+    return "police" if i < 100 or 440 <= i < 500 else ("alert" if 200 <= i < 400 else None)
+  calls = _run(monkeypatch, w, 45 * 20, hidden)
+  assert calls[0] == pytest.approx(1005.0) and not any(1010.0 <= t < 1020.0 or 1022.0 <= t < 1025.0 for t in calls)
+  assert 300 <= len(calls) <= 303 and calls[-1] == pytest.approx(1033.0, abs=0.1)
 
 
 def test_box_never_shown_is_logged(monkeypatch, stub_draw):
-  logged = []
-  monkeypatch.setattr(lss, "cloudlog", types.SimpleNamespace(info=logged.append, error=logged.append))
-  w = _widget({"enabled": True, "juice": ARRIVAL})
-  w.speed_warning_active = True
-  _drawn(w)
+  for hide in ("police", "alert"):                 # an openpilot alert returns before the box code: still logged
+    logged = []
+    monkeypatch.setattr(lss, "cloudlog", types.SimpleNamespace(info=logged.append, error=logged.append))
+    w = _widget({"enabled": True, "juice": ARRIVAL})
+    assert _run(monkeypatch, w, 20, lambda i, hide=hide: hide) == []
+    w._st = {"enabled": True}
+    _run(monkeypatch, w, 1, lambda i: None)
+    assert len(logged) == 1 and "never shown" in logged[0], hide
+  w = _widget({"enabled": True, "juice": ARRIVAL})          # shown once -> no log
+  logged.clear()
+  _run(monkeypatch, w, 5, lambda i: None)
   w._st = {"enabled": True}
-  _drawn(w)
-  assert len(logged) == 1 and "never shown" in logged[0]
+  _run(monkeypatch, w, 1, lambda i: None)
+  assert logged == []
 
 
 def test_daemon_payload_round_trips_json():

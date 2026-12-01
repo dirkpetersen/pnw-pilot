@@ -93,8 +93,9 @@ Display and data only. Code: `system/location_services/charger_prices.py`; toggl
     (just-dropped box). Unknown kW shows `? kW`. Fewer than 3: only those; none: no sub-header. Content is frozen
     when the box fires. Long names shrink, then end in `...`; tested with the real Inter fonts for every bundled
     site at 2100 px and 1800 px (sidebar open).
-  - **Timing:** a box that is up is never replaced; the next event fires when it ends. The daemon publishes a box
-    for 30 s; the UI shows it for 15 s from the first frame it can be drawn, so a box hidden by a higher-priority
-    banner shows once that clears if that happens within 15 s; else it is dropped and the UI logs it.
+  - **Timing:** a box that is up is never replaced; the next event keeps qualifying and fires when it ends. An
+    early box already shown never hides the next-best charger. The daemon publishes a box for 30 s; the UI shows
+    it for 15 s of time on screen: frames hidden by the police banner, the red speed-limit warning or an openpilot
+    alert pause the count. A box never drawn in its 30 s is dropped and the UI logs it (also under an alert).
 - **Charger DB:** `ev_dc_fast.geojson` refreshed from AFDC 2026-11-29 (1776 -> 1835; same filters as
   `other/places/ev-stations/merge_ev_stations.py`). The L2 file on `l2-charger-data` is still the 2026-06 one.

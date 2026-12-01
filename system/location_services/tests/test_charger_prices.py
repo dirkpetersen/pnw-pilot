@@ -532,6 +532,21 @@ class TestService:
     assert 600 <= t_now < 600 + cp.CHANGE_WINDOW_S and b["old"] == 0.41 and b["price"] == 0.21 and b["kw"] == 250
     assert all(r["kw"] for r in b["rows"]) and all(0 < r["dist_mi"] < b["dist_mi"] for r in b["rows"])
 
+  def test_a_shown_early_box_never_hides_the_next_one(self, tmp_path):
+    """Gemini 0b613a8d: the biggest saving stays the best offer after its box fired; the second charger must
+    still qualify while that box is up and fire the tick it ends."""
+    class Flat:
+      def project(self, lat, lon):
+        return 0.0, 0.0, 180.0
+    svc = cp.ChargerPriceService(updater=_FixedUpdater(tmp_path), route=Flat())
+    small = make_site([(4, 22, 0.30), (22, 4, 0.21)], sid="small")
+    svc._on_route = [(NIGHT, 30 * MI), (small, 20 * MI)]
+    t0 = pt(2026, 11, 30, 21, 50)
+    out = [svc.banner(1.0, 1.0, 180.0, SPEED, float(t), t0 + t, True) for t in range(60)]
+    keys = [b["key"].split("@")[0] if b else None for b in out]
+    end = cp.QUALIFY_TICKS - 1 + int(cp.BANNER_S + cp.DEFER_S)
+    assert keys[cp.QUALIFY_TICKS - 1:end] == ["s1"] * (end - cp.QUALIFY_TICKS + 1) and keys[end] == "small"
+
   def test_no_just_dropped_box_for_a_change_before_boot(self, svc):
     lat, lon = 45.12514, -122.90734
     t0 = pt(2026, 12, 1, 0, 0) + 20                       # booted 20 s after the midnight drop
