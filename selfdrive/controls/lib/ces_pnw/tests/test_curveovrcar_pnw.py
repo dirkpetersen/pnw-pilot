@@ -5,7 +5,7 @@ Lightning, and every entry has a mandatory DIRECTION (owner 2026-09-29). Pinned 
   * capability: PnwVehicle.curve_override_platform, the opendbc platform names, a car outside the two never reads the file;
   * per-car application: a Tesla entry never affects the Lightning and vice versa (loader AND both consumers);
   * lower-only on both cars; fail-safe per car (Tesla 2.8 everywhere, Lightning no overrides), a mid-drive typo keeps the list;
-  * direction and the three real seed entries against the REAL table, with the speed each car is priced at.
+  * direction and the real seed entries (each known one by note, every one by the generic checks) against the REAL table, with the speed each car is priced at.
 """
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw as m
 from openpilot.selfdrive.controls.lib.ces_pnw import curve_brain as cb
 from openpilot.selfdrive.controls.lib.ces_pnw import curvedb_live as cl
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_curvebrain_need_pnw import (
-  _SEED_SKIP, _brain, _seed_is_v2, _step, cfgpath, schedule, tesla)  # noqa: F401
+  _OR34_EB_LEFT_A, _SEED_SKIP, _assert_no_row_is_limited_twice, _brain, _rows_of, _seed_entry, _seed_is_v2, _step, tesla,
+  cfgpath, schedule)  # noqa: F401
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_curvedblive2pnw import (
   ADD_ROW, LAT0, LON0, STRAIGHT, _anchor, _drive, _ll, _path)
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_curvelead2pnw import FakeCP
@@ -356,6 +357,11 @@ _OR34_EB = (44.5606, -123.1217)
 _LIGHT_KNOWN_BAD_A = 2.2
 
 
+# The known entries (note prefix -> rows it covers in the frozen table). An entry not listed here still gets every generic check.
+_TESLA_KNOWN = {"Terwilliger SB left": 11, "OR-34 WB left": 8, "OR-34 EB left": 5}
+_LIGHT_KNOWN = {"OR-34 EB right": 9}
+
+
 def _seed_a(plat):
   """The a_max values the private seed holds for one platform, in file order (read, never hard-coded)."""
   return [e["cars"][plat]["a_max"] for e in json.loads(_SEED.read_text())["overrides"] if plat in e["cars"]]
@@ -367,38 +373,59 @@ class TestTheSeedAgainstTheRealTable:
   def idx(self):
     return _load_pinned_rows()
 
-  def _lim(self, plat, a):
-    return cb.Overrides(str(_SEED), platform=plat).limit(a[0], a[1], a[2])
-
-  def test_the_seed_is_v2_valid_for_both_cars_with_the_expected_entry_counts(self, log):
+  def test_the_seed_is_v2_valid_for_both_cars_and_has_every_known_entry(self, log):
     doc = json.loads(_SEED.read_text())
-    assert doc["version"] == 2 and len(doc["overrides"]) == 3
-    assert all(0.0 < e["heading_tol_deg"] <= 60.0 and set(e["cars"]) <= set(pv.CURVE_OVERRIDE_PLATFORMS) for e in doc["overrides"])
+    assert doc["version"] == 2 and doc["overrides"]
+    assert all(0.0 < e["heading_tol_deg"] <= 60.0 and e["cars"] and set(e["cars"]) <= set(pv.CURVE_OVERRIDE_PLATFORMS)
+               for e in doc["overrides"])
     t, li = cb.Overrides(str(_SEED), platform=TESLA_P), cb.Overrides(str(_SEED), platform=LIGHT_P)
     assert not t.failsafe and not li.failsafe and log.errors == [] and log.warnings == []
-    assert [x["a_max"] for x in t.entries] == _seed_a(TESLA_P) and len(t.entries) == 2
-    assert [x["a_max"] for x in li.entries] == _seed_a(LIGHT_P) and len(li.entries) == 1
+    # each loader kept EVERY entry for its car, in file order (no count pinned: the seed is a live file)
+    assert [x["a_max"] for x in t.entries] == _seed_a(TESLA_P)
+    assert [x["a_max"] for x in li.entries] == _seed_a(LIGHT_P)
+    for note in _TESLA_KNOWN:
+      _seed_entry(t.entries, note)
+    for note in _LIGHT_KNOWN:
+      _seed_entry(li.entries, note)
 
   def test_the_lightning_a_max_is_below_the_known_bad_value_and_every_tesla_entry_is_in_the_loader_range(self):
-    (a_l,) = _seed_a(LIGHT_P)
+    a_l = _seed_entry(cb.Overrides(str(_SEED), platform=LIGHT_P).entries, "OR-34 EB right")["a_max"]
     assert 0.0 < a_l < _LIGHT_KNOWN_BAD_A          # 2.2 ~ 2.39 m/s2 at the measured k: inside the PSCM limit band
     # A Tesla entry may sit above the fail-safe 2.8 (owner 2026-10-28: OR-34 WB 3.0). row_speed makes every entry lower-only, so
     # one above the brain's own A is a no-op; test_priced_speeds_per_car checks which entries bind.
     assert all(1.0 <= a <= 5.0 for a in _seed_a(TESLA_P))
 
   def test_no_row_is_limited_for_both_cars_and_each_car_has_its_own_rows(self, idx):
-    tes, lig = set(), set()
-    tes_a, (lig_a,) = set(_seed_a(TESLA_P)), _seed_a(LIGHT_P)
-    for i, a in enumerate(idx.anchors):
-      t, li = self._lim(TESLA_P, a)[0], self._lim(LIGHT_P, a)[0]
-      assert t is None or li is None, (a[0], a[1], a[2])
-      if t is not None:
-        assert t in tes_a
-        tes.add(i)
-      if li is not None:
-        assert li == lig_a
-        lig.add(i)
-    assert len(tes) == 19 and len(lig) == 9           # 11 Terwilliger + 8 OR-34 WB (Tesla); the 9 OR-34 EB rows (Lightning)
+    t, li = cb.Overrides(str(_SEED), platform=TESLA_P), cb.Overrides(str(_SEED), platform=LIGHT_P)
+    tes, lig = _assert_no_row_is_limited_twice(t, idx), _assert_no_row_is_limited_twice(li, idx)   # every entry, known or not
+    tes_rows, lig_rows = set().union(*tes.values()), set().union(*lig.values())
+    assert not tes_rows & lig_rows, sorted(tes_rows & lig_rows)
+    # the known entries, exactly: 11 Terwilliger + 8 OR-34 WB + 5 OR-34 EB left (Tesla); the 9 OR-34 EB right rows (Lightning)
+    assert {n: len(tes[_seed_entry(t.entries, n)["note"]]) for n in _TESLA_KNOWN} == _TESLA_KNOWN
+    assert {n: len(lig[_seed_entry(li.entries, n)["note"]]) for n in _LIGHT_KNOWN} == _LIGHT_KNOWN
+
+  def test_the_or34_eb_left_entry_is_tesla_only_eastbound_and_covers_exactly_its_five_rows(self, idx):
+    """owner 2026-12-02: Tesla clamp-saturated on the OR-34 EB left at 81 mph. The entry covers 5 eastbound rows of the frozen
+    table (rows 10068-10072, every one priced), no westbound row of the same curve, and nothing for the Lightning."""
+    t, li = cb.Overrides(str(_SEED), platform=TESLA_P), cb.Overrides(str(_SEED), platform=LIGHT_P)
+    e = _seed_entry(t.entries, "OR-34 EB left")
+    raw = [x for x in json.loads(_SEED.read_text())["overrides"] if x.get("note", "").startswith("OR-34 EB left")]
+    assert len(raw) == 1 and set(raw[0]["cars"]) == {TESLA_P}                         # Tesla only, in the file itself
+    assert e["a_max"] == _OR34_EB_LEFT_A and 90.0 <= e["heading_deg"] <= 160.0            # an eastbound bearing
+    assert li.limit(e["lat"], e["lon"], e["heading_deg"]) == (None, None)
+    rows = _rows_of(t, e, idx)
+    assert rows == set(range(10068, 10073)), sorted(rows)
+    for i in rows:
+      a = idx.anchors[i]
+      assert any(b[2] for b in a[3]), i                                                  # a priced row, not a row-less anchor
+      assert abs((a[2] - e["heading_deg"] + 180) % 360 - 180) <= e["heading_tol_deg"] and cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"]
+    # DIRECTION: the westbound rows of the same curve pass inside the circle, and are left alone
+    wb = [i for i, a in enumerate(idx.anchors) if cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"] and 270.0 <= a[2] <= 330.0]
+    assert len(wb) >= 2 and not rows & set(wb), wb
+    # the next eastbound rows just past the radius (same heading window) are not covered: the circle does not spill
+    nb = [i for i, a in enumerate(idx.anchors) if e["radius_m"] < cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"] + 80.0
+          and abs((a[2] - e["heading_deg"] + 180) % 360 - 180) <= e["heading_tol_deg"]]
+    assert len(nb) >= 2 and all(t.limit(*idx.anchors[i][:3])[0] is None for i in nb), nb
 
   def test_the_lightning_entry_matches_only_the_eastbound_bend(self, idx):
     lig = cb.Overrides(str(_SEED), platform=LIGHT_P)
@@ -447,24 +474,30 @@ class TestTheSeedAgainstTheRealTable:
     assert max(v for v, _, _ in got.values()) > 100
 
     tes, veh = cb.Overrides(str(_SEED), platform=TESLA_P), tesla()
-    v_ego, seen, kmax, a0max, bound = 31.0, {}, {}, {}, set()
-    for a in idx.anchors:
+    v_ego, seen, kmax, a0max, bound, by_row = 31.0, {}, {}, {}, set(), {}
+    for i, a in enumerate(idx.anchors):
       cap, note = tes.limit(a[0], a[1], a[2])
       k = max((b[2] for b in a[3] if b[2]), default=None)
       if cap is None or k is None:
         continue
       v, a_used = cb.row_speed(veh, k, v_ego, cap)
       v0, a0 = cb.row_speed(veh, k, v_ego)
-      assert a_used <= cap + 1e-9 and v <= v0 + 1e-9     # lower-only in A AND in speed (row_speed guards the second)
-      seen.setdefault(cap, []).append(round(v / MPH, 1))
+      assert a_used <= cap + 1e-9 and v <= v0 + 1e-9     # lower-only in A AND in speed (row_speed guards the second), EVERY entry
+      seen.setdefault(note, []).append(round(v / MPH, 1))
+      by_row[i] = (round(v / MPH, 1), round(v0 / MPH, 1))
       if a_used == cap and a_used < a0:
-        bound.add(cap)
-      if k > kmax.get(cap, 0.0):
-        kmax[cap], a0max[cap] = k, a0
-    assert sorted(seen) == sorted(set(_seed_a(TESLA_P))) == [2.8, 3.0]
-    # Terwilliger 2.8 binds (the schedule fixture's A on its tight rows is above 2.8). OR-34 WB 3.0 (owner 2026-10-28) binds on no
-    # row: the brain's own A there is lower (2.7), so it is a no-op. The slowest priced speed of each cap group is
-    # sqrt(min(cap, the uncapped A) / its tightest k), derived from the table.
-    assert bound == {2.8}
-    for cap in seen:
-      assert min(seen[cap]) == round(math.sqrt(min(cap, a0max[cap]) / kmax[cap]) / MPH, 1), cap
+        bound.add(note)
+      if k > kmax.get(note, 0.0):
+        kmax[note], a0max[note] = k, a0
+    known = {n: _seed_entry(tes.entries, n)["note"] for n in _TESLA_KNOWN}
+    assert set(known.values()) <= set(seen)               # every known Tesla entry prices at least one row
+    # Terwilliger 2.8 binds (the schedule fixture's A on its tight rows is above 2.8). OR-34 WB 3.0 (owner 2026-10-28) and OR-34 EB
+    # left 3.15 (owner 2026-12-02) bind on no row: the brain's own A there is lower (2.7), so on the shipped schedule they are no-ops.
+    # The slowest priced speed of each entry is sqrt(min(cap, the uncapped A) / its tightest k), derived from the table.
+    assert {n for n, note in known.items() if note in bound} == {"Terwilliger SB left"}
+    caps = {e["note"]: e["a_max"] for e in tes.entries}
+    for note in seen:
+      assert min(seen[note]) == round(math.sqrt(min(caps[note], a0max[note]) / kmax[note]) / MPH, 1), note[:30]
+    # the OR-34 EB left rows, per frozen-table row: (priced mph with the entry, without it) -- the same, 3.15 does not bind
+    assert {i: by_row[i] for i in range(10068, 10073)} == {10068: (74.4, 74.4), 10069: (74.0, 74.0), 10070: (73.4, 73.4),
+                                                           10071: (73.4, 73.4), 10072: (77.3, 77.3)}

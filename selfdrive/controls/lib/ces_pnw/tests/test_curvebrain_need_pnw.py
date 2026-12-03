@@ -11,6 +11,7 @@ Pinned here, each by a test that fails when the rule is broken (mutation-checked
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 
@@ -878,6 +879,40 @@ def _seed_is_v2() -> bool:
 
 _SEED_SKIP = f"private data (the v2 seed override file, or the frozen curve DB table at {_TABLE}) not present, or the seed is not schema v2"
 
+# seedtest2pnw: the seed is a LIVE file (the owner adds entries). The real-table tests find each KNOWN entry by its note prefix and
+# check it exactly; an entry they do not know still gets every generic check (valid, one car's rows never limited twice, lower-only),
+# so adding an override does not turn the channel tip red but cannot slip in unchecked either.
+
+
+def _seed_entry(entries, note_prefix):
+  """The one loaded entry whose note starts with `note_prefix` (a known entry that vanished or is duplicated FAILS)."""
+  hit = [e for e in entries if e["note"].startswith(note_prefix)]
+  assert len(hit) == 1, (note_prefix, [e["note"][:30] for e in entries])
+  return hit[0]
+
+
+def _rows_of(o, e, idx):
+  """The table rows that entry `e` of loader `o` matches ON ITS OWN (o.limit with only that entry), as a set of row indices."""
+  one = copy.copy(o)
+  one.entries = [e]
+  return {i for i, a in enumerate(idx.anchors) if one.limit(a[0], a[1], a[2])[0] is not None}
+
+
+def _assert_no_row_is_limited_twice(o, idx):
+  """Generic, for EVERY entry of one car: no row is matched by two entries (the lowest would win silently), and every row the
+  loader limits belongs to exactly one entry, at that entry's a_max. Returns {note: rows}."""
+  rows = {e["note"]: _rows_of(o, e, idx) for e in o.entries}
+  assert len(rows) == len(o.entries), "two entries share a note"
+  notes = list(rows)
+  for i, n1 in enumerate(notes):
+    for n2 in notes[i + 1:]:
+      assert not rows[n1] & rows[n2], (n1[:30], n2[:30], sorted(rows[n1] & rows[n2]))
+  owner = {r: e for e in o.entries for r in rows[e["note"]]}
+  for i, a in enumerate(idx.anchors):
+    got = o.limit(a[0], a[1], a[2])[0]
+    assert got == (owner[i]["a_max"] if i in owner else None), (i, got)
+  return rows
+
 
 @pytest.mark.skipif(not (_SEED.exists() and _TABLE.exists() and _seed_is_v2()), reason=_SEED_SKIP)
 class TestTheSeedFileAgainstTheRealTable:
@@ -887,12 +922,12 @@ class TestTheSeedFileAgainstTheRealTable:
   def _rows(self):
     return _load_pinned_rows()
 
-  def test_the_seed_is_valid_and_has_the_two_entries(self):
+  def test_the_seed_is_valid_and_has_the_known_tesla_entries(self):
     o = cb.Overrides(str(_SEED))
-    assert not o.failsafe and len(o.entries) == 2
-    terw, or34 = o.entries
-    assert terw["a_max"] == 2.8 and "Terwilliger SB left" in terw["note"]
-    assert or34["a_max"] == _OR34_A and "OR-34 WB left" in or34["note"]
+    assert not o.failsafe
+    assert _seed_entry(o.entries, "Terwilliger SB left")["a_max"] == 2.8
+    assert _seed_entry(o.entries, "OR-34 WB left")["a_max"] == _OR34_A
+    assert _seed_entry(o.entries, "OR-34 EB left")["a_max"] == _OR34_EB_LEFT_A
 
   def test_left_tight_rows_are_covered_right_curve_and_northbound_are_not(self):
     o, idx = cb.Overrides(str(_SEED)), self._rows()
@@ -909,6 +944,8 @@ class TestTheSeedFileAgainstTheRealTable:
 _OR34 = (44.5604, -123.1210)
 # owner 2026-10-28: the OR-34 WB left Tesla a_max went 1.9 -> 3.0 (ww_price_pnw now prices the steering offset on that side).
 _OR34_A = 3.0
+# owner 2026-12-02: a Tesla-only OR-34 EB left entry, a_max 3.15 (its position stays in the private seed, never in this repo).
+_OR34_EB_LEFT_A = 3.15
 
 
 @pytest.mark.skipif(not (_SEED.exists() and _TABLE.exists() and _seed_is_v2()), reason=_SEED_SKIP)
@@ -942,7 +979,7 @@ class TestTheOr34SeedEntryAgainstTheRealTable:
 
   def test_the_heading_window_excludes_the_eastbound_reciprocal(self):
     o = cb.Overrides(str(_SEED))
-    e = o.entries[1]
+    e = _seed_entry(o.entries, "OR-34 WB left")
     assert e["heading_deg"] == 297 and e["heading_tol_deg"] == 35
     for h in (117 - 35, 117, 117 + 35, 90, 135):
       assert o.limit(_OR34[0], _OR34[1], h) == (None, None), h
@@ -954,20 +991,15 @@ class TestTheOr34SeedEntryAgainstTheRealTable:
     assert len(far) >= 10 and any(270 <= a[2] <= 305 for a in far)       # the westbound rows ARE there, so the test can fail
     assert all(self._or34(o, a) is None for a in far), [(a[0], a[1], a[2]) for a in far if self._or34(o, a)]
 
-  def test_the_two_entries_do_not_overlap(self):
+  def test_no_two_entries_overlap(self):
     o, idx = cb.Overrides(str(_SEED)), self._rows()
-    terw, or34 = o.entries
-    assert cb._dist_m(terw["lat"], terw["lon"], or34["lat"], or34["lon"]) > terw["radius_m"] + or34["radius_m"]
-    by = {"terw": 0, "or34": 0}
-    for a in idx.anchors:
-      got = o.limit(a[0], a[1], a[2])[0]
-      if got == 2.8:
-        by["terw"] += 1
-      elif got == _OR34_A:
-        by["or34"] += 1
-      else:
-        assert got is None, got
-    assert by["terw"] >= 3 and by["or34"] == 8
+    known = [_seed_entry(o.entries, n) for n in ("Terwilliger SB left", "OR-34 WB left", "OR-34 EB left")]
+    for i, e1 in enumerate(known):                                       # the known circles are apart, not only their rows
+      for e2 in known[i + 1:]:
+        assert cb._dist_m(e1["lat"], e1["lon"], e2["lat"], e2["lon"]) > e1["radius_m"] + e2["radius_m"], (e1["note"][:20], e2["note"][:20])
+    rows = _assert_no_row_is_limited_twice(o, idx)                       # every entry, known or not
+    terw, or34, eb = (rows[e["note"]] for e in known)
+    assert len(terw) >= 3 and len(or34) == 8 and len(eb) == 5
 
   def test_prices_of_every_covered_row_at_the_brains_effective_a(self, cfgpath, schedule):
     """At 3.0 the entry is above the brain's own A on every covered row (2.7 at the row-speed fixed point of the shipped
