@@ -360,6 +360,18 @@ _LIGHT_KNOWN_BAD_A = 2.2
 # The known entries (note prefix -> rows it covers in the frozen table). An entry not listed here still gets every generic check.
 _TESLA_KNOWN = {"Terwilliger SB left": 11, "OR-34 WB left": 8, "OR-34 EB left": 5}
 _LIGHT_KNOWN = {"OR-34 EB right": 9}
+# owner 2026-12-10: a Lightning-only I-5 SB North Marquam right sweep, a_max 1.9 (position only in the private seed). Checked when the
+# seed has it, SKIPPED with a reason when it does not (the seed may still be the 4-entry one: the tests ship before the seed commit).
+_MARQUAM = "I-5 SB North Marquam"
+_MARQUAM_A = 1.9
+_MARQUAM_ROWS = set(range(7235, 7241))     # in the FROZEN table (the device table 98c2f764 has the same curve at 7312-7317)
+
+
+def _optional_entry(entries, note_prefix):
+  """The one loaded entry whose note starts with `note_prefix`, or None if the seed has none (a duplicate still FAILS)."""
+  hit = [e for e in entries if e["note"].startswith(note_prefix)]
+  assert len(hit) <= 1, (note_prefix, len(hit))
+  return hit[0] if hit else None
 
 
 def _seed_a(plat):
@@ -429,7 +441,7 @@ class TestTheSeedAgainstTheRealTable:
 
   def test_the_lightning_entry_matches_only_the_eastbound_bend(self, idx):
     lig = cb.Overrides(str(_SEED), platform=LIGHT_P)
-    hit = [a for a in idx.anchors if lig.limit(a[0], a[1], a[2])[0] is not None]
+    hit = [idx.anchors[i] for i in _rows_of(lig, _seed_entry(lig.entries, "OR-34 EB right"), idx)]
     assert len(hit) == 9
     assert all(80.0 <= a[2] <= 140.0 and cb._dist_m(a[0], a[1], *_OR34_EB) <= 220.0 for a in hit)
     # DIRECTION: every westbound row of the same curve is left alone (they share the circle)
@@ -445,28 +457,32 @@ class TestTheSeedAgainstTheRealTable:
     tes, lig = cb.Overrides(str(_SEED), platform=TESLA_P), cb.Overrides(str(_SEED), platform=LIGHT_P)
     for e in tes.entries:
       assert lig.limit(e["lat"], e["lon"], e["heading_deg"]) == (None, None)
-    (e,) = lig.entries
-    assert tes.limit(e["lat"], e["lon"], e["heading_deg"]) == (None, None)
+    for e in lig.entries:                                # every Lightning entry, known or not, is Lightning only
+      assert tes.limit(e["lat"], e["lon"], e["heading_deg"]) == (None, None), e["note"][:30]
 
   @pytest.mark.usefixtures("cfgpath", "schedule")
   def test_priced_speeds_per_car(self, idx):
     """The speed each car is priced at, per matched row: the Lightning at its curve-DB A 2.5 lowered to the seed's a_max
     (sqrt(A/k), the expected speed computed from the a_max READ from the seed), the Tesla at min(its A, the entry's a_max)
     through row_speed (the same call the brain makes)."""
-    (lig_a,) = _seed_a(LIGHT_P)
     lig = cb.Overrides(str(_SEED), platform=LIGHT_P)
     db = cl.CurveDbLive(True, start=False, overrides=lig)
-    got = {}
+    lig_caps = {e["note"]: e["a_max"] for e in lig.entries}
+    or34_note = _seed_entry(lig.entries, "OR-34 EB right")["note"]
+    lig_a = lig_caps[or34_note]
+    got, every = {}, 0
     for i, a in enumerate(idx.anchors):
       k = max((b[2] for b in a[3] if b[2]), default=None)
       if lig.limit(a[0], a[1], a[2])[0] is None or k is None:
         continue
       a_row, note = db.row_a(idx, types.SimpleNamespace(lat=a[0], lon=a[1], anchor=i), pv.CURVE_LAT_A_DEFAULT)
-      assert a_row == lig_a and note and "OR-34 EB" in note
-      got[round(a[0], 5)] = (round(cl.v_db(pv.CURVE_LAT_A_DEFAULT, k) / MPH, 1), round(cl.v_db(a_row, k) / MPH, 1), k)
-    assert len(got) == 8
-    for v0, v1, k in got.values():
-      assert v1 == round(math.sqrt(lig_a / k) / MPH, 1) and v1 < v0          # priced at sqrt(a_max / k), never above the baseline
+      assert note in lig_caps and a_row == lig_caps[note]                     # EVERY Lightning entry: its row at its own a_max
+      v0, v1 = round(cl.v_db(pv.CURVE_LAT_A_DEFAULT, k) / MPH, 1), round(cl.v_db(a_row, k) / MPH, 1)
+      assert v1 == round(math.sqrt(a_row / k) / MPH, 1) and v1 < v0         # priced at sqrt(a_max / k), never above the baseline
+      every += 1
+      if note == or34_note:
+        got[round(a[0], 5)] = (v0, v1, k)
+    assert every >= len(got) and len(got) == 8
     worst = max(got.values(), key=lambda t: t[2])                            # the tightest covered row, read from the table
     assert worst[0] == round(math.sqrt(pv.CURVE_LAT_A_DEFAULT / worst[2]) / MPH, 1)             # baseline = sqrt(2.5 / worst k), not a pinned number
     assert worst[1] == round(math.sqrt(lig_a / worst[2]) / MPH, 1)
@@ -501,3 +517,47 @@ class TestTheSeedAgainstTheRealTable:
     # the OR-34 EB left rows, per frozen-table row: (priced mph with the entry, without it) -- the same, 3.15 does not bind
     assert {i: by_row[i] for i in range(10068, 10073)} == {10068: (74.4, 74.4), 10069: (74.0, 74.0), 10070: (73.4, 73.4),
                                                            10071: (73.4, 73.4), 10072: (77.3, 77.3)}
+
+  @pytest.mark.usefixtures("cfgpath", "schedule")
+  def test_the_marquam_entry_is_lightning_only_southbound_and_covers_its_six_rows(self, idx):
+    """owner 2026-12-10: the Lightning entered the I-5 SB North Marquam right sweep at 49 mph (4 Take Control). The entry covers 6
+    southbound rows of the frozen table (7235-7240, 2 of them priced), no northbound row of the same road, no row past the radius,
+    no row of another Lightning entry, and nothing for the Tesla. Priced 48.9 -> 42.6 and 51.4 -> 44.8 mph (A 2.5 -> 1.9)."""
+    tes, lig = cb.Overrides(str(_SEED), platform=TESLA_P), cb.Overrides(str(_SEED), platform=LIGHT_P)
+    e = _optional_entry(lig.entries, _MARQUAM)
+    if e is None:
+      pytest.skip(f"the seed has no '{_MARQUAM}' entry (still the pre-2026-12-10 seed)")
+    raw = [x for x in json.loads(_SEED.read_text())["overrides"] if x.get("note", "").startswith(_MARQUAM)]
+    assert len(raw) == 1 and set(raw[0]["cars"]) == {LIGHT_P}                          # Lightning only, in the file itself
+    assert _optional_entry(tes.entries, _MARQUAM) is None
+    assert e["a_max"] == _MARQUAM_A and 150.0 <= e["heading_deg"] <= 210.0             # a southbound bearing
+    assert tes.limit(e["lat"], e["lon"], e["heading_deg"]) == (None, None)
+    rows = _rows_of(lig, e, idx)
+    assert rows == _MARQUAM_ROWS, sorted(rows)
+    for i in rows:
+      a = idx.anchors[i]
+      assert abs((a[2] - e["heading_deg"] + 180) % 360 - 180) <= e["heading_tol_deg"] and cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"]
+    # DIRECTION: the northbound rows of the same road pass inside the circle, and are left alone
+    assert lig.limit(e["lat"], e["lon"], (e["heading_deg"] + 180.0) % 360.0) == (None, None)
+    nb = [i for i, a in enumerate(idx.anchors) if cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"] and (a[2] >= 300.0 or a[2] <= 60.0)]
+    assert len(nb) >= 1 and not rows & set(nb) and all(lig.limit(*idx.anchors[i][:3])[0] is None for i in nb), nb
+    # the southbound rows just past the radius (same heading window) are not covered: the circle does not spill
+    out = [i for i, a in enumerate(idx.anchors) if e["radius_m"] < cb._dist_m(a[0], a[1], e["lat"], e["lon"]) <= e["radius_m"] + 100.0
+           and abs((a[2] - e["heading_deg"] + 180) % 360 - 180) <= e["heading_tol_deg"]]
+    assert len(out) >= 2 and all(lig.limit(*idx.anchors[i][:3])[0] is None for i in out), out
+    # no overlap with another Lightning entry: the circles are apart, not only their rows
+    for o in lig.entries:
+      if o is not e:
+        assert cb._dist_m(o["lat"], o["lon"], e["lat"], e["lon"]) > o["radius_m"] + e["radius_m"], o["note"][:30]
+    # the priced rows, per frozen-table row: (mph without the entry at the curve-DB A, mph with it)
+    db0, db1 = cl.CurveDbLive(True, start=False), cl.CurveDbLive(True, start=False, overrides=lig)
+    priced = {}
+    for i in rows:
+      a = idx.anchors[i]
+      k = max((b[2] for b in a[3] if b[2]), default=None)
+      if k is None:
+        continue
+      mm = types.SimpleNamespace(lat=a[0], lon=a[1], anchor=i)
+      a0, a1 = db0.row_a(idx, mm, pv.CURVE_LAT_A_DEFAULT)[0], db1.row_a(idx, mm, pv.CURVE_LAT_A_DEFAULT)[0]
+      priced[i] = (round(k, 8), round(cl.v_db(a0, k) / MPH, 1), round(cl.v_db(a1, k) / MPH, 1))
+    assert priced == {7235: (0.00523766, 48.9, 42.6), 7240: (0.00474059, 51.4, 44.8)}, priced
