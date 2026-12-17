@@ -196,7 +196,7 @@ is the real car (see Verification).
 **A review agent MUST have run before code is pushed.** Not before deploy, not before reboot —
 **before `git push`**. Pushing to a channel branch is the ship action; the device auto-updates from it.
 
-**The reviewer is GEMINI 4 ARGON — and only it** (owner directive 2026-10-19; supersedes "Fable only",
+**The reviewer is GEMINI 4 CARBON — and only it** (owner directive 2026-12-17; supersedes Argon of 2026-10-19 and "Fable only",
 2026-09-13): `scripts/gemini-review.sh --repo <path> --range <sha|range> [--focus "<text>"]`, run in the
 background. **No more Fable reviews.** The script fails loudly if another model answers or the CLI errors;
 a review that did not run is not a pass. Full policy — including Opus/Sonnet roles — in `~/gh/comma/docs/CODING-POLICY.md`.
@@ -210,7 +210,7 @@ you may NOT do is push before it has reported. Its verdict is final.
 - **2026-09-05:** SIX commits shipped unreviewed in one session (`overlayassert2pnw`, `lcramp2pnw`,
   `uploadanywifi2pnw`, `curvefloor2pnw`, `parkedlog2pnw`, `cargps2pnw`) — including C++ in the
   logging path and a change to a CAR PORT where a mistake makes `canValid` false and the vehicle
-  undriveable. The driver had to ask "did you use a fable background review?" (the reviewer was Fable then; it is Gemini 4 Argon since 2026-10-19) That is the failure
+  undriveable. The driver had to ask "did you use a fable background review?" (the reviewer was Fable then; it is Gemini 4 Carbon since 2026-12-17) That is the failure
   this rule prevents.
 
 ### What to give the reviewer
@@ -438,7 +438,7 @@ opendbc-only safety edit still reflashes the panda.
      BLOCKS the bad case (e.g. `test_reset_latch_blocked_when_disengaged` — arm latch engaged,
      disengage, prove a nonzero steer command is still blocked). Never write a test that pins a hole
      ("allowed even with controls_allowed=False") — rewrite the C.
-  4. Gemini 4 Argon adversarial review of the safety diff.
+  4. Gemini 4 Carbon adversarial review of the safety diff.
 - **Ported safety is NOT validated safety.** BluePilot's road-validated `ford.h` FAILS its own CI
   suite and shipped a `controls_allowed` bypass (the reset latch, ~permanently armed when disengaged
   because openpilot sends neutral frames continuously while off). We hardened it (gate the latch on
