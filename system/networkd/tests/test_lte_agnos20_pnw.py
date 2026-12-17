@@ -178,9 +178,24 @@ class TestGuardTick:
     g = self.guard()
     d._lte_guard_tick(g, 0.0)
     assert io["calls"] == ["stop"] and g["parked"] and g["count"] == 0, "a failed stop must not escalate the backoff"
-    io["throttled"] = False                       # the old lines have left the window
-    d._lte_guard_tick(g, d.LTE_UNPARK_RETRY_S + 1.0)
+    t = d.LTE_UNPARK_RETRY_S + 1.0
+    d._lte_guard_tick(g, t)
     assert io["calls"] == ["stop", "start"] and not g["parked"]
+    # the journal still shows the lines from before the stop (and maybe up to the start): not this dial's
+    d._lte_guard_tick(g, t + 20.0)
+    d._lte_guard_tick(g, t + 40.0)
+    assert io["calls"] == ["stop", "start"], "pre-stop lines re-parked the fresh dial after a failed stop"
+    d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
+    assert io["calls"] == ["stop", "start", "stop"]
+
+  def test_exception_in_stop_keeps_a_park(self, io, monkeypatch):
+    def boom():
+      raise ValueError("undecodable systemctl output")
+    monkeypatch.setattr(d, "_park_lte", boom)
+    g = self.guard()
+    with pytest.raises(ValueError):
+      d._lte_guard_tick(g, 0.0)
+    assert g["parked"], "systemd may have taken the stop job: the guard must still start the service later"
 
   def test_exception_in_start_keeps_the_park(self, io, monkeypatch):
     g = self.guard()
@@ -212,6 +227,7 @@ class TestMainExit:
   def starts(self, monkeypatch):
     calls = []
     monkeypatch.setattr(d, "_unpark_lte", lambda: calls.append("start") or True)
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)  # keep pytest's own SIGTERM/SIGHUP handling
     return calls
 
   def test_start_at_daemon_start_and_after_a_parked_exit(self, starts, monkeypatch):
@@ -223,6 +239,18 @@ class TestMainExit:
     with pytest.raises(KeyboardInterrupt):
       d.main()
     assert starts == ["start", "start"], "a park must not outlive the daemon"
+
+  def test_sigterm_runs_the_exit_start(self, starts, monkeypatch):
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+    handlers = {}
+
+    def loop(g):
+      g["parked"] = True
+      handlers[d.signal.SIGHUP](d.signal.SIGHUP, None)  # tmux kill-session
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(SystemExit):
+      d.main()
+    assert starts == ["start", "start"] and d.signal.SIGTERM in handlers
 
   def test_unparked_exit_does_not_touch_modem(self, starts, monkeypatch):
     def loop(g):

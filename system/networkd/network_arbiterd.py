@@ -34,6 +34,7 @@ and the LTE signal log reads the modem state file. WiFi/hotspot handling through
 Behavior-neutral when TetheringEnabled is unset/0 (its default).
 """
 import json
+import signal
 import subprocess
 import threading
 import time
@@ -674,14 +675,17 @@ def _lte_guard_tick(g: dict, now: float) -> None:
   action, parked, until, count = decide_lte_guard(
     now=now, throttled=throttled, lte_has_ip=has_ip, parked=g["parked"], parked_until=g["until"], throttle_count=g["count"])
   if action == "park":
+    # Parked BEFORE the stop: if the stop is interrupted (exception, SIGINT) after systemd took the job, the
+    # retry tick or main()'s finally still starts the service again (start is a no-op when it runs).
+    g.update(parked=True, until=now + LTE_UNPARK_RETRY_S)
     ok = _park_lte()
     spent = time.monotonic() - t0  # the journal read and the stop can take seconds; time the park from its end
     if ok:
-      g.update(parked=parked, until=until + spent, count=count, journal_from=now + spent)
+      g.update(until=until + spent, count=count, journal_from=now + spent)
     else:
-      # A timed-out stop may still complete in systemd. Park briefly without escalating: the start after it
-      # brings the service back either way (a no-op if it never stopped), then the journal decides again.
-      g.update(parked=True, until=now + spent + LTE_UNPARK_RETRY_S)
+      # A timed-out stop may still complete in systemd, up to the recovery start. Park briefly without
+      # escalating: that start brings the service back either way, and journal lines up to it are old.
+      g.update(until=now + spent + LTE_UNPARK_RETRY_S, journal_from=now + spent + LTE_UNPARK_RETRY_S)
   elif action == "unpark":
     if _unpark_lte():
       g.update(parked=parked, until=until, count=count)
@@ -731,6 +735,11 @@ def _has_connectivity() -> bool:
 
 
 def main() -> None:
+  def _term(*_):
+    raise SystemExit(0)  # run the finally below; SIGINT already raises KeyboardInterrupt
+  signal.signal(signal.SIGTERM, _term)
+  signal.signal(signal.SIGHUP, _term)  # `tmux kill-session` sends SIGHUP
+
   # The park state lives only in this process. If an earlier instance died while LTE was parked,
   # modem.service is still stopped and nothing else starts it: start it now (a no-op when running).
   lte_guard = {"parked": False, "until": 0.0, "count": 0, "journal_from": time.monotonic()}
@@ -741,7 +750,7 @@ def main() -> None:
   try:
     _arbiter_loop(lte_guard)
   finally:
-    # manager stop (SIGINT -> KeyboardInterrupt) or a crash: a park must not outlive this process.
+    # manager stop (SIGINT), SIGTERM/SIGHUP or a crash: a park must not outlive this process.
     # Not atexit: manager's forked child leaves through os._exit, which skips atexit handlers.
     if lte_guard["parked"]:
       _unpark_lte()
