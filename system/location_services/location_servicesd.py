@@ -1746,7 +1746,7 @@ class NetLogger(threading.Thread):
 
   @staticmethod
   def _default_iface():
-    # default-route interface (wwan0=LTE, wlan0=WiFi, usb tether, ...) without spawning a process
+    # default-route interface (ppp0=LTE on AGNOS 20, wwan0 before; wlan0=WiFi, ...) without spawning a process
     try:
       with open("/proc/net/route") as f:
         for line in f.readlines()[1:]:

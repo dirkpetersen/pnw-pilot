@@ -39,7 +39,7 @@ def decide_lte_guard(now: float, throttled: bool, lte_has_ip: bool,
   Inputs:
     now           monotonic seconds
     throttled     a `pdn-ipv4-call-throttled` error was seen recently (NM hammering the modem)
-    lte_has_ip    wwan0 currently has an IPv4 address (LTE data is up and healthy)
+    lte_has_ip    LTE data is up (AGNOS 20: modem state connected with an address on ppp0)
     parked        are we currently in a backoff park?
     parked_until  monotonic deadline the current park ends at
     throttle_count how many consecutive throttle-parks we've done (drives the backoff length)
