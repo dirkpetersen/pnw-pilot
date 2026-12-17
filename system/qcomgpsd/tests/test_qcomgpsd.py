@@ -16,14 +16,14 @@ class TestRawgpsd:
   def setup_class(cls):
     os.environ['GPS_COLD_START'] = '1'
     os.system("sudo systemctl start systemd-resolved")
-    os.system("sudo systemctl restart ModemManager lte")
+    os.system("sudo systemctl restart modem")  # agnos20pnw: AGNOS 20 modem.service, no ModemManager
     wait_for_modem()
 
   @classmethod
   def teardown_class(cls):
     managed_processes['qcomgpsd'].stop()
     os.system("sudo systemctl restart systemd-resolved")
-    os.system("sudo systemctl restart ModemManager lte")
+    os.system("sudo systemctl restart modem")  # agnos20pnw: AGNOS 20 modem.service, no ModemManager
 
   def setup_method(self):
     self.sm = messaging.SubMaster(['qcomGnss', 'gpsLocation', 'gnssMeasurements'])
@@ -47,7 +47,7 @@ class TestRawgpsd:
     at_cmd("AT+QGPSDEL=0")
 
   def test_wait_for_modem(self):
-    os.system("sudo systemctl stop ModemManager")
+    os.system("sudo systemctl stop modem")  # agnos20pnw
     managed_processes['qcomgpsd'].start()
     assert self._wait_for_output(30)
 

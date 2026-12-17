@@ -229,3 +229,41 @@ class TestLpaAtClient:
     monkeypatch.setattr(lpa.serial, "Serial", boom)
     with pytest.raises(lpa.serial.SerialException):
       lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+
+
+class TestQcomgpsdAtLock:
+  """qcomgpsd's AT commands must hold the lock AGNOS modem.py takes (it skips its own polls while held)."""
+
+  def test_at_cmd_holds_modem_lock(self, tmp_path, monkeypatch):
+    import fcntl
+    import os
+    import openpilot.system.qcomgpsd.qcomgpsd as q
+    lock = tmp_path / "modem.lock"
+    monkeypatch.setattr(q, "AT_LOCK", str(lock))
+    held = []
+
+    class FakeSerial:
+      def __init__(self, *a, **kw):
+        self.lines = []
+      def __enter__(self):
+        return self
+      def __exit__(self, *a):
+        return False
+      def reset_input_buffer(self):
+        pass
+      def write(self, data):
+        fd = os.open(str(lock), os.O_RDWR)
+        try:
+          fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          held.append(False)
+        except BlockingIOError:
+          held.append(True)
+        finally:
+          os.close(fd)
+        self.lines = [b"+QGPS: 1\r\n", b"OK\r\n"]
+      def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+
+    monkeypatch.setattr(q, "Serial", FakeSerial)
+    assert q.at_cmd("AT+QGPS?") == "+QGPS: 1"
+    assert held == [True]
