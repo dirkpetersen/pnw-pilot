@@ -33,7 +33,6 @@ and the LTE signal log reads the modem state file. WiFi/hotspot handling through
 
 Behavior-neutral when TetheringEnabled is unset/0 (its default).
 """
-import atexit
 import json
 import subprocess
 import threading
@@ -662,9 +661,11 @@ def _lte_guard_tick(g: dict, now: float) -> None:
   - A park is only left when `systemctl start` worked. A stopped modem.service never logs "PPP fail", so a
     failed start that cleared the park would leave LTE dead until a reboot. On failure we stay parked and
     try again in LTE_UNPARK_RETRY_S, with an error log each time (Rule 2).
-  - A park is only entered when `systemctl stop` worked; else the next tick tries the stop again.
+  - A failed `systemctl stop` is a short park with no escalation (see below), never "not parked": a stop
+    that timed out in systemctl can still complete, and then nothing would start the service again.
   - "PPP fail" lines from before the last stop (or daemon start) are about an older dial. They stay in the
     journal window until LTE_JOURNAL_WINDOW_S after it, so until then the journal is not read."""
+  t0 = time.monotonic()
   if g["parked"]:
     throttled = has_ip = False
   else:
@@ -673,8 +674,14 @@ def _lte_guard_tick(g: dict, now: float) -> None:
   action, parked, until, count = decide_lte_guard(
     now=now, throttled=throttled, lte_has_ip=has_ip, parked=g["parked"], parked_until=g["until"], throttle_count=g["count"])
   if action == "park":
-    if _park_lte():
-      g.update(parked=parked, until=until, count=count, journal_from=now)
+    ok = _park_lte()
+    spent = time.monotonic() - t0  # the journal read and the stop can take seconds; time the park from its end
+    if ok:
+      g.update(parked=parked, until=until + spent, count=count, journal_from=now + spent)
+    else:
+      # A timed-out stop may still complete in systemd. Park briefly without escalating: the start after it
+      # brings the service back either way (a no-op if it never stopped), then the journal decides again.
+      g.update(parked=True, until=now + spent + LTE_UNPARK_RETRY_S)
   elif action == "unpark":
     if _unpark_lte():
       g.update(parked=parked, until=until, count=count)
@@ -723,7 +730,24 @@ def _has_connectivity() -> bool:
   return out is not None and out.strip() == "full"
 
 
-def main() -> NoReturn:
+def main() -> None:
+  # The park state lives only in this process. If an earlier instance died while LTE was parked,
+  # modem.service is still stopped and nothing else starts it: start it now (a no-op when running).
+  lte_guard = {"parked": False, "until": 0.0, "count": 0, "journal_from": time.monotonic()}
+  if not LTE_THROTTLE_GUARD:
+    cloudlog.warning("network_arbiterd: LTE PDN-throttle guard is DISABLED (lte_guard.LTE_THROTTLE_GUARD)")
+  if not _unpark_lte():
+    lte_guard.update(parked=True, until=time.monotonic() + LTE_UNPARK_RETRY_S)  # the guard tick retries the start
+  try:
+    _arbiter_loop(lte_guard)
+  finally:
+    # manager stop (SIGINT -> KeyboardInterrupt) or a crash: a park must not outlive this process.
+    # Not atexit: manager's forked child leaves through os._exit, which skips atexit handlers.
+    if lte_guard["parked"]:
+      _unpark_lte()
+
+
+def _arbiter_loop(lte_guard: dict) -> NoReturn:
   import platform
   params = Params()
   try:
@@ -732,15 +756,6 @@ def main() -> NoReturn:
     mem_params = None
   cloudlog.info("network_arbiterd: started")
 
-  # The park state lives only in this process. If an earlier instance died while LTE was parked,
-  # modem.service is still stopped and nothing else starts it: start it now (a no-op when running).
-  lte_guard = {"parked": False, "until": 0.0, "count": 0, "journal_from": time.monotonic()}
-  # ... and on the way out (manager stop = SIGINT), a park must not outlive this process.
-  atexit.register(lambda: lte_guard["parked"] and _unpark_lte())
-  if not LTE_THROTTLE_GUARD:
-    cloudlog.warning("network_arbiterd: LTE PDN-throttle guard is DISABLED (lte_guard.LTE_THROTTLE_GUARD)")
-  if not _unpark_lte():
-    lte_guard.update(parked=True, until=time.monotonic() + LTE_UNPARK_RETRY_S)  # the guard tick retries the start
   last_signal: dict | None = None
   signal_tick = 0
   portal_done_for: str | None = None   # ssid we've already satisfied a captive portal for this session
