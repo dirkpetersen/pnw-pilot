@@ -170,6 +170,22 @@ class TestPpp0AlwaysMetered:
     assert tici.get_network_metered(NetworkType.none) is True
     assert log.exception.call_count == 1
 
+  def test_webbing_unknown_iccid_is_metered(self, tici):
+    # no ICCID known: it may be a Webbing SIM, so GsmMetered=off must not make it cheap
+    write_state(tici, {**CONNECTED, "iccid": ""})
+    write_routes(tici, ("ppp0", 1000))
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+
+  def test_wlan_route_after_type_none_asks_nm(self, tici, monkeypatch, mocker):
+    # wlan0 took the route after get_network_type() said none: NM decides, here it fails -> metered
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: (_ for _ in ()).throw(RuntimeError("dbus timeout"))))
+    write_routes(tici, ("wlan0", 600))
+    assert tici.get_network_metered(NetworkType.none) is True
+    assert log.warning.call_count == 1
+
   def test_no_route_none_is_unmetered(self, tici):
     # nothing is up: nothing can cost money, and NM is not asked
     write_state(tici, {**CONNECTED, "connected": False})
@@ -231,12 +247,36 @@ class TestModemFields:
     if isinstance(override.get("channel"), int):
       assert msg.deviceState.networkInfo.channel == 0
 
-  def test_unreadable_state_is_empty(self, tici, monkeypatch):
+  def test_unreadable_state_is_empty_and_logged(self, tici, monkeypatch, mocker):
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
     write_state(tici, CONNECTED)
     def deny(*a, **kw):
       raise PermissionError("denied")
     monkeypatch.setattr("builtins.open", deny)
     assert tici.get_modem_state() == {}
+    assert log.error.call_count == 1
+
+  def test_missing_state_is_not_logged_here(self, tici, mocker):
+    # hardwared's report_modem_state() logs the missing file once per change, not every reader on every call
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    assert tici.get_modem_state() == {}
+    assert log.error.call_count == 0
+
+  def test_wrong_types_are_dropped_and_logged(self, tici, monkeypatch, mocker):
+    import openpilot.common.swaglog as swaglog
+    from cereal import log as capnp_log
+    log = mocker.patch.object(swaglog, "cloudlog")
+    monkeypatch.setattr(hw.Tici, "get_device_type", lambda self: "tizi")
+    write_state(tici, {**CONNECTED, "channel": True, "tx_bytes": "bad", "connected": 1, "operator": 7})
+    ms = tici.get_modem_state()
+    assert not {"channel", "tx_bytes", "connected", "operator"} & ms.keys() and ms["band"] == CONNECTED["band"]
+    assert log.error.call_count == 1
+    msg = capnp_log.Event.new_message()
+    msg.init('deviceState')
+    msg.deviceState.networkInfo = tici.get_network_info()
+    assert tici.get_modem_data_usage() == (-1, 5000)
 
   def test_modem_temps_only_numbers(self, tici):
     from cereal import log
@@ -353,6 +393,28 @@ class TestLpaAtClient:
     fd = os.open(str(lock), os.O_RDWR)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     os.close(fd)
+
+  def test_failed_first_open_is_retried(self, monkeypatch):
+    import openpilot.system.hardware.tici.lpa as lpa
+    calls = []
+
+    class FakeClient:
+      def __init__(self, *a, **kw):
+        pass
+      def open_isdr(self):
+        calls.append(1)
+        if len(calls) == 1:
+          raise lpa.serial.SerialException("modem.service restarting")
+      def close(self):
+        pass
+
+    monkeypatch.setattr(lpa, "AtClient", FakeClient)
+    monkeypatch.setattr(lpa.TiciLPA, "_instance", None)
+    monkeypatch.setattr(lpa.atexit, "register", lambda f: None)
+    with pytest.raises(lpa.serial.SerialException):
+      lpa.TiciLPA()
+    lpa.TiciLPA()
+    assert len(calls) == 2
 
   def test_unopenable_port_raises(self, tmp_path, monkeypatch):
     import openpilot.system.hardware.tici.lpa as lpa

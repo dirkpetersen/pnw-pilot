@@ -32,11 +32,15 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   # Configure IRQ affinity
   # agnos20pnw (upstream c089b82d9 + f37cf702d): core 2, off AGNOS 20's cores 0-1. The IRQ is found by its
   # action name, not a hardcoded number that can belong to another driver.
-  irqs = get_irqs_for_action("sensord")
-  if not irqs:
-    cloudlog.error("sensord: no IRQ with action 'sensord', the IMU interrupt stays on AGNOS's cores 0-1")
-  for irq in irqs:
-    sudo_write('2\n', f"/proc/irq/{irq}/smp_affinity_list")
+  # A failure only costs latency: log it and keep the IMU running.
+  try:
+    irqs = get_irqs_for_action("sensord")
+    if not irqs:
+      cloudlog.error("sensord: no IRQ with action 'sensord', the IMU interrupt stays on AGNOS's cores 0-1")
+    for irq in irqs:
+      sudo_write('2', f"/proc/irq/{irq}/smp_affinity_list")
+  except OSError:
+    cloudlog.exception("sensord: cannot move the IMU IRQ to core 2, it stays on AGNOS's cores 0-1")
 
   offset = time.time_ns() - time.monotonic_ns()
 

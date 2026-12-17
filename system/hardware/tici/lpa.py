@@ -229,8 +229,9 @@ class TiciLPA(LPABase):
   def __init__(self):
     if hasattr(self, '_client'):
       return
-    self._client = AtClient(DEFAULT_DEVICE, DEFAULT_BAUD, DEFAULT_TIMEOUT, debug=DEBUG)
-    self._client.open_isdr()
+    client = AtClient(DEFAULT_DEVICE, DEFAULT_BAUD, DEFAULT_TIMEOUT, debug=DEBUG)
+    client.open_isdr()  # set _client only once this worked, so a failed first open is retried next time
+    self._client = client
     atexit.register(self._client.close)
 
   def list_profiles(self) -> list[Profile]:

@@ -30,6 +30,13 @@ MODEM_LOCK_PATH = "/dev/shm/modem.lock"
 WEBBING_ICCID_PREFIX = "8985235"  # comma prime SIM, always metered (same prefix as AGNOS modem.py)
 CELL_NETWORK_TYPES = {'nr': 'cell5G', 'lte': 'cell4G', 'utran': 'cell3G', 'umts': 'cell3G', 'gsm': 'cell2G'}
 CELL_IFACES = ('ppp', 'wwan')  # a default route on one of these carries data over the modem
+# the types AGNOS 20.8 modem.py writes (its INITIAL_STATE); exact types, so a bool is not an int
+MODEM_STATE_TYPES: dict[str, tuple[type, ...]] = {
+  'seconds_since_boot': (int, float), 'state': (str,), 'connected': (bool,), 'ip_address': (str,), 'iccid': (str,),
+  'mcc_mnc': (str,), 'imei': (str,), 'modem_version': (str,), 'signal_strength': (int,), 'signal_quality': (int,),
+  'network_type': (str,), 'operator': (str,), 'band': (str,), 'channel': (int,), 'registration': (str,),
+  'temperatures': (list,), 'extra': (str,), 'tx_bytes': (int,), 'rx_bytes': (int,),
+}
 
 class NMMetered(IntEnum):
   NM_METERED_UNKNOWN = 0
@@ -89,13 +96,23 @@ class Tici(HardwareBase):
   def get_modem_state(self) -> dict:
     """AGNOS modem.py's state, or {} if the file is missing or unreadable. {} means "no modem state",
     never "modem down": hardwared logs the missing file (Rule 2), callers must not read {} as a fact."""
+    from openpilot.common.swaglog import cloudlog
     try:
       with open(MODEM_STATE_PATH) as f:
         state = json.load(f)
-    except (OSError, ValueError):  # missing, unreadable or not JSON: hardwared logs a missing state (Rule 2)
+    except FileNotFoundError:
+      return {}  # modem.service not running: hardwared logs it on the change
+    except (OSError, ValueError) as e:
+      cloudlog.error(f"{MODEM_STATE_PATH} unreadable: {e!r}")
       return {}
-    # a JSON null is no value: drop it so every .get(key, default) below gets its default
-    return {k: v for k, v in state.items() if v is not None} if isinstance(state, dict) else {}
+    if not isinstance(state, dict):
+      cloudlog.error(f"{MODEM_STATE_PATH} is not a JSON object: {type(state).__name__}")
+      return {}
+    # a value of the wrong type (or null) is no value: drop it, so every .get(key, default) gets its default
+    bad = [k for k, v in state.items() if k in MODEM_STATE_TYPES and type(v) not in MODEM_STATE_TYPES[k]]
+    if bad:
+      cloudlog.error(f"{MODEM_STATE_PATH}: dropped fields of the wrong type: {bad}")
+    return {k: v for k, v in state.items() if k not in bad}
 
   def _default_route_iface(self) -> str | None:
     """The default route's interface, '' when there is none, None when /proc/net/route cannot be read (logged)."""
@@ -156,7 +173,7 @@ class Tici(HardwareBase):
       return NetworkType.ethernet
     ms = self.get_modem_state()
     if iface.startswith(CELL_IFACES) and ms.get('connected'):
-      name = CELL_NETWORK_TYPES.get(str(ms.get('network_type', '')).lower())
+      name = CELL_NETWORK_TYPES.get(ms.get('network_type', '').lower())
       if name is not None:
         return getattr(NetworkType, name)
     return NetworkType.none
@@ -196,21 +213,19 @@ class Tici(HardwareBase):
       return None
     # modem.py keeps the '+QENG: ' payload with quotes removed: 'servingcell,<state>,"LTE",...'.
     # Drop the 'servingcell,' head so 'extra' keeps the 0.11.1 layout get_networks() parses.
-    extra = str(ms.get('extra', ''))
+    extra = ms.get('extra', '')
     if extra.startswith('servingcell,'):
       extra = extra[len('servingcell,'):]
     # NetworkInfo.channel is UInt16, LTE Band 66/71 EARFCNs are above 65535 and a value out of range kills
     # hardwared's publish thread. Out of range -> 0; the EARFCN is still in 'extra' (QENG servingcell).
     channel = ms.get('channel', 0)
-    if not isinstance(channel, int) or not 0 <= channel <= 0xFFFF:
-      channel = 0
     return {
-      'technology': str(ms.get('network_type', '')).upper(),
-      'operator': str(ms.get('operator', '')),
-      'band': str(ms.get('band', '')),
-      'channel': channel,
+      'technology': ms.get('network_type', '').upper(),
+      'operator': ms.get('operator', ''),
+      'band': ms.get('band', ''),
+      'channel': channel if 0 <= channel <= 0xFFFF else 0,
       'extra': extra,
-      'state': str(ms.get('state', 'UNKNOWN')),
+      'state': ms.get('state', 'UNKNOWN'),
     }
 
   def parse_strength(self, percentage):
@@ -247,8 +262,9 @@ class Tici(HardwareBase):
     """agnos20pnw: LTE is no NetworkManager connection on AGNOS 20, so NM cannot say. The GsmMetered param
     (default "1", the toggle in Settings > Network) is the truth, as upstream 1.0. An unset param is NOT
     read as unmetered: it is metered, and logged (Rule 2: a missing fact never becomes a cheap link)."""
-    if str(self.get_modem_state().get('iccid', '')).startswith(WEBBING_ICCID_PREFIX):
-      return True
+    iccid = self.get_modem_state().get('iccid', '')
+    if not iccid or iccid.startswith(WEBBING_ICCID_PREFIX):
+      return True  # Webbing (comma prime) SIM, or no ICCID known: it may be one, so metered
     from openpilot.common.params import Params
     value = Params().get("GsmMetered")
     if value is None:
@@ -266,7 +282,8 @@ class Tici(HardwareBase):
     # a ppp0 default route is LTE even when the modem state does not (yet) name the generation
     if iface.startswith(CELL_IFACES):
       return self._cell_metered()
-    if network_type != NetworkType.wifi:
+    # the route is read after network_type: if wlan0 took the route in between, NM is asked anyway
+    if network_type != NetworkType.wifi and not iface.startswith('wlan'):
       return super().get_network_metered(network_type)
     try:
       primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
