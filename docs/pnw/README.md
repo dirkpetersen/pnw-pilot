@@ -19,6 +19,7 @@ the deeper per-feature design/rationale docs.
 | [DMROAD2PNW.md](DMROAD2PNW.md) | Road-gated driver-monitoring timeout selector (`DmMode`) |
 | [DM-VARIABLE.md](DM-VARIABLE.md) | Variable driver-monitoring design |
 | [FORDLONG2PNW.md](FORDLONG2PNW.md) | Ford Lightning longitudinal (op-long / ICBM) work |
+| [AGNOS20-PORT.md](AGNOS20-PORT.md) | AGNOS 20.8 port (branch agnos20pnw): modem.service/ppp0 instead of ModemManager, design, on-device test plan, rollback to 19.7 |
 | [FORDSAFETY2PNW.md](FORDSAFETY2PNW.md) | Ford panda safety-C changes (4-signal lateral, reset-latch hardening) |
 | [UPSTREAM2PNW.md](UPSTREAM2PNW.md) | Upstream (commaai) sync / rebase notes |
 | [CAPNP-FORK-ORDINALS.md](CAPNP-FORK-ORDINALS.md) | 🔴 **capnpfork2pnw (BUILT, not shipped)** — the fork's events/PandaState fields out of upstream's `log.capnp` (they collided with 0.11.1/0.11.2/master ordinals); the whole-schema guard; migration of old logs from the writer's own schema; on-device checks before deploy. **Read before touching `cereal/`.** |
