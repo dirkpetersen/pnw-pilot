@@ -82,11 +82,23 @@ class TestNetworkType:
   @pytest.mark.parametrize("nt, expected", [("nr", NetworkType.cell5G), ("utran", NetworkType.cell3G), ("gsm", NetworkType.cell2G)])
   def test_cell_generations(self, tici, nt, expected):
     write_state(tici, {**CONNECTED, "network_type": nt})
+    write_routes(tici, ("ppp0", 1000))
     assert tici.get_network_type() == expected
 
-  def test_hotspot_without_default_route_uses_modem(self, tici):
-    # wlan0 as AP has no default route; the tethering uplink is ppp0
+  def test_hotspot_uses_modem(self, tici):
+    # wlan0 as AP has no default route; the tethering uplink is ppp0 (modem.py's metric 1000 route)
     write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
+    assert tici.get_network_type() == NetworkType.cell4G
+
+  def test_stale_connected_state_without_ppp0_route_is_none(self, tici):
+    # modem.py hung: its file still says connected, but no route goes over the modem
+    write_state(tici, CONNECTED)
+    assert tici.get_network_type() == NetworkType.none
+
+  def test_uppercase_generation(self, tici):
+    write_state(tici, {**CONNECTED, "network_type": "LTE"})
+    write_routes(tici, ("ppp0", 1000))
     assert tici.get_network_type() == NetworkType.cell4G
 
   def test_not_connected_is_none(self, tici):
@@ -126,6 +138,38 @@ class TestCellMetered:
     assert tici.get_network_metered(NetworkType.cell4G) is False
 
 
+class TestPpp0AlwaysMetered:
+  """A live ppp0 default route must never read unmetered, whatever the modem state says (or lacks)."""
+
+  @pytest.mark.parametrize("state", [
+    {**CONNECTED, "network_type": "unknown"},  # first poll lost the AT port to the LPA/qcomgpsd
+    {**CONNECTED, "network_type": "cdma"},     # a name we do not map
+    {},                                        # no modem state at all
+  ])
+  def test_ppp0_route_is_metered(self, tici, state):
+    if state:
+      write_state(tici, state)
+    write_routes(tici, ("ppp0", 1000))
+    nt = tici.get_network_type()
+    assert nt == NetworkType.none
+    assert tici.get_network_metered(nt) is True
+
+  def test_no_route_none_is_unmetered(self, tici):
+    # nothing is up: nothing can cost money, and NM is not asked
+    write_state(tici, {**CONNECTED, "connected": False})
+    assert tici.get_network_metered(NetworkType.none) is False
+
+
+class TestWifiMeteredNmFailure:
+  def test_nm_failure_is_metered_and_logged(self, tici, monkeypatch, mocker):
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: (_ for _ in ()).throw(RuntimeError("dbus timeout"))))
+    write_routes(tici, ("wlan0", 600))
+    assert tici.get_network_metered(NetworkType.wifi) is True
+    assert log.warning.call_count == 1
+
+
 class TestModemFields:
   def test_strength_from_signal_quality(self, tici):
     write_state(tici, CONNECTED)
@@ -153,6 +197,34 @@ class TestModemFields:
     assert info["extra"].startswith("NOCONN,LTE,") and info["operator"] == "Verizon" and info["technology"] == "LTE"
     lte = tici.get_networks()["lte"][0]
     assert (lte["mcc"], lte["mnc"], lte["cid"]) == (311, 480, 0x1A2B3C4)
+
+  @pytest.mark.parametrize("override", [
+    {"channel": 66786, "band": "LTE BAND 66"},  # AWS-3 EARFCN, above UInt16
+    {"channel": 68661, "band": "LTE BAND 71"},  # 600 MHz
+    {"channel": None, "operator": None, "band": None, "state": None, "extra": None, "network_type": None},
+  ])
+  def test_network_info_fits_capnp(self, tici, monkeypatch, override):
+    # hardwared assigns this dict to deviceState.networkInfo; a bad value raises there and kills its thread
+    from cereal import log
+    monkeypatch.setattr(hw.Tici, "get_device_type", lambda self: "tizi")
+    write_state(tici, {**CONNECTED, **override})
+    info = tici.get_network_info()
+    msg = log.Event.new_message()
+    msg.init('deviceState')
+    msg.deviceState.networkInfo = info
+    if isinstance(override.get("channel"), int):
+      assert msg.deviceState.networkInfo.channel == 0
+
+  def test_null_fields_get_defaults(self, tici):
+    write_state(tici, dict.fromkeys(CONNECTED))
+    write_routes(tici, ("ppp0", 1000))
+    assert tici.get_network_type() == NetworkType.none
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+    assert tici.get_network_strength(NetworkType.cell4G) == hw.NetworkStrength.poor
+    assert tici.get_modem_temperatures() == []
+    assert tici.get_modem_data_usage() == (-1, -1)
+    assert tici.get_modem_version() is None
+    assert tici.get_sim_info()["sim_state"] == ["ABSENT"]
 
   def test_version_temps_usage(self, tici):
     assert tici.get_modem_version() is None
@@ -192,43 +264,60 @@ class TestLpaAtClient:
     monkeypatch.setattr(lpa, "LOCK_FILE", str(lock))
     held = []
 
+    def lock_held():
+      # another process (modem.py uses LOCK_NB) must be locked out right now
+      fd = os.open(str(lock), os.O_RDWR)
+      try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+      except BlockingIOError:
+        return True
+      finally:
+        os.close(fd)
+
+    opened = []
+
     class FakeSerial:
       def __init__(self, *a, **kw):
+        # the open itself sets termios on the shared tty: it must happen under the lock too
+        held.append(("open", lock_held(), kw.get("write_timeout")))
         self.lines = []
+        opened.append(self)
+        self.closed = False
+      def __enter__(self):
+        return self
+      def __exit__(self, *a):
+        self.closed = True
+        return False
       def reset_input_buffer(self):
         pass
       def write(self, data):
-        # another process (modem.py uses LOCK_NB) must be locked out right now
-        fd = os.open(str(lock), os.O_RDWR)
-        try:
-          fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-          held.append(False)
-        except BlockingIOError:
-          held.append(True)
-        finally:
-          os.close(fd)
+        held.append(("write", lock_held()))
         self.lines = [b"+CCHO: 3\r\n", b"OK\r\n"]
       def readline(self):
         return self.lines.pop(0) if self.lines else b""
-      def close(self):
-        pass
 
     monkeypatch.setattr(lpa.serial, "Serial", FakeSerial)
     c = lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+    assert held == []  # nothing opened before the first command
     assert c.query('AT+CCHO="X"') == ["+CCHO: 3"]
-    assert held == [True]
+    assert held == [("open", True, 1.0), ("write", True)]
+    # the port is closed again: no fd survives a modem.service restart
+    assert len(opened) == 1 and opened[0].closed
     # and released afterwards
     fd = os.open(str(lock), os.O_RDWR)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     os.close(fd)
 
-  def test_unopenable_port_raises(self, monkeypatch):
+  def test_unopenable_port_raises(self, tmp_path, monkeypatch):
     import openpilot.system.hardware.tici.lpa as lpa
     def boom(*a, **kw):
       raise lpa.serial.SerialException("no such port")
     monkeypatch.setattr(lpa.serial, "Serial", boom)
+    monkeypatch.setattr(lpa, "LOCK_FILE", str(tmp_path / "modem.lock"))
+    c = lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
     with pytest.raises(lpa.serial.SerialException):
-      lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+      c.open_isdr()
 
 
 class TestQcomgpsdAtLock:

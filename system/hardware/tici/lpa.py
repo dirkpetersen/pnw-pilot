@@ -40,27 +40,22 @@ class AtClient:
   def __init__(self, device: str, baud: int, timeout: float, debug: bool) -> None:
     self.debug = debug
     self.channel: str | None = None
-    self._timeout = timeout
-    # no ModemManager D-Bus fallback on AGNOS 20: a port that cannot be opened is an error, raised here
-    self._serial: serial.Serial = serial.Serial(device, baudrate=baud, timeout=timeout)
+    self._device, self._baud, self._timeout = device, baud, timeout
 
   def close(self) -> None:
-    try:
-      if self.channel:
-        self.query(f"AT+CCHC={self.channel}")
-        self.channel = None
-    finally:
-      self._serial.close()
+    if self.channel:
+      self.query(f"AT+CCHC={self.channel}")
+      self.channel = None
 
-  def _send(self, cmd: str) -> None:
+  def _send(self, ser: serial.Serial, cmd: str) -> None:
     if self.debug:
       print(f"SER >> {cmd}", file=sys.stderr)
-    self._serial.write((cmd + "\r").encode("ascii"))
+    ser.write((cmd + "\r").encode("ascii"))
 
-  def _expect(self) -> list[str]:
+  def _expect(self, ser: serial.Serial) -> list[str]:
     lines: list[str] = []
     while True:
-      raw = self._serial.readline()
+      raw = ser.readline()
       if not raw:
         raise TimeoutError("AT command timed out")
       line = raw.decode(errors="ignore").strip()
@@ -78,10 +73,13 @@ class AtClient:
     fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o666)
     try:
       fcntl.flock(fd, fcntl.LOCK_EX)
-      # modem.py uses the same port between our commands; drop anything it left unread
-      self._serial.reset_input_buffer()
-      self._send(cmd)
-      return self._expect()
+      # the port is opened under the lock for each command, as modem.py does: no termios change while
+      # modem.py talks, and no fd kept across a modem.service restart. No ModemManager D-Bus fallback on
+      # AGNOS 20: a port that cannot be opened raises.
+      with serial.Serial(self._device, baudrate=self._baud, timeout=self._timeout, write_timeout=self._timeout) as ser:
+        ser.reset_input_buffer()  # drop anything modem.py left unread
+        self._send(ser, cmd)
+        return self._expect(ser)
     finally:
       fcntl.flock(fd, fcntl.LOCK_UN)
       os.close(fd)
