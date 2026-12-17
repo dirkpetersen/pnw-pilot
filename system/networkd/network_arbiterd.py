@@ -614,7 +614,8 @@ def _modem_state() -> dict:
 
 
 def _lte_throttled_recently() -> bool:
-  p = _run(["journalctl", "-u", MODEM_SERVICE, "--no-pager", "-o", "cat", "--since", f"-{LTE_JOURNAL_WINDOW_S:.0f}s"])
+  # sudo as on 19.7: without journal group rights journalctl exits 0 with NO lines, which reads as "not throttled"
+  p = _run(["sudo", "journalctl", "-u", MODEM_SERVICE, "--no-pager", "-o", "cat", "--since", f"-{LTE_JOURNAL_WINDOW_S:.0f}s"])
   if p is None or p.returncode != 0:
     # an unreadable journal is NOT "not throttled" -- say so; the guard simply cannot act this tick
     cloudlog.warning(f"network_arbiterd: cannot read the {MODEM_SERVICE} journal " +

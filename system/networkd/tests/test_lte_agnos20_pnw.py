@@ -71,7 +71,7 @@ class TestDaemonIO:
     calls, result = ran
     result["out"] = JOURNAL_THROTTLED
     assert d._lte_throttled_recently() is True
-    assert calls[-1][:3] == ["journalctl", "-u", "modem"]
+    assert calls[-1][:4] == ["sudo", "journalctl", "-u", "modem"]  # modem.service logs to the system journal
 
   def test_unreadable_journal_is_logged_not_silent(self, ran, mocker):
     calls, result = ran
