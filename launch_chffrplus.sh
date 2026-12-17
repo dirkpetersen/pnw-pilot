@@ -26,7 +26,8 @@ function agnos_init {
     AGNOS_PY="$DIR/system/hardware/tici/agnos.py"
     MANIFEST="$DIR/system/hardware/tici/agnos.json"
     if $AGNOS_PY --verify $MANIFEST; then
-      sudo reboot
+      # agnos20pnw: reboot returns at once; wait for it instead of starting the updater (and the mismatch marker)
+      sudo reboot && while true; do sleep 1; done
     fi
     $DIR/system/hardware/tici/updater $AGNOS_PY $MANIFEST
     UPDATER_RC=$?
