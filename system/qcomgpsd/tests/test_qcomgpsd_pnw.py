@@ -2,6 +2,7 @@
 It must not hang without a word when another process keeps that lock, and must say why the modem does not answer."""
 import fcntl
 import os
+import sys
 import threading
 
 import openpilot.system.qcomgpsd.qcomgpsd as q
@@ -79,22 +80,100 @@ class TestAtLockTimeout:
     assert result == {"value": "+QGPS: 1"}
 
 
+class TestLockAfterUse:
+  def test_lock_is_free_after_a_command(self, tmp_path, monkeypatch):
+    lock = str(tmp_path / "modem.lock")
+    monkeypatch.setattr(q, "AT_LOCK", lock)
+    monkeypatch.setattr(q, "Serial", FakeSerial)
+    assert q.at_cmd.__wrapped__("AT+QGPS?") == "+QGPS: 1"
+    fd = os.open(lock, os.O_RDWR)
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises BlockingIOError if at_cmd kept it
+    finally:
+      os.close(fd)
+    assert q._at_lock_file is None
+
+  def test_signal_handler_can_send_while_a_command_is_interrupted(self, tmp_path, monkeypatch):
+    """cleanup() runs on top of an interrupted at_cmd(); its teardown at_cmd() must not wait on that call's lock."""
+    lock = str(tmp_path / "modem.lock")
+    monkeypatch.setattr(q, "AT_LOCK", lock)
+    monkeypatch.setattr(q, "AT_LOCK_TIMEOUT", 0.3)
+    nested = []
+
+    class InterruptedSerial(FakeSerial):
+      def write(self, data):
+        if not nested:  # the "signal" arrives while the outer command holds the lock
+          nested.append(None)
+          q.release_interrupted_at_lock()
+          nested[0] = q.at_cmd.__wrapped__("AT+QGPSEND")
+        super().write(data)
+    monkeypatch.setattr(q, "Serial", InterruptedSerial)
+    result = _run_in_thread(lambda: q.at_cmd.__wrapped__("AT+QGPS?"))
+    assert "error" not in result, result
+    assert nested == ["+QGPS: 1"]
+
+
+class TestErrorRepliesAreLogged:
+  def test_error_reply_logged_once_per_change(self, tmp_path, monkeypatch):
+    monkeypatch.setattr(q, "AT_LOCK", str(tmp_path / "modem.lock"))
+    monkeypatch.setattr(q, "_last_at_error", None)
+    replies = []
+
+    class ReplySerial(FakeSerial):
+      def write(self, data):
+        self.lines = [replies.pop(0)]
+    monkeypatch.setattr(q, "Serial", ReplySerial)
+    warnings = []
+    monkeypatch.setattr(q.cloudlog, "warning", lambda msg, *a, **kw: warnings.append(msg))
+    replies.extend([b"+CME ERROR: 505\r\n", b"+CME ERROR: 505\r\n", b"ERROR\r\n", b"OK\r\n", b"ERROR\r\n"])
+    for _ in range(5):
+      assert q.at_cmd.__wrapped__("AT+QGPS=1") == ""
+    assert warnings == ["qcomgpsd: AT+QGPS=1 -> +CME ERROR: 505", "qcomgpsd: AT+QGPS=1 -> ERROR", "qcomgpsd: AT+QGPS=1 -> ERROR"]
+
+
+class TestXtraTime:
+  def test_no_valid_time_sends_nothing(self, monkeypatch):
+    sent = []
+    monkeypatch.setattr(q, "at_cmd", sent.append)
+    monkeypatch.setattr(q, "system_time_valid", lambda: False)
+    assert q.inject_xtra_time() is False
+    assert sent == []
+
+  def test_valid_time_is_injected(self, monkeypatch):
+    sent = []
+    monkeypatch.setattr(q, "at_cmd", sent.append)
+    monkeypatch.setattr(q, "system_time_valid", lambda: True)
+    assert q.inject_xtra_time() is True
+    assert len(sent) == 1 and sent[0].startswith("AT+QGPSXTRATIME=0,")
+
+
 class TestWaitForModemIsLoud:
-  def test_failures_are_logged_until_the_modem_answers(self, tmp_path, monkeypatch):
+  def _setup(self, tmp_path, monkeypatch, replies):
     port = tmp_path / "modem_at0"
     port.touch()
     monkeypatch.setattr(q, "AT_PORT", str(port))
     monkeypatch.setattr(q.time, "sleep", lambda s: None)
-    replies = [RuntimeError("no reply"), RuntimeError("no reply"), "+QGPS: 0"]
 
-    def fake_at_cmd(cmd):
+    def one_try(cmd):
       r = replies.pop(0)
       if isinstance(r, Exception):
         raise r
       return r
-    monkeypatch.setattr(q, "at_cmd", fake_at_cmd)
+
+    def with_retry(cmd):  # what @retry raises: the real reason is gone
+      try:
+        return one_try(cmd)
+      except Exception:
+        raise Exception("at_cmd failed after retry") from None
+    with_retry.__wrapped__ = one_try
+    monkeypatch.setattr(q, "at_cmd", with_retry)
     logged = []
-    monkeypatch.setattr(q.cloudlog, "exception", lambda msg, *a, **kw: logged.append(msg))
+    monkeypatch.setattr(q.cloudlog, "exception", lambda msg, *a, **kw: logged.append(repr(sys.exc_info()[1])))
+    return logged
+
+  def test_each_new_reason_is_logged_with_the_real_error(self, tmp_path, monkeypatch):
+    replies = [PermissionError("modem_at0"), PermissionError("modem_at0"), RuntimeError("AT command timeout"), "+QGPS: 0"]
+    logged = self._setup(tmp_path, monkeypatch, replies)
     q.wait_for_modem()
     assert replies == []
-    assert len(logged) == 2
+    assert logged == [repr(PermissionError("modem_at0")), repr(RuntimeError("AT command timeout"))]
