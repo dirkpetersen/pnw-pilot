@@ -1,0 +1,231 @@
+"""agnos20pnw: the Tici hardware layer reads AGNOS 20's modem state (/dev/shm/modem) instead of ModemManager.
+
+Fakes: a temp JSON file stands in for /dev/shm/modem, a temp route table for /proc/net/route (ppp0 / wlan0)."""
+import json
+
+import pytest
+
+import openpilot.common.params as params_mod
+import openpilot.system.hardware.tici.hardware as hw
+from openpilot.system.hardware import hardwared
+from openpilot.system.hardware.base import NetworkType
+
+ROUTE_HEADER = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+
+# what AGNOS 20.8 modem.py publishes while connected (keys from its INITIAL_STATE)
+CONNECTED = {
+  "seconds_since_boot": 123.4, "state": "CONNECTED", "connected": True, "ip_address": "10.17.1.2",
+  "iccid": "89148000001234567890", "mcc_mnc": "311480", "imei": "861234567890123", "modem_version": "EG25GGBR07A08M2G",
+  "signal_strength": 20, "signal_quality": 64, "network_type": "lte", "operator": "Verizon", "band": "LTE BAND 13",
+  "channel": 5230, "registration": "home", "temperatures": [31, 33, 30], "tx_bytes": 1000, "rx_bytes": 5000,
+  "extra": "servingcell,NOCONN,LTE,FDD,311,480,1A2B3C4,123,5230,13,3,3,6F01,-95,-11,-65,14,40",
+}
+
+
+REAL_ROUTE_IFACE = hw.get_default_route_iface  # the real parser, pointed at the fake route table below
+
+
+class FakeParams:
+  values: dict = {}
+
+  def get(self, key):
+    return self.values.get(key)
+
+
+@pytest.fixture
+def tici(tmp_path, monkeypatch):
+  state = tmp_path / "modem"
+  route = tmp_path / "route"
+  route.write_text(ROUTE_HEADER)
+  monkeypatch.setattr(hw, "MODEM_STATE_PATH", str(state))
+  monkeypatch.setattr(hw, "get_default_route_iface", lambda: REAL_ROUTE_IFACE(str(route)))
+  monkeypatch.setattr(params_mod, "Params", FakeParams)
+  FakeParams.values = {"GsmMetered": True}
+  t = hw.Tici()
+  t.state_file, t.route_file = state, route
+  return t
+
+
+def write_state(t, state):
+  t.state_file.write_text(json.dumps(state))
+
+
+def write_routes(t, *routes):
+  lines = [f"{iface}\t00000000\t0101A8C0\t0003\t0\t0\t{metric}\t00000000\t0\t0\t0\n" for iface, metric in routes]
+  t.route_file.write_text(ROUTE_HEADER + "".join(lines))
+
+
+class TestModemState:
+  def test_missing_file_is_empty(self, tici):
+    assert tici.get_modem_state() == {}
+
+  def test_bad_json_is_empty(self, tici):
+    tici.state_file.write_text("{not json")
+    assert tici.get_modem_state() == {}
+
+  def test_reads_state(self, tici):
+    write_state(tici, CONNECTED)
+    assert tici.get_modem_state()["operator"] == "Verizon"
+
+
+class TestNetworkType:
+  def test_wifi_default_route_wins_over_ppp0(self, tici):
+    write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000), ("wlan0", 600))
+    assert tici.get_network_type() == NetworkType.wifi
+
+  def test_ppp0_only_is_lte(self, tici):
+    write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
+    assert tici.get_network_type() == NetworkType.cell4G
+
+  @pytest.mark.parametrize("nt, expected", [("nr", NetworkType.cell5G), ("utran", NetworkType.cell3G), ("gsm", NetworkType.cell2G)])
+  def test_cell_generations(self, tici, nt, expected):
+    write_state(tici, {**CONNECTED, "network_type": nt})
+    assert tici.get_network_type() == expected
+
+  def test_hotspot_without_default_route_uses_modem(self, tici):
+    # wlan0 as AP has no default route; the tethering uplink is ppp0
+    write_state(tici, CONNECTED)
+    assert tici.get_network_type() == NetworkType.cell4G
+
+  def test_not_connected_is_none(self, tici):
+    write_state(tici, {**CONNECTED, "connected": False, "state": "SEARCHING"})
+    assert tici.get_network_type() == NetworkType.none
+
+  def test_no_modem_state_is_none(self, tici):
+    assert tici.get_network_type() == NetworkType.none
+
+
+class TestCellMetered:
+  def test_gsm_metered_on(self, tici):
+    write_state(tici, CONNECTED)
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+
+  def test_gsm_metered_off(self, tici):
+    write_state(tici, CONNECTED)
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is False
+
+  def test_unset_param_is_metered(self, tici):
+    # an absent fact must never become a cheap link
+    write_state(tici, CONNECTED)
+    FakeParams.values = {}
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+
+  def test_webbing_sim_is_metered_even_if_param_off(self, tici):
+    write_state(tici, {**CONNECTED, "iccid": hw.WEBBING_ICCID_PREFIX + "000000000001"})
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+
+  def test_cell_never_asks_networkmanager(self, tici, monkeypatch):
+    # LTE is outside NM on AGNOS 20; a cell answer must not depend on the NM D-Bus at all
+    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: (_ for _ in ()).throw(AssertionError("NM used"))))
+    write_state(tici, CONNECTED)
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is False
+
+
+class TestModemFields:
+  def test_strength_from_signal_quality(self, tici):
+    write_state(tici, CONNECTED)
+    assert tici.get_network_strength(NetworkType.cell4G) == hw.NetworkStrength.good
+
+  def test_sim_info(self, tici):
+    write_state(tici, CONNECTED)
+    info = tici.get_sim_info()
+    assert info["sim_id"] == CONNECTED["iccid"] and info["sim_state"] == ["READY"] and info["data_connected"] is True
+    tici.state_file.unlink()
+    assert tici.get_sim_info()["sim_state"] == ["ABSENT"]
+
+  def test_imei_raises_until_known(self, tici):
+    with pytest.raises(RuntimeError):
+      tici.get_imei(0)
+    write_state(tici, CONNECTED)
+    assert tici.get_imei(0) == CONNECTED["imei"]
+    assert tici.get_imei(1) == ""
+
+  def test_network_info_keeps_0111_extra_layout(self, tici, monkeypatch):
+    monkeypatch.setattr(hw.Tici, "get_device_type", lambda self: "tizi")
+    monkeypatch.setattr(hw.iwlist, "scan", lambda: None)
+    write_state(tici, CONNECTED)
+    info = tici.get_network_info()
+    assert info["extra"].startswith("NOCONN,LTE,") and info["operator"] == "Verizon" and info["technology"] == "LTE"
+    lte = tici.get_networks()["lte"][0]
+    assert (lte["mcc"], lte["mnc"], lte["cid"]) == (311, 480, 0x1A2B3C4)
+
+  def test_version_temps_usage(self, tici):
+    assert tici.get_modem_version() is None
+    assert tici.get_modem_data_usage() == (-1, -1)
+    write_state(tici, CONNECTED)
+    assert tici.get_modem_version() == CONNECTED["modem_version"]
+    assert tici.get_modem_temperatures() == [31, 33, 30]
+    assert tici.get_modem_data_usage() == (1000, 5000)
+
+
+class TestReportModemState:
+  def test_logs_only_on_change(self, mocker):
+    log = mocker.patch.object(hardwared, "cloudlog")
+    ok = hardwared.report_modem_state({}, None)
+    assert ok is False and log.error.call_count == 1
+    ok = hardwared.report_modem_state({}, ok)
+    assert log.error.call_count == 1
+    ok = hardwared.report_modem_state(CONNECTED, ok)
+    assert ok is True and log.warning.call_count == 1
+    hardwared.report_modem_state(CONNECTED, ok)
+    assert log.warning.call_count == 1 and log.error.call_count == 1
+
+  def test_present_at_start_is_quiet(self, mocker):
+    log = mocker.patch.object(hardwared, "cloudlog")
+    assert hardwared.report_modem_state(CONNECTED, None) is True
+    assert log.error.call_count == 0 and log.warning.call_count == 0
+
+
+class TestLpaAtClient:
+  """The LPA shares the AT port with AGNOS modem.py: every command must hold /dev/shm/modem.lock."""
+
+  def test_query_holds_modem_lock(self, tmp_path, monkeypatch):
+    import fcntl
+    import os
+    import openpilot.system.hardware.tici.lpa as lpa
+    lock = tmp_path / "modem.lock"
+    monkeypatch.setattr(lpa, "LOCK_FILE", str(lock))
+    held = []
+
+    class FakeSerial:
+      def __init__(self, *a, **kw):
+        self.lines = []
+      def reset_input_buffer(self):
+        pass
+      def write(self, data):
+        # another process (modem.py uses LOCK_NB) must be locked out right now
+        fd = os.open(str(lock), os.O_RDWR)
+        try:
+          fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          held.append(False)
+        except BlockingIOError:
+          held.append(True)
+        finally:
+          os.close(fd)
+        self.lines = [b"+CCHO: 3\r\n", b"OK\r\n"]
+      def readline(self):
+        return self.lines.pop(0) if self.lines else b""
+      def close(self):
+        pass
+
+    monkeypatch.setattr(lpa.serial, "Serial", FakeSerial)
+    c = lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+    assert c.query('AT+CCHO="X"') == ["+CCHO: 3"]
+    assert held == [True]
+    # and released afterwards
+    fd = os.open(str(lock), os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.close(fd)
+
+  def test_unopenable_port_raises(self, monkeypatch):
+    import openpilot.system.hardware.tici.lpa as lpa
+    def boom(*a, **kw):
+      raise lpa.serial.SerialException("no such port")
+    monkeypatch.setattr(lpa.serial, "Serial", boom)
+    with pytest.raises(lpa.serial.SerialException):
+      lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)

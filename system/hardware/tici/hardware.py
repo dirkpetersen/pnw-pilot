@@ -1,8 +1,7 @@
-import math
+import json
 import os
 import subprocess
 import time
-import tempfile
 from enum import IntEnum
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -20,29 +19,16 @@ NM = 'org.freedesktop.NetworkManager'
 NM_CON_ACT = NM + '.Connection.Active'
 NM_DEV = NM + '.Device'
 NM_DEV_WL = NM + '.Device.Wireless'
-NM_DEV_STATS = NM + '.Device.Statistics'
 NM_AP = NM + '.AccessPoint'
 DBUS_PROPS = 'org.freedesktop.DBus.Properties'
 
-MM = 'org.freedesktop.ModemManager1'
-MM_MODEM = MM + ".Modem"
-MM_MODEM_SIMPLE = MM + ".Modem.Simple"
-MM_SIM = MM + ".Sim"
-
-class MM_MODEM_STATE(IntEnum):
-  FAILED        = -1
-  UNKNOWN       = 0
-  INITIALIZING  = 1
-  LOCKED        = 2
-  DISABLED      = 3
-  DISABLING     = 4
-  ENABLING      = 5
-  ENABLED       = 6
-  SEARCHING     = 7
-  REGISTERED    = 8
-  DISCONNECTING = 9
-  CONNECTING    = 10
-  CONNECTED     = 11
+# agnos20pnw: AGNOS 20 has no ModemManager. Its modem.service (/usr/comma/modem.py) owns the modem, runs
+# pppd on ppp0 outside NetworkManager, and publishes its state as JSON here (same file upstream openpilot
+# 1.0 reads). The AT port is shared through a flock on MODEM_LOCK_PATH.
+MODEM_STATE_PATH = "/dev/shm/modem"
+MODEM_LOCK_PATH = "/dev/shm/modem.lock"
+WEBBING_ICCID_PREFIX = "8985235"  # comma prime SIM, always metered (same prefix as AGNOS modem.py)
+CELL_NETWORK_TYPES = {'nr': 'cell5G', 'lte': 'cell4G', 'utran': 'cell3G', 'umts': 'cell3G', 'gsm': 'cell2G'}
 
 class NMMetered(IntEnum):
   NM_METERED_UNKNOWN = 0
@@ -52,14 +38,11 @@ class NMMetered(IntEnum):
   NM_METERED_GUESS_NO = 4
 
 TIMEOUT = 0.1
-REFRESH_RATE_MS = 1000
 
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
 
-# https://developer.gnome.org/ModemManager/unstable/ModemManager-Flags-and-Enumerations.html#MMModemAccessTechnology
-MM_MODEM_ACCESS_TECHNOLOGY_UMTS = 1 << 5
-MM_MODEM_ACCESS_TECHNOLOGY_LTE = 1 << 14
+CELL_TYPES = (NetworkType.cell2G, NetworkType.cell3G, NetworkType.cell4G, NetworkType.cell5G)
 
 
 def affine_irq(val, action):
@@ -70,6 +53,12 @@ def affine_irq(val, action):
 
   for i in irqs:
     sudo_write(str(val), f"/proc/irq/{i}/smp_affinity_list")
+
+def get_default_route_iface(route_path="/proc/net/route"):
+  """The interface of the lowest-metric IPv4 default route (wlan0, ppp0, ...), or None. Same as upstream 1.0."""
+  with open(route_path) as f:
+    routes = [(int(route[6]), route[0]) for line in f.readlines()[1:] if (route := line.split())[1] == "00000000" and int(route[3], 16) & 0x1]
+  return min(routes)[1] if routes else None
 
 @lru_cache
 def get_device_type():
@@ -88,15 +77,21 @@ class Tici(HardwareBase):
   def nm(self):
     return self.bus.get_object(NM, '/org/freedesktop/NetworkManager')
 
-  @property # this should not be cached, in case the modemmanager restarts
-  def mm(self):
-    return self.bus.get_object(MM, '/org/freedesktop/ModemManager1')
-
   @cached_property
   def amplifier(self):
     if self.get_device_type() == "mici":
       return None
     return Amplifier()
+
+  def get_modem_state(self) -> dict:
+    """AGNOS modem.py's state, or {} if the file is missing or unreadable. {} means "no modem state",
+    never "modem down": hardwared logs the missing file (Rule 2), callers must not read {} as a fact."""
+    try:
+      with open(MODEM_STATE_PATH) as f:
+        state = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+      return {}
+    return state if isinstance(state, dict) else {}
 
   def get_os_version(self):
     with open("/VERSION") as f:
@@ -137,68 +132,38 @@ class Tici(HardwareBase):
       f.write(f"{value}\n")
 
   def get_network_type(self):
+    # agnos20pnw: same method as upstream 1.0. WiFi/ethernet own the default route when they are up
+    # (wlan0 metric 600 < ppp0 1000); otherwise the modem state says whether LTE carries data.
     try:
-      primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      primary_connection = self.bus.get_object(NM, primary_connection)
-      primary_type = primary_connection.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-
-      if primary_type == '802-3-ethernet':
-        return NetworkType.ethernet
-      elif primary_type == '802-11-wireless':
+      iface = get_default_route_iface()
+      if iface is not None and iface.startswith('wlan'):
         return NetworkType.wifi
-      else:
-        active_connections = self.nm.Get(NM, 'ActiveConnections', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-        for conn in active_connections:
-          c = self.bus.get_object(NM, conn)
-          tp = c.Get(NM_CON_ACT, 'Type', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-          if tp == 'gsm':
-            modem = self.get_modem()
-            access_t = modem.Get(MM_MODEM, 'AccessTechnologies', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-            if access_t >= MM_MODEM_ACCESS_TECHNOLOGY_LTE:
-              return NetworkType.cell4G
-            elif access_t >= MM_MODEM_ACCESS_TECHNOLOGY_UMTS:
-              return NetworkType.cell3G
-            else:
-              return NetworkType.cell2G
-    except Exception:
+      if iface is not None and iface.startswith('eth'):
+        return NetworkType.ethernet
+    except (OSError, ValueError, IndexError):
       pass
 
+    ms = self.get_modem_state()
+    if ms.get('connected'):
+      name = CELL_NETWORK_TYPES.get(ms.get('network_type', ''))
+      if name is not None:
+        return getattr(NetworkType, name)
     return NetworkType.none
-
-  def get_modem(self):
-    objects = self.mm.GetManagedObjects(dbus_interface="org.freedesktop.DBus.ObjectManager", timeout=TIMEOUT)
-    modem_path = list(objects.keys())[0]
-    return self.bus.get_object(MM, modem_path)
 
   def get_wlan(self):
     wlan_path = self.nm.GetDeviceByIpIface('wlan0', dbus_interface=NM, timeout=TIMEOUT)
     return self.bus.get_object(NM, wlan_path)
 
-  def get_wwan(self):
-    wwan_path = self.nm.GetDeviceByIpIface('wwan0', dbus_interface=NM, timeout=TIMEOUT)
-    return self.bus.get_object(NM, wwan_path)
-
   def get_sim_info(self):
-    modem = self.get_modem()
-    sim_path = modem.Get(MM_MODEM, 'Sim', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-
-    if sim_path == "/":
-      return {
-        'sim_id': '',
-        'mcc_mnc': None,
-        'network_type': ["Unknown"],
-        'sim_state': ["ABSENT"],
-        'data_connected': False
-      }
-    else:
-      sim = self.bus.get_object(MM, sim_path)
-      return {
-        'sim_id': str(sim.Get(MM_SIM, 'SimIdentifier', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)),
-        'mcc_mnc': str(sim.Get(MM_SIM, 'OperatorIdentifier', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)),
-        'network_type': ["Unknown"],
-        'sim_state': ["READY"],
-        'data_connected': modem.Get(MM_MODEM, 'State', dbus_interface=DBUS_PROPS, timeout=TIMEOUT) == MM_MODEM_STATE.CONNECTED,
-      }
+    ms = self.get_modem_state()
+    sim_id = ms.get('iccid', '')
+    return {
+      'sim_id': sim_id,
+      'mcc_mnc': ms.get('mcc_mnc') or None,
+      'network_type': ["Unknown"],
+      'sim_state': ["READY"] if sim_id else ["ABSENT"],
+      'data_connected': bool(ms.get('connected', False)),
+    }
 
   def get_sim_lpa(self) -> LPABase:
     return TiciLPA()
@@ -206,40 +171,31 @@ class Tici(HardwareBase):
   def get_imei(self, slot):
     if slot != 0:
       return ""
-
-    return str(self.get_modem().Get(MM_MODEM, 'EquipmentIdentifier', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
+    imei = self.get_modem_state().get('imei', '')
+    if not imei:
+      # registration retries on an exception; an empty IMEI would register without one
+      raise RuntimeError(f"no IMEI yet: {MODEM_STATE_PATH} missing or modem not initialized")
+    return imei
 
   def get_network_info(self):
     if self.get_device_type() == "mici":
       return None
-    try:
-      modem = self.get_modem()
-      info = modem.Command("AT+QNWINFO", math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
-      extra = modem.Command('AT+QENG="servingcell"', math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
-      state = modem.Get(MM_MODEM, 'State', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-    except Exception:
+    ms = self.get_modem_state()
+    if not ms:
       return None
-
-    if info and info.startswith('+QNWINFO: '):
-      info = info.replace('+QNWINFO: ', '').replace('"', '').split(',')
-      extra = "" if extra is None else extra.replace('+QENG: "servingcell",', '').replace('"', '')
-      state = "" if state is None else MM_MODEM_STATE(state).name
-
-      if len(info) != 4:
-        return None
-
-      technology, operator, band, channel = info
-
-      return({
-        'technology': technology,
-        'operator': operator,
-        'band': band,
-        'channel': int(channel),
-        'extra': extra,
-        'state': state,
-      })
-    else:
-      return None
+    # modem.py keeps the '+QENG: ' payload with quotes removed: 'servingcell,<state>,"LTE",...'.
+    # Drop the 'servingcell,' head so 'extra' keeps the 0.11.1 layout get_networks() parses.
+    extra = ms.get('extra', '')
+    if extra.startswith('servingcell,'):
+      extra = extra[len('servingcell,'):]
+    return {
+      'technology': ms.get('network_type', '').upper(),
+      'operator': ms.get('operator', ''),
+      'band': ms.get('band', ''),
+      'channel': ms.get('channel', 0),
+      'extra': extra,
+      'state': ms.get('state', 'UNKNOWN'),
+    }
 
   def parse_strength(self, percentage):
     if percentage < 25:
@@ -265,15 +221,29 @@ class Tici(HardwareBase):
           strength = int(active_ap.Get(NM_AP, 'Strength', dbus_interface=DBUS_PROPS, timeout=TIMEOUT))
           network_strength = self.parse_strength(strength)
       else:  # Cellular
-        modem = self.get_modem()
-        strength = int(modem.Get(MM_MODEM, 'SignalQuality', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)[0])
-        network_strength = self.parse_strength(strength)
+        network_strength = self.parse_strength(int(self.get_modem_state().get('signal_quality', 0)))
     except Exception:
       pass
 
     return network_strength
 
+  def _cell_metered(self) -> bool:
+    """agnos20pnw: LTE is no NetworkManager connection on AGNOS 20, so NM cannot say. The GsmMetered param
+    (default "1", the toggle in Settings > Network) is the truth, as upstream 1.0. An unset param is NOT
+    read as unmetered: it is metered, and logged (Rule 2: a missing fact never becomes a cheap link)."""
+    if self.get_modem_state().get('iccid', '').startswith(WEBBING_ICCID_PREFIX):
+      return True
+    from openpilot.common.params import Params
+    value = Params().get("GsmMetered")
+    if value is None:
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning("GsmMetered is unset: treating LTE as METERED")
+      return True
+    return bool(value)
+
   def get_network_metered(self, network_type) -> bool:
+    if network_type in CELL_TYPES:
+      return self._cell_metered()
     try:
       primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
       primary_connection = self.bus.get_object(NM, primary_connection)
@@ -286,30 +256,16 @@ class Tici(HardwareBase):
         if network_type == NetworkType.wifi:
           if metered_prop in [NMMetered.NM_METERED_YES, NMMetered.NM_METERED_GUESS_YES]:
             return True
-        elif network_type in [NetworkType.cell2G, NetworkType.cell3G, NetworkType.cell4G, NetworkType.cell5G]:
-          if metered_prop == NMMetered.NM_METERED_NO:
-            return False
     except Exception:
       pass
 
     return super().get_network_metered(network_type)
 
   def get_modem_version(self):
-    try:
-      modem = self.get_modem()
-      return modem.Get(MM_MODEM, 'Revision', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-    except Exception:
-      return None
+    return self.get_modem_state().get('modem_version') or None
 
   def get_modem_temperatures(self):
-    timeout = 0.2  # Default timeout is too short
-    try:
-      modem = self.get_modem()
-      temps = modem.Command("AT+QTEMP", math.ceil(timeout), dbus_interface=MM_MODEM, timeout=timeout)
-      return list(filter(lambda t: t != 255, map(int, temps.split(' ')[1].split(','))))
-    except Exception:
-      return []
-
+    return list(self.get_modem_state().get('temperatures', []))
 
   def get_current_power_draw(self):
     return (self.read_param_file("/sys/class/hwmon/hwmon1/power1_input", int) / 1e6)
@@ -455,84 +411,15 @@ class Tici(HardwareBase):
     except subprocess.CalledProcessException as e:
       print(str(e))
 
-  def configure_modem(self):
-    sim_id = self.get_sim_info().get('sim_id', '')
-
-    cmds = []
-    modem = self.get_modem()
-
-    # Quectel EG25
-    if self.get_device_type() in ("tizi", ):
-      # clear out old blue prime initial APN
-      os.system('mmcli -m any --3gpp-set-initial-eps-bearer-settings="apn="')
-
-      cmds += [
-        # SIM hot swap
-        'AT+QSIMDET=1,0',
-        'AT+QSIMSTAT=1',
-
-        # configure modem as data-centric
-        'AT+QNVW=5280,0,"0102000000000000"',
-        'AT+QNVFW="/nv/item_files/ims/IMS_enable",00',
-        'AT+QNVFW="/nv/item_files/modem/mmode/ue_usage_setting",01',
-      ]
-
-    # Quectel EG916
-    else:
-      # this modem gets upset with too many AT commands
-      if sim_id is None or len(sim_id) == 0:
-        cmds += [
-          # SIM sleep disable
-          'AT$QCSIMSLEEP=0',
-          'AT$QCSIMCFG=SimPowerSave,0',
-
-          # ethernet config
-          'AT$QCPCFG=usbNet,1',
-        ]
-
-    for cmd in cmds:
-      try:
-        modem.Command(cmd, math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
-      except Exception:
-        pass
-
-    # eSIM prime
-    dest = "/etc/NetworkManager/system-connections/esim.nmconnection"
-    try:
-      prime = self.get_sim_lpa().is_comma_profile(sim_id)
-    except Exception as e:
-      # Deliberately broad. get_sim_lpa() constructs TiciLPA, which opens the modem serial
-      # port and selects the eUICC ISD-R applet (AT+CCHO). On a device running a physical SIM
-      # there is no eUICC, so the modem answers ERROR and lpa raises RuntimeError. A serial,
-      # dbus, or timeout failure is treated the same: no usable eUICC *this boot* (on a
-      # comma-eSIM device the prime is retried at the next boot since dest stays absent).
-      # The only thing downstream is the convenience nmconnection for a comma eSIM profile,
-      # so "don't prime" is the right outcome for all of them. Unhandled, the exception escaped
-      # configure_modem() before hardwared set modem_configured, so the whole AT sequence
-      # re-ran on the next tick ("this modem gets upset with too many AT commands").
-      # Imported here, not at module level: common.swaglog -> system.hardware.hw ->
-      # system.hardware -> this module is a cycle in both directions.
-      from openpilot.common.swaglog import cloudlog
-      cloudlog.warning(f"eSIM prime skipped: LPA/ISD-R channel unavailable (physical SIM, or a transient modem/serial fault on an eUICC device): {e!r}")
-      prime = False
-    if prime and not os.path.exists(dest):
-      with open(Path(__file__).parent/'esim.nmconnection') as f, tempfile.NamedTemporaryFile(mode='w') as tf:
-        dat = f.read()
-        dat = dat.replace("sim-id=", f"sim-id={sim_id}")
-        tf.write(dat)
-        tf.flush()
-
-        # needs to be root
-        os.system(f"sudo cp {tf.name} {dest}")
-      os.system(f"sudo nmcli con load {dest}")
+  # agnos20pnw: no configure_modem(). AGNOS 20's modem.py configures the modem itself (EG25 data-centric
+  # settings, APN from GsmApn, roaming from GsmRoaming) and there is no NetworkManager gsm profile to prime.
 
   def reboot_modem(self):
-    modem = self.get_modem()
-    for state in (0, 1):
-      try:
-        modem.Command(f'AT+CFUN={state}', math.ceil(TIMEOUT), dbus_interface=MM_MODEM, timeout=TIMEOUT)
-      except Exception:
-        pass
+    # modem.py owns the AT port; restarting its service re-initializes the modem and re-dials
+    from openpilot.common.swaglog import cloudlog
+    r = subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True, text=True, check=False)
+    if r.returncode != 0:
+      cloudlog.error(f"reboot_modem: systemctl restart modem failed rc={r.returncode}: {r.stderr.strip()}")
 
   def get_networks(self):
     r = {}
@@ -562,20 +449,9 @@ class Tici(HardwareBase):
     return r
 
   def get_modem_data_usage(self):
-    try:
-      wwan = self.get_wwan()
-
-      # Ensure refresh rate is set so values don't go stale
-      refresh_rate = wwan.Get(NM_DEV_STATS, 'RefreshRateMs', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      if refresh_rate != REFRESH_RATE_MS:
-        u = type(refresh_rate)
-        wwan.Set(NM_DEV_STATS, 'RefreshRateMs', u(REFRESH_RATE_MS), dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-
-      tx = wwan.Get(NM_DEV_STATS, 'TxBytes', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      rx = wwan.Get(NM_DEV_STATS, 'RxBytes', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      return int(tx), int(rx)
-    except Exception:
-      return -1, -1
+    # ppp0 byte counters, as modem.py publishes them. -1 = unknown (no modem state)
+    ms = self.get_modem_state()
+    return int(ms.get('tx_bytes', -1)), int(ms.get('rx_bytes', -1))
 
   def has_internal_panda(self):
     return True
@@ -609,7 +485,6 @@ class Tici(HardwareBase):
 
 if __name__ == "__main__":
   t = Tici()
-  t.configure_modem()
   t.initialize_hardware()
   t.set_power_save(False)
   print(t.get_sim_info())

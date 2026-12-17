@@ -2,7 +2,7 @@
 
 import atexit
 import base64
-import math
+import fcntl
 import os
 import serial
 import sys
@@ -12,13 +12,14 @@ from collections.abc import Generator
 from openpilot.system.hardware.base import LPABase, Profile
 
 
-DEFAULT_DEVICE = "/dev/ttyUSB2"
+# agnos20pnw: AGNOS 20's modem.py links whichever ttyUSB answers AT here (the numbers move between
+# enumerations) and shares the port through a flock on LOCK_FILE, so every command takes that lock.
+DEFAULT_DEVICE = "/dev/modem_at0"
+LOCK_FILE = "/dev/shm/modem.lock"
 DEFAULT_BAUD = 9600
 DEFAULT_TIMEOUT = 5.0
 # https://euicc-manual.osmocom.org/docs/lpa/applet-id/
 ISDR_AID = "A0000005591010FFFFFFFF8900000100"
-MM = "org.freedesktop.ModemManager1"
-MM_MODEM = MM + ".Modem"
 ES10X_MSS = 120
 DEBUG = os.environ.get("DEBUG") == "1"
 
@@ -40,12 +41,8 @@ class AtClient:
     self.debug = debug
     self.channel: str | None = None
     self._timeout = timeout
-    self._serial: serial.Serial | None = None
-    try:
-      self._serial = serial.Serial(device, baudrate=baud, timeout=timeout)
-      self._serial.reset_input_buffer()
-    except (serial.SerialException, PermissionError, OSError):
-      pass
+    # no ModemManager D-Bus fallback on AGNOS 20: a port that cannot be opened is an error, raised here
+    self._serial: serial.Serial = serial.Serial(device, baudrate=baud, timeout=timeout)
 
   def close(self) -> None:
     try:
@@ -53,8 +50,7 @@ class AtClient:
         self.query(f"AT+CCHC={self.channel}")
         self.channel = None
     finally:
-      if self._serial:
-        self._serial.close()
+      self._serial.close()
 
   def _send(self, cmd: str) -> None:
     if self.debug:
@@ -78,32 +74,17 @@ class AtClient:
         raise RuntimeError(f"AT command failed: {line}")
       lines.append(line)
 
-  def _get_modem(self):
-    import dbus
-    bus = dbus.SystemBus()
-    mm = bus.get_object(MM, '/org/freedesktop/ModemManager1')
-    objects = mm.GetManagedObjects(dbus_interface="org.freedesktop.DBus.ObjectManager", timeout=self._timeout)
-    modem_path = list(objects.keys())[0]
-    return bus.get_object(MM, modem_path)
-
-  def _dbus_query(self, cmd: str) -> list[str]:
-    if self.debug:
-      print(f"DBUS >> {cmd}", file=sys.stderr)
-    try:
-      result = str(self._get_modem().Command(cmd, math.ceil(self._timeout), dbus_interface=MM_MODEM, timeout=self._timeout))
-    except Exception as e:
-      raise RuntimeError(f"AT command failed: {e}") from e
-    lines = [line.strip() for line in result.splitlines() if line.strip()]
-    if self.debug:
-      for line in lines:
-        print(f"DBUS << {line}", file=sys.stderr)
-    return lines
-
   def query(self, cmd: str) -> list[str]:
-    if self._serial:
+    fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o666)
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX)
+      # modem.py uses the same port between our commands; drop anything it left unread
+      self._serial.reset_input_buffer()
       self._send(cmd)
       return self._expect()
-    return self._dbus_query(cmd)
+    finally:
+      fcntl.flock(fd, fcntl.LOCK_UN)
+      os.close(fd)
 
   def open_isdr(self) -> None:
     # close any stale logical channel from a previous crashed session

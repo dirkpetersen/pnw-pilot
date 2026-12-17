@@ -96,15 +96,27 @@ def touch_thread(end_event):
       time.sleep(DT_HW)
 
 
+def report_modem_state(state: dict, prev_ok: bool | None) -> bool:
+  """agnos20pnw (Rule 2): AGNOS 20's modem.service is the only source of LTE state. If /dev/shm/modem is
+  missing, every LTE field reads "none"/unknown and uploads, metering and the LTE telemetry quietly see no
+  modem. Say so on every change (missing <-> present), not on every tick. Returns the new ok state."""
+  ok = bool(state)
+  if ok != prev_ok:
+    if not ok:
+      cloudlog.error("agnos20pnw: modem state /dev/shm/modem is MISSING -- modem.service is stopped, crashed, or " +
+                     "this is not AGNOS 20. LTE type/metering/signal are unknown until it returns.")
+    elif prev_ok is not None:
+      cloudlog.warning(f"agnos20pnw: modem state is back (state={state.get('state')}, connected={state.get('connected')})")
+  return ok
+
+
 def hw_state_thread(end_event, hw_queue):
   """Handles non critical hardware state, and sends over queue"""
   count = 0
   prev_hw_state = None
 
   modem_version = None
-  modem_configured = False
-  modem_missing_count = 0
-  modem_restart_count = 0
+  modem_state_ok: bool | None = None
 
   while not end_event.is_set():
     # these are expensive calls. update every 10s
@@ -122,17 +134,9 @@ def hw_state_thread(end_event, hw_queue):
           if modem_version is not None:
             cloudlog.event("modem version", version=modem_version)
 
-        if AGNOS and modem_restart_count < 3 and HARDWARE.get_modem_version() is None:
-          # TODO: we may be able to remove this with a MM update
-          # ModemManager's probing on startup can fail
-          # rarely, restart the service to probe again.
-          # Also, AT commands sometimes timeout resulting in ModemManager not
-          # trying to use this modem anymore.
-          modem_missing_count += 1
-          if (modem_missing_count % 4) == 0:
-            modem_restart_count += 1
-            cloudlog.event("restarting ModemManager")
-            os.system("sudo systemctl restart --no-block ModemManager")
+        # agnos20pnw: no ModemManager restarts. AGNOS 20's modem.service restarts itself (Restart=always).
+        if AGNOS:
+          modem_state_ok = report_modem_state(HARDWARE.get_modem_state(), modem_state_ok)
 
         tx, rx = HARDWARE.get_modem_data_usage()
 
@@ -149,11 +153,6 @@ def hw_state_thread(end_event, hw_queue):
           hw_queue.put_nowait(hw_state)
         except queue.Full:
           pass
-
-        if not modem_configured and HARDWARE.get_modem_version() is not None:
-          cloudlog.warning("configuring modem")
-          HARDWARE.configure_modem()
-          modem_configured = True
 
         prev_hw_state = hw_state
       except Exception:

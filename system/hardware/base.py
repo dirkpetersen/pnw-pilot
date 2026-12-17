@@ -209,6 +209,10 @@ class HardwareBase(ABC):
   def recover_internal_panda(self):
     pass
 
+  def get_modem_state(self) -> dict:
+    """agnos20pnw: the AGNOS modem service's state (/dev/shm/modem). {} where there is none."""
+    return {}
+
   def get_modem_data_usage(self):
     return -1, -1
 
