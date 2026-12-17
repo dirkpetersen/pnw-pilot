@@ -25,11 +25,11 @@ The *decisions* live in the pure, unit-tested `decide(...)` (network_arbiter.py)
 (geo_gate.py). This module is the thin I/O shell: it polls NM via `nmcli`, feeds snapshots to the pure
 deciders, and runs the chosen action. Robust to nmcli failures (log + continue), idempotent.
 
-IMPORTANT — netplan/keyfile crash: on this AGNOS the gsm profiles (lte/esim) are NETPLAN-managed.
-`nmcli con modify` on a gsm profile triggers NM's keyfile-writer assertion -> NetworkManager ABRT
-(crash loop) -> hardwared's network read goes blank. So we NEVER `nmcli con modify` a gsm profile here.
-Persistence of the LTE profile (blank APN, autoconnect) is handled in /data/etc/netplan/ + the GsmApn
-param, NOT by this daemon. The throttle guard parks LTE via the MODEM (mmcli --disable), not nmcli.
+agnos20pnw (AGNOS 20): LTE is NOT a NetworkManager connection any more. AGNOS's modem.service
+(/usr/comma/modem.py) dials pppd on ppp0 (default route metric 1000, IPv4 only) and publishes its state
+in /dev/shm/modem; APN and roaming come from the GsmApn/GsmRoaming params. So this daemon never touches
+an "lte" NM profile: the throttle guard parks LTE by stopping modem.service and unparks by starting it,
+and the LTE signal log reads the modem state file. WiFi/hotspot handling through nmcli is unchanged.
 
 Behavior-neutral when TetheringEnabled is unset/0 (its default).
 """
@@ -61,23 +61,20 @@ from openpilot.system.networkd.network_arbiter import (
   priority_connection_id,
   ssid_of,
 )
-from openpilot.system.networkd.lte_guard import decide_lte_guard
+from openpilot.system.networkd.lte_guard import decide_lte_guard, ppp_throttled, signal_from_modem_state
 from openpilot.system.networkd.geo_gate import near_any_home, haversine_m
 from openpilot.system.networkd import priority_networks as pn
 from openpilot.system.networkd import captive_portal
 
 POLL_INTERVAL_S = 20.0
 NMCLI_TIMEOUT_S = 15.0
-SIGNAL_EVERY_N = 3   # run LTE signal logging only every Nth loop (~60s) so its mmcli calls can't repeatedly stall WiFi recovery
+SIGNAL_EVERY_N = 3   # run LTE signal logging only every Nth loop (~60s): one qlog sample a minute at most
 LEARN_MIN_MOVE_M = 50.0   # only re-write a learned home location if GPS moved more than this (flash-wear guard)
 PORTAL_RECHECK_S = 300.0   # portalrecheck2pnw: re-probe a portal SSID this often after a success (session expiry)
 PORTAL_MAX_TRIES = 6   # max captive-portal accept() attempts per SSID session (bounds loop time; resets on leaving)
 
-LTE_CONNECTION_ID = "lte"
+MODEM_SERVICE = "modem"   # agnos20pnw: AGNOS 20's systemd unit that owns the modem and pppd
 HOTSPOT_SUBNET = "192.168.43.0/24"   # AP client subnet, masqueraded out the LTE uplink
-# the carrier/modem PDN throttle string NM logs when a speed test (or any rapid PDN churn) gets the
-# IMEI flagged. NM then hammers retries ~1/s, which keeps the carrier timer from ever aging out.
-PDN_THROTTLE_TOKEN = "pdn-ipv4-call-throttled"
 
 
 def _nmcli_run(args: list[str]) -> subprocess.CompletedProcess | None:
@@ -308,7 +305,7 @@ def _client_link_usable(conn_id: str, has_portal_handler: bool = False) -> bool 
   # An address is necessary but not sufficient. A saved cafe network whose portal we never accepted,
   # a home router whose ISP is down, an obstructed Starlink: all hold an IPv4 address and would pass
   # the check above, hold the radio, and BLACK-HOLE THE DEVICE'S OWN TRAFFIC -- measured on the 3X,
-  # wlan0's default route has metric 600 against wwan0's 1000, so WiFi wins even when it goes
+  # wlan0's default route has metric 600 against the LTE link's 1000 (ppp0 on AGNOS 20), so WiFi wins even when it goes
   # nowhere. NM's own connectivity check is enabled here (verified: `nmcli -t -f CONNECTIVITY
   # general` -> full) and reports per-device, which is what we need: the global value is masked by
   # LTE still working.
@@ -606,146 +603,60 @@ def _carry_parked_fix(fresh: tuple[float, float] | None, onroad: bool,
 # priority_networks.parse() for one-time migration of an old single-home setup.
 
 
-# --- LTE PDN-throttle park/unpark (MODEM-level — never nmcli con modify a netplan gsm profile) -------
+# --- LTE PDN-throttle park/unpark (agnos20pnw: AGNOS 20 modem.service, no ModemManager/NM) ----------------
 
-def _modem_index() -> str | None:
-  """The modem's current ModemManager index (it RE-ENUMERATES on reset, so resolve it live)."""
-  p = _run(["mmcli", "-L"])
-  if p is None or p.returncode != 0:
-    return None
-  import re
-  m = re.search(r"Modem/(\d+)", p.stdout)
-  return m.group(1) if m else None
+def _modem_state() -> dict:
+  """AGNOS modem.py's state, {} when there is none (hardwared logs a missing file, Rule 2)."""
+  from openpilot.system.hardware import HARDWARE
+  return HARDWARE.get_modem_state()
 
 
 def _lte_throttled_recently() -> bool:
-  p = _run(["sudo", "journalctl", "-u", "NetworkManager", "--no-pager", "--since", "-60s"])
-  return p is not None and p.returncode == 0 and PDN_THROTTLE_TOKEN in p.stdout
+  p = _run(["journalctl", "-u", MODEM_SERVICE, "--no-pager", "-o", "cat", "--since", "-60s"])
+  if p is None or p.returncode != 0:
+    # an unreadable journal is NOT "not throttled" -- say so; the guard simply cannot act this tick
+    cloudlog.warning(f"network_arbiterd: cannot read the {MODEM_SERVICE} journal " +
+                     f"(rc={None if p is None else p.returncode}) -- LTE throttle guard blind this tick")
+    return False
+  return ppp_throttled(p.stdout)
 
 
 def _lte_has_ip() -> bool:
-  p = _run(["ip", "-4", "-o", "addr", "show", "wwan0"])
-  return p is not None and p.returncode == 0 and "inet " in p.stdout
+  ms = _modem_state()
+  return bool(ms.get("connected")) and bool(ms.get("ip_address"))
+
+
+def _systemctl_modem(verb: str) -> None:
+  p = _run(["sudo", "systemctl", verb, MODEM_SERVICE])
+  if p is None or p.returncode != 0:
+    cloudlog.error(f"network_arbiterd: systemctl {verb} {MODEM_SERVICE} FAILED " +
+                   f"(rc={None if p is None else p.returncode}, err={'' if p is None else p.stderr.strip()})")
 
 
 def _park_lte() -> None:
-  """Stop the modem hammering the throttled PDN: disable the modem RF (mmcli) so it stops requesting a
-  bearer and the carrier's tower-side timer can age out. NM can't activate a disabled modem, so the
-  ~1/s retry loop stops — WITHOUT any nmcli con modify (which would crash NM on a netplan gsm profile)."""
-  idx = _modem_index()
-  cloudlog.warning(f"network_arbiterd: LTE PDN-throttled -> disabling modem {idx} to let carrier timer clear")
-  _nmcli(["con", "down", LTE_CONNECTION_ID])
-  if idx is not None:
-    _run(["mmcli", "-m", idx, "--disable"])
+  """Stop re-dialing the throttled PDN so the carrier's tower-side timer can age out: stop AGNOS's
+  modem.service (it kills pppd and removes the ppp0 routes; hardwared then reports the modem state as
+  missing, which is expected while parked)."""
+  cloudlog.warning(f"network_arbiterd: LTE PDN-throttled -> stopping {MODEM_SERVICE}.service to let the carrier timer clear")
+  _systemctl_modem("stop")
 
 
 def _unpark_lte() -> None:
-  """Backoff elapsed: re-enable the modem RF; NM autoconnect (set in netplan) brings lte back up."""
-  idx = _modem_index()
-  cloudlog.info(f"network_arbiterd: LTE backoff elapsed -> re-enabling modem {idx}")
-  if idx is not None:
-    _run(["mmcli", "-m", idx, "--enable"])
-  _nmcli(["con", "up", LTE_CONNECTION_ID])
+  """Backoff elapsed: start modem.service again; it re-initializes the modem and dials once."""
+  cloudlog.info(f"network_arbiterd: LTE backoff elapsed -> starting {MODEM_SERVICE}.service")
+  _systemctl_modem("start")
 
 
 # --- LTE signal-strength logging (network2xnor: log to qlog on change so slow spots are visible) -----
 
-# coarse "bars" buckets from RSSI dBm (matches the spirit of deviceState.networkStrength on screen).
-def _bars_from_dbm(dbm: float | None) -> int | None:
-  if dbm is None:
-    return None
-  if dbm >= -75:
-    return 4
-  if dbm >= -85:
-    return 3
-  if dbm >= -95:
-    return 2
-  if dbm >= -105:
-    return 1
-  return 0
-
-
-def _read_lte_operator(idx: str | None) -> str | None:
-  """Carrier/provider name via `mmcli -m <idx> -J` (modem.3gpp.operator-name). None on failure.
-  Changes rarely (roaming / tower handoff), so the caller caches it and only re-reads occasionally."""
-  if idx is None:
-    return None
-  p = _run(["mmcli", "-m", idx, "-J"])
-  if p is None or p.returncode != 0 or not p.stdout.strip():
-    return None
-  try:
-    tgpp = json.loads(p.stdout).get("modem", {}).get("3gpp", {})
-    op = (tgpp.get("operator-name") or "").strip()
-    return op or None
-  except (ValueError, AttributeError):
-    return None
-
-
-_signal_setup_done_for: str | None = None   # modem idx we've already enabled signal polling on
-
-
-def _ensure_signal_setup(idx: str | None) -> None:
-  """Enable the modem's periodic signal sampling ONCE per modem (not every loop).
-
-  Hammering `mmcli --signal-setup` every cycle can wedge ModemManager during the initial carrier
-  attach / PDN bearer activation (and blocks the loop up to NMCLI_TIMEOUT_S each time). The modem
-  re-enumerates on reset, so we re-run setup only when the index changes. Mark done ONLY on success,
-  so a failed setup during the busy boot/attach window is retried next time (else signal-get would
-  silently return nothing forever for this session)."""
-  global _signal_setup_done_for
-  if idx is None or idx == _signal_setup_done_for:
-    return
-  p = _run(["mmcli", "-m", idx, "--signal-setup", "30"])   # 30 s polling; we only read on change anyway
-  if p is not None and p.returncode == 0:
-    _signal_setup_done_for = idx
-
-
-def _read_lte_signal(idx: str | None) -> dict | None:
-  """Modem signal metrics via `mmcli -m <idx> --signal-get -J` (RSSI/RSRP/RSRQ/SNR dBm). None on fail.
-  Assumes signal polling was already enabled once via _ensure_signal_setup()."""
-  if idx is None:
-    return None
-  p = _run(["mmcli", "-m", idx, "--signal-get", "-J"])
-  if p is None or p.returncode != 0 or not p.stdout.strip():
-    return None
-  try:
-    data = json.loads(p.stdout).get("modem", {}).get("signal", {})
-  except (ValueError, AttributeError):
-    return None
-
-  def _g(*path):
-    cur = data
-    for k in path:
-      if not isinstance(cur, dict):
-        return None
-      cur = cur.get(k)
-    try:
-      return round(float(cur), 1)
-    except (TypeError, ValueError):
-      return None
-
-  # try the common access techs in order (lte, then 5g, then umts), first with a value wins.
-  out: dict = {"access_tech": None}
-  for tech in ("lte", "5g", "umts", "gsm"):
-    rssi = _g(tech, "rssi")
-    rsrp = _g(tech, "rsrp")
-    if rssi is not None or rsrp is not None:
-      out = {"access_tech": tech, "rssi": rssi, "rsrp": rsrp,
-             "rsrq": _g(tech, "rsrq"), "snr": _g(tech, "snr") or _g(tech, "sinr")}
-      break
-  if out["access_tech"] is None:
-    return None
-  out["bars"] = _bars_from_dbm(out.get("rssi") if out.get("rssi") is not None else out.get("rsrp"))
-  return out
-
-
-def _log_signal_if_changed(idx: str | None, last: dict | None, operator: str | None) -> dict | None:
+def _log_signal_if_changed(last: dict | None) -> dict | None:
   """Read the modem signal and emit a qlog event ONLY when bars/dBm/operator changed since last tick.
-  Returns the new reading (or `last` unchanged if nothing to report). `operator` = carrier name."""
-  sig = _read_lte_signal(idx)
+  Returns the new reading (or `last` unchanged if nothing to report)."""
+  ms = _modem_state()
+  sig = signal_from_modem_state(ms)
   if sig is None:
     return last
-  sig["operator"] = operator
+  sig["operator"] = (ms.get("operator") or "").strip() or None
   # consider it "changed" if operator/access-tech changes, or any dBm moved >= 2. NOTE: we deliberately
   # do NOT treat a `bars` flip on its own as a change — bars is a bucketed dBm, so a 0.1 dBm jitter
   # across a bucket boundary (e.g. -75.0 -> -75.1) would flip bars every tick and spam qlog. Gating on
@@ -787,7 +698,6 @@ def main() -> NoReturn:
   lte_parked_until = 0.0
   lte_throttle_count = 0
   last_signal: dict | None = None
-  operator: str | None = None
   signal_tick = 0
   portal_done_for: str | None = None   # ssid we've already satisfied a captive portal for this session
   portal_tries: dict[str, int] = {}    # ssid -> accept() attempts this session (bounded by PORTAL_MAX_TRIES)
@@ -1377,18 +1287,12 @@ def main() -> NoReturn:
       cloudlog.exception("network_arbiterd: unhandled error in loop")
 
     # LTE signal-strength logging (operator + bars + dBm, only on change -> qlog timeline of slow
-    # spots). Runs on a SLOWER cadence than the arbiter loop (every SIGNAL_EVERY_N ticks ~= 60 s), so
-    # the up-to-4 sequential mmcli calls here can't repeatedly stall the WiFi-recovery logic that runs
-    # earlier in the loop (each _run has a 15 s timeout). Operator name changes rarely -> re-read it
-    # only occasionally. Skipped entirely while LTE is parked (modem RF off) — reads would just block.
+    # spots), on a slower cadence than the arbiter loop (every SIGNAL_EVERY_N ticks ~= 60 s). agnos20pnw:
+    # a file read of AGNOS modem.py's state, no modem I/O of our own. Skipped while LTE is parked.
     signal_tick += 1
     if not lte_parked and signal_tick % SIGNAL_EVERY_N == 0:
       try:
-        idx = _modem_index()
-        _ensure_signal_setup(idx)   # once per modem, NOT every loop (avoid wedging ModemManager)
-        if operator is None or signal_tick % (SIGNAL_EVERY_N * 10) == 0:
-          operator = _read_lte_operator(idx)
-        last_signal = _log_signal_if_changed(idx, last_signal, operator)
+        last_signal = _log_signal_if_changed(last_signal)
       except Exception:
         cloudlog.exception("network_arbiterd: unhandled error in signal logging")
 

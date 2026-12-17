@@ -14,6 +14,12 @@ and a single clean re-attempt then succeeds — so a future speed test self-reco
 
 This module is PURE (no I/O, no time source) so it is unit-testable; `network_arbiterd` supplies the
 clock + nmcli I/O. SI: all durations in seconds.
+
+agnos20pnw (AGNOS 20): there is no ModemManager and LTE is not an NM connection any more. AGNOS's
+modem.service (/usr/comma/modem.py) dials pppd on ppp0 and re-dials on its own. The NM throttle string
+does not exist there; what a refused PDN looks like is pppd exiting again and again, which modem.py logs
+as "PPP fail <n>/3". `ppp_throttled()` reads that from the modem.service journal. Parking = stopping
+modem.service, unparking = starting it. The state machine below is unchanged.
 """
 
 # exponential backoff: 30 s -> 2 min -> 5 min -> 10 min (cap). Each consecutive throttle steps up.
@@ -63,3 +69,69 @@ def decide_lte_guard(now: float, throttled: bool, lte_has_ip: bool,
 
   # no IP but not (yet) seeing the throttle string — let NM's own logic run, don't interfere
   return "noop", False, 0.0, throttle_count
+
+
+# --- agnos20pnw: AGNOS 20 modem.service inputs (pure) ------------------------------------------------------
+
+PPP_FAIL_TOKEN = "PPP fail"     # modem.py: logging.warning(f"PPP fail {n}/{MAX_FAILS}, retrying|reconnecting")
+PPP_FAILS_FOR_THROTTLE = 3      # modem.py's own give-up limit (PPPSession.MAX_FAILS) inside the journal window
+
+
+def ppp_throttled(journal_text: str) -> bool:
+  """True when the modem.service journal window shows pppd being refused repeatedly: at least
+  PPP_FAILS_FOR_THROTTLE "PPP fail" lines. One or two failures are normal re-dials and are left alone."""
+  return journal_text.count(PPP_FAIL_TOKEN) >= PPP_FAILS_FOR_THROTTLE
+
+
+def _bars_from_dbm(dbm: float | None) -> int | None:
+  """coarse "bars" buckets from RSSI dBm (matches the spirit of deviceState.networkStrength on screen)."""
+  if dbm is None:
+    return None
+  if dbm >= -75:
+    return 4
+  if dbm >= -85:
+    return 3
+  if dbm >= -95:
+    return 2
+  if dbm >= -105:
+    return 1
+  return 0
+
+
+def _num(fields: list[str], i: int) -> float | None:
+  try:
+    return round(float(fields[i]), 1)
+  except (IndexError, ValueError):
+    return None
+
+
+def signal_from_modem_state(ms: dict) -> dict | None:
+  """LTE signal metrics from AGNOS modem.py's state (/dev/shm/modem), in the shape the
+  `network2xnor_lte_signal` event always had: access_tech, rssi, rsrp, rsrq, snr (dB/dBm), bars.
+  None when the modem reports nothing usable (no state, or no signal yet).
+
+  Source fields (modem.py polls them only while CONNECTED):
+    extra           'servingcell,<state>,LTE,<FDD|TDD>,<mcc>,<mnc>,<cellid>,<pcid>,<earfcn>,<band>,<ul_bw>,<dl_bw>,
+                     <tac>,<rsrp>,<rsrq>,<rssi>,<sinr>,...'  (Quectel AT+QENG="servingcell", quotes removed)
+    signal_strength AT+CSQ <rssi> index 0..31 (99 = unknown, which modem.py drops)
+  The QENG SINR is in 1/5 dB with a -20 dB offset (Quectel EG25 AT manual): snr = sinr/5 - 20. Not yet
+  verified against the old mmcli `snr` on the car (docs/pnw/AGNOS20-PORT.md)."""
+  if not ms:
+    return None
+  tech = ms.get("network_type") or None
+  fields = [f.strip() for f in str(ms.get("extra", "")).split(",")]
+  if fields and fields[0] == "servingcell":
+    fields = fields[1:]
+  if len(fields) > 15 and fields[1] == "LTE":
+    sinr = _num(fields, 15)
+    out = {"access_tech": "lte", "rsrp": _num(fields, 12), "rsrq": _num(fields, 13), "rssi": _num(fields, 14),
+           "snr": None if sinr is None else round(sinr / 5.0 - 20.0, 1)}
+  else:
+    csq = ms.get("signal_strength")
+    if not isinstance(csq, int) or not 0 < csq <= 31 or tech is None:
+      return None
+    out = {"access_tech": tech, "rssi": float(-113 + 2 * csq), "rsrp": None, "rsrq": None, "snr": None}  # 3GPP 27.007 +CSQ
+  if out["rssi"] is None and out["rsrp"] is None:
+    return None
+  out["bars"] = _bars_from_dbm(out["rssi"] if out["rssi"] is not None else out["rsrp"])
+  return out

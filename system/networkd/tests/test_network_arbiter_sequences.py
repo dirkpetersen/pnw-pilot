@@ -128,7 +128,7 @@ def run_loop(monkeypatch, nm, ticks=8, near_home=True, hooks=(), priority=(HOME,
 
   monkeypatch.setattr(d, "_nmcli_run", _proc)
   monkeypatch.setattr(d, "_run", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
-  monkeypatch.setattr(d, "_modem_index", lambda: None)
+  monkeypatch.setattr(d, "_modem_state", dict)  # agnos20pnw: no modem state file on the dev host
   monkeypatch.setattr(d, "_lte_throttled_recently", lambda: False)
   monkeypatch.setattr(d, "_lte_has_ip", lambda: False)
   # netrank2pnw: gps may be a callable, so a sequence can DRIVE (a pin's arrival evidence reads it)
