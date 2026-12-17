@@ -1,4 +1,5 @@
 import atexit
+import re
 import threading
 import time
 import uuid
@@ -71,6 +72,13 @@ class MeteredType(IntEnum):
   UNKNOWN = 0
   YES = 1
   NO = 2
+
+
+def valid_apn(apn: str) -> bool:
+  # agnos20pnw: AGNOS 20's modem.py puts GsmApn unescaped into AT+CGDCONT=1,"IP","<apn>" and does not check the
+  # reply, so a quote or ';' would break that command and the modem would dial with its old APN. APNs are
+  # dot-separated letters, digits and hyphens (3GPP TS 23.003), max 100 characters; '_' is allowed as some carriers use it.
+  return re.fullmatch(r"[A-Za-z0-9._-]{1,100}", apn) is not None
 
 
 def get_security_type(flags: int, wpa_flags: int, rsn_flags: int) -> SecurityType:

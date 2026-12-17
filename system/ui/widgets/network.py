@@ -6,7 +6,7 @@ import pyray as rl
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
-from openpilot.system.ui.lib.wifi_manager import WifiManager, SecurityType, Network, MeteredType, normalize_ssid
+from openpilot.system.ui.lib.wifi_manager import WifiManager, SecurityType, Network, MeteredType, normalize_ssid, valid_apn
 from openpilot.system.ui.widgets import DialogResult, Widget
 from openpilot.system.ui.widgets.button import ButtonStyle, Button
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
@@ -234,6 +234,8 @@ class AdvancedNetworkSettings(Widget):
       apn = self._keyboard.text.strip()
       if apn == "":
         self._params.remove("GsmApn")
+      elif not valid_apn(apn):
+        gui_app.push_widget(ConfirmDialog(tr("Invalid APN - use only letters, digits, '.', '-' and '_'"), tr("OK")))
       else:
         self._params.put("GsmApn", apn)
 
