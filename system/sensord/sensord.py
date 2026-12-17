@@ -34,7 +34,7 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   if not os.path.exists(irq_path):
     irq_path = "/proc/irq/335/smp_affinity_list"
   if os.path.exists(irq_path):
-    sudo_write('1\n', irq_path)
+    sudo_write('2\n', irq_path)  # agnos20pnw (upstream c089b82d9): core 2, off AGNOS 20's cores 0-1
 
   offset = time.time_ns() - time.monotonic_ns()
 
@@ -90,7 +90,9 @@ def polling_loop(sensor: Sensor, service: str, event: threading.Event) -> None:
     rk.keep_time()
 
 def main() -> None:
-  config_realtime_process([1, ], 1)
+  # agnos20pnw (upstream c089b82d9): with its IRQ on core 2, off the cores AGNOS 20 keeps busy (0-1), and above the
+  # realtime processes that float over cores 0-3
+  config_realtime_process([2, ], 10)
 
   sensors_cfg = [
     (LSM6DS3_Accel(I2C_BUS_IMU), "accelerometer", True),
