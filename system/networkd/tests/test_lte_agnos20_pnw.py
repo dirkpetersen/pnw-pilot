@@ -112,3 +112,64 @@ class TestDaemonIO:
     log = mocker.patch.object(d, "cloudlog")
     assert d._log_signal_if_changed({"x": 1}) == {"x": 1}
     assert log.event.call_count == 0
+
+
+class TestGuardTick:
+  """_lte_guard_tick: the arbiter's LTE guard step with real decide_lte_guard and faked modem I/O."""
+
+  @pytest.fixture
+  def io(self, monkeypatch, mocker):
+    io = {"throttled": True, "has_ip": False, "start_ok": True, "calls": []}
+    monkeypatch.setattr(d, "_lte_throttled_recently", lambda: io["throttled"])
+    monkeypatch.setattr(d, "_lte_has_ip", lambda: io["has_ip"])
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop"))
+
+    def unpark():
+      io["calls"].append("start")
+      return io["start_ok"]
+    monkeypatch.setattr(d, "_unpark_lte", unpark)
+    io["log"] = mocker.patch.object(d, "cloudlog")
+    return io
+
+  @staticmethod
+  def guard(started_at=-1000.0):
+    return {"parked": False, "until": 0.0, "count": 0, "started_at": started_at}
+
+  def test_failed_start_stays_parked_and_retries(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == ["stop"] and g["parked"]
+    io["start_ok"] = False
+    d._lte_guard_tick(g, 31.0)                    # backoff elapsed, start fails
+    assert io["calls"] == ["stop", "start"]
+    assert g["parked"], "a failed start must not leave the park: nothing else would ever start modem.service"
+    assert io["log"].error.call_count == 1
+    d._lte_guard_tick(g, 31.0 + d.LTE_UNPARK_RETRY_S)  # retried, still failing
+    assert io["calls"] == ["stop", "start", "start"] and g["parked"]
+    io["start_ok"] = True
+    d._lte_guard_tick(g, 31.0 + 2 * d.LTE_UNPARK_RETRY_S)
+    assert io["calls"] == ["stop", "start", "start", "start"] and not g["parked"]
+
+  def test_old_ppp_fail_lines_do_not_repark_after_start(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)                     # park on 3 "PPP fail"
+    d._lte_guard_tick(g, 31.0)                    # start
+    assert io["calls"] == ["stop", "start"] and not g["parked"]
+    # the journal window still shows the pre-park failures; dialing is still in progress (no IP)
+    d._lte_guard_tick(g, 51.0)
+    assert io["calls"] == ["stop", "start"], "pre-park journal lines re-parked a fresh dial"
+    d._lte_guard_tick(g, 31.0 + d.LTE_JOURNAL_WINDOW_S)  # a full window after the start: these are new failures
+    assert io["calls"] == ["stop", "start", "stop"] and g["count"] == 2
+
+  def test_healthy_lte_never_touches_modem(self, io):
+    io["throttled"], io["has_ip"] = False, True
+    g = self.guard()
+    for t in range(0, 600, 20):
+      d._lte_guard_tick(g, float(t))
+    assert io["calls"] == [] and g == self.guard()
+
+  def test_unpark_returns_systemctl_result(self, ran):
+    _, result = ran
+    assert d._unpark_lte() is True
+    result["rc"] = 1
+    assert d._unpark_lte() is False

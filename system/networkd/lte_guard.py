@@ -22,6 +22,13 @@ as "PPP fail <n>/3". `ppp_throttled()` reads that from the modem.service journal
 modem.service, unparking = starting it. The state machine below is unchanged.
 """
 
+# agnos20pnw: the one switch for the whole guard (park and journal reads; the daemon-start `systemctl start
+# modem` still runs). Kept ON on AGNOS 20: modem.py has no backoff of its own (3 pppd fails -> re-init ->
+# dial again, every few seconds), which is the re-dial pattern that kept the 2026-06-15 carrier throttle
+# from ever clearing. A false trip (data refused for 3 dials in 60 s while registered) costs at most one
+# backoff step after data would have worked, and the count resets as soon as LTE gets an address.
+LTE_THROTTLE_GUARD = True
+
 # exponential backoff: 30 s -> 2 min -> 5 min -> 10 min (cap). Each consecutive throttle steps up.
 BACKOFF_SCHEDULE_S = (30.0, 120.0, 300.0, 600.0)
 
