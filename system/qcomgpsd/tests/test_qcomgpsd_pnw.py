@@ -132,19 +132,25 @@ class TestErrorRepliesAreLogged:
 
 
 class TestXtraTime:
-  def test_no_valid_time_sends_nothing(self, monkeypatch):
+  def _run(self, tmp_path, monkeypatch, reply):
+    monkeypatch.setattr(q, "AT_LOCK", str(tmp_path / "modem.lock"))
+    monkeypatch.setattr(q, "_last_at_error", None)
     sent = []
-    monkeypatch.setattr(q, "at_cmd", sent.append)
-    monkeypatch.setattr(q, "system_time_valid", lambda: False)
-    assert q.inject_xtra_time() is False
-    assert sent == []
 
-  def test_valid_time_is_injected(self, monkeypatch):
-    sent = []
-    monkeypatch.setattr(q, "at_cmd", sent.append)
-    monkeypatch.setattr(q, "system_time_valid", lambda: True)
-    assert q.inject_xtra_time() is True
-    assert len(sent) == 1 and sent[0].startswith("AT+QGPSXTRATIME=0,")
+    class ReplySerial(FakeSerial):
+      def write(self, data):
+        sent.append(data)
+        self.lines = [reply]
+    monkeypatch.setattr(q, "Serial", ReplySerial)
+    ok = q.inject_xtra_time(q.at_cmd.__wrapped__)
+    assert len(sent) == 1 and sent[0].startswith(b"AT+QGPSXTRATIME=0,")
+    return ok
+
+  def test_accepted(self, tmp_path, monkeypatch):
+    assert self._run(tmp_path, monkeypatch, b"OK\r\n") is True
+
+  def test_rejected_is_not_reported_as_injected(self, tmp_path, monkeypatch):
+    assert self._run(tmp_path, monkeypatch, b"+CME ERROR: 504\r\n") is False
 
 
 class TestWaitForModemIsLoud:

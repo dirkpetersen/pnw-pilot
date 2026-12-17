@@ -235,7 +235,7 @@ class AdvancedNetworkSettings(Widget):
       if apn == "":
         self._params.remove("GsmApn")
       elif not valid_apn(apn):
-        gui_app.push_widget(ConfirmDialog(tr("Invalid APN - use only letters, digits, '.', '-' and '_'"), tr("OK")))
+        gui_app.push_widget(ConfirmDialog(tr("Invalid APN - use only letters, digits, '.', '-' and '_'"), tr("OK"), cancel_text=""))
       else:
         self._params.put("GsmApn", apn)
 

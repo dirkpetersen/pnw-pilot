@@ -141,16 +141,16 @@ def at_cmd(cmd: str) -> str:
 def gps_enabled() -> bool:
   return "QGPS: 1" in at_cmd("AT+QGPS?")
 
-def inject_xtra_time() -> bool:
-  if not system_time_valid():
-    return False
+def inject_xtra_time(send=None) -> bool:
+  """Sends the system time (the caller checks it is valid). Returns whether the modem accepted it (an ERROR reply
+  returns "" like OK, at_cmd() tells them apart only through _last_at_error)."""
   time_str = datetime.datetime.now(datetime.UTC).replace(tzinfo=None).strftime("%Y/%m/%d,%H:%M:%S")
-  at_cmd(f"AT+QGPSXTRATIME=0,\"{time_str}\",1,1,1000")
-  return True
+  (send or at_cmd)(f"AT+QGPSXTRATIME=0,\"{time_str}\",1,1,1000")
+  return _last_at_error is None
 
 @retry(attempts=5, delay=1.0)
 def setup_quectel(diag: ModemDiag) -> bool:
-  """Returns whether the XTRA time went in. Without a valid system time it is injected later, from main()."""
+  """Returns True if the XTRA time still has to go in: the system time was not valid yet, main() sends it later."""
   # enable OEMDRE in the NV
   # TODO: it has to reboot for this to take effect
   DIAG_NV_READ_F = 38
@@ -182,9 +182,11 @@ def setup_quectel(diag: ModemDiag) -> bool:
   cloudlog.warning("qcomgpsd: AGPS/XTRA assistance injection is not available on AGNOS 20 (no ModemManager)")
   at_cmd("AT+QGPSXTRA=1")
   at_cmd("AT+QGPSSUPLURL=\"NULL\"")
-  xtra_time_injected = inject_xtra_time()
-  if not xtra_time_injected:
+  xtra_time_pending = not system_time_valid()
+  if xtra_time_pending:
     cloudlog.warning("qcomgpsd: system time not valid yet, XTRA time injection deferred until it is")
+  else:
+    inject_xtra_time()  # a rejection is logged by at_cmd()
 
   at_cmd("AT+QGPSCFG=\"outport\",\"usbnmea\"")
   at_cmd("AT+QGPS=1")
@@ -210,7 +212,7 @@ def setup_quectel(diag: ModemDiag) -> bool:
     GPSDIAG_OEM_DRE_ON,
     0,0
   ))
-  return xtra_time_injected
+  return xtra_time_pending
 
 def teardown_quectel(diag):
   at_cmd("AT+QGPSCFG=\"outport\",\"none\"")
@@ -258,6 +260,9 @@ def main() -> NoReturn:
 
   def cleanup(sig, frame):
     cloudlog.warning("caught sig disabling quectel gps")
+    # agnos20pnw: a second signal must not start a second teardown on top of this one
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     gpio_set(GPIO.GNSS_PWR_EN, False)
     release_interrupted_at_lock()
@@ -276,7 +281,7 @@ def main() -> NoReturn:
 
   # connect to modem
   diag = ModemDiag()
-  xtra_time_injected = setup_quectel(diag)
+  xtra_time_pending = setup_quectel(diag)
   cloudlog.warning("quectel setup done")
   gpio_init(GPIO.GNSS_PWR_EN, True)
   gpio_set(GPIO.GNSS_PWR_EN, True)
@@ -284,12 +289,14 @@ def main() -> NoReturn:
   pm = messaging.PubMaster(['qcomGnss', 'gpsLocation'])
 
   while 1:
-    if not xtra_time_injected and system_time_valid():
+    if xtra_time_pending and system_time_valid():
+      xtra_time_pending = False  # one try without @retry: a failing modem must not stall the GPS loop again and again
       try:
-        xtra_time_injected = inject_xtra_time()
-        cloudlog.warning("qcomgpsd: system time valid now, XTRA time injected")
+        if inject_xtra_time(at_cmd.__wrapped__):
+          cloudlog.warning("qcomgpsd: system time valid now, XTRA time injected")
+        else:
+          cloudlog.error("qcomgpsd: deferred XTRA time injection rejected by the modem")
       except Exception:
-        xtra_time_injected = True  # only once: a failing modem must not stall the GPS loop again and again
         cloudlog.exception("qcomgpsd: deferred XTRA time injection failed")
 
     opcode, payload = diag.recv()
