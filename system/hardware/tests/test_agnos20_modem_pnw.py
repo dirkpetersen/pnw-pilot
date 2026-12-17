@@ -51,7 +51,8 @@ def write_state(t, state):
 
 
 def write_routes(t, *routes):
-  lines = [f"{iface}\t00000000\t0101A8C0\t0003\t0\t0\t{metric}\t00000000\t0\t0\t0\n" for iface, metric in routes]
+  # (iface, metric) or (iface, metric, mask): mask in /proc/net/route hex, 00000000 = a real default route
+  lines = [f"{r[0]}\t00000000\t0101A8C0\t0003\t0\t0\t{r[1]}\t{r[2] if len(r) > 2 else '00000000'}\t0\t0\t0\n" for r in routes]
   t.route_file.write_text(ROUTE_HEADER + "".join(lines))
 
 
@@ -154,6 +155,21 @@ class TestPpp0AlwaysMetered:
     assert nt == NetworkType.none
     assert tici.get_network_metered(nt) is True
 
+  def test_split_route_is_not_a_default_route(self, tici):
+    # a VPN's 0.0.0.0/1 (mask 0x80, little-endian hex) at metric 0 must not hide the ppp0 default route
+    write_state(tici, CONNECTED)
+    write_routes(tici, ("tailscale0", 0, "00000080"), ("ppp0", 1000))
+    nt = tici.get_network_type()
+    assert nt == NetworkType.cell4G
+    assert tici.get_network_metered(NetworkType.none) is True
+
+  def test_unreadable_route_is_metered_and_logged(self, tici, mocker):
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    tici.route_file.unlink()
+    assert tici.get_network_metered(NetworkType.none) is True
+    assert log.exception.call_count == 1
+
   def test_no_route_none_is_unmetered(self, tici):
     # nothing is up: nothing can cost money, and NM is not asked
     write_state(tici, {**CONNECTED, "connected": False})
@@ -214,6 +230,35 @@ class TestModemFields:
     msg.deviceState.networkInfo = info
     if isinstance(override.get("channel"), int):
       assert msg.deviceState.networkInfo.channel == 0
+
+  def test_unreadable_state_is_empty(self, tici, monkeypatch):
+    write_state(tici, CONNECTED)
+    def deny(*a, **kw):
+      raise PermissionError("denied")
+    monkeypatch.setattr("builtins.open", deny)
+    assert tici.get_modem_state() == {}
+
+  def test_modem_temps_only_numbers(self, tici):
+    from cereal import log
+    write_state(tici, {**CONNECTED, "temperatures": [31, None, "x", True, 30.5]})
+    temps = tici.get_modem_temperatures()
+    assert temps == [31, 30.5]
+    msg = log.Event.new_message()
+    msg.init('deviceState')
+    msg.deviceState.modemTempC = temps
+    write_state(tici, {**CONNECTED, "temperatures": "31,33"})
+    assert tici.get_modem_temperatures() == []
+
+  def test_reboot_modem_timeout_is_logged(self, tici, monkeypatch, mocker):
+    import subprocess
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    def hang(*a, **kw):
+      assert kw.get("timeout")
+      raise subprocess.TimeoutExpired(a[0], kw["timeout"])
+    monkeypatch.setattr(hw.subprocess, "run", hang)
+    tici.reboot_modem()
+    assert log.error.call_count == 1
 
   def test_null_fields_get_defaults(self, tici):
     write_state(tici, dict.fromkeys(CONNECTED))

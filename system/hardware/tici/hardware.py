@@ -56,9 +56,11 @@ def affine_irq(val, action):
     sudo_write(str(val), f"/proc/irq/{i}/smp_affinity_list")
 
 def get_default_route_iface(route_path="/proc/net/route"):
-  """The interface of the lowest-metric IPv4 default route (wlan0, ppp0, ...), or None. Same as upstream 1.0."""
+  """The interface of the lowest-metric IPv4 default route (wlan0, ppp0, ...), or None. As upstream 1.0, plus the
+  netmask check: a split route such as 0.0.0.0/1 (Destination 0, Mask 0x80) is not a default route."""
   with open(route_path) as f:
-    routes = [(int(route[6]), route[0]) for line in f.readlines()[1:] if (route := line.split())[1] == "00000000" and int(route[3], 16) & 0x1]
+    routes = [(int(route[6]), route[0]) for line in f.readlines()[1:]
+              if (route := line.split())[1] == "00000000" and route[7] == "00000000" and int(route[3], 16) & 0x1]
   return min(routes)[1] if routes else None
 
 @lru_cache
@@ -90,14 +92,15 @@ class Tici(HardwareBase):
     try:
       with open(MODEM_STATE_PATH) as f:
         state = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, ValueError):  # missing, unreadable or not JSON: hardwared logs a missing state (Rule 2)
       return {}
     # a JSON null is no value: drop it so every .get(key, default) below gets its default
     return {k: v for k, v in state.items() if v is not None} if isinstance(state, dict) else {}
 
-  def _default_route_iface(self):
+  def _default_route_iface(self) -> str | None:
+    """The default route's interface, '' when there is none, None when /proc/net/route cannot be read (logged)."""
     try:
-      return get_default_route_iface()
+      return get_default_route_iface() or ''
     except (OSError, ValueError, IndexError):
       from openpilot.common.swaglog import cloudlog
       cloudlog.exception("cannot read the default route from /proc/net/route")
@@ -255,8 +258,13 @@ class Tici(HardwareBase):
     return bool(value)
 
   def get_network_metered(self, network_type) -> bool:
+    if network_type in CELL_TYPES:
+      return self._cell_metered()
+    iface = self._default_route_iface()
+    if iface is None:
+      return True  # route unreadable (logged): the link is unknown, so metered
     # a ppp0 default route is LTE even when the modem state does not (yet) name the generation
-    if network_type in CELL_TYPES or (self._default_route_iface() or '').startswith(CELL_IFACES):
+    if iface.startswith(CELL_IFACES):
       return self._cell_metered()
     if network_type != NetworkType.wifi:
       return super().get_network_metered(network_type)
@@ -282,7 +290,9 @@ class Tici(HardwareBase):
     return self.get_modem_state().get('modem_version') or None
 
   def get_modem_temperatures(self):
-    return list(self.get_modem_state().get('temperatures', []))
+    # only numbers: deviceState.modemTempC is List(Float32), anything else kills hardwared's publish thread
+    temps = self.get_modem_state().get('temperatures', [])
+    return [t for t in temps if isinstance(t, (int, float)) and not isinstance(t, bool)] if isinstance(temps, list) else []
 
   def get_current_power_draw(self):
     return (self.read_param_file("/sys/class/hwmon/hwmon1/power1_input", int) / 1e6)
@@ -432,7 +442,11 @@ class Tici(HardwareBase):
   def reboot_modem(self):
     # modem.py owns the AT port; restarting its service re-initializes the modem and re-dials
     from openpilot.common.swaglog import cloudlog
-    r = subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True, text=True, check=False)
+    try:
+      r = subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True, text=True, check=False, timeout=30)
+    except subprocess.TimeoutExpired:
+      cloudlog.error("reboot_modem: systemctl restart modem did not finish in 30 s")
+      return
     if r.returncode != 0:
       cloudlog.error(f"reboot_modem: systemctl restart modem failed rc={r.returncode}: {r.stderr.strip()}")
 
