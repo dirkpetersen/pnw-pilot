@@ -87,11 +87,23 @@ def try_setup_logs(diag, logs):
 
 AT_PORT = "/dev/modem_at0"
 AT_LOCK = "/dev/shm/modem.lock"  # agnos20pnw: shared with AGNOS 20's modem.py and the LPA (same as upstream 1.0)
+# agnos20pnw: modem.py and the LPA hold the lock for one AT exchange (5 s read timeout per line). A holder that never
+# lets go would otherwise hang qcomgpsd with no GPS and no error, so give up loudly after this long.
+AT_LOCK_TIMEOUT = 30.
 
 @retry(attempts=5, delay=1.0)
 def at_cmd(cmd: str) -> str:
   with os.fdopen(os.open(AT_LOCK, os.O_CREAT | os.O_RDWR, 0o666), "r+") as lock:
-    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    deadline = time.monotonic() + AT_LOCK_TIMEOUT
+    while True:
+      try:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+      except BlockingIOError:
+        if time.monotonic() > deadline:
+          cloudlog.error(f"qcomgpsd: {AT_LOCK} held by another process for over {AT_LOCK_TIMEOUT:.0f} s, {cmd} not sent")
+          raise TimeoutError(f"AT port lock timeout: {cmd}") from None
+        time.sleep(0.05)
     with Serial(AT_PORT, baudrate=115200, timeout=5) as ser:
       ser.reset_input_buffer()
       ser.write(f"{cmd}\r".encode())
@@ -187,7 +199,8 @@ def wait_for_modem():
       if "+QGPS:" in resp:
         return
     except Exception:
-      pass
+      # agnos20pnw: say why there is no GPS (port permissions, lock, no reply) instead of looping in silence
+      cloudlog.exception("qcomgpsd: modem does not answer AT+QGPS?, retrying")
     time.sleep(0.5)
 
 
