@@ -33,6 +33,7 @@ and the LTE signal log reads the modem state file. WiFi/hotspot handling through
 
 Behavior-neutral when TetheringEnabled is unset/0 (its default).
 """
+import atexit
 import json
 import subprocess
 import threading
@@ -638,44 +639,50 @@ def _systemctl_modem(verb: str) -> bool:
   return True
 
 
-def _park_lte() -> None:
+def _park_lte() -> bool:
   """Stop re-dialing the throttled PDN so the carrier's tower-side timer can age out: stop AGNOS's
   modem.service (it kills pppd and removes the ppp0 routes; hardwared then reports the modem state as
-  missing, which is expected while parked)."""
+  missing, which is expected while parked). False (already logged as an error) if systemctl failed."""
   cloudlog.warning(f"network_arbiterd: LTE PDN-throttled -> stopping {MODEM_SERVICE}.service to let the carrier timer clear")
-  _systemctl_modem("stop")
+  return _systemctl_modem("stop")
 
 
 def _unpark_lte() -> bool:
-  """Backoff elapsed (or daemon start): start modem.service; it re-initializes the modem and dials once.
+  """Backoff elapsed (or daemon start/exit): start modem.service; it re-initializes the modem and dials once.
   Idempotent: starting a running service is a no-op. False (already logged as an error) if systemctl failed."""
-  cloudlog.info(f"network_arbiterd: starting {MODEM_SERVICE}.service (LTE backoff elapsed, or daemon start)")
+  cloudlog.info(f"network_arbiterd: starting {MODEM_SERVICE}.service (LTE backoff elapsed, or daemon start/exit)")
   return _systemctl_modem("start")
 
 
 def _lte_guard_tick(g: dict, now: float) -> None:
-  """One step of the LTE PDN-throttle guard. g = {"parked", "until", "count", "started_at"}, changed in place.
+  """One step of the LTE PDN-throttle guard. g = {"parked", "until", "count", "journal_from"}.
 
+  g changes only after the systemctl call it depends on worked, so neither a failed call nor an exception
+  can leave g saying something modem.service is not:
   - A park is only left when `systemctl start` worked. A stopped modem.service never logs "PPP fail", so a
     failed start that cleared the park would leave LTE dead until a reboot. On failure we stay parked and
     try again in LTE_UNPARK_RETRY_S, with an error log each time (Rule 2).
-  - For LTE_JOURNAL_WINDOW_S after a start the journal window still holds the "PPP fail" lines from before
-    the park; they are not about this attempt, so they must not re-park it at once."""
+  - A park is only entered when `systemctl stop` worked; else the next tick tries the stop again.
+  - "PPP fail" lines from before the last stop (or daemon start) are about an older dial. They stay in the
+    journal window until LTE_JOURNAL_WINDOW_S after it, so until then the journal is not read."""
   if g["parked"]:
     throttled = has_ip = False
   else:
-    throttled = now - g["started_at"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently()
+    throttled = now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently()
     has_ip = _lte_has_ip()
-  action, g["parked"], g["until"], g["count"] = decide_lte_guard(
+  action, parked, until, count = decide_lte_guard(
     now=now, throttled=throttled, lte_has_ip=has_ip, parked=g["parked"], parked_until=g["until"], throttle_count=g["count"])
   if action == "park":
-    _park_lte()
+    if _park_lte():
+      g.update(parked=parked, until=until, count=count, journal_from=now)
   elif action == "unpark":
     if _unpark_lte():
-      g["started_at"] = now
+      g.update(parked=parked, until=until, count=count)
     else:
       cloudlog.error(f"network_arbiterd: LTE stays parked, {MODEM_SERVICE}.service did not start; retry in {LTE_UNPARK_RETRY_S:.0f} s")
-      g["parked"], g["until"] = True, now + LTE_UNPARK_RETRY_S
+      g["until"] = now + LTE_UNPARK_RETRY_S
+  else:
+    g.update(parked=parked, until=until, count=count)
 
 
 # --- LTE signal-strength logging (network2xnor: log to qlog on change so slow spots are visible) -----
@@ -727,7 +734,9 @@ def main() -> NoReturn:
 
   # The park state lives only in this process. If an earlier instance died while LTE was parked,
   # modem.service is still stopped and nothing else starts it: start it now (a no-op when running).
-  lte_guard = {"parked": False, "until": 0.0, "count": 0, "started_at": time.monotonic()}
+  lte_guard = {"parked": False, "until": 0.0, "count": 0, "journal_from": time.monotonic()}
+  # ... and on the way out (manager stop = SIGINT), a park must not outlive this process.
+  atexit.register(lambda: lte_guard["parked"] and _unpark_lte())
   if not LTE_THROTTLE_GUARD:
     cloudlog.warning("network_arbiterd: LTE PDN-throttle guard is DISABLED (lte_guard.LTE_THROTTLE_GUARD)")
   if not _unpark_lte():

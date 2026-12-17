@@ -122,7 +122,7 @@ class TestGuardTick:
     io = {"throttled": True, "has_ip": False, "start_ok": True, "calls": []}
     monkeypatch.setattr(d, "_lte_throttled_recently", lambda: io["throttled"])
     monkeypatch.setattr(d, "_lte_has_ip", lambda: io["has_ip"])
-    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop"))
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or True)
 
     def unpark():
       io["calls"].append("start")
@@ -132,8 +132,8 @@ class TestGuardTick:
     return io
 
   @staticmethod
-  def guard(started_at=-1000.0):
-    return {"parked": False, "until": 0.0, "count": 0, "started_at": started_at}
+  def guard():
+    return {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0}
 
   def test_failed_start_stays_parked_and_retries(self, io):
     g = self.guard()
@@ -158,8 +158,38 @@ class TestGuardTick:
     # the journal window still shows the pre-park failures; dialing is still in progress (no IP)
     d._lte_guard_tick(g, 51.0)
     assert io["calls"] == ["stop", "start"], "pre-park journal lines re-parked a fresh dial"
-    d._lte_guard_tick(g, 31.0 + d.LTE_JOURNAL_WINDOW_S)  # a full window after the start: these are new failures
+    d._lte_guard_tick(g, d.LTE_JOURNAL_WINDOW_S)  # a full window after the stop: these are new failures
     assert io["calls"] == ["stop", "start", "stop"] and g["count"] == 2
+
+  def test_long_park_reads_journal_at_once(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    d._lte_guard_tick(g, 31.0)                    # start
+    d._lte_guard_tick(g, 51.0)                    # no IP yet, inside the window: left alone
+    d._lte_guard_tick(g, 71.0)                    # throttled again -> park 2 (120 s)
+    assert io["calls"] == ["stop", "start", "stop"]
+    d._lte_guard_tick(g, 192.0)                   # start; the stop was 121 s ago, so the window is all new lines
+    d._lte_guard_tick(g, 212.0)
+    assert io["calls"] == ["stop", "start", "stop", "start", "stop"], "a still-throttled modem must re-park on the next tick"
+
+  def test_failed_stop_is_not_a_park(self, io, monkeypatch):
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or False)
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == ["stop"] and not g["parked"] and g["count"] == 0
+    d._lte_guard_tick(g, 20.0)                    # tried again on the next tick
+    assert io["calls"] == ["stop", "stop"] and not g["parked"]
+
+  def test_exception_in_start_keeps_the_park(self, io, monkeypatch):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+
+    def boom():
+      raise ValueError("undecodable systemctl output")
+    monkeypatch.setattr(d, "_unpark_lte", boom)
+    with pytest.raises(ValueError):
+      d._lte_guard_tick(g, 31.0)
+    assert g["parked"], "an exception during the start left the guard unparked with modem.service stopped"
 
   def test_healthy_lte_never_touches_modem(self, io):
     io["throttled"], io["has_ip"] = False, True
