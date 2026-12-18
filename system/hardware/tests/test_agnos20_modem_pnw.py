@@ -56,6 +56,27 @@ def write_routes(t, *routes):
   t.route_file.write_text(ROUTE_HEADER + "".join(lines))
 
 
+def fake_nm(monkeypatch, metered, asked=None):
+  """NM D-Bus fake: GetDeviceByIpIface(iface) -> a device whose Metered is `metered`."""
+  class Dev:
+    def Get(self, iface, prop, **kw):
+      assert prop == 'Metered'
+      return metered
+
+  class Nm:
+    def GetDeviceByIpIface(self, iface, **kw):
+      if asked is not None:
+        asked.append(iface)
+      return f"/dev/{iface}"
+
+  class Bus:
+    def get_object(self, *a):
+      return Dev()
+
+  monkeypatch.setattr(hw.Tici, "nm", property(lambda self: Nm()))
+  monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
+
+
 class TestModemState:
   def test_missing_file_is_empty(self, tici):
     assert tici.get_modem_state() == {}
@@ -113,21 +134,25 @@ class TestNetworkType:
 class TestCellMetered:
   def test_gsm_metered_on(self, tici):
     write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
     assert tici.get_network_metered(NetworkType.cell4G) is True
 
   def test_gsm_metered_off(self, tici):
     write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
     FakeParams.values = {"GsmMetered": False}
     assert tici.get_network_metered(NetworkType.cell4G) is False
 
   def test_unset_param_is_metered(self, tici):
     # an absent fact must never become a cheap link
     write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
     FakeParams.values = {}
     assert tici.get_network_metered(NetworkType.cell4G) is True
 
   def test_webbing_sim_is_metered_even_if_param_off(self, tici):
     write_state(tici, {**CONNECTED, "iccid": hw.WEBBING_ICCID_PREFIX + "000000000001"})
+    write_routes(tici, ("ppp0", 1000))
     FakeParams.values = {"GsmMetered": False}
     assert tici.get_network_metered(NetworkType.cell4G) is True
 
@@ -135,6 +160,7 @@ class TestCellMetered:
     # LTE is outside NM on AGNOS 20; a cell answer must not depend on the NM D-Bus at all
     monkeypatch.setattr(hw.Tici, "nm", property(lambda self: (_ for _ in ()).throw(AssertionError("NM used"))))
     write_state(tici, CONNECTED)
+    write_routes(tici, ("ppp0", 1000))
     FakeParams.values = {"GsmMetered": False}
     assert tici.get_network_metered(NetworkType.cell4G) is False
 
@@ -196,24 +222,26 @@ class TestPpp0AlwaysMetered:
     assert tici.get_network_metered(nt) is True
     assert log.warning.call_count == 1 and "unknown default route" in log.warning.call_args[0][0]
 
-  def test_nm_primary_without_devices_is_metered(self, tici, monkeypatch, mocker):
-    # NM between connections: an empty device list is no answer, not "unmetered"
-    import openpilot.common.swaglog as swaglog
-    log = mocker.patch.object(swaglog, "cloudlog")
-
-    class Obj:
-      def Get(self, *a, **kw):
-        return "/org/freedesktop/NetworkManager/ActiveConnection/1" if a[1] == 'PrimaryConnection' else []
-
-    class Bus:
-      def get_object(self, *a):
-        return Obj()
-
-    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: Obj()))
-    monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
-    write_routes(tici, ("wlan0", 600))
+  def test_nm_asked_about_the_route_device(self, tici, monkeypatch):
+    # not NM's PrimaryConnection, which can be another link than the one the route uses
+    asked = []
+    fake_nm(monkeypatch, hw.NMMetered.NM_METERED_YES, asked)
+    write_routes(tici, ("wlan1", 600))
     assert tici.get_network_metered(NetworkType.wifi) is True
-    assert log.warning.call_count == 1
+    assert asked == ["wlan1"]
+
+  def test_cell_type_but_route_now_metered_wifi(self, tici, monkeypatch):
+    # get_network_type() saw ppp0, then a metered WiFi took the route: GsmMetered=off must not decide
+    fake_nm(monkeypatch, hw.NMMetered.NM_METERED_YES)
+    write_state(tici, CONNECTED)
+    write_routes(tici, ("wlan0", 600), ("ppp0", 1000))
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is True
+
+  def test_cell_type_but_route_gone_is_metered(self, tici):
+    write_state(tici, CONNECTED)
+    FakeParams.values = {"GsmMetered": False}
+    assert tici.get_network_metered(NetworkType.cell4G) is True
 
   @pytest.mark.parametrize("routes", [(), (("tun0", 0),)])
   def test_wifi_route_gone_is_metered(self, tici, routes):
@@ -226,16 +254,7 @@ class TestPpp0AlwaysMetered:
     (hw.NMMetered.NM_METERED_GUESS_YES, True), (hw.NMMetered.NM_METERED_UNKNOWN, True),
   ])
   def test_nm_metered_values(self, tici, monkeypatch, metered, expected):
-    class Obj:
-      def Get(self, iface, prop, **kw):
-        return {'PrimaryConnection': "/ac/1", 'Devices': ["/dev/1"], 'Metered': metered}[prop]
-
-    class Bus:
-      def get_object(self, *a):
-        return Obj()
-
-    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: Obj()))
-    monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
+    fake_nm(monkeypatch, metered)
     write_routes(tici, ("wlan0", 600))
     assert tici.get_network_metered(NetworkType.wifi) is expected
 
@@ -360,6 +379,19 @@ class TestModemFields:
     assert tici.get_modem_temperatures() == []
     assert log.error.call_count == 1
 
+  def test_reboot_modem_power_cycles_via_lte_sh(self, tici, monkeypatch, mocker):
+    # AGNOS 20.8: systemctl restart modem does not power cycle the modem; lte.sh does (upstream e3ede2a5b)
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    ran = []
+    def run(cmd, **kw):
+      ran.append(cmd)
+      return hw.subprocess.CompletedProcess(cmd, 1, "", "gpio busy")
+    monkeypatch.setattr(hw.subprocess, "run", run)
+    tici.reboot_modem()
+    assert ran == [["/usr/comma/lte/lte.sh", "start"]]
+    assert log.error.call_count == 1
+
   def test_reboot_modem_timeout_is_logged(self, tici, monkeypatch, mocker):
     import subprocess
     import openpilot.common.swaglog as swaglog
@@ -464,6 +496,25 @@ class TestLpaAtClient:
     fd = os.open(str(lock), os.O_RDWR)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     os.close(fd)
+
+  def test_lock_wait_has_a_time_limit(self, tmp_path, monkeypatch):
+    import fcntl
+    import os
+    import openpilot.system.hardware.tici.lpa as lpa
+    lock = tmp_path / "modem.lock"
+    monkeypatch.setattr(lpa, "LOCK_FILE", str(lock))
+    monkeypatch.setattr(lpa, "LOCK_TIMEOUT_S", 0.2)
+    opened = []
+    monkeypatch.setattr(lpa.serial, "Serial", lambda *a, **kw: opened.append(1))
+    holder = os.open(str(lock), os.O_CREAT | os.O_RDWR)
+    fcntl.flock(holder, fcntl.LOCK_EX)  # another process (modem.py) holds the port
+    try:
+      c = lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+      with pytest.raises(TimeoutError, match="held by another process"):
+        c.query("AT")
+      assert opened == []
+    finally:
+      os.close(holder)
 
   def test_failed_first_open_is_retried(self, monkeypatch):
     import openpilot.system.hardware.tici.lpa as lpa

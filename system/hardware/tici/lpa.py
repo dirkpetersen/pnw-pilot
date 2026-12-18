@@ -6,6 +6,7 @@ import fcntl
 import os
 import serial
 import sys
+import time
 
 from collections.abc import Generator
 
@@ -18,6 +19,7 @@ DEFAULT_DEVICE = "/dev/modem_at0"
 LOCK_FILE = "/dev/shm/modem.lock"
 DEFAULT_BAUD = 9600
 DEFAULT_TIMEOUT = 5.0
+LOCK_TIMEOUT_S = 30.0  # longest wait for modem.py/qcomgpsd to release the AT port
 # https://euicc-manual.osmocom.org/docs/lpa/applet-id/
 ISDR_AID = "A0000005591010FFFFFFFF8900000100"
 ES10X_MSS = 120
@@ -72,7 +74,15 @@ class AtClient:
   def query(self, cmd: str) -> list[str]:
     fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o666)
     try:
-      fcntl.flock(fd, fcntl.LOCK_EX)
+      deadline = time.monotonic() + LOCK_TIMEOUT_S
+      while True:
+        try:
+          fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          break
+        except BlockingIOError:
+          if time.monotonic() > deadline:
+            raise TimeoutError(f"{LOCK_FILE} held by another process for {LOCK_TIMEOUT_S:.0f} s, AT command {cmd!r} not sent") from None
+          time.sleep(0.05)
       # the port is opened under the lock for each command, as modem.py does: no termios change while
       # modem.py talks, and no fd kept across a modem.service restart. No ModemManager D-Bus fallback on
       # AGNOS 20: a port that cannot be opened raises.

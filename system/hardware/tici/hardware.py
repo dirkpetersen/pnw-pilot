@@ -276,18 +276,16 @@ class Tici(HardwareBase):
     return bool(value)
 
   def get_network_metered(self, network_type) -> bool:
-    if network_type in CELL_TYPES:
-      return self._cell_metered()
+    # Decide by the route read now, not by network_type: the route can change between the two reads.
     iface = self._default_route_iface()
     if iface is None:
       return True  # route unreadable (logged): the link is unknown, so metered
     # a ppp0 default route is LTE even when the modem state does not (yet) name the generation
     if iface.startswith(CELL_IFACES):
       return self._cell_metered()
-    # Decide by the route read now, not by network_type: the route can change between the two reads.
     if iface == '':
-      # no default route: nothing to pay for, unless WiFi just left and the next link is not up yet
-      return network_type == NetworkType.wifi
+      # no default route: nothing to pay for, unless a link just left and the next one is not up yet
+      return network_type != NetworkType.none
     if iface.startswith('eth'):
       return super().get_network_metered(NetworkType.ethernet)
     if not iface.startswith('wlan'):
@@ -296,25 +294,19 @@ class Tici(HardwareBase):
       cloudlog.warning(f"get_network_metered: unknown default route interface {iface!r}, treated as METERED")
       return True
     try:
-      primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      primary_connection = self.bus.get_object(NM, primary_connection)
-      primary_devices = primary_connection.Get(NM_CON_ACT, 'Devices', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-      if not primary_devices:
-        raise RuntimeError("primary connection has no devices (NM is changing connections)")
-
-      for dev in primary_devices:
-        dev_obj = self.bus.get_object(NM, str(dev))
-        metered_prop = dev_obj.Get(NM_DEV, 'Metered', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
-        if metered_prop in [NMMetered.NM_METERED_YES, NMMetered.NM_METERED_GUESS_YES]:
-          return True
-        if metered_prop not in [NMMetered.NM_METERED_NO, NMMetered.NM_METERED_GUESS_NO]:
-          raise RuntimeError(f"device {dev} Metered={metered_prop} (unknown)")
-    except Exception as e:
-      # a failed read is not "unmetered" (Rule 2): metered until NM answers again
-      from openpilot.common.swaglog import cloudlog
-      cloudlog.warning(f"get_network_metered: NetworkManager query failed, WiFi treated as METERED: {e!r}")
+      # ask NM about the device that owns the route, not its PrimaryConnection (which can be another link)
+      dev_path = self.nm.GetDeviceByIpIface(iface, dbus_interface=NM, timeout=TIMEOUT)
+      metered_prop = self.bus.get_object(NM, dev_path).Get(NM_DEV, 'Metered', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
+      if metered_prop in [NMMetered.NM_METERED_NO, NMMetered.NM_METERED_GUESS_NO]:
+        return False
+      if metered_prop not in [NMMetered.NM_METERED_YES, NMMetered.NM_METERED_GUESS_YES]:
+        raise RuntimeError(f"{iface} Metered={metered_prop} (unknown)")
       return True
-    return False  # NM says NO or GUESS_NO for every device
+    except Exception as e:
+      # a failed read or NM's "unknown" is not "unmetered" (Rule 2): metered until NM answers
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning(f"get_network_metered: NetworkManager query for {iface} failed, WiFi treated as METERED: {e!r}")
+      return True
 
   def get_modem_version(self):
     return self.get_modem_state().get('modem_version') or None
@@ -474,15 +466,18 @@ class Tici(HardwareBase):
   # settings, APN from GsmApn, roaming from GsmRoaming) and there is no NetworkManager gsm profile to prime.
 
   def reboot_modem(self):
-    # modem.py owns the AT port; restarting its service re-initializes the modem and re-dials
+    # AGNOS 20.8: restarting modem.service no longer power cycles the modem (an eSIM switch needs that).
+    # lte.sh resets and powers it up (GPIO), as upstream e3ede2a5b; modem.py re-initializes when the AT port
+    # comes back. lte.sh start retries until the modem is on USB, so it gets a time limit.
     from openpilot.common.swaglog import cloudlog
+    cmd = ["/usr/comma/lte/lte.sh", "start"]
     try:
-      r = subprocess.run(["sudo", "systemctl", "restart", "modem"], capture_output=True, text=True, check=False, timeout=30)
+      r = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=120)
     except subprocess.TimeoutExpired:
-      cloudlog.error("reboot_modem: systemctl restart modem did not finish in 30 s")
+      cloudlog.error("reboot_modem: lte.sh start did not finish in 120 s, the modem may be off")
       return
     if r.returncode != 0:
-      cloudlog.error(f"reboot_modem: systemctl restart modem failed rc={r.returncode}: {r.stderr.strip()}")
+      cloudlog.error(f"reboot_modem: lte.sh start failed rc={r.returncode}: {r.stderr.strip()}")
 
   def get_networks(self):
     r = {}
