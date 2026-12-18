@@ -119,7 +119,7 @@ modem.py reconnects when APN or roaming change. Same on the mici layout.
 
 APN check (`valid_apn()`, review fix `5a3ac9be6`): modem.py puts `GsmApn` unescaped into `AT+CGDCONT=1,"IP","<apn>"`
 and does not check the reply. Both settings layouts store an APN only if it is 1-100 characters of letters, digits,
-`.`, `-`, `_`; anything else shows "invalid APN" and keeps the old value. An empty entry removes `GsmApn`.
+`.`, `-`, `_`; anything else shows an "Invalid APN" dialog (3X; "invalid APN" on mici) and keeps the old value. An empty entry removes `GsmApn`.
 
 ### 3.4 Network arbiter (`network_arbiterd.py`, `lte_guard.py`) - commit `9553c7a12`
 
@@ -181,8 +181,8 @@ IMU keeps running (it only costs latency). No pnw daemon pins itself to cores 0-
 ### 3.7 How the four parts fit together (checked at the merge)
 
 - **One AT port lock.** modem.py, the LPA and qcomgpsd all use `flock` on `/dev/shm/modem.lock`, one AT exchange
-  per hold. The LPA and qcomgpsd both give up waiting after 30 s and say so, and hold the lock at most 15 s per
-  reply. modem.py waits without a limit only while it initializes, and otherwise skips a poll when the port is
+  per hold. The LPA and qcomgpsd both give up waiting after 30 s and say so, and give up on a reply after 15 s
+  (the lock can be held up to about 20 s: the last line read has its own 5 s timeout). modem.py waits without a limit only while it initializes, and otherwise skips a poll when the port is
   busy.
 - **modem.service vs lte.sh.** The LTE guard parks LTE with `systemctl stop modem` and unparks with `start`.
   `reboot_modem()` runs `lte.sh start` and does not touch modem.service. While the guard has LTE parked, a modem
@@ -381,7 +381,7 @@ image (`sha256` of the unpacked image = `hash_raw`).
    **Kill test** (while parked from the forced test): `sudo pkill -KILL -f '[s]ystem.networkd.network_arbiterd'`;
    within a few seconds manager logs "Restarting network_arbiterd" and `systemctl is-active modem` = `active`.
    **Stop test**: with LTE parked, `tmux kill-session -t comma`; `systemctl is-active modem` = `active` after it.
-10a. **APN check**: Settings > Network > APN `a"b` is refused with "invalid APN" and `GsmApn` is unchanged.
+10a. **APN check**: Settings > Network > APN `a"b` is refused with the "Invalid APN" dialog and `GsmApn` is unchanged.
 10. **Uploads**: on LTE only the small logs go (50 MB/day budget), on Hannelore/iPhone all; `API_HOST` still the
     PNW gateway.
 11. **Tailscale**: `tailscale status` online on WiFi and on LTE; SSH over `comma-remote` on LTE.
@@ -498,7 +498,7 @@ not draw on 20.x, analysis section 1.2).
    True` in `lte_guard.py`), or set it to `False` on 20.8 until a real throttle is seen in the journal.
 3. AGPS: accept the loss (upstream did), or build XTRA injection over AT (`AT+QFUPL` + `AT+QGPSXTRADATA`),
    which cannot be tested off-device.
-4. When this reaches a channel, add to `TEST_PATHS` in `scripts/check-channel-tip.sh` (exact floors, measured at
+4. When this reaches a channel, add to `TEST_PATHS` in the workbench's `~/gh/comma/scripts/check-channel-tip.sh` (workdir repo, not this tree) (exact floors, measured at
    the merge): `system/hardware/tests/test_agnos20_modem_pnw.py|62`, `system/qcomgpsd/tests/test_qcomgpsd_pnw.py|11`,
    `system/ui/lib/tests/test_valid_apn_pnw.py|12`, `system/networkd/tests/test_lte_agnos20_pnw.py|31` (also inside
    the existing `system/networkd/tests` path; listed so the file cannot vanish unseen).
