@@ -5,7 +5,9 @@ network features". This is Path A of `~/gh/comma/docs/AGNOS20-ANALYSIS-2026-11-2
 (`3devpnw`, old layout) and run it on AGNOS 20.8, the version openpilot 1.0 pins (commaai `e3ede2a5b`).
 
 Status: code complete off-device, **not tested on the device**. Nothing is pushed. The branch is based on
-`origin/3devpnw` `cf6f6c65e`.
+`origin/3devpnw` `cf6f6c65e`. The review fixes were made on four branches off `0330231e6` (`agnos20-hw`,
+`agnos20-net`, `agnos20-pin`, `agnos20-ui`), each reviewed by Gemini 4 Carbon, and merged into `agnos20pnw` with
+merge commits (no conflicts). This document describes the merged result.
 
 ## 1. What AGNOS 20.8 changes for us
 
@@ -42,30 +44,59 @@ Source: `commaai/agnos-builder` `65b6cbf` (VERSION 20.8) against `a0ec3fe` (19.7
 
 ## 3. Design per area (stage 3 and 5)
 
-### 3.1 Hardware layer (`system/hardware/tici/hardware.py`, `hardwared.py`, `lpa.py`) - commit `dbc26c1ea`
+### 3.1 Hardware layer (`system/hardware/tici/hardware.py`, `hardwared.py`, `lpa.py`) - commit `dbc26c1ea`, review fixes `agnos20-hw` `afa0902e8`
 
 Port of the hardware parts of upstream `1a93104` ("modem.py") and upstream 1.0's `hardware.py`, **without** adding
 openpilot's own modem process (AGNOS runs it).
 
-- `get_modem_state()` reads `/dev/shm/modem`; `{}` when missing (base class returns `{}`).
-- Network type: the lowest-metric default route (`/proc/net/route`): `wlan*` = wifi, `eth*` = ethernet; otherwise
-  the modem state's `network_type` when `connected` (`nr`/`lte`/`utran`/`gsm`). With the hotspot up, wlan0 has no
-  default route, so the type is LTE, as before.
-- Metering on LTE: LTE is not an NM connection, so NM cannot answer. Webbing SIM -> metered; else the `GsmMetered`
-  param (default "1"). **An unset param is metered and logged**, never cheap. WiFi metering still reads NM's
-  device `Metered` (three-state handling unchanged).
+- `get_modem_state()` reads `/dev/shm/modem`; `{}` when missing (modem.service not running) or unreadable (logged).
+  A field of the wrong type (or `null`) is dropped and logged, so every reader gets its default instead of a crash
+  (types as AGNOS 20.8 modem.py writes them). `{}` means "unknown", never "modem down".
+- Network type is decided by the default route first: the lowest-metric IPv4 default route in `/proc/net/route`
+  (a split route such as `0.0.0.0/1` is not a default route). `wlan*` = wifi, `eth*` = ethernet. Cell only when the
+  default route is on `ppp*`/`wwan*` **and** the modem state is `connected`; then its `network_type`
+  (`nr`/`lte`/`utran`/`umts`/`gsm`, any case). An unmapped generation is logged and reads `none`. A stale
+  "connected" state left by a hung modem.py does not make a cell type when there is no ppp0 route. With the hotspot
+  up, wlan0 has no default route, so the type is LTE, as before.
+- Metering is also decided by the route read at that moment (not by the network type, which can be older):
+  - route unreadable -> metered (logged);
+  - `ppp*`/`wwan*` -> LTE: no ICCID known or a Webbing SIM -> metered; else the `GsmMetered` param (default "1").
+    **An unset param is metered and logged**, never cheap;
+  - no default route -> not metered, unless a link was just up (the next one may not be up yet);
+  - `eth*` -> base class (not metered);
+  - `wlan*` -> NM's `Metered` of the device that owns the route (`GetDeviceByIpIface`, not `PrimaryConnection`,
+    which can be another link). NM `no`/`guess-no` -> not metered; `yes`/`guess-yes` -> metered; `unknown` or a
+    failed D-Bus read -> metered (logged);
+  - any other interface (VPN, USB tether) -> metered (logged).
+  `hardwared` starts with `networkMetered = true` until its first hardware read.
 - Strength (`signal_quality`), SIM info, IMEI, network info, modem version, temperatures and `wwanTx/wwanRx`
   (now ppp0 byte counters) come from the state file. `get_imei` raises until an IMEI is known (registration retries).
+  `NetworkInfo.channel` is UInt16: an EARFCN above 65535 (LTE bands 66/71) is sent as 0 (it is still in `extra`).
+  Non-numeric modem temperatures are dropped and logged (a bad value would kill hardwared's publish thread).
 - `configure_modem()` and the eSIM prime `esim.nmconnection` are removed (modem.py configures the modem).
-  `reboot_modem()` = `systemctl restart modem`. `restart_modem.sh` removed.
+  `reboot_modem()` = `/usr/comma/lte/lte.sh start` with a 120 s limit (resets and powers the modem up by GPIO, as
+  upstream `e3ede2a5b`'s LPA does; on 20.8 `systemctl restart modem` no longer power cycles it, and an eSIM switch
+  needs that). It does not start or stop modem.service: modem.py re-initializes when the AT port comes back.
+  `restart_modem.sh` removed.
 - `hardwared`: no ModemManager restarts. **Rule 2:** `report_modem_state()` logs an error when `/dev/shm/modem`
   goes missing and a warning when it returns (on change only).
-- `lpa.py`: AT port `/dev/modem_at0`, every command under `/dev/shm/modem.lock`, no D-Bus fallback; a port that
-  cannot open raises.
+- `lpa.py`: AT port `/dev/modem_at0`; every command opens the port under `/dev/shm/modem.lock` and closes it before
+  the lock is released (as modem.py does, so no fd survives a modem.service restart). The lock wait is limited to
+  **30 s** (`LOCK_TIMEOUT_S`), then a `TimeoutError` names the command that was not sent. No D-Bus fallback; a port
+  that cannot open raises. A failed first ISD-R open is retried at the next use.
 
-### 3.2 qcomgpsd - commit `354c04dc7`
+### 3.2 qcomgpsd - commit `354c04dc7`, review fixes `agnos20-ui` `3b009d4e6`
 
 - `at_cmd()` holds `/dev/shm/modem.lock` (as upstream 1.0), so its replies no longer interleave with modem.py's.
+  The lock wait is limited to **30 s** (`AT_LOCK_TIMEOUT`, the same limit as the LPA), then it logs an error and
+  raises; the port is never used without the lock.
+- An `ERROR`/`+CME ERROR` reply is logged once per change (command and reply). `wait_for_modem()` logs the real
+  reason the modem does not answer (port permission, lock, no reply), once per change of reason.
+- XTRA time: injected at setup when the system time is valid; otherwise deferred and sent once from the main loop
+  when the time becomes valid. A rejection is logged, not reported as injected.
+- After `AT+QGPS=1` it checks that GNSS is on and logs an error if not.
+- The SIGINT/SIGTERM handler releases the lock of an AT command it interrupted (else its own teardown would wait
+  on it), ignores further signals, and exits even when the teardown fails (logged).
 - **Lost: AGPS/XTRA assistance injection.** It used `mmcli --location-inject-assistance-data`. Upstream 1.0 removed it
   too, and its on-device tests were already skipped on AGNOS 17 ("XTRA injection via QMI needs debugging"), so it
   probably did not work on 19.7 either. qcomgpsd logs this once per start. Cold fixes can be slower.
@@ -75,6 +106,10 @@ openpilot's own modem process (AGNOS runs it).
 `WifiManager.update_gsm_settings()` (it edited the NM `lte` profile) is removed, as upstream `1a93104` did. The
 Settings > Network rows (roaming, APN, cellular metered) only write `GsmRoaming`, `GsmApn`, `GsmMetered`;
 modem.py reconnects when APN or roaming change. Same on the mici layout.
+
+APN check (`valid_apn()`, review fix `5a3ac9be6`): modem.py puts `GsmApn` unescaped into `AT+CGDCONT=1,"IP","<apn>"`
+and does not check the reply. Both settings layouts store an APN only if it is 1-100 characters of letters, digits,
+`.`, `-`, `_`; anything else shows "invalid APN" and keeps the old value. An empty entry removes `GsmApn`.
 
 ### 3.4 Network arbiter (`network_arbiterd.py`, `lte_guard.py`) - commit `9553c7a12`
 
@@ -88,11 +123,28 @@ Changed (the LTE side):
 | Item | 19.7 | 20.8 (this branch) |
 |---|---|---|
 | PDN-throttle detection | NM journal `pdn-ipv4-call-throttled` | `journalctl -u modem --since -60s`: >= 3 `PPP fail` lines (modem.py's own give-up limit). An unreadable journal is logged. |
+| Journal read | `journalctl` | `sudo journalctl` (without journal group rights it exits 0 with no lines, which would read as "not throttled") |
 | Park / unpark | `mmcli --disable/--enable` + `nmcli con down/up lte` | `sudo systemctl stop/start modem`; a failed systemctl is logged as an error |
-| LTE has IP | `ip addr show wwan0` | modem state `connected` with `ip_address` |
+| LTE has IP | `ip addr show wwan0` | modem state `connected` with `ip_address`; no modem state = unknown, the guard holds that tick (logged when the journal shows PPP fails) |
 | `network2xnor_lte_signal` | `mmcli --signal-get` (+ operator from `mmcli -J`) | same event and fields from `/dev/shm/modem`: operator; rsrp/rsrq/rssi from `AT+QENG="servingcell"`; snr = QENG sinr/5 - 20 dB (EG25 manual, **unverified**); CSQ rssi when not LTE |
 
-The pure `decide_lte_guard()` state machine is unchanged.
+The pure `decide_lte_guard()` state machine is unchanged. Around it (`_lte_guard_tick()`, review fixes `agnos20-net`
+`4b271233f`), the guard state follows what modem.service really is, so the arbiter can never leave it stopped:
+
+- A park is marked **before** `systemctl stop`; the park ends only when `systemctl start` worked. A failed start
+  stays parked and is retried every 20 s, with an error log each time. A failed stop parks for 20 s without
+  escalation, then starts the service again.
+- `PPP fail` lines from before the last stop or start are not counted again: the journal is read only 60 s after
+  it (the journal window).
+- At daemon start the arbiter always runs `systemctl start modem` (a no-op when it runs), because an earlier
+  instance may have died while parked. On exit (manager stop = SIGINT, SIGTERM, SIGHUP from `tmux kill-session`,
+  or an exception) a park is undone in `finally`, with further signals ignored and a 3.5 s limit (manager sends
+  SIGKILL at 5 s); a failed start is logged as an error.
+- A death that skips `finally` (SIGKILL, OOM, segfault) is covered by `restart_if_crash=True` for
+  `network_arbiterd` in `process_config.py` (added at the merge, `4ad611eef`): the new process runs the start-up
+  start. Before, LTE stayed down until the next manager start.
+- `lte_guard.LTE_THROTTLE_GUARD` (code constant, `True`) is the one switch for the guard (owner decision 7.2). With
+  it off, the start-up start still runs.
 
 ### 3.5 Other consumers (no code change needed)
 
@@ -111,8 +163,25 @@ The pure `decide_lte_guard()` state machine is unchanged.
 ### 3.6 CPU / IRQ - commit `ba5e30a66`
 
 Port of upstream `c089b82d9`: no `default_smp_affinity=f` write; msm_vidc and i2c_geni IRQs to core 2; sensord on
-core 2 at RT 10 with its IRQ on core 2. No pnw daemon pins itself to cores 0-1. Not ported: upstream `d0800d005e`
+core 2 at RT 10 with its IRQ on core 2. The sensord IRQ is found by its action name `sensord` (upstream
+`f37cf702d`), not a fixed number, and the affinity is read back; a missing IRQ or a failed write is logged and the
+IMU keeps running (it only costs latency). No pnw daemon pins itself to cores 0-1. Not ported: upstream `d0800d005e`
 (radard/plannerd core 5 -> 6; a UI-timing change, not AGNOS).
+
+### 3.7 How the four parts fit together (checked at the merge)
+
+- **One AT port lock.** modem.py, the LPA and qcomgpsd all use `flock` on `/dev/shm/modem.lock`, one AT exchange
+  per hold. The LPA and qcomgpsd both give up after 30 s and say so. modem.py waits without a limit only while it
+  initializes, and otherwise skips a poll when the port is busy.
+- **modem.service vs lte.sh.** The LTE guard parks LTE with `systemctl stop modem` and unparks with `start`.
+  `reboot_modem()` (eSIM switch) runs `lte.sh start` and does not touch modem.service. While the guard has LTE
+  parked, a modem reset leaves the modem idle until the guard's start; it does not end the park early.
+- **Two questions, two sources.** "Is LTE the link?" (network type, metering) is answered by the ppp0 default
+  route. "Does LTE have data?" (the guard's healthy check) is answered by the modem state (`connected` +
+  `ip_address`), because with WiFi up LTE has no default route but can still be healthy. A stale "connected" state
+  can only stop the guard from parking, never make it park.
+- **GsmMetered** is read only by `hardware.py` (LTE metering) and written only by the two settings layouts. The
+  arbiter does not read it.
 
 ## 4. UI on 20.8 (stage 4)
 
@@ -136,17 +205,20 @@ Finding from the code, not from a device: **the 0.11.1 UI should draw on 20.8 wi
 | AGNOS pin 20.8 + upgrade from 19.7 | done (`c341b2f94`; manifest byte-identical to upstream `e3ede2a5b`) | flash, `/VERSION` |
 | Rollback to 19.7 | procedure 6.3, slot check 6.0.1 | slot check before and after the flash |
 | Overlay / build | unchanged; clang-20 + venv bumps checked | first-boot build log |
-| LTE type, strength, metered, wwan counters | done, tested | deviceState fields |
-| GsmApn / roaming / cellular-metered settings | done | change APN, watch reconnect |
+| AGNOS mismatch at launch | marker `/data/pnw/AGNOS_MISMATCH` + console warning (`5ae432933`) | 6.1 step 5 |
+| LTE type, strength, metered, wwan counters | done, route-first, tested (61 tests) | deviceState fields, 6.2 step 4 |
+| Modem state robustness (types, channel > 65535, temps) | done, tested | deviceState on band 66/71 |
+| GsmApn / roaming / cellular-metered settings | done; APN check, tested | change APN, bad APN refused, watch reconnect |
 | Arbiter: tethering, priority nets, cost ladder, pin, geo-gate, captive portal | unchanged code | each, section 6 |
-| PDN-throttle guard | reworked (heuristic) | journal text, stop/start |
+| PDN-throttle guard | reworked (heuristic); state follows modem.service, start at daemon start/exit, `restart_if_crash`; tested (31 tests) | journal text, stop/start, kill test (6.2 step 9) |
 | LTE signal telemetry | reworked | event values vs a phone |
 | Tethering NAT + DNS for clients | unchanged code | client TCP test |
 | Tailscale | unchanged code | `tailscale status` on LTE and WiFi |
 | Uploader / curvedb / updated metered rules | unchanged (deviceState) | metered flag on LTE, KarlMoik, iPhone |
-| qcomgpsd | lock added | GPS fix time |
+| qcomgpsd | lock with 30 s limit, error replies logged, deferred XTRA time; tested (8 tests) | GPS fix time, log lines |
 | AGPS injection | **lost** (logged) | - |
-| eSIM LPA (`esim.py` list) | lock added | `esim.py` list |
+| eSIM LPA (`esim.py` list) | lock with 30 s limit, port per command; tested | `esim.py` list, a switch (reboot_modem = lte.sh) |
+| sensord IRQ on core 2 | by action name, read back | `/proc/irq/<n>/smp_affinity_list` |
 | UI | expected to draw | screen |
 
 ## 6. On-device test plan
@@ -273,7 +345,9 @@ image (`sha256` of the unpacked image = `hash_raw`).
 3. **Modem state**: `cat /dev/shm/modem` (connected, ip_address, network_type, operator, extra). `ip -4 addr show
    ppp0`; `ip route` (ppp0 metric 1000, wlan0 600).
 4. **deviceState**: `scripts/device-probe.sh msg deviceState`: networkType (wifi at home; cell4G with WiFi off),
-   networkMetered (false on Hannelore, true on LTE), networkStrength, networkStats wwanTx/wwanRx increasing on LTE.
+   networkMetered (false on Hannelore, true on LTE, true on KarlMoik), networkStrength, networkStats wwanTx/wwanRx
+   increasing on LTE, networkInfo.channel (0 when the EARFCN is above 65535). Swaglog has no "dropped fields of the
+   wrong type" and no "is not mapped" line (count them).
 5. **hardwared Rule 2 log**: `sudo systemctl stop modem` -> swaglog has "modem state /dev/shm/modem is MISSING";
    `start` -> "modem state is back".
 6. **Arbiter / WiFi**: priority network join (Hannelore), leave range -> hotspot up (perpetual tethering), single
@@ -284,14 +358,22 @@ image (`sha256` of the unpacked image = `hash_raw`).
    `sysctl net.ipv4.ip_forward` = 1; client DNS resolves (dnsmasq -> systemd-resolved -> ppp0 DNS).
 8. **LTE signal telemetry**: `network2xnor_lte_signal` events appear about once a minute on change; compare
    rsrp/rssi with `AT+QENG` by hand and snr with the old 19.7 values (section 3.4 says the scale is unverified).
-9. **Throttle guard**: `journalctl -u modem -o cat --since -10min | grep -c "PPP fail"`; confirm the text matches.
-   A forced test (APN set to a wrong value makes pppd fail) shows "stopping modem.service", then a start after
-   30 s. Reset `GsmApn` after.
+9. **Throttle guard**: `sudo journalctl -u modem -o cat --since -10min | grep -c "PPP fail"`; confirm the text
+   matches. A forced test (an APN that the carrier refuses makes pppd fail; it must pass the APN check, e.g.
+   `wrong.apn`) shows "stopping modem.service", then a start after 30 s. Reset `GsmApn` after.
+   **Kill test** (while parked from the forced test): `sudo pkill -KILL -f '[s]ystem.networkd.network_arbiterd'`;
+   within a few seconds manager logs "Restarting network_arbiterd" and `systemctl is-active modem` = `active`.
+   **Stop test**: with LTE parked, `tmux kill-session -t comma`; `systemctl is-active modem` = `active` after it.
+10a. **APN check**: Settings > Network > APN `a"b` is refused with "invalid APN" and `GsmApn` is unchanged.
 10. **Uploads**: on LTE only the small logs go (50 MB/day budget), on Hannelore/iPhone all; `API_HOST` still the
     PNW gateway.
 11. **Tailscale**: `tailscale status` online on WiFi and on LTE; SSH over `comma-remote` on LTE.
-12. **GPS**: qcomgpsd log has the AGPS warning once; time to first fix after a cold boot (outside).
-13. **eSIM**: `PYTHONPATH=/data/openpilot ... system/hardware/esim.py` lists profiles.
+12. **GPS**: qcomgpsd log has the AGPS warning once; no "GNSS is not on" error; "XTRA time injected" (or the
+    deferred one) and no "held by another process" line (count them); time to first fix after a cold boot (outside).
+13. **eSIM**: `PYTHONPATH=/data/openpilot ... system/hardware/esim.py` lists profiles. A profile switch only if the
+    owner wants it tested: it runs `lte.sh start` (modem reset), then modem state must come back `connected`.
+13a. **sensord IRQ**: `grep sensord /proc/interrupts` gives the IRQ; its `smp_affinity_list` = 2; swaglog has no
+    "sensord: ... IRQ" error.
 14. **Cars**: panda connects on the Lightning and the Tesla (Raven aux black panda over USB, 20.8 permissions);
     camerad, modeld, engage on a short drive. Core use: `cat /dev/cpusets/cgroup.procs` holds the openpilot procs.
 15. **Data**: `/sys/class/net/ppp0/statistics/rx_bytes` over the first 30 min after boot (map re-download check).
@@ -393,12 +475,14 @@ not draw on 20.x, analysis section 1.2).
 
 1. How the branch gets onto the device for the bench test (it is never pushed by the coding session): push
    `agnos20pnw` to origin as a non-channel branch, or a manual git fetch from the laptop.
-2. The PDN-throttle guard is now a heuristic (>= 3 `PPP fail` in 60 s). Keep it, or turn the guard off on 20.8
-   until a real throttle is seen in the journal.
+2. The PDN-throttle guard is now a heuristic (>= 3 `PPP fail` in 60 s). Keep it (current: `LTE_THROTTLE_GUARD =
+   True` in `lte_guard.py`), or set it to `False` on 20.8 until a real throttle is seen in the journal.
 3. AGPS: accept the loss (upstream did), or build XTRA injection over AT (`AT+QFUPL` + `AT+QGPSXTRADATA`),
    which cannot be tested off-device.
-4. When this reaches a channel, add `system/hardware/tests/test_agnos20_modem_pnw.py|26` to `TEST_PATHS` in
-   `scripts/check-channel-tip.sh` (the networkd test is in an existing path).
+4. When this reaches a channel, add to `TEST_PATHS` in `scripts/check-channel-tip.sh` (exact floors, measured at
+   the merge): `system/hardware/tests/test_agnos20_modem_pnw.py|61`, `system/qcomgpsd/tests/test_qcomgpsd_pnw.py|8`,
+   `system/ui/lib/tests/test_valid_apn_pnw.py|12`, `system/networkd/tests/test_lte_agnos20_pnw.py|31` (also inside
+   the existing `system/networkd/tests` path; listed so the file cannot vanish unseen).
 5. Independent of this branch: `3devpnw` itself still downgrades with an updater that may not draw if a recovery
    reflash ever puts 20.x on the device (analysis section 4 item 3).
 6. Never push this branch (or a merge of it) to a branch a car tracks before the bench test passes. `updated`
@@ -411,6 +495,7 @@ not draw on 20.x, analysis section 1.2).
 UI drawing; the aarch64 clang-20 build; modeld/camerad/pandad on 20.8 (incl. the Raven black panda);
 `iptables-legacy` present on 20.8 (expected from `iptables-persistent`); NM shared-mode DNS for tethering clients;
 Tailscale through the 20.8 firewall; the QENG field order and SINR scale; the exact modem.py journal text on the
-device; `GsmMetered`'s live value; the `abctl` Python rewrite's slot switch on this device (6.3 A.6 checks its output); the bootloader's fallback
+device; `GsmMetered`'s live value; `lte.sh start` run as `comma` (no sudo, as upstream) for an eSIM switch;
+`restart_if_crash` bringing modem.service back after a SIGKILL; the `abctl` Python rewrite's slot switch on this device (6.3 A.6 checks its output); the bootloader's fallback
 to the other slot after failed boots; the 6.0.1 slot check on the real disks; the first write of a new
 xbl/abl to this device's inactive slot; what flash.comma.ai keeps in `/data`; LTE data used by the first boot.
