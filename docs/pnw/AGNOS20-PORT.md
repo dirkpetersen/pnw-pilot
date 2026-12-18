@@ -253,7 +253,9 @@ image (`sha256` of the unpacked image = `hash_raw`).
    only, verifies each by full hash, swaps and reboots. The 19.7 slot is only changed in its GPT attributes.
    No headless path here on purpose: Install runs upstream's flash + `swap()` as one tested unit.
    If the updater returns without a reboot (download failed, dismissed), launch starts manager on 19.7, which
-   builds with 19.7's clang and writes `/data/pnw/AGNOS_MISMATCH`: stop, repeat the step 2 clean, then step 3.
+   builds with 19.7's clang and writes `/data/pnw/AGNOS_MISMATCH`: stop the stack first as in 6.3 A.2 c-d
+   (`pgrep -fc '[m]anager.py|[b]uild.py|[s]cons|[s]ystem.updated.updated'` = 0), then repeat the step 2 clean,
+   then step 3.
 5. Check: `cat /VERSION` = 20.8; `abctl --boot_slot` is the other letter; `systemctl is-active modem magic comma`;
    `ls /data/pnw/AGNOS_MISMATCH` fails with "No such file" (`launch_chffrplus.sh` writes it when the updater
    returns without a reboot and manager starts on an AGNOS the tree does not pin).
@@ -357,18 +359,25 @@ tested on this device. On 20.8 the `3devpnw` tree then shows "Update Required" (
 `git checkout agnos20pnw` to make code and OS agree again, reboot, and use B.
 
 **B. The 19.7 slot is not intact (slot check failed, or a later flash overwrote it).** Re-flash it from the
-`3devpnw` tree, headless, on unmetered WiFi (~1 GB download, 5-15 min of logo):
-after A.1-A.4, `cd /data/openpilot && sudo PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages
-/usr/local/venv/bin/python3 system/hardware/tici/agnos.py system/hardware/tici/agnos.json` (**no `--swap`**: this
-only flashes the inactive slot, it does not activate it; each image is checked by hash while it is written; a
-failed download raises and exits non-zero). It marks the target slot unbootable first; that slot was not
-usable anyway. Then A.5 (slot check, must pass). Then do what `agnos.py`'s `swap()` does before it switches:
-zero the 64-byte marker the flash wrote after `system` (else a later `--verify` of this slot passes on the
-marker alone, and a bootloader fallback would swap straight back into it):
-`sudo dd if=/dev/zero of=/dev/disk/by-partlabel/system_<letter> bs=1 seek=4718592000 count=64 conv=notrunc,fsync status=none`
-(4718592000 = the 19.7 manifest's `system` `size`; `grep -A6 '"name": "system"' system/hardware/tici/agnos.json`), and check
-`sudo dd if=/dev/disk/by-partlabel/system_<letter> bs=1 skip=4718592000 count=64 status=none | tr -d '\0' | wc -c` = 0.
-Then A.6 (switch, with its failure handling), A.7-A.9.
+`3devpnw` tree, headless, on unmetered WiFi (~1 GB download, 5-15 min of logo). `<letter>` below is the 19.7
+slot's letter (`a`/`b`, not the number). After A.1-A.4:
+
+1. Zero the 19.7 `system` marker **first**: `agnos.py` skips any `full_check: false` partition whose marker
+   already matches, and a stale 19.7 marker survives a 20.8 flash (the 20.8 image is shorter and a block device
+   is never truncated), so without this `system` would not be re-written:
+   `sudo dd if=/dev/zero of=/dev/disk/by-partlabel/system_<letter> bs=1 seek=4718592000 count=64 conv=notrunc,fsync status=none`
+   (4718592000 = the 19.7 manifest's `system` `size`: `grep -A6 '"name": "system"' system/hardware/tici/agnos.json`).
+   Check it positively: `sudo dd if=/dev/disk/by-partlabel/system_<letter> bs=1 skip=4718592000 count=64 status=none | tr -cd '\0' | wc -c`
+   must print **64** (a failed or empty read prints less).
+2. Flash: `cd /data/openpilot && sudo PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages
+   /usr/local/venv/bin/python3 system/hardware/tici/agnos.py system/hardware/tici/agnos.json; echo exit=$?`
+   (**no `--swap`**: it only flashes the inactive slot and does not activate it; each image is hash-checked while
+   it is written; a failed download raises, `exit` not 0). It marks the target slot unbootable first; that slot
+   was not usable anyway.
+3. A.5 (slot check, must pass).
+4. Zero the marker again exactly as in step 1 (the flash wrote it; `swap()` would zero it before switching, so
+   a later `--verify` or a bootloader fallback cannot pass on the marker alone). The check must print 64.
+5. A.6 (switch, with its failure handling), A.7-A.9.
 
 **C. NetworkManager profiles:** if a saved WiFi network is missing after a switch, restore from
 `/data/pnw/backup-agnos19/` (`sudo cp -a`, then `sudo nmcli con reload`). Check with `sudo grep` (the netplan files
