@@ -251,13 +251,9 @@ image (`sha256` of the unpacked image = `hash_raw`).
    updater shows "Update Required" and waits for a tap on Install** (19.7 still has the updater display shim).
    Install downloads the 7 images (about 497 MB of `.xz`: system 481 MB, boot 14 MB, the rest small; HEAD sizes 2026-12-17), writes them to the other slot
    only, verifies each by full hash, swaps and reboots. The 19.7 slot is only changed in its GPT attributes.
-   Headless alternative over SSH (no tap), run **instead of step 3** (before any reboot, so the updater screen
-   with its Install button is never up at the same time): `cd /data/openpilot && sudo PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages
-   /usr/local/venv/bin/python3 system/hardware/tici/agnos.py system/hardware/tici/agnos.json` (no `--swap`: flash
-   only, exit 0 when every image is written and hash-checked), then the slot check (6.0.1) of the new slot with
-   the 20.8 manifest (`cp system/hardware/tici/agnos.json /tmp/agnos-20.8.json`), then
-   `sudo abctl --set_active <new slot number>` with the same output check and failure handling as 6.3 A.6
-   (switch back to the 19.7 slot if it fails), then `touch /tmp/booted`, `sudo reboot`.
+   No headless path here on purpose: Install runs upstream's flash + `swap()` as one tested unit.
+   If the updater returns without a reboot (download failed, dismissed), launch starts manager on 19.7, which
+   builds with 19.7's clang and writes `/data/pnw/AGNOS_MISMATCH`: stop, repeat the step 2 clean, then step 3.
 5. Check: `cat /VERSION` = 20.8; `abctl --boot_slot` is the other letter; `systemctl is-active modem magic comma`;
    `ls /data/pnw/AGNOS_MISMATCH` fails with "No such file" (`launch_chffrplus.sh` writes it when the updater
    returns without a reboot and manager starts on an AGNOS the tree does not pin).
@@ -266,9 +262,10 @@ image (`sha256` of the unpacked image = `hash_raw`).
 
 ### 6.2 Checks per feature (record results in `drives/<date>/agnos20-bench/DRIVE_REPORT.md`)
 
-1. **Build/boot**: `tmux capture-pane -pt comma -S -200` shows the build finished and that it compiled
-   (`find /data/scons_cache -type f | wc -l` > 0: the cache was emptied in 6.1 step 2 and `build.py` fills it
-   only when it compiles; else the clang-20 build was not tested); manager procs up; no
+1. **Build/boot**: the build finished and the binaries come from clang 20: `/usr/bin/python3 -c "import sys;
+   print(open(sys.argv[1],'rb').read().count(b'clang version 20'))" system/camerad/camerad` > 0 (clang writes its
+   version into `.comment`; 19.7's clang is not 20; not checked on a device yet). 0 means the clang-20 build was
+   not tested; manager procs up; no
    `UnknownKeyName`; `OVERLAY_BROKEN` absent. Count, do not `grep | head`.
 2. **UI**: screen draws home, settings, onroad camera view (ignition on). If logo only: section 6.3.
 3. **Modem state**: `cat /dev/shm/modem` (connected, ip_address, network_type, operator, extra). `ip -4 addr show
@@ -317,12 +314,16 @@ hand). The procedure keeps both away from it, proves the slot is intact, and onl
 1. Gate: `selfdriveState.enabled == False`, in its own tool call. If that cannot be read because 20.8 never got
    openpilot running (build failed, manager crashed), the gate is instead `pgrep -fc '[s]elfdrived|[c]ontrolsd'`
    = 0 with the car parked; an unreadable gate is not "disengaged".
-2. Stop the only background writer, `updated`: `echo -n 1 > /data/params/d/DisableUpdates`, then wake `updated` so it reads it now
-   (it can sleep 90 min between checks): `pkill -USR1 -f '[s]ystem.updated.updated'` (SIGUSR1 = "check"; the
-   brackets stop `pkill` matching the SSH shell). Repeat `cat /data/params/d/UpdaterState` until it says
-   `updates paused` (seconds when idle; a fetch or AGNOS flash already running finishes first).
-   First `pgrep -fc '[s]ystem.updated.updated'`: if 0, `updated` is not running and nothing writes the slot;
-   skip the wait. Do not use `tmux kill-session -t comma` for this: `updated` catches SIGHUP as "fetch now" and survives it.
+2. Stop every writer, in this order:
+   a. `echo -n 1 > /data/params/d/DisableUpdates` (always first).
+   b. If `pgrep -fc '[s]ystem.updated.updated'` > 0: wake it so it reads the param now (it can sleep 90 min
+      between checks): `pkill -USR1 -f '[s]ystem.updated.updated'` (SIGUSR1 = "check"; the brackets stop `pkill`
+      matching the SSH shell), and repeat `cat /data/params/d/UpdaterState` until it says `updates paused`
+      (seconds when idle; a fetch or AGNOS flash already running finishes first, so it is not cut off mid-write).
+   c. Stop the openpilot stack, so no `build.py`/`scons`/`manager` runs under the next steps and no `updated` can
+      start later: `touch /tmp/booted`, `tmux kill-session -t comma`, then `pkill -TERM -f '[s]ystem.updated.updated'`
+      (it catches SIGHUP as "fetch now" and survives the tmux kill; SIGTERM ends it).
+   d. Check: `pgrep -fc '[m]anager.py|[b]uild.py|[s]cons|[s]ystem.updated.updated'` = 0.
    If an AGNOS flash was running before the pause, the 19.7 slot may be half-written: step 5 will say so.
 3. Find the 19.7 slot: `cat /VERSION` = 20.8; `abctl --boot_slot` = the running 20.8 slot; **the 19.7 slot is
    the other letter**. Slot number for `abctl`: `_a` = 0, `_b` = 1.
@@ -335,8 +336,9 @@ hand). The procedure keeps both away from it, proves the slot is intact, and onl
    (`cp system/hardware/tici/agnos.json /tmp/agnos-19.7.json`, `SLOT=<19.7 letter>`). This checks exactly the
    image the `3devpnw` tree pins. It must print `SLOT MATCHES MANIFEST` and `exit=0`. If not: do not switch, use B.
 6. Switch: `sudo abctl --set_active <19.7 slot number>`. The output must contain
-   `lun as boot lun` and nothing starting with `abctl:` (20.8's abctl exits 0 even when it fails; it prints the
-   marker only after it read back the boot-LUN register). It writes the GPT of all three disks first and the
+   `lun as boot lun`, must not contain `No such file or directory` (the check `agnos.py`'s `swap()` makes), and no
+   line may start with `abctl:` (20.8's abctl exits 0 even when it fails; it prints the marker only after it read
+   back the boot-LUN register). It writes the GPT of all three disks first and the
    boot-LUN register last, so a failure can leave a half switch (19.7 abl/boot/system marked active, 20.8 xbl
    still selected). If the marker is missing: do not reboot and do not power off. Run it once more; if it still
    fails, switch back at once with `sudo abctl --set_active <20.8 slot number>` (must print the marker), then
@@ -360,7 +362,13 @@ after A.1-A.4, `cd /data/openpilot && sudo PYTHONPATH=/data/openpilot:/data/pnw/
 /usr/local/venv/bin/python3 system/hardware/tici/agnos.py system/hardware/tici/agnos.json` (**no `--swap`**: this
 only flashes the inactive slot, it does not activate it; each image is checked by hash while it is written; a
 failed download raises and exits non-zero). It marks the target slot unbootable first; that slot was not
-usable anyway. Then A.5 (slot check, must pass), A.6 (switch, with its failure handling), A.7-A.9.
+usable anyway. Then A.5 (slot check, must pass). Then do what `agnos.py`'s `swap()` does before it switches:
+zero the 64-byte marker the flash wrote after `system` (else a later `--verify` of this slot passes on the
+marker alone, and a bootloader fallback would swap straight back into it):
+`sudo dd if=/dev/zero of=/dev/disk/by-partlabel/system_<letter> bs=1 seek=4718592000 count=64 conv=notrunc,fsync status=none`
+(4718592000 = the 19.7 manifest's `system` `size`; `grep -A6 '"name": "system"' system/hardware/tici/agnos.json`), and check
+`sudo dd if=/dev/disk/by-partlabel/system_<letter> bs=1 skip=4718592000 count=64 status=none | tr -d '\0' | wc -c` = 0.
+Then A.6 (switch, with its failure handling), A.7-A.9.
 
 **C. NetworkManager profiles:** if a saved WiFi network is missing after a switch, restore from
 `/data/pnw/backup-agnos19/` (`sudo cp -a`, then `sudo nmcli con reload`). Check with `sudo grep` (the netplan files
