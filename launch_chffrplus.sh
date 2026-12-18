@@ -26,9 +26,22 @@ function agnos_init {
     AGNOS_PY="$DIR/system/hardware/tici/agnos.py"
     MANIFEST="$DIR/system/hardware/tici/agnos.json"
     if $AGNOS_PY --verify $MANIFEST; then
-      sudo reboot
+      # agnos20pnw: reboot returns at once; wait for it instead of starting the updater (and the mismatch marker)
+      sudo reboot && while true; do sleep 1; done
     fi
     $DIR/system/hardware/tici/updater $AGNOS_PY $MANIFEST
+    UPDATER_RC=$?
+    # agnos20pnw (Rule 2): the updater returned without a reboot, so manager now starts on an AGNOS this
+    # tree does not pin (e.g. 0.11.1-on-20.8 code on 19.7: no /dev/shm/modem, no modem.service). Keep the
+    # boot going (the car must stay usable), but say so and leave a marker. docs/pnw/AGNOS20-PORT.md s6.
+    mkdir -p /data/pnw
+    echo "os=$(< /VERSION) pinned=$AGNOS_VERSION updater_rc=$UPDATER_RC at=$(date -u +%FT%TZ)" > /data/pnw/AGNOS_MISMATCH
+    for _i in 1 2 3; do
+      echo "!! AGNOS MISMATCH: running $(< /VERSION), this tree pins $AGNOS_VERSION, updater exited $UPDATER_RC."
+      echo "!! LTE/GPS/network code expects the pinned AGNOS. Marker: /data/pnw/AGNOS_MISMATCH"
+    done
+  else
+    rm -f /data/pnw/AGNOS_MISMATCH
   fi
 }
 
