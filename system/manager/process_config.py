@@ -123,7 +123,10 @@ procs = [
   PythonProcess("maneuversd", "tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("radard", "selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "system.hardware.hardwared", always_run),
-  PythonProcess("network_arbiterd", "system.networkd.network_arbiterd", always_run, enabled=TICI),  # network2pnw
+  # agnos20pnw: restart_if_crash -- the LTE guard parks LTE by stopping modem.service and only this process starts it
+  # again. A death that skips main()'s finally (SIGKILL, OOM, segfault) would leave LTE down until the next manager
+  # start; the restarted process starts modem.service at once (a no-op when it runs).
+  PythonProcess("network_arbiterd", "system.networkd.network_arbiterd", always_run, enabled=TICI, restart_if_crash=True),  # network2pnw
   # mapd2pnw: official pfeiferj mapd v2.0.6 — self-contained binary installed by system/mapd/installer.py
   # into the PERSISTENT /data/mapd (outside the git tree, so an auto-update's `git clean` can't delete it
   # and force a flaky boot re-download). Exec the absolute MAPD_BINARY; publishes mapdOut/mapdExtendedOut,

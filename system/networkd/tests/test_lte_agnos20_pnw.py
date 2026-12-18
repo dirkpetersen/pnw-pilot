@@ -320,3 +320,10 @@ class TestMainExit:
     with pytest.raises(KeyboardInterrupt):
       d.main()
     assert starts == ["start"]
+
+
+def test_arbiter_restarts_after_a_crash():
+  """A killed arbiter (no finally) must come back, so its start-up start brings a parked modem.service up again."""
+  from openpilot.system.manager.process_config import managed_processes
+  p = managed_processes["network_arbiterd"]
+  assert p.restart_if_crash and p.should_run(False, None, None)
