@@ -627,9 +627,10 @@ def _lte_throttled_recently() -> bool:
 
 
 def _lte_has_ip() -> bool | None:
-  """None when /dev/shm/modem is missing or unreadable: that is "unknown", never "no IP"."""
+  """None when /dev/shm/modem is missing or unreadable, or lacks `connected`/`ip_address` (get_modem_state() drops
+  a field of the wrong type): that is "unknown", never "no IP"."""
   ms = _modem_state()
-  if not ms:
+  if "connected" not in ms or "ip_address" not in ms:
     return None
   return bool(ms.get("connected")) and bool(ms.get("ip_address"))
 

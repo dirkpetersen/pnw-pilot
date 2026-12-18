@@ -66,6 +66,9 @@ class TestDaemonIO:
     assert d._lte_has_ip() is False
     monkeypatch.setattr(d, "_modem_state", dict)
     assert d._lte_has_ip() is None, "no/unreadable modem state is unknown, not 'no IP'"
+    for dropped in ("connected", "ip_address"):  # hardware.py drops a field of the wrong type
+      monkeypatch.setattr(d, "_modem_state", lambda k=dropped: {k2: v for k2, v in CONNECTED.items() if k2 != k})
+      assert d._lte_has_ip() is None, f"a state without {dropped} is unknown, not 'no IP'"
 
   def test_throttle_reads_modem_journal(self, ran):
     calls, result = ran
