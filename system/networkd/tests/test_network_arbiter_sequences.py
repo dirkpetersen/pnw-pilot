@@ -127,7 +127,7 @@ def run_loop(monkeypatch, nm, ticks=8, near_home=True, hooks=(), priority=(HOME,
     return subprocess.CompletedProcess(args, 0, out, "")
 
   monkeypatch.setattr(d, "_nmcli_run", _proc)
-  monkeypatch.setattr(d, "_run", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+  monkeypatch.setattr(d, "_run", lambda args, timeout=None: subprocess.CompletedProcess(args, 0, "", ""))
   monkeypatch.setattr(d, "_modem_state", dict)  # agnos20pnw: no modem state file on the dev host
   monkeypatch.setattr(d, "_lte_throttled_recently", lambda: False)
   monkeypatch.setattr(d, "_lte_has_ip", lambda: False)

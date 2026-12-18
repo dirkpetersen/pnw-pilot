@@ -77,6 +77,7 @@ PORTAL_MAX_TRIES = 6   # max captive-portal accept() attempts per SSID session (
 MODEM_SERVICE = "modem"   # agnos20pnw: AGNOS 20's systemd unit that owns the modem and pppd
 LTE_JOURNAL_WINDOW_S = 60.0   # the --since window _lte_throttled_recently() reads
 LTE_UNPARK_RETRY_S = 20.0     # a failed modem.service start is retried this often (one loop tick)
+LTE_EXIT_START_TIMEOUT_S = 3.5  # the start on exit must finish (or log) before manager's SIGKILL at 5 s
 HOTSPOT_SUBNET = "192.168.43.0/24"   # AP client subnet, masqueraded out the LTE uplink
 
 
@@ -124,10 +125,10 @@ def _con_up(conn_id: str) -> tuple[str, int | None, str]:
   return classify_join_failure(err), proc.returncode, err
 
 
-def _run(args: list[str]) -> subprocess.CompletedProcess | None:
+def _run(args: list[str], timeout: float = NMCLI_TIMEOUT_S) -> subprocess.CompletedProcess | None:
   """Run an arbitrary command, swallow exec errors. Returns the CompletedProcess or None."""
   try:
-    return subprocess.run(args, capture_output=True, text=True, timeout=NMCLI_TIMEOUT_S, check=False)
+    return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
   except (OSError, subprocess.TimeoutExpired):
     cloudlog.exception(f"network_arbiterd: {args[:2]} failed to run")
     return None
@@ -633,8 +634,8 @@ def _lte_has_ip() -> bool | None:
   return bool(ms.get("connected")) and bool(ms.get("ip_address"))
 
 
-def _systemctl_modem(verb: str) -> bool:
-  p = _run(["sudo", "systemctl", verb, MODEM_SERVICE])
+def _systemctl_modem(verb: str, timeout: float = NMCLI_TIMEOUT_S) -> bool:
+  p = _run(["sudo", "systemctl", verb, MODEM_SERVICE], timeout=timeout)
   if p is None or p.returncode != 0:
     cloudlog.error(f"network_arbiterd: systemctl {verb} {MODEM_SERVICE} FAILED " +
                    f"(rc={None if p is None else p.returncode}, err={'' if p is None else p.stderr.strip()})")
@@ -650,11 +651,11 @@ def _park_lte() -> bool:
   return _systemctl_modem("stop")
 
 
-def _unpark_lte() -> bool:
+def _unpark_lte(timeout: float = NMCLI_TIMEOUT_S) -> bool:
   """Backoff elapsed (or daemon start/exit): start modem.service; it re-initializes the modem and dials once.
   Idempotent: starting a running service is a no-op. False (already logged as an error) if systemctl failed."""
   cloudlog.info(f"network_arbiterd: starting {MODEM_SERVICE}.service (LTE backoff elapsed, or daemon start/exit)")
-  return _systemctl_modem("start")
+  return _systemctl_modem("start", timeout)
 
 
 def _lte_guard_tick(g: dict, now: float) -> None:
@@ -681,7 +682,8 @@ def _lte_guard_tick(g: dict, now: float) -> None:
       if now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently():
         cloudlog.warning(f"network_arbiterd: {MODEM_SERVICE} journal shows PPP fails but the modem state is unreadable -- LTE guard holds this tick")
       return
-    throttled = now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently()
+    # with an IP decide_lte_guard ignores `throttled`: skip the sudo journalctl then
+    throttled = not has_ip and now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently()
   action, parked, until, count = decide_lte_guard(
     now=now, throttled=throttled, lte_has_ip=has_ip, parked=g["parked"], parked_until=g["until"], throttle_count=g["count"])
   if action == "park":
@@ -754,12 +756,15 @@ def main() -> None:
 
   # The park state lives only in this process. If an earlier instance died while LTE was parked,
   # modem.service is still stopped and nothing else starts it: start it now (a no-op when running).
-  lte_guard = {"parked": False, "until": 0.0, "count": 0, "journal_from": time.monotonic(), "quiet": False}
+  # Counted as parked until that start worked, so an exit during it still runs the start in the finally.
+  lte_guard = {"parked": True, "until": 0.0, "count": 0, "journal_from": time.monotonic(), "quiet": False}
   if not LTE_THROTTLE_GUARD:
     cloudlog.warning("network_arbiterd: LTE PDN-throttle guard is DISABLED (lte_guard.LTE_THROTTLE_GUARD)")
-  if not _unpark_lte():
-    lte_guard.update(parked=True, until=time.monotonic() + LTE_UNPARK_RETRY_S)  # the guard tick retries the start
   try:
+    if _unpark_lte():
+      lte_guard["parked"] = False
+    else:
+      lte_guard["until"] = time.monotonic() + LTE_UNPARK_RETRY_S  # the guard tick retries the start
     _arbiter_loop(lte_guard)
   finally:
     # manager stop (SIGINT), SIGTERM/SIGHUP or a crash: a park must not outlive this process.
@@ -769,7 +774,12 @@ def main() -> None:
       # signal cannot abort the start halfway; say it loudly if the start did not work.
       for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.SIG_IGN)
-      if not _unpark_lte():
+      try:
+        ok = _unpark_lte(timeout=LTE_EXIT_START_TIMEOUT_S)
+      except Exception:
+        cloudlog.exception("network_arbiterd: exit start raised")
+        ok = False
+      if not ok:
         cloudlog.error(f"network_arbiterd: exiting with {MODEM_SERVICE}.service STOPPED -- LTE is down until the next start or reboot")
 
 

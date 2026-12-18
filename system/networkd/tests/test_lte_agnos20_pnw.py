@@ -50,7 +50,7 @@ def ran(monkeypatch):
   calls: list[list[str]] = []
   result = {"rc": 0, "out": "", "err": ""}
 
-  def fake_run(args):
+  def fake_run(args, timeout=None):
     calls.append(args)
     return subprocess.CompletedProcess(args, result["rc"], result["out"], result["err"])
   monkeypatch.setattr(d, "_run", fake_run)
@@ -248,7 +248,7 @@ class TestMainExit:
   @pytest.fixture
   def starts(self, monkeypatch):
     calls = []
-    monkeypatch.setattr(d, "_unpark_lte", lambda: calls.append("start") or True)
+    monkeypatch.setattr(d, "_unpark_lte", lambda timeout=None: calls.append("start") or True)
     monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)  # keep pytest's own SIGTERM/SIGHUP handling
     return calls
 
@@ -278,7 +278,8 @@ class TestMainExit:
     set_to = {}
     monkeypatch.setattr(d.signal, "signal", lambda sig, h: set_to.__setitem__(sig, h))
     results = iter([True, False])               # daemon start works, the exit start fails
-    monkeypatch.setattr(d, "_unpark_lte", lambda: next(results))
+    timeouts = []
+    monkeypatch.setattr(d, "_unpark_lte", lambda timeout=None: timeouts.append(timeout) or next(results))
     log = mocker.patch.object(d, "cloudlog")
 
     def loop(g):
@@ -289,6 +290,28 @@ class TestMainExit:
       d.main()
     assert set_to[d.signal.SIGINT] is d.signal.SIG_IGN and set_to[d.signal.SIGTERM] is d.signal.SIG_IGN
     assert log.error.call_count == 1
+    assert timeouts[-1] is not None and timeouts[-1] < 5.0, "the exit start must end before manager's SIGKILL"
+
+  def test_exit_during_the_start_up_start_still_starts(self, monkeypatch):
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)
+    calls = []
+
+    def start(timeout=None):
+      calls.append(timeout)
+      if len(calls) == 1:
+        raise KeyboardInterrupt                   # manager stop while the start-up start runs
+      return True
+    monkeypatch.setattr(d, "_unpark_lte", start)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert len(calls) == 2, "an exit during the start-up start must still start modem.service"
+
+  def test_healthy_lte_skips_the_journal(self, monkeypatch):
+    monkeypatch.setattr(d, "_lte_has_ip", lambda: True)
+    monkeypatch.setattr(d, "_lte_throttled_recently", lambda: pytest.fail("journal read with LTE up"))
+    g = {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0, "quiet": False}
+    d._lte_guard_tick(g, 0.0)
+    assert not g["parked"]
 
   def test_unparked_exit_does_not_touch_modem(self, starts, monkeypatch):
     def loop(g):
