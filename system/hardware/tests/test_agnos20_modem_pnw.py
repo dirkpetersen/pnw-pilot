@@ -2,6 +2,7 @@
 
 Fakes: a temp JSON file stands in for /dev/shm/modem, a temp route table for /proc/net/route (ppp0 / wlan0)."""
 import json
+import time
 
 import pytest
 
@@ -515,6 +516,33 @@ class TestLpaAtClient:
       assert opened == []
     finally:
       os.close(holder)
+
+  def test_endless_urcs_end_the_reply(self, tmp_path, monkeypatch):
+    import openpilot.system.hardware.tici.lpa as lpa
+    monkeypatch.setattr(lpa, "LOCK_FILE", str(tmp_path / "modem.lock"))
+    monkeypatch.setattr(lpa, "REPLY_TIMEOUT_S", 0.2)
+
+    class UrcSerial:
+      def __init__(self, *a, **kw):
+        pass
+      def __enter__(self):
+        return self
+      def __exit__(self, *a):
+        return False
+      def reset_input_buffer(self):
+        pass
+      def write(self, data):
+        pass
+      def readline(self):
+        time.sleep(0.001)
+        n.append(1)
+        assert len(n) < 5000, "the reply has no time limit"
+        return b"+CEREG: 1\r\n"  # never OK
+    n = []
+    monkeypatch.setattr(lpa.serial, "Serial", UrcSerial)
+    c = lpa.AtClient(lpa.DEFAULT_DEVICE, lpa.DEFAULT_BAUD, 1.0, debug=False)
+    with pytest.raises(TimeoutError, match="no OK/ERROR"):
+      c.query("AT")
 
   def test_failed_first_open_is_retried(self, monkeypatch):
     import openpilot.system.hardware.tici.lpa as lpa

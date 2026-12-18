@@ -90,6 +90,10 @@ AT_LOCK = "/dev/shm/modem.lock"  # agnos20pnw: shared with AGNOS 20's modem.py a
 # agnos20pnw: modem.py and the LPA hold the lock for one AT exchange (5 s read timeout per line). A holder that never
 # lets go would otherwise hang qcomgpsd with no GPS and no error, so give up loudly after this long.
 AT_LOCK_TIMEOUT = 30.
+# agnos20pnw: the lock is held while the reply comes in. URCs on the port each restart readline()'s 5 s timeout, so a
+# reply that never ends must not keep the lock: the whole reply gets this long.
+AT_REPLY_TIMEOUT = 15.
+AT_PORT_MISSING_ERROR_S = 60.  # wait_for_modem() says so once the AT port has been missing this long
 # agnos20pnw: the lock file at_cmd() has open. A flock belongs to the open file, so the SIGINT/SIGTERM handler's own
 # at_cmd() would wait on the call it interrupted; release_interrupted_at_lock() lets that one go first.
 _at_lock_file = None
@@ -116,11 +120,14 @@ def at_cmd(cmd: str) -> str:
             cloudlog.error(f"qcomgpsd: {AT_LOCK} held by another process for over {AT_LOCK_TIMEOUT:.0f} s, {cmd} not sent")
             raise TimeoutError(f"AT port lock timeout: {cmd}") from None
           time.sleep(0.05)
-      with Serial(AT_PORT, baudrate=115200, timeout=5) as ser:
+      with Serial(AT_PORT, baudrate=115200, timeout=5, write_timeout=5) as ser:
         ser.reset_input_buffer()
         ser.write(f"{cmd}\r".encode())
         lines = []
+        reply_deadline = time.monotonic() + AT_REPLY_TIMEOUT
         while True:
+          if time.monotonic() > reply_deadline:
+            raise RuntimeError(f"AT command {cmd}: no OK/ERROR within {AT_REPLY_TIMEOUT:.0f} s")
           line = ser.readline()
           if not line:
             raise RuntimeError(f"AT command timeout: {cmd}")
@@ -185,8 +192,8 @@ def setup_quectel(diag: ModemDiag) -> bool:
   xtra_time_pending = not system_time_valid()
   if xtra_time_pending:
     cloudlog.warning("qcomgpsd: system time not valid yet, XTRA time injection deferred until it is")
-  else:
-    inject_xtra_time()  # a rejection is logged by at_cmd()
+  elif inject_xtra_time():  # a rejection is logged by at_cmd()
+    cloudlog.warning("qcomgpsd: XTRA time injected")
 
   at_cmd("AT+QGPSCFG=\"outport\",\"usbnmea\"")
   at_cmd("AT+QGPS=1")
@@ -223,7 +230,13 @@ def teardown_quectel(diag):
 
 def wait_for_modem():
   cloudlog.warning("waiting for modem to come up")
+  # agnos20pnw: AGNOS 20's modem.py makes this link; if it never comes (modem.service down, or not AGNOS 20), say so
+  t0 = time.monotonic()
+  said = False
   while not os.path.exists(AT_PORT):
+    if not said and time.monotonic() - t0 > AT_PORT_MISSING_ERROR_S:
+      cloudlog.error(f"qcomgpsd: {AT_PORT} missing for {AT_PORT_MISSING_ERROR_S:.0f} s (modem.service not running?), no GPS until it appears")
+      said = True
     time.sleep(0.5)
   # wait until the modem GNSS subsystem responds
   last_error = None
@@ -233,6 +246,9 @@ def wait_for_modem():
       resp = at_cmd.__wrapped__("AT+QGPS?")
       if "+QGPS:" in resp:
         return
+      if f"reply {resp!r}" != last_error:
+        cloudlog.error(f"qcomgpsd: AT+QGPS? answered without +QGPS: ({resp!r}), retrying")
+        last_error = f"reply {resp!r}"
     except Exception as e:
       # agnos20pnw: say why there is no GPS (port permissions, lock, no reply), once per change of reason
       if repr(e) != last_error:

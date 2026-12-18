@@ -20,6 +20,7 @@ LOCK_FILE = "/dev/shm/modem.lock"
 DEFAULT_BAUD = 9600
 DEFAULT_TIMEOUT = 5.0
 LOCK_TIMEOUT_S = 30.0  # longest wait for modem.py/qcomgpsd to release the AT port
+REPLY_TIMEOUT_S = 15.0  # longest whole reply while the lock is held (URCs restart readline's per-line timeout)
 # https://euicc-manual.osmocom.org/docs/lpa/applet-id/
 ISDR_AID = "A0000005591010FFFFFFFF8900000100"
 ES10X_MSS = 120
@@ -56,7 +57,10 @@ class AtClient:
 
   def _expect(self, ser: serial.Serial) -> list[str]:
     lines: list[str] = []
+    deadline = time.monotonic() + REPLY_TIMEOUT_S
     while True:
+      if time.monotonic() > deadline:
+        raise TimeoutError(f"AT command: no OK/ERROR within {REPLY_TIMEOUT_S:.0f} s")
       raw = ser.readline()
       if not raw:
         raise TimeoutError("AT command timed out")

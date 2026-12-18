@@ -183,3 +183,49 @@ class TestWaitForModemIsLoud:
     q.wait_for_modem()
     assert replies == []
     assert logged == [repr(PermissionError("modem_at0")), repr(RuntimeError("AT command timeout"))]
+
+  def test_port_missing_is_an_error_after_a_while(self, tmp_path, monkeypatch):
+    port = tmp_path / "modem_at0"
+    monkeypatch.setattr(q, "AT_PORT", str(port))
+    clock = iter(range(0, 1000, 10))  # 10 s per loop
+    monkeypatch.setattr(q.time, "monotonic", lambda: next(clock))
+    sleeps = []
+    monkeypatch.setattr(q.time, "sleep", lambda s: sleeps.append(s) or (len(sleeps) == 12 and port.touch()))
+    monkeypatch.setattr(q, "at_cmd", type("R", (), {"__wrapped__": staticmethod(lambda cmd: "+QGPS: 1")}))
+    errors = []
+    monkeypatch.setattr(q.cloudlog, "error", lambda msg, *a, **kw: errors.append(msg))
+    q.wait_for_modem()
+    assert len(errors) == 1 and "missing" in errors[0], errors
+
+  def test_reply_without_qgps_is_logged_once(self, tmp_path, monkeypatch):
+    replies = ["", "", "+QGPS: 1"]
+    self._setup(tmp_path, monkeypatch, replies)
+    errors = []
+    monkeypatch.setattr(q.cloudlog, "error", lambda msg, *a, **kw: errors.append(msg))
+    q.wait_for_modem()
+    assert replies == [] and len(errors) == 1 and "without +QGPS" in errors[0]
+
+
+class TestAtReplyLimits:
+  def test_endless_urcs_end_the_command_and_free_the_lock(self, tmp_path, monkeypatch):
+    lock = str(tmp_path / "modem.lock")
+    monkeypatch.setattr(q, "AT_LOCK", lock)
+    monkeypatch.setattr(q, "AT_REPLY_TIMEOUT", 0.2)
+    kwargs = {}
+
+    class UrcSerial(FakeSerial):
+      def __init__(self, *a, **kw):
+        super().__init__()
+        kwargs.update(kw)
+
+      def readline(self):
+        return b"+CEREG: 1,\"6F01\",\"1A2B3C4\",7\r\n"  # never OK
+    monkeypatch.setattr(q, "Serial", UrcSerial)
+    result = _run_in_thread(lambda: q.at_cmd.__wrapped__("AT+QGPS?"))
+    assert isinstance(result.get("error"), RuntimeError) and "no OK/ERROR" in str(result["error"])
+    assert kwargs.get("write_timeout") is not None, "a stalled write must not keep the lock"
+    fd = os.open(lock, os.O_RDWR)
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+      os.close(fd)
