@@ -186,6 +186,35 @@ class TestPpp0AlwaysMetered:
     assert tici.get_network_metered(NetworkType.none) is True
     assert log.warning.call_count == 1
 
+  def test_unknown_route_iface_is_metered(self, tici, mocker):
+    # e.g. a VPN /0 route over ppp0, or a USB tether: unknown cost, so metered, and logged
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    write_routes(tici, ("tun0", 0), ("ppp0", 1000))
+    nt = tici.get_network_type()
+    assert nt == NetworkType.none
+    assert tici.get_network_metered(nt) is True
+    assert log.warning.call_count == 1
+
+  def test_nm_primary_without_devices_is_metered(self, tici, monkeypatch, mocker):
+    # NM between connections: an empty device list is no answer, not "unmetered"
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+
+    class Obj:
+      def Get(self, *a, **kw):
+        return "/org/freedesktop/NetworkManager/ActiveConnection/1" if a[1] == 'PrimaryConnection' else []
+
+    class Bus:
+      def get_object(self, *a):
+        return Obj()
+
+    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: Obj()))
+    monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
+    write_routes(tici, ("wlan0", 600))
+    assert tici.get_network_metered(NetworkType.wifi) is True
+    assert log.warning.call_count == 1
+
   def test_no_route_none_is_unmetered(self, tici):
     # nothing is up: nothing can cost money, and NM is not asked
     write_state(tici, {**CONNECTED, "connected": False})

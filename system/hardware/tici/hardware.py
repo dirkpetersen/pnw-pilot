@@ -284,11 +284,18 @@ class Tici(HardwareBase):
       return self._cell_metered()
     # the route is read after network_type: if wlan0 took the route in between, NM is asked anyway
     if network_type != NetworkType.wifi and not iface.startswith('wlan'):
+      if iface and not iface.startswith('eth'):
+        # a link we do not know (VPN /0 route over ppp0, USB tether, ...): its cost is unknown, so metered
+        from openpilot.common.swaglog import cloudlog
+        cloudlog.warning(f"get_network_metered: unknown default route interface {iface!r}, treated as METERED")
+        return True
       return super().get_network_metered(network_type)
     try:
       primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
       primary_connection = self.bus.get_object(NM, primary_connection)
       primary_devices = primary_connection.Get(NM_CON_ACT, 'Devices', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
+      if not primary_devices:
+        raise RuntimeError("primary connection has no devices (NM is changing connections)")
 
       for dev in primary_devices:
         dev_obj = self.bus.get_object(NM, str(dev))

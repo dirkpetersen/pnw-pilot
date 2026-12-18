@@ -38,7 +38,11 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
     if not irqs:
       cloudlog.error("sensord: no IRQ with action 'sensord', the IMU interrupt stays on AGNOS's cores 0-1")
     for irq in irqs:
-      sudo_write('2', f"/proc/irq/{irq}/smp_affinity_list")
+      path = f"/proc/irq/{irq}/smp_affinity_list"
+      sudo_write('2', path)
+      with open(path) as f:  # sudo_write's last fallback does not report a failure: read it back
+        if (cur := f.read().strip()) != '2':
+          cloudlog.error(f"sensord: IMU IRQ {irq} affinity is {cur!r}, not core 2")
   except OSError:
     cloudlog.exception("sensord: cannot move the IMU IRQ to core 2, it stays on AGNOS's cores 0-1")
 
