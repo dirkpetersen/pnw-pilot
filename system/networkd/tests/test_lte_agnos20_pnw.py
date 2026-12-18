@@ -65,7 +65,7 @@ class TestDaemonIO:
     monkeypatch.setattr(d, "_modem_state", lambda: {**CONNECTED, "connected": False, "ip_address": ""})
     assert d._lte_has_ip() is False
     monkeypatch.setattr(d, "_modem_state", dict)
-    assert d._lte_has_ip() is False
+    assert d._lte_has_ip() is None, "no/unreadable modem state is unknown, not 'no IP'"
 
   def test_throttle_reads_modem_journal(self, ran):
     calls, result = ran
@@ -133,7 +133,7 @@ class TestGuardTick:
 
   @staticmethod
   def guard():
-    return {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0}
+    return {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0, "quiet": False}
 
   def test_failed_start_stays_parked_and_retries(self, io):
     g = self.guard()
@@ -187,6 +187,28 @@ class TestGuardTick:
     assert io["calls"] == ["stop", "start"], "pre-stop lines re-parked the fresh dial after a failed stop"
     d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
     assert io["calls"] == ["stop", "start", "stop"]
+
+  def test_unreadable_modem_state_never_parks(self, io):
+    io["has_ip"] = None
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == [] and not g["parked"]
+    assert io["log"].warning.call_count == 1
+
+  def test_unconfirmed_stop_counts_journal_from_the_recovery_start(self, io, monkeypatch):
+    # stop fails, the first recovery start fails too, the second works: lines up to that start are old
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or False)
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    io["start_ok"] = False
+    d._lte_guard_tick(g, 21.0)
+    io["start_ok"] = True
+    d._lte_guard_tick(g, 42.0)
+    assert io["calls"] == ["stop", "start", "start"] and not g["parked"]
+    d._lte_guard_tick(g, 42.0 + 50.0)
+    assert io["calls"] == ["stop", "start", "start"], "lines from before the recovery start re-parked the fresh dial"
+    d._lte_guard_tick(g, 42.0 + d.LTE_JOURNAL_WINDOW_S + 1.0)
+    assert io["calls"][-1] == "stop"
 
   def test_exception_in_stop_keeps_a_park(self, io, monkeypatch):
     def boom():
@@ -251,6 +273,22 @@ class TestMainExit:
     with pytest.raises(SystemExit):
       d.main()
     assert starts == ["start", "start"] and d.signal.SIGTERM in handlers
+
+  def test_exit_start_ignores_further_signals_and_logs_failure(self, monkeypatch, mocker):
+    set_to = {}
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: set_to.__setitem__(sig, h))
+    results = iter([True, False])               # daemon start works, the exit start fails
+    monkeypatch.setattr(d, "_unpark_lte", lambda: next(results))
+    log = mocker.patch.object(d, "cloudlog")
+
+    def loop(g):
+      g["parked"] = True
+      raise KeyboardInterrupt
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert set_to[d.signal.SIGINT] is d.signal.SIG_IGN and set_to[d.signal.SIGTERM] is d.signal.SIG_IGN
+    assert log.error.call_count == 1
 
   def test_unparked_exit_does_not_touch_modem(self, starts, monkeypatch):
     def loop(g):
