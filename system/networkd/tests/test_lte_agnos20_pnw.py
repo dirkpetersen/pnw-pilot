@@ -50,7 +50,7 @@ def ran(monkeypatch):
   calls: list[list[str]] = []
   result = {"rc": 0, "out": "", "err": ""}
 
-  def fake_run(args):
+  def fake_run(args, timeout=None):
     calls.append(args)
     return subprocess.CompletedProcess(args, result["rc"], result["out"], result["err"])
   monkeypatch.setattr(d, "_run", fake_run)
@@ -65,13 +65,13 @@ class TestDaemonIO:
     monkeypatch.setattr(d, "_modem_state", lambda: {**CONNECTED, "connected": False, "ip_address": ""})
     assert d._lte_has_ip() is False
     monkeypatch.setattr(d, "_modem_state", dict)
-    assert d._lte_has_ip() is False
+    assert d._lte_has_ip() is None, "no/unreadable modem state is unknown, not 'no IP'"
 
   def test_throttle_reads_modem_journal(self, ran):
     calls, result = ran
     result["out"] = JOURNAL_THROTTLED
     assert d._lte_throttled_recently() is True
-    assert calls[-1][:3] == ["journalctl", "-u", "modem"]
+    assert calls[-1][:4] == ["sudo", "journalctl", "-u", "modem"]  # modem.service logs to the system journal
 
   def test_unreadable_journal_is_logged_not_silent(self, ran, mocker):
     calls, result = ran
@@ -112,3 +112,211 @@ class TestDaemonIO:
     log = mocker.patch.object(d, "cloudlog")
     assert d._log_signal_if_changed({"x": 1}) == {"x": 1}
     assert log.event.call_count == 0
+
+
+class TestGuardTick:
+  """_lte_guard_tick: the arbiter's LTE guard step with real decide_lte_guard and faked modem I/O."""
+
+  @pytest.fixture
+  def io(self, monkeypatch, mocker):
+    io = {"throttled": True, "has_ip": False, "start_ok": True, "calls": []}
+    monkeypatch.setattr(d, "_lte_throttled_recently", lambda: io["throttled"])
+    monkeypatch.setattr(d, "_lte_has_ip", lambda: io["has_ip"])
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or True)
+
+    def unpark():
+      io["calls"].append("start")
+      return io["start_ok"]
+    monkeypatch.setattr(d, "_unpark_lte", unpark)
+    io["log"] = mocker.patch.object(d, "cloudlog")
+    return io
+
+  @staticmethod
+  def guard():
+    return {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0, "quiet": False}
+
+  def test_failed_start_stays_parked_and_retries(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == ["stop"] and g["parked"]
+    io["start_ok"] = False
+    d._lte_guard_tick(g, 31.0)                    # backoff elapsed, start fails
+    assert io["calls"] == ["stop", "start"]
+    assert g["parked"], "a failed start must not leave the park: nothing else would ever start modem.service"
+    assert io["log"].error.call_count == 1
+    d._lte_guard_tick(g, 31.0 + d.LTE_UNPARK_RETRY_S)  # retried, still failing
+    assert io["calls"] == ["stop", "start", "start"] and g["parked"]
+    io["start_ok"] = True
+    d._lte_guard_tick(g, 31.0 + 2 * d.LTE_UNPARK_RETRY_S)
+    assert io["calls"] == ["stop", "start", "start", "start"] and not g["parked"]
+
+  def test_old_ppp_fail_lines_do_not_repark_after_start(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)                     # park on 3 "PPP fail"
+    d._lte_guard_tick(g, 31.0)                    # start
+    assert io["calls"] == ["stop", "start"] and not g["parked"]
+    # the journal window still shows the pre-park failures; dialing is still in progress (no IP)
+    d._lte_guard_tick(g, 51.0)
+    assert io["calls"] == ["stop", "start"], "pre-park journal lines re-parked a fresh dial"
+    d._lte_guard_tick(g, d.LTE_JOURNAL_WINDOW_S + 1.0)  # a full window after the stop: these are new failures
+    assert io["calls"] == ["stop", "start", "stop"] and g["count"] == 2
+
+  def test_long_park_reads_journal_at_once(self, io):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    d._lte_guard_tick(g, 31.0)                    # start
+    d._lte_guard_tick(g, 51.0)                    # no IP yet, inside the window: left alone
+    d._lte_guard_tick(g, 71.0)                    # throttled again -> park 2 (120 s)
+    assert io["calls"] == ["stop", "start", "stop"]
+    d._lte_guard_tick(g, 192.0)                   # start; the stop was 121 s ago, so the window is all new lines
+    d._lte_guard_tick(g, 212.0)
+    assert io["calls"] == ["stop", "start", "stop", "start", "stop"], "a still-throttled modem must re-park on the next tick"
+
+  def test_failed_stop_parks_briefly_then_starts(self, io, monkeypatch):
+    # systemctl stop timed out: systemd may still stop the unit, so the guard must start it again later
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or False)
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == ["stop"] and g["parked"] and g["count"] == 0, "a failed stop must not escalate the backoff"
+    t = d.LTE_UNPARK_RETRY_S + 1.0
+    d._lte_guard_tick(g, t)
+    assert io["calls"] == ["stop", "start"] and not g["parked"]
+    # the journal still shows the lines from before the stop (and maybe up to the start): not this dial's
+    d._lte_guard_tick(g, t + 20.0)
+    d._lte_guard_tick(g, t + 40.0)
+    assert io["calls"] == ["stop", "start"], "pre-stop lines re-parked the fresh dial after a failed stop"
+    d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
+    assert io["calls"] == ["stop", "start", "stop"]
+
+  def test_unreadable_modem_state_never_parks(self, io):
+    io["has_ip"] = None
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == [] and not g["parked"]
+    assert io["log"].warning.call_count == 1
+
+  def test_unconfirmed_stop_counts_journal_from_the_recovery_start(self, io, monkeypatch):
+    # stop fails, the first recovery start fails too, the second works: lines up to that start are old
+    monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or False)
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    io["start_ok"] = False
+    d._lte_guard_tick(g, 21.0)
+    io["start_ok"] = True
+    d._lte_guard_tick(g, 42.0)
+    assert io["calls"] == ["stop", "start", "start"] and not g["parked"]
+    d._lte_guard_tick(g, 42.0 + 50.0)
+    assert io["calls"] == ["stop", "start", "start"], "lines from before the recovery start re-parked the fresh dial"
+    d._lte_guard_tick(g, 42.0 + d.LTE_JOURNAL_WINDOW_S + 1.0)
+    assert io["calls"][-1] == "stop"
+
+  def test_exception_in_stop_keeps_a_park(self, io, monkeypatch):
+    def boom():
+      raise ValueError("undecodable systemctl output")
+    monkeypatch.setattr(d, "_park_lte", boom)
+    g = self.guard()
+    with pytest.raises(ValueError):
+      d._lte_guard_tick(g, 0.0)
+    assert g["parked"], "systemd may have taken the stop job: the guard must still start the service later"
+
+  def test_exception_in_start_keeps_the_park(self, io, monkeypatch):
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+
+    def boom():
+      raise ValueError("undecodable systemctl output")
+    monkeypatch.setattr(d, "_unpark_lte", boom)
+    with pytest.raises(ValueError):
+      d._lte_guard_tick(g, 31.0)
+    assert g["parked"], "an exception during the start left the guard unparked with modem.service stopped"
+
+  def test_healthy_lte_never_touches_modem(self, io):
+    io["throttled"], io["has_ip"] = False, True
+    g = self.guard()
+    for t in range(0, 600, 20):
+      d._lte_guard_tick(g, float(t))
+    assert io["calls"] == [] and g == self.guard()
+
+  def test_unpark_returns_systemctl_result(self, ran):
+    _, result = ran
+    assert d._unpark_lte() is True
+    result["rc"] = 1
+    assert d._unpark_lte() is False
+
+
+class TestMainExit:
+  @pytest.fixture
+  def starts(self, monkeypatch):
+    calls = []
+    monkeypatch.setattr(d, "_unpark_lte", lambda timeout=None: calls.append("start") or True)
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)  # keep pytest's own SIGTERM/SIGHUP handling
+    return calls
+
+  def test_start_at_daemon_start_and_after_a_parked_exit(self, starts, monkeypatch):
+    def loop(g):
+      assert starts == ["start"], "modem.service must be started at daemon start (an earlier instance may have parked it)"
+      g["parked"] = True
+      raise KeyboardInterrupt                      # manager stop
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert starts == ["start", "start"], "a park must not outlive the daemon"
+
+  def test_sigterm_runs_the_exit_start(self, starts, monkeypatch):
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
+    handlers = {}
+
+    def loop(g):
+      g["parked"] = True
+      handlers[d.signal.SIGHUP](d.signal.SIGHUP, None)  # tmux kill-session
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(SystemExit):
+      d.main()
+    assert starts == ["start", "start"] and d.signal.SIGTERM in handlers
+
+  def test_exit_start_ignores_further_signals_and_logs_failure(self, monkeypatch, mocker):
+    set_to = {}
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: set_to.__setitem__(sig, h))
+    results = iter([True, False])               # daemon start works, the exit start fails
+    timeouts = []
+    monkeypatch.setattr(d, "_unpark_lte", lambda timeout=None: timeouts.append(timeout) or next(results))
+    log = mocker.patch.object(d, "cloudlog")
+
+    def loop(g):
+      g["parked"] = True
+      raise KeyboardInterrupt
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert set_to[d.signal.SIGINT] is d.signal.SIG_IGN and set_to[d.signal.SIGTERM] is d.signal.SIG_IGN
+    assert log.error.call_count == 1
+    assert timeouts[-1] is not None and timeouts[-1] < 5.0, "the exit start must end before manager's SIGKILL"
+
+  def test_exit_during_the_start_up_start_still_starts(self, monkeypatch):
+    monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)
+    calls = []
+
+    def start(timeout=None):
+      calls.append(timeout)
+      if len(calls) == 1:
+        raise KeyboardInterrupt                   # manager stop while the start-up start runs
+      return True
+    monkeypatch.setattr(d, "_unpark_lte", start)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert len(calls) == 2, "an exit during the start-up start must still start modem.service"
+
+  def test_healthy_lte_skips_the_journal(self, monkeypatch):
+    monkeypatch.setattr(d, "_lte_has_ip", lambda: True)
+    monkeypatch.setattr(d, "_lte_throttled_recently", lambda: pytest.fail("journal read with LTE up"))
+    g = {"parked": False, "until": 0.0, "count": 0, "journal_from": -1000.0, "quiet": False}
+    d._lte_guard_tick(g, 0.0)
+    assert not g["parked"]
+
+  def test_unparked_exit_does_not_touch_modem(self, starts, monkeypatch):
+    def loop(g):
+      raise KeyboardInterrupt
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert starts == ["start"]

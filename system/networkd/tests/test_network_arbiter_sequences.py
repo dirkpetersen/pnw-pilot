@@ -127,10 +127,11 @@ def run_loop(monkeypatch, nm, ticks=8, near_home=True, hooks=(), priority=(HOME,
     return subprocess.CompletedProcess(args, 0, out, "")
 
   monkeypatch.setattr(d, "_nmcli_run", _proc)
-  monkeypatch.setattr(d, "_run", lambda args: subprocess.CompletedProcess(args, 0, "", ""))
+  monkeypatch.setattr(d, "_run", lambda args, timeout=None: subprocess.CompletedProcess(args, 0, "", ""))
   monkeypatch.setattr(d, "_modem_state", dict)  # agnos20pnw: no modem state file on the dev host
   monkeypatch.setattr(d, "_lte_throttled_recently", lambda: False)
   monkeypatch.setattr(d, "_lte_has_ip", lambda: False)
+  monkeypatch.setattr(d.signal, "signal", lambda sig, h: None)  # main() takes SIGTERM/SIGHUP; not in pytest's process
   # netrank2pnw: gps may be a callable, so a sequence can DRIVE (a pin's arrival evidence reads it)
   monkeypatch.setattr(d, "_read_gps", lambda p, m: gps() if callable(gps) else gps)
   # netrank2pnw: near_home may be a callable, so a sequence can ARRIVE home mid-run
