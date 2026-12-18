@@ -185,7 +185,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   last_hw_state = HardwareState(
     network_type=NetworkType.none,
     network_info=None,
-    network_metered=False,
+    network_metered=True,  # agnos20pnw: metered until the first hw state; LTE (ppp0) may already be up
     network_strength=NetworkStrength.unknown,
     network_stats={'wwanTx': -1, 'wwanRx': -1},
     modem_temps=[],
