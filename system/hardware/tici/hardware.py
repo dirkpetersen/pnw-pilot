@@ -176,6 +176,8 @@ class Tici(HardwareBase):
       name = CELL_NETWORK_TYPES.get(ms.get('network_type', '').lower())
       if name is not None:
         return getattr(NetworkType, name)
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning(f"LTE up on {iface} but modem network_type {ms.get('network_type')!r} is not mapped: networkType=none")
     return NetworkType.none
 
   def get_wlan(self):
@@ -282,14 +284,17 @@ class Tici(HardwareBase):
     # a ppp0 default route is LTE even when the modem state does not (yet) name the generation
     if iface.startswith(CELL_IFACES):
       return self._cell_metered()
-    # the route is read after network_type: if wlan0 took the route in between, NM is asked anyway
-    if network_type != NetworkType.wifi and not iface.startswith('wlan'):
-      if iface and not iface.startswith('eth'):
-        # a link we do not know (VPN /0 route over ppp0, USB tether, ...): its cost is unknown, so metered
-        from openpilot.common.swaglog import cloudlog
-        cloudlog.warning(f"get_network_metered: unknown default route interface {iface!r}, treated as METERED")
-        return True
-      return super().get_network_metered(network_type)
+    # Decide by the route read now, not by network_type: the route can change between the two reads.
+    if iface == '':
+      # no default route: nothing to pay for, unless WiFi just left and the next link is not up yet
+      return network_type == NetworkType.wifi
+    if iface.startswith('eth'):
+      return super().get_network_metered(NetworkType.ethernet)
+    if not iface.startswith('wlan'):
+      # a link we do not know (VPN /0 route over ppp0, USB tether, ...): its cost is unknown, so metered
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning(f"get_network_metered: unknown default route interface {iface!r}, treated as METERED")
+      return True
     try:
       primary_connection = self.nm.Get(NM, 'PrimaryConnection', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
       primary_connection = self.bus.get_object(NM, primary_connection)
@@ -302,13 +307,14 @@ class Tici(HardwareBase):
         metered_prop = dev_obj.Get(NM_DEV, 'Metered', dbus_interface=DBUS_PROPS, timeout=TIMEOUT)
         if metered_prop in [NMMetered.NM_METERED_YES, NMMetered.NM_METERED_GUESS_YES]:
           return True
+        if metered_prop not in [NMMetered.NM_METERED_NO, NMMetered.NM_METERED_GUESS_NO]:
+          raise RuntimeError(f"device {dev} Metered={metered_prop} (unknown)")
     except Exception as e:
       # a failed read is not "unmetered" (Rule 2): metered until NM answers again
       from openpilot.common.swaglog import cloudlog
       cloudlog.warning(f"get_network_metered: NetworkManager query failed, WiFi treated as METERED: {e!r}")
       return True
-
-    return super().get_network_metered(network_type)
+    return False  # NM says NO or GUESS_NO for every device
 
   def get_modem_version(self):
     return self.get_modem_state().get('modem_version') or None
@@ -316,7 +322,11 @@ class Tici(HardwareBase):
   def get_modem_temperatures(self):
     # only numbers: deviceState.modemTempC is List(Float32), anything else kills hardwared's publish thread
     temps = self.get_modem_state().get('temperatures', [])
-    return [t for t in temps if isinstance(t, (int, float)) and not isinstance(t, bool)] if isinstance(temps, list) else []
+    good = [t for t in temps if type(t) in (int, float)]
+    if len(good) != len(temps):
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.error(f"{MODEM_STATE_PATH}: dropped non-numeric modem temperatures: {temps!r}")
+    return good
 
   def get_current_power_draw(self):
     return (self.read_param_file("/sys/class/hwmon/hwmon1/power1_input", int) / 1e6)

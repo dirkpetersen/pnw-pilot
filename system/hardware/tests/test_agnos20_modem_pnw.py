@@ -194,7 +194,7 @@ class TestPpp0AlwaysMetered:
     nt = tici.get_network_type()
     assert nt == NetworkType.none
     assert tici.get_network_metered(nt) is True
-    assert log.warning.call_count == 1
+    assert log.warning.call_count == 1 and "unknown default route" in log.warning.call_args[0][0]
 
   def test_nm_primary_without_devices_is_metered(self, tici, monkeypatch, mocker):
     # NM between connections: an empty device list is no answer, not "unmetered"
@@ -213,6 +213,38 @@ class TestPpp0AlwaysMetered:
     monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
     write_routes(tici, ("wlan0", 600))
     assert tici.get_network_metered(NetworkType.wifi) is True
+    assert log.warning.call_count == 1
+
+  @pytest.mark.parametrize("routes", [(), (("tun0", 0),)])
+  def test_wifi_route_gone_is_metered(self, tici, routes):
+    # get_network_type() said wifi, then wlan0's route left: no route yet, or an unknown link
+    write_routes(tici, *routes)
+    assert tici.get_network_metered(NetworkType.wifi) is True
+
+  @pytest.mark.parametrize("metered, expected", [
+    (hw.NMMetered.NM_METERED_GUESS_NO, False), (hw.NMMetered.NM_METERED_NO, False),
+    (hw.NMMetered.NM_METERED_GUESS_YES, True), (hw.NMMetered.NM_METERED_UNKNOWN, True),
+  ])
+  def test_nm_metered_values(self, tici, monkeypatch, metered, expected):
+    class Obj:
+      def Get(self, iface, prop, **kw):
+        return {'PrimaryConnection': "/ac/1", 'Devices': ["/dev/1"], 'Metered': metered}[prop]
+
+    class Bus:
+      def get_object(self, *a):
+        return Obj()
+
+    monkeypatch.setattr(hw.Tici, "nm", property(lambda self: Obj()))
+    monkeypatch.setattr(hw.Tici, "bus", property(lambda self: Bus()))
+    write_routes(tici, ("wlan0", 600))
+    assert tici.get_network_metered(NetworkType.wifi) is expected
+
+  def test_unmapped_generation_on_ppp0_is_logged(self, tici, mocker):
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    write_state(tici, {**CONNECTED, "network_type": "unknown"})
+    write_routes(tici, ("ppp0", 1000))
+    assert tici.get_network_type() == NetworkType.none
     assert log.warning.call_count == 1
 
   def test_no_route_none_is_unmetered(self, tici):
@@ -317,6 +349,16 @@ class TestModemFields:
     msg.deviceState.modemTempC = temps
     write_state(tici, {**CONNECTED, "temperatures": "31,33"})
     assert tici.get_modem_temperatures() == []
+
+  def test_dropped_modem_temps_are_logged(self, tici, mocker):
+    import openpilot.common.swaglog as swaglog
+    log = mocker.patch.object(swaglog, "cloudlog")
+    write_state(tici, CONNECTED)
+    tici.get_modem_temperatures()
+    assert log.error.call_count == 0
+    write_state(tici, {**CONNECTED, "temperatures": [None, "bad"]})
+    assert tici.get_modem_temperatures() == []
+    assert log.error.call_count == 1
 
   def test_reboot_modem_timeout_is_logged(self, tici, monkeypatch, mocker):
     import subprocess
