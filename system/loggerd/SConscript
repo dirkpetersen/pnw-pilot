@@ -1,13 +1,15 @@
 Import('env', 'arch', 'messaging', 'common', 'visionipc')
 
 libs = [common, messaging, visionipc,
-        'avformat', 'avcodec', 'swresample', 'avutil', 'x264',
+        'avformat', 'avcodec', 'swresample', 'avutil',
         'pthread', 'z', 'm', 'zstd']
 
 src = ['logger.cc', 'zstd_writer.cc', 'video_writer.cc', 'encoder/encoder.cc', 'encoder/v4l_encoder.cc', 'encoder/jpeg_encoder.cc']
 if arch != "larch64":
   src += ['encoder/ffmpeg_encoder.cc']
-  libs += ['yuv']
+  # the off-device ffmpeg is static and needs x264. The device's is shared with x264 inside libavcodec.so, and
+  # AGNOS 20 has no libx264 to link (19.7 had the apt libx264-dev).
+  libs += ['yuv', 'x264']
   if arch != "Darwin":
     # The off-device vendored ffmpeg (used for tooling/CI on any non-larch64 Linux host) has VAAPI
     # hwcontext support compiled into libavutil.a, so linking it pulls in undefined `va*` symbols

@@ -40,7 +40,7 @@ assert arch in [
   "Darwin",   # macOS arm64 (x86 not supported)
 ]
 
-pkg_names = ['bzip2', 'capnproto', 'eigen', 'ffmpeg', 'libjpeg', 'libyuv', 'ncurses', 'zeromq', 'zstd']
+pkg_names = ['bzip2', 'capnproto', 'eigen', 'ffmpeg', 'libjpeg', 'libusb', 'libyuv', 'ncurses', 'zeromq', 'zstd']
 pkgs = [importlib.import_module(name) for name in pkg_names]
 
 
@@ -52,9 +52,6 @@ pkgs = [importlib.import_module(name) for name in pkg_names]
 allowed_system_libs = {
   "EGL", "GLESv2", "GL", "Qt5Charts", "Qt5Core", "Qt5Gui", "Qt5Widgets",
   "dl", "drm", "gbm", "m", "pthread",
-  # 3pnw CI: allow system libusb when it isn't vendored (generic aarch64 GitHub runner). On the comma
-  # device libusb is vendored in third_party, so _resolve_lib finds it first and never reaches here.
-  "usb-1.0",
   # 3pnw CI: system libva/libva-drm — see system/loggerd/SConscript for why these are only ever
   # added to LIBS on non-larch64, non-Darwin Linux (the vendored ffmpeg used off-device has VAAPI
   # hwcontext compiled into libavutil.a; the device's vendored ffmpeg does not, so larch64 never
