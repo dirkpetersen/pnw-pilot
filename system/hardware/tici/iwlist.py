@@ -31,5 +31,8 @@ def scan(interface="wlan0"):
 
     return result
 
-  except Exception:
+  except Exception as e:
+    # agnos20pnw: AGNOS 20 has no iwlist (no wireless-tools). None means "no scan", say so (only athena getNetworks asks)
+    from openpilot.common.swaglog import cloudlog
+    cloudlog.warning(f"iwlist scan failed, no WiFi list: {e!r}")
     return None
