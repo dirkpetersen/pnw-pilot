@@ -167,6 +167,7 @@ class WifiManager:
     self._exit = False
 
     # DBus connections
+    self._router_main = None
     try:
       self._router_main = DBusRouter(open_dbus_connection_threading(bus="SYSTEM"))  # used by scanner / general method calls
       _wrap_router(self._router_main)
@@ -175,6 +176,9 @@ class WifiManager:
     except Exception:
       # missing, or too slow to answer (upstream c089b82d9): AGNOS 20 runs D-Bus in the background, which can be starved
       cloudlog.exception("Failed to connect to system D-Bus")
+      if self._router_main is not None:
+        self._router_main.close()
+        self._router_main.conn.close()
       self._router_main = None
       self._conn_monitor = None
       self._exit = True

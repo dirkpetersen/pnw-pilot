@@ -24,3 +24,16 @@ def test_no_dbus_at_start_is_logged_not_raised(monkeypatch, mocker, started, exc
   assert m._exit and m._router_main is None
   assert log.exception.call_count == 1
   assert started == [], "a worker without D-Bus only ends in an AttributeError"
+
+
+def test_half_open_dbus_is_closed(monkeypatch, mocker, started):
+  def fail(bus):
+    raise TimeoutError("system bus")
+  router = mocker.Mock()
+  monkeypatch.setattr(wm_mod, "open_dbus_connection_threading", lambda bus: mocker.Mock())
+  monkeypatch.setattr(wm_mod, "open_dbus_connection_blocking", fail)
+  monkeypatch.setattr(wm_mod, "DBusRouter", lambda conn: router)
+  monkeypatch.setattr(wm_mod, "_wrap_router", lambda r: None)
+  mocker.patch.object(wm_mod, "cloudlog")
+  assert wm_mod.WifiManager()._router_main is None
+  assert router.close.called and router.conn.close.called

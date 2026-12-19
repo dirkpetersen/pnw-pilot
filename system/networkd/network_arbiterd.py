@@ -627,17 +627,17 @@ def _lte_throttled_recently() -> bool:
 
 
 def _lte_has_ip() -> bool | None:
-  """None when /dev/shm/modem is missing or unreadable, or lacks `connected`/`ip_address` (get_modem_state() drops
+  """None when /dev/shm/modem is missing or unreadable, or lacks a field the guard needs (get_modem_state() drops
   a field of the wrong type): that is "unknown", never "no IP"."""
   ms = _modem_state()
-  if "connected" not in ms or "ip_address" not in ms:
+  if not {"connected", "ip_address", "registration"} <= ms.keys():
     return None
   return bool(ms.get("connected")) and bool(ms.get("ip_address"))
 
 
 def _lte_out_of_coverage() -> bool:
   """modem.py says there is no network now. It publishes "unknown" for the seconds it re-initializes after 3 failed
-  dials, also in a throttle, so "unknown" is not "no coverage". No field (None, logged by hardware.py) holds the guard."""
+  dials, also in a throttle, so "unknown" is not "no coverage". None = the state went away since _lte_has_ip(): hold."""
   return _modem_state().get("registration") in ("not_registered", "searching", "denied", None)
 
 

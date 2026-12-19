@@ -10,7 +10,7 @@ import openpilot.system.networkd.network_arbiterd as d
 from openpilot.system.networkd.lte_guard import PPP_FAIL_TOKEN, ppp_throttled, signal_from_modem_state
 
 LTE_EXTRA = "servingcell,NOCONN,LTE,FDD,311,480,1A2B3C4,123,5230,13,3,3,6F01,-95,-11,-65,150,40"
-CONNECTED = {"state": "CONNECTED", "connected": True, "ip_address": "10.17.1.2", "network_type": "lte",
+CONNECTED = {"state": "CONNECTED", "registration": "home", "connected": True, "ip_address": "10.17.1.2", "network_type": "lte",
              "operator": "Verizon ", "signal_strength": 20, "signal_quality": 64, "extra": LTE_EXTRA}
 
 JOURNAL_THROTTLED = "\n".join([
@@ -75,7 +75,7 @@ class TestDaemonIO:
     assert d._lte_has_ip() is False
     monkeypatch.setattr(d, "_modem_state", dict)
     assert d._lte_has_ip() is None, "no/unreadable modem state is unknown, not 'no IP'"
-    for dropped in ("connected", "ip_address"):  # hardware.py drops a field of the wrong type
+    for dropped in ("connected", "ip_address", "registration"):  # hardware.py drops a field of the wrong type
       monkeypatch.setattr(d, "_modem_state", lambda k=dropped: {k2: v for k2, v in CONNECTED.items() if k2 != k})
       assert d._lte_has_ip() is None, f"a state without {dropped} is unknown, not 'no IP'"
 

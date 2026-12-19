@@ -30,10 +30,10 @@ def open_panda_usb_nodes(sys_dir: str = "/sys/bus/usb/devices", dev_dir: str = "
       continue  # unplugged while we read it
     if vid in PANDA_USB_VIDS and not os.access(node, os.R_OK | os.W_OK):
       rc = subprocess.run(["sudo", "chmod", "664", node], check=False).returncode  # comma is in group root
-      if rc == 0:
+      if os.access(node, os.R_OK | os.W_OK):
         cloudlog.warning(f"panda USB node {node} ({vid}) was not accessible yet, opened it")
       else:
-        cloudlog.error(f"panda USB node {node} ({vid}) is not accessible and chmod failed (rc={rc}), this panda will be missing")
+        cloudlog.error(f"panda USB node {node} ({vid}) is not accessible after chmod (rc={rc}), this panda will be missing")
 
 def flash_f4_panda(panda: Panda) -> None:
   if not os.path.isfile(F4_FW_PATH):

@@ -569,7 +569,7 @@ not draw on 20.x, analysis section 1.2).
    the merge): `system/hardware/tests/test_agnos20_modem_pnw.py|62`, `system/qcomgpsd/tests/test_qcomgpsd_pnw.py|11`,
    `system/ui/lib/tests/test_valid_apn_pnw.py|12`, `system/networkd/tests/test_lte_agnos20_pnw.py|38` (also inside
    the existing `system/networkd/tests` path; listed so the file cannot vanish unseen),
-   `system/hardware/tests/test_agnos20_tici_pnw.py|4`, `system/ui/lib/tests/test_wifi_dbus_start_pnw.py|3`,
+   `system/hardware/tests/test_agnos20_tici_pnw.py|4`, `system/ui/lib/tests/test_wifi_dbus_start_pnw.py|4`,
    `selfdrive/pandad/tests/test_usb_nodes_pnw.py|6`.
 5. Independent of this branch: `3devpnw` itself still downgrades with an updater that may not draw if a recovery
    reflash ever puts 20.x on the device (analysis section 4 item 3).

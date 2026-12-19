@@ -15,8 +15,11 @@ def usb(tmp_path, monkeypatch, mocker):
   def fake_run(cmd, check):
     assert cmd[:3] == ["sudo", "chmod", "664"]
     opened.append(os.path.relpath(cmd[3], tmp_path / "dev"))
+    if rc["rc"] == 0:
+      os.chmod(cmd[3], 0o664)
     return subprocess.CompletedProcess(cmd, rc["rc"])
   monkeypatch.setattr(pandad.subprocess, "run", fake_run)
+  monkeypatch.setattr(pandad.os, "access", lambda p, mode: os.stat(p).st_mode & 0o600 == 0o600)  # also when run as root
 
   def add(vid, devnum, mode):
     d = tmp_path / "sys" / f"1-{devnum}"
