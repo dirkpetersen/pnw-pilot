@@ -25,8 +25,10 @@ modem.service, unparking = starting it. The state machine below is unchanged.
 # agnos20pnw: the one switch for the whole guard (park and journal reads; the daemon-start `systemctl start
 # modem` still runs). Kept ON on AGNOS 20: modem.py has no backoff of its own (3 pppd fails -> re-init ->
 # dial again, every few seconds), which is the re-dial pattern that kept the 2026-06-15 carrier throttle
-# from ever clearing. A false trip (data refused for 3 dials in 60 s while registered) costs at most one
-# backoff step after data would have worked, and the count resets as soon as LTE gets an address.
+# from ever clearing. "PPP fail" alone is not a throttle: driving into a dead zone also ends pppd 3 times in a
+# few seconds. So a park needs PPP_FAILS_FOR_THROTTLE fails AND a registered modem (network_arbiterd). What can
+# still trip it falsely is weak coverage that registers but refuses data again and again; each such park keeps
+# LTE off for the whole backoff step (30 s up to 10 min), and the count resets only when LTE gets an address.
 LTE_THROTTLE_GUARD = True
 
 # exponential backoff: 30 s -> 2 min -> 5 min -> 10 min (cap). Each consecutive throttle steps up.
@@ -81,7 +83,10 @@ def decide_lte_guard(now: float, throttled: bool, lte_has_ip: bool,
 # --- agnos20pnw: AGNOS 20 modem.service inputs (pure) ------------------------------------------------------
 
 PPP_FAIL_TOKEN = "PPP fail"     # modem.py: logging.warning(f"PPP fail {n}/{MAX_FAILS}, retrying|reconnecting")
-PPP_FAILS_FOR_THROTTLE = 3      # modem.py's own give-up limit (PPPSession.MAX_FAILS) inside the journal window
+# One more than modem.py's give-up limit (PPPSession.MAX_FAILS = 3) inside the journal window. After 3 fails modem.py
+# re-initializes and dials again only once it is registered, so a 4th fail means "registered and refused". One lost
+# session (a dead zone) gives 3, also when LTE is just coming back and the registration already reads "home".
+PPP_FAILS_FOR_THROTTLE = 4
 
 
 def ppp_throttled(journal_text: str) -> bool:

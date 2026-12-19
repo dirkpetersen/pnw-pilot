@@ -635,6 +635,11 @@ def _lte_has_ip() -> bool | None:
   return bool(ms.get("connected")) and bool(ms.get("ip_address"))
 
 
+def _lte_registered() -> bool:
+  """modem.py reads the registration again after every 3 failed dials ("unknown" until then). No field = not registered."""
+  return _modem_state().get("registration") in ("home", "roaming")
+
+
 def _systemctl_modem(verb: str, timeout: float = NMCLI_TIMEOUT_S) -> bool:
   p = _run(["sudo", "systemctl", verb, MODEM_SERVICE], timeout=timeout)
   if p is None or p.returncode != 0:
@@ -673,7 +678,9 @@ def _lte_guard_tick(g: dict, now: float) -> None:
     journal window until LTE_JOURNAL_WINDOW_S after it, so until then the journal is not read. When the stop
     was not confirmed (failed, timed out, interrupted) the service may have dialed until the recovery start,
     so the window then counts from that start.
-  - An unreadable modem state is "unknown": the guard holds this tick (logged) instead of parking."""
+  - An unreadable modem state is "unknown": the guard holds this tick (logged) instead of parking.
+  - A throttle is "registered, data refused". Not registered is a dead zone: parking would only keep LTE off after
+    coverage is back, so the guard leaves modem.py alone."""
   t0 = time.monotonic()
   if g["parked"]:
     throttled = has_ip = False
@@ -684,7 +691,7 @@ def _lte_guard_tick(g: dict, now: float) -> None:
         cloudlog.warning(f"network_arbiterd: {MODEM_SERVICE} journal shows PPP fails but the modem state is unreadable -- LTE guard holds this tick")
       return
     # with an IP decide_lte_guard ignores `throttled`: skip the sudo journalctl then
-    throttled = not has_ip and now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_throttled_recently()
+    throttled = not has_ip and now - g["journal_from"] >= LTE_JOURNAL_WINDOW_S and _lte_registered() and _lte_throttled_recently()
   action, parked, until, count = decide_lte_guard(
     now=now, throttled=throttled, lte_has_ip=has_ip, parked=g["parked"], parked_until=g["until"], throttle_count=g["count"])
   if action == "park":

@@ -18,13 +18,16 @@ JOURNAL_THROTTLED = "\n".join([
   "12:00:07.000 WARNING modem: PPP fail 1/3, retrying",
   "12:00:13.000 WARNING modem: PPP fail 2/3, retrying",
   "12:00:19.000 WARNING modem: PPP fail 3/3, reconnecting",
+  "12:00:24.000 INFO    modem: SEARCHING -> CONNECTING",
+  "12:00:31.000 WARNING modem: PPP fail 1/3, retrying",
 ])
 
 
 class TestPure:
-  def test_ppp_throttled_needs_three_failures(self):
+  def test_ppp_throttled_needs_a_failure_after_the_redial(self):
     assert ppp_throttled(JOURNAL_THROTTLED)
-    assert not ppp_throttled("\n".join(JOURNAL_THROTTLED.splitlines()[:3]))
+    # 3 fails is what one lost session (a dead zone) logs
+    assert not ppp_throttled("\n".join(JOURNAL_THROTTLED.splitlines()[:5]))
     assert not ppp_throttled("")
 
   def test_token_matches_modem_py_wording(self):
@@ -122,9 +125,10 @@ class TestGuardTick:
 
   @pytest.fixture
   def io(self, monkeypatch, mocker):
-    io = {"throttled": True, "has_ip": False, "start_ok": True, "calls": []}
+    io = {"throttled": True, "has_ip": False, "registration": "home", "start_ok": True, "calls": []}
     monkeypatch.setattr(d, "_lte_throttled_recently", lambda: io["throttled"])
     monkeypatch.setattr(d, "_lte_has_ip", lambda: io["has_ip"])
+    monkeypatch.setattr(d, "_modem_state", lambda: {"registration": io["registration"]})
     monkeypatch.setattr(d, "_park_lte", lambda: io["calls"].append("stop") or True)
 
     def unpark():
@@ -190,6 +194,21 @@ class TestGuardTick:
     assert io["calls"] == ["stop", "start"], "pre-stop lines re-parked the fresh dial after a failed stop"
     d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
     assert io["calls"] == ["stop", "start", "stop"]
+
+  @pytest.mark.parametrize("registration", ["searching", "not_registered", "denied", "unknown", None])
+  def test_dead_zone_does_not_park(self, io, registration):
+    # no coverage: pppd fails as often as in a throttle, but there is nothing to wait out
+    io["registration"] = registration
+    g = self.guard()
+    for t in range(0, 600, 20):
+      d._lte_guard_tick(g, float(t))
+    assert io["calls"] == [] and not g["parked"]
+
+  def test_registered_and_refused_parks(self, io):
+    io["registration"] = "roaming"
+    g = self.guard()
+    d._lte_guard_tick(g, 0.0)
+    assert io["calls"] == ["stop"] and g["parked"]
 
   def test_unreadable_modem_state_never_parks(self, io):
     io["has_ip"] = None
