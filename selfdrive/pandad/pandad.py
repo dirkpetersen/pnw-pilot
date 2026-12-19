@@ -25,9 +25,9 @@ def open_panda_usb_nodes(sys_dir: str = "/sys/bus/usb/devices", dev_dir: str = "
   for path in Path(sys_dir).glob("*/idVendor"):
     try:
       vid, bus, dev = ((path.parent / f).read_text().strip() for f in ("idVendor", "busnum", "devnum"))
-    except OSError:
+      node = f"{dev_dir}/{int(bus):03d}/{int(dev):03d}"
+    except (OSError, ValueError):
       continue  # unplugged while we read it
-    node = f"{dev_dir}/{int(bus):03d}/{int(dev):03d}"
     if vid in PANDA_USB_VIDS and not os.access(node, os.R_OK | os.W_OK):
       rc = subprocess.run(["sudo", "chmod", "664", node], check=False).returncode  # comma is in group root
       if rc == 0:
@@ -166,6 +166,8 @@ def main() -> None:
           cloudlog.info(f"Panda in DFU mode found, flashing recovery {serial}")
           PandaDFU(serial).recover()
         time.sleep(1)
+        if AGNOS:
+          open_panda_usb_nodes()  # they enumerated again
 
       panda_serials = Panda.list()
       if len(panda_serials) == 0:

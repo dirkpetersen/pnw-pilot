@@ -60,5 +60,7 @@ def test_failed_chmod_is_an_error(usb):
 def test_device_gone_while_reading_is_skipped(usb, tmp_path):
   add, run, _, _ = usb
   add("3801", 2, 0o000)
+  add("3801", 3, 0o000)
   (tmp_path / "sys" / "1-2" / "devnum").unlink()
+  (tmp_path / "sys" / "1-3" / "devnum").write_text("")
   assert run() == []

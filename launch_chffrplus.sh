@@ -107,15 +107,19 @@ function launch {
   # agnos20pnw: AGNOS 20 has no zstd program, so `tar --zstd` fails there; the venv's zstandard unpacks it.
   if [ ! -d /data/pnw/agnos19-compat/site-packages ] && [ -f "$DIR/agnos19-compat/overlay.tar.zst" ]; then
     echo "agnos19-compat: staging venv overlay from bundled tarball..."
-    mkdir -p /data/pnw/agnos19-compat
-    tar --zstd -xf "$DIR/agnos19-compat/overlay.tar.zst" -C /data/pnw/agnos19-compat \
+    # unpack beside it and move it in whole, so an interrupted boot does not leave half an overlay that counts as staged
+    rm -rf /data/pnw/agnos19-compat/unpack
+    mkdir -p /data/pnw/agnos19-compat/unpack
+    if tar --zstd -xf "$DIR/agnos19-compat/overlay.tar.zst" -C /data/pnw/agnos19-compat/unpack \
       || /usr/local/venv/bin/python3 -c 'import sys, zstandard; zstandard.ZstdDecompressor().copy_stream(open(sys.argv[1], "rb"), sys.stdout.buffer)' \
-           "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat
+           "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat/unpack; then
+      mv /data/pnw/agnos19-compat/unpack/site-packages /data/pnw/agnos19-compat/
+    fi
   fi
 
   # overlayassert2pnw (CLAUDE.md Rule 2 -- nothing fails silently): VERIFY the overlay is actually
-  # there before we depend on it. The steps above can fail without stopping: the `||` fallback's own
-  # exit status is never checked, and if the tarball is missing the `if` simply skips. In all
+  # there before we depend on it. The steps above can fail without stopping the boot, and if
+  # the tarball is missing the `if` simply skips. In all
   # of those cases PYTHONPATH below points at a directory that does not exist and EVERY openpilot
   # process dies on `import xattr` / `import capnp` -- which surfaces to the driver as a generic
   # "process not running" with no hint of the real cause. Cost of getting this wrong once already:

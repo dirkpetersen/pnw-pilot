@@ -30,6 +30,12 @@ class TestPure:
     assert not ppp_throttled("\n".join(JOURNAL_THROTTLED.splitlines()[:5]))
     assert not ppp_throttled("")
 
+  def test_two_dead_zones_with_data_between_are_not_a_throttle(self):
+    lost = [f"PPP fail {n}/3, retrying" for n in (1, 2, 3)]
+    up = "12:00:30.000 INFO    modem: route set up for 10.17.1.2 via 10.64.64.64"
+    assert ppp_throttled("\n".join([*lost, *lost]))
+    assert not ppp_throttled("\n".join([*lost, up, *lost]))
+
   def test_token_matches_modem_py_wording(self):
     # modem.py: logging.warning(f"PPP fail {self._ppp.fails}/{self._ppp.MAX_FAILS}, retrying")
     assert PPP_FAIL_TOKEN in "PPP fail 1/3, retrying"
@@ -195,7 +201,7 @@ class TestGuardTick:
     d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
     assert io["calls"] == ["stop", "start", "stop"]
 
-  @pytest.mark.parametrize("registration", ["searching", "not_registered", "denied", "unknown", None])
+  @pytest.mark.parametrize("registration", ["searching", "not_registered", "denied"])
   def test_dead_zone_does_not_park(self, io, registration):
     # no coverage: pppd fails as often as in a throttle, but there is nothing to wait out
     io["registration"] = registration
@@ -204,8 +210,9 @@ class TestGuardTick:
       d._lte_guard_tick(g, float(t))
     assert io["calls"] == [] and not g["parked"]
 
-  def test_registered_and_refused_parks(self, io):
-    io["registration"] = "roaming"
+  @pytest.mark.parametrize("registration", ["home", "roaming", "unknown"])
+  def test_refused_dials_park(self, io, registration):
+    io["registration"] = registration  # "unknown" = modem.py re-initializes between two rounds of refused dials
     g = self.guard()
     d._lte_guard_tick(g, 0.0)
     assert io["calls"] == ["stop"] and g["parked"]
