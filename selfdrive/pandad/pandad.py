@@ -5,15 +5,35 @@ import usb1
 import time
 import signal
 import subprocess
+from pathlib import Path
 
 from panda import Panda, PandaDFU, PandaProtocolMismatch, McuType, FW_PATH
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
-from openpilot.system.hardware import HARDWARE
+from openpilot.system.hardware import AGNOS, HARDWARE
 from openpilot.common.swaglog import cloudlog
 
 
 F4_FW_PATH = os.path.join(BASEDIR, "selfdrive/pandad/fw/panda_f4.bin.signed")
+
+PANDA_USB_VIDS = ("0483", "3801", "bbaa")  # STM32 DFU, panda, old panda
+
+def open_panda_usb_nodes(sys_dir: str = "/sys/bus/usb/devices", dev_dir: str = "/dev/bus/usb") -> None:
+  """agnos20pnw: AGNOS 20 has no udev. A USB node is root only until uevent-helper.service runs, after multi-user.target,
+  and we can start before that. The panda listing skips a panda it cannot open, and pandad looks for new pandas only with
+  the ignition off, so the Tesla's aux panda would be missing for the whole drive."""
+  for path in Path(sys_dir).glob("*/idVendor"):
+    try:
+      vid, bus, dev = ((path.parent / f).read_text().strip() for f in ("idVendor", "busnum", "devnum"))
+    except OSError:
+      continue  # unplugged while we read it
+    node = f"{dev_dir}/{int(bus):03d}/{int(dev):03d}"
+    if vid in PANDA_USB_VIDS and not os.access(node, os.R_OK | os.W_OK):
+      rc = subprocess.run(["sudo", "chmod", "664", node], check=False).returncode  # comma is in group root
+      if rc == 0:
+        cloudlog.warning(f"panda USB node {node} ({vid}) was not accessible yet, opened it")
+      else:
+        cloudlog.error(f"panda USB node {node} ({vid}) is not accessible and chmod failed (rc={rc}), this panda will be missing")
 
 def flash_f4_panda(panda: Panda) -> None:
   if not os.path.isfile(F4_FW_PATH):
@@ -135,6 +155,9 @@ def main() -> None:
           cloudlog.info("No pandas found, resetting internal panda")
           HARDWARE.reset_internal_panda()
         time.sleep(3)  # wait to come back up
+
+      if AGNOS:
+        open_panda_usb_nodes()
 
       # Flash all Pandas in DFU mode
       dfu_serials = PandaDFU.list()
