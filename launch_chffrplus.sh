@@ -111,10 +111,11 @@ function launch {
     rm -rf /data/pnw/agnos19-compat/unpack
     mkdir -p /data/pnw/agnos19-compat/unpack
     if tar --zstd -xf "$DIR/agnos19-compat/overlay.tar.zst" -C /data/pnw/agnos19-compat/unpack \
-      || /usr/local/venv/bin/python3 -c 'import sys, zstandard; zstandard.ZstdDecompressor().copy_stream(open(sys.argv[1], "rb"), sys.stdout.buffer)' \
-           "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat/unpack; then
+      || (set -o pipefail; /usr/local/venv/bin/python3 -c 'import sys, zstandard; zstandard.ZstdDecompressor().copy_stream(open(sys.argv[1], "rb"), sys.stdout.buffer)' \
+           "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat/unpack); then
       mv /data/pnw/agnos19-compat/unpack/site-packages /data/pnw/agnos19-compat/
     fi
+    rm -rf /data/pnw/agnos19-compat/unpack
   fi
 
   # overlayassert2pnw (CLAUDE.md Rule 2 -- nothing fails silently): VERIFY the overlay is actually

@@ -637,8 +637,8 @@ def _lte_has_ip() -> bool | None:
 
 def _lte_out_of_coverage() -> bool:
   """modem.py says there is no network now. It publishes "unknown" for the seconds it re-initializes after 3 failed
-  dials, also in a throttle, so "unknown" is not "no coverage"."""
-  return _modem_state().get("registration") in ("not_registered", "searching", "denied")
+  dials, also in a throttle, so "unknown" is not "no coverage". No field (None, logged by hardware.py) holds the guard."""
+  return _modem_state().get("registration") in ("not_registered", "searching", "denied", None)
 
 
 def _systemctl_modem(verb: str, timeout: float = NMCLI_TIMEOUT_S) -> bool:

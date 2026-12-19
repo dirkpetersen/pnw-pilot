@@ -230,9 +230,9 @@ Finding from the code, not from a device: **the 0.11.1 UI should draw on 20.8 wi
   `libdrm.so.2` (`readelf -d`). 20.8 ships all four (`Dockerfile.agnos` keeps `libgbm.so` and the Adreno libs;
   `trim.sh` removes only Mesa's). No stock 20.8 program uses GL any more: our UI is the only GL client, and upstream
   does not test GL on the 20.5-20.8 kernels.
-- A slow or missing D-Bus at UI start no longer ends the UI process (upstream `c089b82d9`); the UI tries 3
-  times, each failure is logged. After that the WiFi page stays empty ("Scanning...") until the next UI start; the
-  arbiter uses `nmcli` and is not affected.
+- A slow or missing D-Bus at UI start no longer ends the UI process (upstream `c089b82d9`); it is logged
+  and the WiFi page stays empty ("Scanning...") until the next UI start. The arbiter uses `nmcli`, so WiFi itself is not
+  affected.
 - raylib 5.5 asks magic for the DRM fd over `/tmp/drmfd.sock` ("COMMA: Failed to open socket to magic"); 20.8's
   magic.py serves the same protocol as 19.7's.
 - Upstream moved its UI to CPU drawing for its new raylib 6 build (`c089b82d9`, `raylib_comma` links only `drm`).
@@ -569,7 +569,7 @@ not draw on 20.x, analysis section 1.2).
    the merge): `system/hardware/tests/test_agnos20_modem_pnw.py|62`, `system/qcomgpsd/tests/test_qcomgpsd_pnw.py|11`,
    `system/ui/lib/tests/test_valid_apn_pnw.py|12`, `system/networkd/tests/test_lte_agnos20_pnw.py|38` (also inside
    the existing `system/networkd/tests` path; listed so the file cannot vanish unseen),
-   `system/hardware/tests/test_agnos20_tici_pnw.py|4`, `system/ui/lib/tests/test_wifi_dbus_start_pnw.py|4`,
+   `system/hardware/tests/test_agnos20_tici_pnw.py|4`, `system/ui/lib/tests/test_wifi_dbus_start_pnw.py|3`,
    `selfdrive/pandad/tests/test_usb_nodes_pnw.py|6`.
 5. Independent of this branch: `3devpnw` itself still downgrades with an updater that may not draw if a recovery
    reflash ever puts 20.x on the device (analysis section 4 item 3).
@@ -606,7 +606,7 @@ real 20.8 system image. Confirmed and fixed:
 | pandad does not build: no libusb header or link library | `libusb` from the venv (static), `SConstruct` |
 | loggerd/encoderd/bootlog do not link: no libx264 | link x264 only off-device |
 | CPU clock cap gone | `set_power_save()` writes it |
-| UI process ends when D-Bus is slow at start | any exception is caught and logged, 3 tries |
+| UI process ends when D-Bus is slow at start | any exception is caught and logged (upstream's fix) |
 | LTE guard parks LTE in a dead zone | needs a 4th refused dial in a row (only a registered modem dials again) |
 | overlay unpack needs the `zstd` program (fresh install only) | python `zstandard` fallback; unpacked aside and moved in whole |
 | Raven aux panda can be missed on a cold boot (USB node still root only) | pandad opens the node itself |

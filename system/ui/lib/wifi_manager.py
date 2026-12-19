@@ -167,20 +167,17 @@ class WifiManager:
     self._exit = False
 
     # DBus connections
-    self._nm = DBusAddress(NM_PATH, bus_name=NM, interface=NM_IFACE)
-    for _ in range(3):
-      try:
-        self._router_main = DBusRouter(open_dbus_connection_threading(bus="SYSTEM"))  # used by scanner / general method calls
-        _wrap_router(self._router_main)
-        self._conn_monitor = open_dbus_connection_blocking(bus="SYSTEM")  # used by state monitor thread
-        self._exit = False
-        break
-      except Exception:
-        # missing, or too slow to answer (upstream c089b82d9): AGNOS 20 runs D-Bus in the background, which can be starved
-        cloudlog.exception("Failed to connect to system D-Bus")
-        self._router_main = None
-        self._conn_monitor = None
-        self._exit = True
+    try:
+      self._router_main = DBusRouter(open_dbus_connection_threading(bus="SYSTEM"))  # used by scanner / general method calls
+      _wrap_router(self._router_main)
+      self._conn_monitor = open_dbus_connection_blocking(bus="SYSTEM")  # used by state monitor thread
+      self._nm = DBusAddress(NM_PATH, bus_name=NM, interface=NM_IFACE)
+    except Exception:
+      # missing, or too slow to answer (upstream c089b82d9): AGNOS 20 runs D-Bus in the background, which can be starved
+      cloudlog.exception("Failed to connect to system D-Bus")
+      self._router_main = None
+      self._conn_monitor = None
+      self._exit = True
 
     # Store wifi device path
     self._wifi_device: str | None = None

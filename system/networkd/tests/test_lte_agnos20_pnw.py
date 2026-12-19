@@ -201,7 +201,7 @@ class TestGuardTick:
     d._lte_guard_tick(g, t + d.LTE_JOURNAL_WINDOW_S + 1.0)
     assert io["calls"] == ["stop", "start", "stop"]
 
-  @pytest.mark.parametrize("registration", ["searching", "not_registered", "denied"])
+  @pytest.mark.parametrize("registration", ["searching", "not_registered", "denied", None])
   def test_dead_zone_does_not_park(self, io, registration):
     # no coverage: pppd fails as often as in a throttle, but there is nothing to wait out
     io["registration"] = registration
