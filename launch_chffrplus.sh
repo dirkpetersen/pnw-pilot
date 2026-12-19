@@ -101,20 +101,21 @@ function launch {
   export LD_LIBRARY_PATH="/usr/local/venv/lib/python3.12/site-packages/ffmpeg/install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
   # agnos19-compat: SELF-PROVISION the overlay on a from-scratch install (a factory reset wipes
-  # /data, and there is no SSH to stage it by hand). The overlay tarball is bundled in the repo
-  # via git-LFS, so the installer's clone already carries it; extract it here — BEFORE build.py
+  # /data, and there is no SSH to stage it by hand). The overlay tarball is a normal file in the repo
+  # (not git-LFS), so the installer's clone already carries it; extract it here — BEFORE build.py
   # imports bzip2/casadi/pyray — if /data has no overlay yet. No network, no pip. See AGNOS19-COMPAT.md.
+  # agnos20pnw: AGNOS 20 has no zstd program, so `tar --zstd` fails there; the venv's zstandard unpacks it.
   if [ ! -d /data/pnw/agnos19-compat/site-packages ] && [ -f "$DIR/agnos19-compat/overlay.tar.zst" ]; then
     echo "agnos19-compat: staging venv overlay from bundled tarball..."
     mkdir -p /data/pnw/agnos19-compat
-    tar --zstd -xf "$DIR/agnos19-compat/overlay.tar.zst" -C /data/pnw/agnos19-compat 2>/dev/null \
-      || zstd -dc "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat
+    tar --zstd -xf "$DIR/agnos19-compat/overlay.tar.zst" -C /data/pnw/agnos19-compat \
+      || /usr/local/venv/bin/python3 -c 'import sys, zstandard; zstandard.ZstdDecompressor().copy_stream(open(sys.argv[1], "rb"), sys.stdout.buffer)' \
+           "$DIR/agnos19-compat/overlay.tar.zst" | tar -xf - -C /data/pnw/agnos19-compat
   fi
 
   # overlayassert2pnw (CLAUDE.md Rule 2 -- nothing fails silently): VERIFY the overlay is actually
-  # there before we depend on it. Every step above can fail without saying so: the `2>/dev/null`
-  # hides tar's error, the `||` fallback's own exit status is never checked, and if the LFS tarball
-  # was never fetched (a bare pointer file) the `if` simply skips and leaves nothing staged. In all
+  # there before we depend on it. The steps above can fail without stopping: the `||` fallback's own
+  # exit status is never checked, and if the tarball is missing the `if` simply skips. In all
   # of those cases PYTHONPATH below points at a directory that does not exist and EVERY openpilot
   # process dies on `import xattr` / `import capnp` -- which surfaces to the driver as a generic
   # "process not running" with no hint of the real cause. Cost of getting this wrong once already:
