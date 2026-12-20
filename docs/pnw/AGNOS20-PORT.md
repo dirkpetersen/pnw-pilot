@@ -654,11 +654,13 @@ then runs `systemctl daemon-reload` and `systemctl try-restart modem.service`, w
 `sudo systemctl show modem` (sudo: PID 1 directly, no D-Bus, which may not be up this early): ExecStart names
 `modem_pnw.py`, and the service is either active/running with a main PID whose cmdline is `modem_pnw.py`, or cleanly
 stopped (inactive/dead/success, as the LTE guard leaves it). Failed, auto-restart, deactivating, or active without a
-main PID is not OK: it runs `systemctl restart modem.service` once more, checks again, then fails loudly. A drop-in
+main PID is not OK: it runs `systemctl restart modem.service` once more and checks again. If that also fails it rolls
+back to stock (removes the drop-in, `daemon-reload`, `reset-failed`, `restart`) and fails loudly. A drop-in
 that is already current counts as done only when the same check passes. `try-restart` does not start a cleanly stopped
-modem.service; the guard's later `systemctl start` runs the wrapper. The install also dry-runs the patch against the
-installed `modem.py`; if the wrapper would fall back to stock, it still installs (the wrapper runs stock) but reports
-it as a failure with the reason.
+modem.service; the guard's later `systemctl start` runs the wrapper. The install first dry-runs the patch against the
+installed `modem.py` (loaded as a script run would: its directory on `sys.path`, the module in `sys.modules`). If it
+does not load or would not patch, no drop-in is installed (one from earlier in this boot is rolled back), stock
+`modem.py` runs unwrapped, and it is reported as a failure with the reason.
 The guard's journal reads are unchanged (same unit, same stock log lines). No wrapper file = no drop-in. Every
 failure prints `!! modem_pnw --install FAILED: <reason>` on the boot console and writes the reason to
 `/data/pnw/MODEM_DROPIN_FAILED`. The launch script removes that marker before each run (and on AGNOS without

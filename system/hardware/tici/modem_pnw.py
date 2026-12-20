@@ -35,8 +35,13 @@ def say(msg: str) -> None:
 
 
 def load_stock(path: str = STOCK_PATH):
+  # as `python3 /usr/comma/modem.py` would: its directory on sys.path (sibling imports), the module in sys.modules
+  d = os.path.dirname(os.path.abspath(path))
+  if d not in sys.path:
+    sys.path.insert(0, d)
   spec = importlib.util.spec_from_file_location("agnos_modem", path)
   mod = importlib.util.module_from_spec(spec)
+  sys.modules[spec.name] = mod
   spec.loader.exec_module(mod)
   return mod
 
@@ -116,8 +121,11 @@ def _run(cmd: list[str], stdin: str | None = None, timeout: float = 10) -> subpr
 
 
 def _cmdline(pid: str) -> bytes:
-  with open(f"/proc/{pid}/cmdline", "rb") as f:
-    return f.read()
+  try:
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+      return f.read()
+  except OSError:
+    return b""  # the process is gone: check_active() reports it as not the wrapper, the retry runs
 
 
 def check_active(wrapper: str) -> str | None:
@@ -160,10 +168,27 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
 
   if not os.path.isfile(wrapper):
     return fail(f"wrapper {wrapper} missing, drop-in not written")
-  try:  # dry run: the wrapper would fall back to stock on this modem.py (stock still runs, but say so)
+  def rollback() -> str:
+    """Back to stock modem.py: remove the drop-in, reload, start stock. Returns what happened.
+    restart (not try-restart): a failed or crash-looping wrapper must not leave the modem down. reset-failed first,
+    so a hit start limit does not refuse the start. This runs before manager, so no LTE guard park is undone."""
+    try:
+      for cmd in (["sudo", "rm", "-f", dropin], ["sudo", "systemctl", "daemon-reload"],
+                  ["sudo", "systemctl", "reset-failed", "modem.service"], ["sudo", "systemctl", "restart", "modem.service"]):
+        r = _run(cmd, timeout=20)
+        if r.returncode != 0:
+          return f"; ROLLBACK FAILED at {' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}"
+    except (OSError, subprocess.SubprocessError) as e:
+      return f"; ROLLBACK FAILED: {e!r}"
+    return "; drop-in removed, modem.service back on stock modem.py"
+
+  try:  # dry run: if the wrapper would not patch this modem.py, run stock unwrapped (no wrapper risk at all)
     problems = stock_problems(load_stock(stock))
   except Exception as e:
     problems = [f"cannot load {stock}: {e!r}"]
+  if problems:
+    note = rollback() if os.path.exists(dropin) else ""
+    return fail(f"stock modem.py not patchable ({'; '.join(problems)}), drop-in not installed, stock runs{note}")
   content = f"# agnos20pnw: written by {wrapper} --install at boot\n[Service]\nExecStart=\nExecStart=/usr/bin/python3 -u {wrapper}\n"
   try:
     try:
@@ -196,10 +221,8 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
         time.sleep(SETTLE_S)
         why = check_active(wrapper)
         if why:
-          return fail(why)
+          return fail(why + rollback())
       print(f"modem_pnw: installed {dropin}, modem.service runs {wrapper} (restarted if it was running)")
-    if problems:
-      return fail(f"wrapper would run STOCK modem.py: {'; '.join(problems)}")
     if os.path.exists(marker):
       os.remove(marker)
   except (OSError, subprocess.SubprocessError) as e:

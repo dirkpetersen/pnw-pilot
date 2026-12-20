@@ -212,7 +212,7 @@ class FakeSystemd:
 
   def __init__(self, dropin, stock="/usr/bin/python3 -u /usr/comma/modem.py"):
     self.dropin, self.calls, self.fail = dropin, [], set()
-    self.loaded = self.running = stock
+    self.stock = self.loaded = self.running = stock
     self.state = self.RUNNING
     self.after_restart = [self.RUNNING]  # one entry per restart; the last one repeats
 
@@ -221,7 +221,7 @@ class FakeSystemd:
       with open(self.dropin) as f:
         return f.read().rsplit("ExecStart=", 1)[1].strip()
     except FileNotFoundError:
-      return self.loaded
+      return self.stock
 
   def _restart(self):
     self.running = self.loaded
@@ -245,6 +245,9 @@ class FakeSystemd:
         f.write(stdin)
     elif verb == "mv":
       os.replace(cmd[3], cmd[4])
+    elif verb == "rm":
+      if os.path.exists(cmd[-1]):
+        os.remove(cmd[-1])
     elif verb == "daemon-reload":
       self.loaded = self._exec()
     elif verb == "try-restart" and self.state[0] in ("active", "activating", "deactivating"):
@@ -313,8 +316,12 @@ class TestInstall:
     sd, install, dropin, marker, wrapper = env
     sd.after_restart = [bad]
     assert not install()
-    assert sd.calls.count(["sudo", "systemctl", "restart", "modem.service"]) == 1
+    assert sd.calls.count(["sudo", "systemctl", "restart", "modem.service"]) == 2  # the retry, then the rollback
     assert "not running the wrapper" in marker.read_text()
+    # rolled back to stock: no drop-in, stock ExecStart loaded and restarted
+    assert not dropin.exists()
+    assert wrapper not in sd.loaded and wrapper not in sd.running
+    assert "back on stock" in marker.read_text()
 
   def test_unhealthy_service_fixed_by_the_retry(self, env):
     sd, install, dropin, marker, wrapper = env
@@ -338,14 +345,42 @@ class TestInstall:
     assert wrapper not in sd.running  # stays stopped; its next start runs the loaded wrapper
     assert wrapper in sd.loaded
 
-  def test_unpatchable_stock_installs_but_marks(self, env, tmp_path, capsys):
+  def test_unpatchable_stock_runs_unwrapped(self, env, tmp_path, capsys):
     sd, install, dropin, marker, wrapper = env
     changed = tmp_path / "changed_modem.py"
     changed.write_text(FAKE_STOCK.replace('"AT+CGREG?"', '"AT+CGREG2?"'))
     assert not install(str(changed))
-    assert wrapper in sd.running  # the drop-in is still in place: the wrapper runs stock itself
-    assert "STOCK" in marker.read_text()
+    assert not dropin.exists() and sd.calls == []  # stock keeps running, untouched
+    assert "not patchable" in marker.read_text()
     assert "FAILED" in capsys.readouterr().out
+
+  def test_stock_that_does_not_load_runs_unwrapped(self, env, tmp_path):
+    sd, install, dropin, marker, wrapper = env
+    broken = tmp_path / "broken_modem.py"
+    broken.write_text("raise RuntimeError('new AGNOS')\n")
+    assert not install(str(broken))
+    assert not dropin.exists() and sd.calls == []
+    assert "cannot load" in marker.read_text()
+
+  def test_unpatchable_stock_rolls_back_an_earlier_dropin(self, env, tmp_path, stock_path):
+    sd, install, dropin, marker, wrapper = env
+    assert install()  # installed earlier in this boot
+    changed = tmp_path / "changed_modem.py"
+    changed.write_text(FAKE_STOCK.replace('"AT+CGREG?"', '"AT+CGREG2?"'))
+    assert not install(str(changed))
+    assert not dropin.exists()
+    assert wrapper not in sd.running
+    assert "back on stock" in marker.read_text()
+
+  def test_stock_with_sibling_import_loads(self, env, tmp_path):
+    # as `python3 /usr/comma/modem.py` would: a helper next to modem.py is importable
+    sd, install, dropin, marker, wrapper = env
+    d = tmp_path / "usr_comma"
+    d.mkdir()
+    (d / "pnw_test_modem_sibling.py").write_text("X = 1\n")
+    (d / "modem.py").write_text("import pnw_test_modem_sibling  # noqa\n" + FAKE_STOCK)
+    assert install(str(d / "modem.py"))
+    assert dropin.exists() and not marker.exists()
 
   def test_missing_wrapper_writes_no_dropin(self, env):
     sd, install, dropin, marker, wrapper = env
@@ -368,5 +403,21 @@ class TestInstall:
     assert not any("daemon-reload" in c for c in sd.calls)
 
 
+def test_vanished_pid_is_unhealthy_not_an_exception(monkeypatch):
+  # the main PID exits between `systemctl show` and the /proc read: a reason, so the retry path runs
+  out = "ExecStart={ argv[]=/usr/bin/python3 -u /w/modem_pnw.py ; }\nActiveState=active\nSubState=running\n" + \
+        "Result=success\nExecMainPID=999999999\n"
+  monkeypatch.setattr(modem_pnw, "_run", lambda cmd, stdin=None, timeout=10: subprocess.CompletedProcess(cmd, 0, out, ""))
+  assert modem_pnw._cmdline("999999999") == b""
+  assert "is not /w/modem_pnw.py" in modem_pnw.check_active("/w/modem_pnw.py")
+
+
 def test_wrapper_path_is_this_file():
   assert os.path.isfile(modem_pnw.WRAPPER_PATH) and modem_pnw.WRAPPER_PATH.endswith("modem_pnw.py")
+
+
+def test_load_stock_registers_module(stock_path):
+  # as a script run would: code in modem.py that looks itself up in sys.modules (dataclasses, pickle) works
+  mod = modem_pnw.load_stock(stock_path)
+  assert sys.modules["agnos_modem"] is mod
+  assert os.path.dirname(stock_path) in sys.path
