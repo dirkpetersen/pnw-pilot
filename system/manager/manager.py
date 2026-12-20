@@ -227,10 +227,26 @@ def manager_cleanup() -> None:
   cloudlog.info("everything is dead")
 
 
+# agnos20pnw (Rule 2): launch_chffrplus.sh leaves these when a boot step failed; log them so they do not sit unread
+BOOT_FAILURE_MARKERS = ("/data/pnw/MODEM_DROPIN_FAILED", "/data/pnw/AGNOS_MISMATCH")
+
+
+def log_boot_failure_markers(paths=BOOT_FAILURE_MARKERS) -> None:
+  for path in paths:
+    try:
+      with open(path) as f:
+        cloudlog.error(f"boot failure marker {path}: {f.read().strip()}")
+    except FileNotFoundError:
+      continue  # no marker: that boot step worked
+    except OSError as e:
+      cloudlog.error(f"boot failure marker {path} exists but is unreadable: {e!r}")
+
+
 def manager_thread() -> None:
   cloudlog.bind(daemon="manager")
   cloudlog.info("manager start")
   cloudlog.info({"environ": os.environ})
+  log_boot_failure_markers()
 
   params = Params()
 

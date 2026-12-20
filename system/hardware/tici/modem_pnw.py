@@ -24,7 +24,9 @@ STOCK_PATH = "/usr/comma/modem.py"
 WRAPPER_PATH = os.path.realpath(__file__)
 DROPIN_PATH = "/run/systemd/system/modem.service.d/pnw-lte-only.conf"
 MARKER_PATH = "/data/pnw/MODEM_DROPIN_FAILED"
-SETTLE_S = 2.0
+SETTLE_S = 2.0  # after a restart, before the check
+STEP_S = 20.0   # one sudo/systemctl call
+WAIT_S = 30.0   # after a timed-out systemctl call, how long modem.service may take to settle
 REGISTERED = ("home", "roaming")
 REQUIRED = ("_atv", "_parse_reg", "_publish_state", "_searching_idle", "_is_roaming_allowed", "_do_searching")
 
@@ -46,7 +48,7 @@ def load_stock(path: str = STOCK_PATH):
   return mod
 
 
-def make_do_searching(State):
+def make_do_searching(State, stock_do_searching):
   def _do_searching(self):
     new_roaming = self._is_roaming_allowed()
     if new_roaming != self._roaming_allowed:
@@ -60,6 +62,9 @@ def make_do_searching(State):
     creg = reg("AT+CREG?", "+CREG:")
     if creg is None:
       return self._searching_idle()
+    if creg in REGISTERED:
+      return stock_do_searching(self)  # CS registered: exactly stock (dial rule, roaming veto, published value)
+    # CS not registered (LTE-only carrier): the packet domain decides
     greg = reg("AT+CGREG?", "+CGREG:")
     ereg = None if greg in REGISTERED else reg("AT+CEREG?", "+CEREG:")
     ps = greg if greg in REGISTERED else ereg if ereg in REGISTERED else None
@@ -74,12 +79,11 @@ def make_do_searching(State):
         self._publish_state(registration=shown)
       return self._searching_idle()
 
-    if ps == "roaming" and not self._roaming_allowed:  # only data roaming costs; CS is unused
+    if ps == "roaming" and not self._roaming_allowed:
       self._publish_state(registration="roaming")
       return self._searching_idle()
 
-    if creg not in REGISTERED:
-      logging.warning(f"modem_pnw: CS registration {creg}, packet domain {ps}: dialing on packet-domain registration")
+    logging.warning(f"modem_pnw: CS registration {creg}, packet domain {ps}: dialing on packet-domain registration")
     self._publish_state(registration=ps)
     return State.CONNECTING
   return _do_searching
@@ -109,8 +113,8 @@ def patch(mod) -> bool:
   if problems:
     say(f"ERROR {STOCK_PATH} changed ({'; '.join(problems)}), running STOCK modem.py: LTE-only networks may not connect")
     return False
-  mod.Modem._do_searching = make_do_searching(mod.State)
-  say("patched _do_searching, packet-domain registration (CGREG/CEREG) is enough to dial")
+  mod.Modem._do_searching = make_do_searching(mod.State, mod.Modem._do_searching)
+  say("patched _do_searching: with CS not registered, packet-domain registration (CGREG/CEREG) is enough to dial")
   return True
 
 
@@ -175,20 +179,41 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
     try:
       for cmd in (["sudo", "rm", "-f", dropin], ["sudo", "systemctl", "daemon-reload"],
                   ["sudo", "systemctl", "reset-failed", "modem.service"], ["sudo", "systemctl", "restart", "modem.service"]):
-        r = _run(cmd, timeout=20)
+        r = _run(cmd, timeout=STEP_S)
         if r.returncode != 0:
           return f"; ROLLBACK FAILED at {' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}"
     except (OSError, subprocess.SubprocessError) as e:
       return f"; ROLLBACK FAILED: {e!r}"
     return "; drop-in removed, modem.service back on stock modem.py"
 
+  def fail_back(reason: str) -> bool:
+    """Every failure once the drop-in may be in place: back to stock first, then report."""
+    return fail(reason + (rollback() if os.path.exists(dropin) else ""))
+
+  def run_then_check(cmds: list[list[str]]) -> str | None:
+    """Run the systemctl steps, then check_active(). None = modem.service runs (or will run) the wrapper.
+    A step that times out is not a failure yet: systemd may still finish the job, so wait for the check."""
+    for cmd in cmds:
+      try:
+        r = _run(cmd, timeout=STEP_S)
+      except subprocess.TimeoutExpired:
+        print(f"modem_pnw: {' '.join(cmd)} timed out after {STEP_S:.0f} s, waiting up to {WAIT_S:.0f} s for modem.service",
+              flush=True)
+        deadline = time.monotonic() + WAIT_S
+        while (why := check_active(wrapper)) is not None and time.monotonic() < deadline:
+          time.sleep(1)
+        return why if why is None else f"{' '.join(cmd)} timed out, then: {why}"
+      if r.returncode != 0:
+        return f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}"
+    time.sleep(SETTLE_S)  # a wrapper that dies at start shows as auto-restart/failed only after a moment
+    return check_active(wrapper)
+
   try:  # dry run: if the wrapper would not patch this modem.py, run stock unwrapped (no wrapper risk at all)
     problems = stock_problems(load_stock(stock))
   except Exception as e:
     problems = [f"cannot load {stock}: {e!r}"]
   if problems:
-    note = rollback() if os.path.exists(dropin) else ""
-    return fail(f"stock modem.py not patchable ({'; '.join(problems)}), drop-in not installed, stock runs{note}")
+    return fail_back(f"stock modem.py not patchable ({'; '.join(problems)}), drop-in not installed, stock runs")
   content = f"# agnos20pnw: written by {wrapper} --install at boot\n[Service]\nExecStart=\nExecStart=/usr/bin/python3 -u {wrapper}\n"
   try:
     try:
@@ -205,28 +230,20 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
                            (["sudo", "mv", "-f", tmp, dropin], None)):
           r = _run(cmd, stdin)
           if r.returncode != 0:
-            return fail(f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}")
+            return fail_back(f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}")
       # try-restart: a modem.service the LTE throttle guard parked (stopped) stays stopped
-      for cmd in (["sudo", "systemctl", "daemon-reload"], ["sudo", "systemctl", "try-restart", "modem.service"]):
-        r = _run(cmd, timeout=20)
-        if r.returncode != 0:
-          return fail(f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}")
-      time.sleep(SETTLE_S)  # a wrapper that dies at start shows as auto-restart/failed only after a moment
-      why = check_active(wrapper)
+      why = run_then_check([["sudo", "systemctl", "daemon-reload"], ["sudo", "systemctl", "try-restart", "modem.service"]])
       if why:
         print(f"modem_pnw: {why}; restarting modem.service once more", flush=True)
-        r = _run(["sudo", "systemctl", "restart", "modem.service"], timeout=20)
-        if r.returncode != 0:
-          return fail(f"systemctl restart modem.service rc={r.returncode}: {r.stderr.strip()}")
-        time.sleep(SETTLE_S)
-        why = check_active(wrapper)
-        if why:
-          return fail(why + rollback())
+        # reset-failed: a crash-looping wrapper hits the start limit fast, and then a plain restart is refused
+        why = run_then_check([["sudo", "systemctl", "reset-failed", "modem.service"], ["sudo", "systemctl", "restart", "modem.service"]])
+      if why:
+        return fail_back(why)
       print(f"modem_pnw: installed {dropin}, modem.service runs {wrapper} (restarted if it was running)")
     if os.path.exists(marker):
       os.remove(marker)
   except (OSError, subprocess.SubprocessError) as e:
-    return fail(repr(e))
+    return fail_back(repr(e))
   return True
 
 

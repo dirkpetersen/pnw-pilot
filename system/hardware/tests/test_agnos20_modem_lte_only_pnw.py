@@ -47,12 +47,22 @@ FAKE_STOCK = textwrap.dedent('''
     def _is_roaming_allowed(self):
       return self.roaming_param
 
-    def _do_searching(self):
-      reg = self._parse_reg(self._atv("AT+CREG?", "+CREG:") or "")
+    def _do_searching(self):  # the AGNOS 20.8 logic
+      self._roaming_allowed = self._is_roaming_allowed()
+      v = self._atv("AT+CREG?", "+CREG:")
+      if not v:
+        return self._searching_idle()
+      reg = self._parse_reg(v)
       greg = self._parse_reg(self._atv("AT+CGREG?", "+CGREG:") or "")
+      if reg == "roaming" and not self._roaming_allowed:
+        self._publish_state(registration=reg)
+        return State.SEARCHING
       if reg in ("home", "roaming") and greg in ("home", "roaming"):
+        self._publish_state(registration=reg)
         return State.CONNECTING
-      return State.SEARCHING
+      if reg != self.S.get("registration"):
+        self._publish_state(registration=reg)
+      return self._searching_idle()
 
   def main():
     # configured in main(), not at import: the worst case for a wrapper that logs before main()
@@ -122,21 +132,8 @@ class TestPatchedSearching:
     assert modem_pnw.patch(stock)
     assert modem(stock, "2,3", "2,5", roaming=True)._do_searching() == stock.State.CONNECTING
 
-  def test_cs_roaming_does_not_veto_home_lte(self, stock):
-    # CS is unused for data: a CS roaming partner must not block a home LTE data registration
-    assert modem_pnw.patch(stock)
-    m = modem(stock, "2,5", "2,1", roaming=False)
-    assert m._do_searching() == stock.State.CONNECTING
-    assert m.S["registration"] == "home"
-
-  def test_cs_roaming_ps_unregistered_goes_through_idle(self, stock):
-    assert modem_pnw.patch(stock)
-    m = idle(modem(stock, "2,5", "2,2", "0,2", roaming=False, prior="home"))
-    assert m._do_searching() == "IDLE"
-    assert m.S["registration"] == "searching"
-
   @pytest.mark.parametrize("creg,cgreg,cereg", [(None, "2,1", "0,1"), ("2,3", None, None), ("2,3", "2,4", None),
-                                                ("2,3", None, "0,4"), ("2,1", "2,2", None)])
+                                                ("2,3", None, "0,4"), ("2,2", "2,2", None)])
   def test_no_at_answer_keeps_prior_registration(self, stock, creg, cgreg, cereg):
     # any PS query unanswered while PS is not registered: no result, the published value stays
     assert modem_pnw.patch(stock)
@@ -153,9 +150,58 @@ class TestPatchedSearching:
 
   def test_unregistered_unknown_cereg_uses_cgreg(self, stock):
     assert modem_pnw.patch(stock)
-    m = modem(stock, "2,1", "2,2", "0,4", prior="home")
+    m = modem(stock, "2,0", "2,2", "0,4", prior="home")
     assert m._do_searching() == stock.State.SEARCHING
     assert m.S["registration"] == "searching"
+
+
+# CS registered (home 1 / roaming 5): the patched code must do exactly what stock does (Fable review, round 4)
+CS_REGISTERED_ROWS = [  # creg, cgreg, cereg, roaming allowed
+  ("2,5", "2,1", "0,1", False),  # CS roaming, PS home, roaming off: stock stays SEARCHING (no new cost exposure)
+  ("2,1", "2,5", "0,5", False),  # CS home, PS roaming, roaming off: stock CONNECTING
+  ("2,1", "2,1", "0,5", False),
+  ("2,1", "2,2", "0,2", False),  # CS home, PS searching: stock publishes "home" and waits
+  ("2,5", "2,5", "0,5", True),
+  ("2,1", None, None, True),     # CGREG unanswered: stock reads it as not registered
+  ("2,5", "2,3", "0,3", True),
+]
+
+
+def run_both(load, row):
+  creg, cgreg, cereg, roaming = row
+  out = []
+  for patched in (False, True):
+    mod = load()
+    if patched:
+      assert modem_pnw.patch(mod)
+    m = mod.Modem()
+    m._roaming_allowed = roaming
+    m._is_roaming_allowed = lambda r=roaming: r
+    m.S["registration"] = "unknown"
+    answers = {"AT+CREG?": creg, "AT+CGREG?": cgreg, "AT+CEREG?": cereg}
+    m._atv = lambda cmd, pfx, a=answers: a.get(cmd)
+    m._publish_state = lambda m=m, **kw: m.S.update(kw)
+    out.append((m._do_searching().value, m.S["registration"]))
+  return out
+
+
+@pytest.mark.parametrize("row", CS_REGISTERED_ROWS)
+def test_cs_registered_is_exactly_stock(stock_path, row):
+  stock_res, patched_res = run_both(lambda: modem_pnw.load_stock(stock_path), row)
+  assert patched_res == stock_res
+
+
+@pytest.mark.skipif(not os.path.isfile(REAL_STOCK), reason="no local copy of AGNOS 20.8 modem.py")
+@pytest.mark.parametrize("row", CS_REGISTERED_ROWS)
+def test_cs_registered_is_exactly_real_stock(row):
+  stock_res, patched_res = run_both(lambda: modem_pnw.load_stock(REAL_STOCK), row)
+  assert patched_res == stock_res
+
+
+def test_fake_stock_roaming_rows_as_fable_measured(stock_path):
+  # the table in the round-4 review, measured on the real 20.8 modem.py: the fake must agree, or the test above is hollow
+  assert run_both(lambda: modem_pnw.load_stock(stock_path), CS_REGISTERED_ROWS[0])[0] == ("SEARCHING", "roaming")
+  assert run_both(lambda: modem_pnw.load_stock(stock_path), CS_REGISTERED_ROWS[1])[0] == ("CONNECTING", "home")
 
 
 class TestStockFallback:
@@ -211,7 +257,7 @@ class FakeSystemd:
   PARKED = ("inactive", "dead", "success", "0")
 
   def __init__(self, dropin, stock="/usr/bin/python3 -u /usr/comma/modem.py"):
-    self.dropin, self.calls, self.fail = dropin, [], set()
+    self.dropin, self.calls, self.fail, self.timeout = dropin, [], set(), set()
     self.stock = self.loaded = self.running = stock
     self.state = self.RUNNING
     self.after_restart = [self.RUNNING]  # one entry per restart; the last one repeats
@@ -236,8 +282,16 @@ class FakeSystemd:
       out = f"ExecStart={{ path=/usr/bin/python3 ; argv[]={self.loaded} ; }}\nActiveState={a}\nSubState={sub}\n" + \
             f"Result={res}\nExecMainPID={pid}\n"
       return subprocess.CompletedProcess(cmd, 0, out, "")
+    if verb in self.timeout:
+      if verb in ("try-restart", "restart"):
+        self._restart()  # systemd finishes the job after the caller gave up
+      raise subprocess.TimeoutExpired(cmd, timeout)
     if verb in self.fail:
       return subprocess.CompletedProcess(cmd, 1, "", "denied")
+    if verb == "restart" and self.state[2] == "start-limit-hit":
+      return subprocess.CompletedProcess(cmd, 1, "", "Start request repeated too quickly.")
+    if verb == "reset-failed" and self.state[0] == "failed":
+      self.state = self.PARKED
     if verb == "mkdir":
       os.makedirs(cmd[-1], exist_ok=True)
     elif verb == "tee":
@@ -269,6 +323,7 @@ class TestInstall:
     monkeypatch.setattr(modem_pnw, "_run", sd.run)
     monkeypatch.setattr(modem_pnw, "_cmdline", lambda pid: sd.running.encode())
     monkeypatch.setattr(modem_pnw, "SETTLE_S", 0)
+    monkeypatch.setattr(modem_pnw, "WAIT_S", 0)
 
     def install(stock=stock_path):
       return modem_pnw.install(stock, str(dropin), str(wrapper), str(marker))
@@ -285,16 +340,61 @@ class TestInstall:
     assert install()
     assert all(c[2] == "show" for c in sd.calls)  # only the verify: no write, no reload, no restart
 
-  @pytest.mark.parametrize("step", ["daemon-reload", "try-restart"])
-  def test_failure_after_write_is_retried(self, env, step):
+  def test_failed_reload_rolls_back_then_next_run_installs(self, env):
     sd, install, dropin, marker, wrapper = env
-    sd.fail = {step}
+    sd.fail = {"daemon-reload"}
     assert not install()
-    assert dropin.exists() and marker.exists()
+    assert marker.exists()
+    assert ["sudo", "rm", "-f", str(dropin)] in sd.calls  # rolled back (its own reload failed too: reported)
     sd.fail = set()
-    assert install()  # file already current, but the service is not: reload/restart again
+    assert install()
     assert wrapper in sd.running
     assert not marker.exists()
+
+  def test_failed_try_restart_is_recovered_by_the_retry(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.fail = {"try-restart"}
+    assert install()
+    assert wrapper in sd.running and dropin.exists() and not marker.exists()
+
+  def test_failed_retry_restart_rolls_back(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.fail = {"try-restart"}
+    real = sd.run
+    restarts = []
+
+    def first_restart_fails(cmd, stdin=None, timeout=10):
+      if cmd[1:3] == ["systemctl", "restart"] and not restarts:
+        restarts.append(cmd)
+        sd.calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, "", "denied")
+      return real(cmd, stdin, timeout)
+    modem_pnw._run = first_restart_fails
+    assert not install()
+    assert not dropin.exists() and wrapper not in sd.running
+    assert "back on stock" in marker.read_text()
+
+  def test_start_limit_hit_needs_reset_failed(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.after_restart = [("failed", "failed", "start-limit-hit", "0"), FakeSystemd.RUNNING]
+    assert install()  # reset-failed lets the retry restart run
+    assert ["sudo", "systemctl", "reset-failed", "modem.service"] in sd.calls
+    assert wrapper in sd.running and not marker.exists()
+
+  def test_timeout_that_systemd_finishes_is_not_a_failure(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.timeout = {"try-restart"}
+    assert install()
+    assert wrapper in sd.running and dropin.exists() and not marker.exists()
+    assert ["sudo", "systemctl", "restart", "modem.service"] not in sd.calls  # no retry needed
+
+  def test_timeout_that_never_settles_rolls_back(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.timeout = {"try-restart", "restart"}  # the retry and the rollback restart time out too
+    sd.after_restart = [("deactivating", "stop-sigterm", "success", "42")]
+    assert not install()
+    assert "timed out" in marker.read_text()
+    assert not dropin.exists()
 
   def test_restart_that_did_not_happen_fails_loudly(self, env, capsys):
     sd, install, dropin, marker, wrapper = env
@@ -403,6 +503,22 @@ class TestInstall:
     assert not any("daemon-reload" in c for c in sd.calls)
 
 
+def test_failed_write_rolls_back_an_older_dropin(tmp_path, monkeypatch, stock_path):
+  # an older drop-in (another tree path) is loaded; the new write fails: back to stock, not the stale wrapper
+  wrapper = tmp_path / "modem_pnw.py"
+  wrapper.write_text("")
+  dropin = tmp_path / "run" / "pnw.conf"
+  dropin.parent.mkdir()
+  dropin.write_text("[Service]\nExecStart=\nExecStart=/usr/bin/python3 -u /old/tree/modem_pnw.py\n")
+  marker = tmp_path / "MODEM_DROPIN_FAILED"
+  sd = FakeSystemd(str(dropin))
+  sd.fail = {"tee"}
+  monkeypatch.setattr(modem_pnw, "_run", sd.run)
+  assert not modem_pnw.install(stock_path, str(dropin), str(wrapper), str(marker))
+  assert not dropin.exists()
+  assert "back on stock" in marker.read_text()
+
+
 def test_vanished_pid_is_unhealthy_not_an_exception(monkeypatch):
   # the main PID exits between `systemctl show` and the /proc read: a reason, so the retry path runs
   out = "ExecStart={ argv[]=/usr/bin/python3 -u /w/modem_pnw.py ; }\nActiveState=active\nSubState=running\n" + \
@@ -421,3 +537,14 @@ def test_load_stock_registers_module(stock_path):
   mod = modem_pnw.load_stock(stock_path)
   assert sys.modules["agnos_modem"] is mod
   assert os.path.dirname(stock_path) in sys.path
+
+
+def test_manager_logs_boot_failure_markers(tmp_path, monkeypatch):
+  from openpilot.system.manager import manager
+  errors = []
+  monkeypatch.setattr(manager.cloudlog, "error", errors.append)
+  present = tmp_path / "MODEM_DROPIN_FAILED"
+  present.write_text("try-restart rc=1: denied\n")
+  manager.log_boot_failure_markers((str(present), str(tmp_path / "AGNOS_MISMATCH")))
+  assert errors == [f"boot failure marker {present}: try-restart rc=1: denied"]
+  assert "/data/pnw/MODEM_DROPIN_FAILED" in manager.BOOT_FAILURE_MARKERS and "/data/pnw/AGNOS_MISMATCH" in manager.BOOT_FAILURE_MARKERS

@@ -23,13 +23,20 @@ function agnos_init {
 
   # agnos20pnw: LTE-only carriers (docs/pnw/AGNOS20-PORT.md s10). Before manager: registration, athena and the
   # updaters need the network. The helper prints and writes /data/pnw/MODEM_DROPIN_FAILED on any failure itself;
-  # this catches the case where it could not run at all. Its steps have timeouts (worst case about 1 min).
+  # this catches the case where it could not run at all. Time: normally about 3 s; up to about 1 min when stock
+  # modem.py is slow to stop; every sudo/systemctl call inside has a limit, and `timeout` caps the whole run at 5 min.
   rm -f /data/pnw/MODEM_DROPIN_FAILED  # a marker from an earlier boot says nothing about this one
   if [ -f /usr/comma/modem.py ]; then
-    /usr/bin/python3 "$DIR/system/hardware/tici/modem_pnw.py" --install
+    MODEM_PNW_CMD=(/usr/bin/python3 "$DIR/system/hardware/tici/modem_pnw.py" --install)
+    if command -v timeout > /dev/null; then
+      MODEM_PNW_CMD=(timeout 300 "${MODEM_PNW_CMD[@]}")
+    else
+      echo "!! no 'timeout' program: modem_pnw --install runs without the 5 min cap"
+    fi
+    "${MODEM_PNW_CMD[@]}"
     MODEM_PNW_RC=$?
     if [ $MODEM_PNW_RC -ne 0 ]; then
-      echo "!! modem_pnw --install exited $MODEM_PNW_RC: LTE-only SIMs may not connect. See /data/pnw/MODEM_DROPIN_FAILED"
+      echo "!! modem_pnw --install exited $MODEM_PNW_RC (124 = 5 min cap hit): LTE-only SIMs may not connect. See /data/pnw/MODEM_DROPIN_FAILED"
       mkdir -p /data/pnw
       [ -s /data/pnw/MODEM_DROPIN_FAILED ] || echo "modem_pnw --install exited $MODEM_PNW_RC at $(date -u +%FT%TZ)" > /data/pnw/MODEM_DROPIN_FAILED
     fi
