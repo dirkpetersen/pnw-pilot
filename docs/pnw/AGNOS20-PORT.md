@@ -309,7 +309,11 @@ Two facts drive every step in 6.0, 6.1 and 6.3 (read from the code, `system/upda
    different disks (the two boot LUNs). Anything else: stop, the A/B assumptions of this section do not hold.
 6. Slot check of the **running** 19.7 slot against `3devpnw`'s manifest (6.0.1), e.g. `SLOT=b`. It must print
    `SLOT MATCHES MANIFEST`. This proves the check works on this device and that the 19.7 slot is byte-exact now.
-   If `system` is BAD, the 19.7 rootfs was changed on disk at some point: stop and tell the owner, because then
+   **Known exception (measured 2026-12-20):** on this device `system_b` is BAD against the manifest, only because the
+   AGNOS `pip`/`uv` shim ran `resize2fs` (no file data differs). For `system` compare the sha256 of its first
+   4718592000 bytes before the flash with the same hash after it (6.1 step 6, 6.3 A.5): equal = intact. On 2026-12-20
+   it was `7e40185ebeaa62f4d7aa8691c84e8bda484428ba439cd0a2b2446b9ff3f12b4d`. The other six must be OK.
+   In any other case: if `system` is BAD, the 19.7 rootfs was changed on disk at some point: stop and tell the owner, because then
    a slot switch back cannot be proven safe (rollback would need 6.3 B, a full re-flash).
 7. Getting the branch to the device needs an owner decision (section 7.1).
 
