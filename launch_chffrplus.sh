@@ -24,11 +24,12 @@ function agnos_init {
   # agnos20pnw: LTE-only carriers (docs/pnw/AGNOS20-PORT.md s10). Before manager: registration, athena and the
   # updaters need the network. The helper prints and writes /data/pnw/MODEM_DROPIN_FAILED on any failure itself;
   # this catches the case where it could not run at all. Its steps have timeouts (worst case about 1 min).
+  rm -f /data/pnw/MODEM_DROPIN_FAILED  # a marker from an earlier boot says nothing about this one
   if [ -f /usr/comma/modem.py ]; then
     /usr/bin/python3 "$DIR/system/hardware/tici/modem_pnw.py" --install
     MODEM_PNW_RC=$?
     if [ $MODEM_PNW_RC -ne 0 ]; then
-      echo "!! modem_pnw --install exited $MODEM_PNW_RC: LTE-only SIMs will not connect. See /data/pnw/MODEM_DROPIN_FAILED"
+      echo "!! modem_pnw --install exited $MODEM_PNW_RC: LTE-only SIMs may not connect. See /data/pnw/MODEM_DROPIN_FAILED"
       mkdir -p /data/pnw
       [ -s /data/pnw/MODEM_DROPIN_FAILED ] || echo "modem_pnw --install exited $MODEM_PNW_RC at $(date -u +%FT%TZ)" > /data/pnw/MODEM_DROPIN_FAILED
     fi

@@ -633,10 +633,12 @@ agnos-builder (65b6cbf) has the same code.
 
 **Fix.** `modem_pnw.py` loads the stock `/usr/comma/modem.py` by path, replaces only `Modem._do_searching`, and calls the
 stock `main()`. In the new `_do_searching` the data registration decides: `+CGREG`, else `+CEREG`. CS registration no
-longer blocks the dial. Roaming: when roaming is not allowed (`GsmRoaming`), CS or PS roaming keeps it in SEARCHING.
+longer blocks the dial. Roaming: when roaming is not allowed (`GsmRoaming`), PS roaming keeps it in SEARCHING (CS
+roaming does not: CS is not used for data).
 `registration` in `/dev/shm/modem` is now the PS value (so the LTE guard's "no coverage" check sees `home`, not the CS
 `denied`). When there is no data registration it publishes the most telling real answer (CEREG, then CGREG, then CREG,
-a real `searching`/`denied` before `unknown`). A missing AT answer (port busy) is no result: the published value stays.
+a real `searching`/`denied` before `unknown`). A missing AT answer (port busy) to CREG, or to either PS query while PS
+is not registered, is no result: the published value stays. Every "not dialing" path goes through stock `_searching_idle()`.
 `_do_searching` is the only place modem.py reads CREG; the CONNECTED state does not check registration.
 Before it patches, it checks the module (`State`, `main`, the six methods, that `_do_searching` still sends CREG and
 CGREG) and a probe `Modem()` (`S` is a dict, `_roaming_allowed` exists). If any check fails it prints
@@ -648,23 +650,29 @@ INFO lines, among them `route set up for`, which the LTE guard counts.
 so registration, athena and the updaters have LTE) runs `/usr/bin/python3 system/hardware/tici/modem_pnw.py --install`
 when `/usr/comma/modem.py` exists. It writes `/run/systemd/system/modem.service.d/pnw-lte-only.conf` (tmpfs, written
 again at every boot; temp file, then `mv`) with `ExecStart=/usr/bin/python3 -u /data/openpilot/system/hardware/tici/modem_pnw.py`,
-then runs `systemctl daemon-reload` and `systemctl try-restart modem.service`. Then it verifies with `systemctl show modem`
-that ExecStart names `modem_pnw.py` and, if the service is active, that its main PID runs `modem_pnw.py`. A drop-in
-that is already current counts as done only when that check passes; else reload and restart run again. `try-restart`
-does not start a modem.service the LTE throttle guard has parked; the guard's later `systemctl start` runs the wrapper.
+then runs `systemctl daemon-reload` and `systemctl try-restart modem.service`, waits 2 s, and verifies with
+`sudo systemctl show modem` (sudo: PID 1 directly, no D-Bus, which may not be up this early): ExecStart names
+`modem_pnw.py`, and the service is either active/running with a main PID whose cmdline is `modem_pnw.py`, or cleanly
+stopped (inactive/dead/success, as the LTE guard leaves it). Failed, auto-restart, deactivating, or active without a
+main PID is not OK: it runs `systemctl restart modem.service` once more, checks again, then fails loudly. A drop-in
+that is already current counts as done only when the same check passes. `try-restart` does not start a cleanly stopped
+modem.service; the guard's later `systemctl start` runs the wrapper. The install also dry-runs the patch against the
+installed `modem.py`; if the wrapper would fall back to stock, it still installs (the wrapper runs stock) but reports
+it as a failure with the reason.
 The guard's journal reads are unchanged (same unit, same stock log lines). No wrapper file = no drop-in. Every
 failure prints `!! modem_pnw --install FAILED: <reason>` on the boot console and writes the reason to
-`/data/pnw/MODEM_DROPIN_FAILED` (removed on success). Each step has a 10 s limit (20 s for reload and restart).
+`/data/pnw/MODEM_DROPIN_FAILED`. The launch script removes that marker before each run (and on AGNOS without
+`/usr/comma/modem.py`), so a marker always belongs to this boot. Each step has a 10 s limit (20 s for reload and restart).
 
 **Verify on the device** (after the reboot that installs it):
 1. `ls /data/pnw/MODEM_DROPIN_FAILED` says no such file; `grep modem_pnw /tmp/launch_log` shows `installed` or
    `already current and active`.
-2. `systemctl show modem -p ExecStart` names `modem_pnw.py`, and `cat /proc/$(systemctl show modem -p ExecMainPID --value)/cmdline`
+2. `sudo systemctl show modem -p ExecStart` names `modem_pnw.py`, and `cat /proc/$(sudo systemctl show modem -p ExecMainPID --value)/cmdline`
    contains `modem_pnw.py`.
-3. `journalctl -u modem -b | grep modem_pnw` shows `patched _do_searching` and then
+3. `sudo journalctl -u modem -b | grep modem_pnw` shows `patched _do_searching` and then
    `CS registration denied, packet domain home: dialing on packet-domain registration`. A line
    `running STOCK modem.py` means AGNOS changed modem.py: the patch is not active.
-4. `journalctl -u modem -b | grep -c "route set up for"` is at least 1 (stock INFO lines still reach the journal).
+4. `sudo journalctl -u modem -b | grep -c "route set up for"` is at least 1 (stock INFO lines still reach the journal).
 5. `cat /dev/shm/modem` shows `"state": "CONNECTED"`, `"registration": "home"`, `"connected": true` and an `ip_address`.
 6. `ip -4 addr show ppp0` has an address; `ip route` has the ppp0 default route.
 

@@ -18,11 +18,13 @@ import logging
 import os
 import subprocess
 import sys
+import time
 
 STOCK_PATH = "/usr/comma/modem.py"
 WRAPPER_PATH = os.path.realpath(__file__)
 DROPIN_PATH = "/run/systemd/system/modem.service.d/pnw-lte-only.conf"
 MARKER_PATH = "/data/pnw/MODEM_DROPIN_FAILED"
+SETTLE_S = 2.0
 REGISTERED = ("home", "roaming")
 REQUIRED = ("_atv", "_parse_reg", "_publish_state", "_searching_idle", "_is_roaming_allowed", "_do_searching")
 
@@ -55,32 +57,31 @@ def make_do_searching(State):
       return self._searching_idle()
     greg = reg("AT+CGREG?", "+CGREG:")
     ereg = None if greg in REGISTERED else reg("AT+CEREG?", "+CEREG:")
-    if greg is None and ereg is None:
-      return self._searching_idle()  # keep the published registration
     ps = greg if greg in REGISTERED else ereg if ereg in REGISTERED else None
     logging.debug(f"creg={creg} cgreg={greg} cereg={ereg} roaming_allowed={self._roaming_allowed}")
 
-    if "roaming" in (creg, ps) and not self._roaming_allowed:
+    if ps is None:
+      if greg is None or ereg is None:
+        return self._searching_idle()  # a PS query got no answer: keep the published registration
+      # not registered for data: publish the most telling real answer (LTE first)
+      shown = next((r for r in (ereg, greg, creg) if r != "unknown"), "unknown")
+      if shown != self.S.get("registration"):
+        self._publish_state(registration=shown)
+      return self._searching_idle()
+
+    if ps == "roaming" and not self._roaming_allowed:  # only data roaming costs; CS is unused
       self._publish_state(registration="roaming")
-      return State.SEARCHING
+      return self._searching_idle()
 
-    if ps is not None:
-      if creg not in REGISTERED:
-        logging.warning(f"modem_pnw: CS registration {creg}, packet domain {ps}: dialing on packet-domain registration")
-      self._publish_state(registration=ps)
-      return State.CONNECTING
-
-    # not registered for data: publish the most telling real answer (LTE first)
-    answers = [r for r in (ereg, greg, creg) if r is not None]
-    shown = next((r for r in answers if r != "unknown"), answers[0])
-    if shown != self.S.get("registration"):
-      self._publish_state(registration=shown)
-    return self._searching_idle()
+    if creg not in REGISTERED:
+      logging.warning(f"modem_pnw: CS registration {creg}, packet domain {ps}: dialing on packet-domain registration")
+    self._publish_state(registration=ps)
+    return State.CONNECTING
   return _do_searching
 
 
-def patch(mod) -> bool:
-  """Swap in the packet-domain _do_searching. False (said loudly) if modem.py is not the shape we know."""
+def stock_problems(mod) -> list[str]:
+  """What in modem.py is not the shape the patch expects; [] = patchable."""
   try:
     cls, State = mod.Modem, mod.State
     problems = [f"no {n}" for n in ("SEARCHING", "CONNECTING") if not hasattr(State, n)]
@@ -94,10 +95,16 @@ def patch(mod) -> bool:
       problems += [f"_do_searching has no {q} query" for q in ('"AT+CREG?"', '"AT+CGREG?"') if q not in src]
   except Exception as e:  # any surprise means "unknown modem.py": run stock, never crash-loop the modem
     problems = [repr(e)]
+  return problems
+
+
+def patch(mod) -> bool:
+  """Swap in the packet-domain _do_searching. False (said loudly) if modem.py is not the shape we know."""
+  problems = stock_problems(mod)
   if problems:
     say(f"ERROR {STOCK_PATH} changed ({'; '.join(problems)}), running STOCK modem.py: LTE-only networks may not connect")
     return False
-  cls._do_searching = make_do_searching(State)
+  mod.Modem._do_searching = make_do_searching(mod.State)
   say("patched _do_searching, packet-domain registration (CGREG/CEREG) is enough to dial")
   return True
 
@@ -114,18 +121,25 @@ def _cmdline(pid: str) -> bytes:
 
 
 def check_active(wrapper: str) -> str | None:
-  """None when modem.service will run (or runs) the wrapper, else why not."""
-  r = _run(["systemctl", "show", "modem", "-p", "ExecStart", "-p", "ActiveState", "-p", "ExecMainPID"])
+  """None when modem.service runs the wrapper, or is cleanly stopped (parked by the LTE guard) with the wrapper loaded.
+  Anything else (failed, auto-restart, deactivating, active without a main PID) is a reason string."""
+  # sudo: talks to PID 1 directly, no D-Bus (may not be up yet this early in boot)
+  r = _run(["sudo", "systemctl", "show", "modem", "-p", "ExecStart", "-p", "ActiveState", "-p", "SubState",
+            "-p", "Result", "-p", "ExecMainPID"])
   if r.returncode != 0:
     return f"systemctl show rc={r.returncode}: {r.stderr.strip()}"
   props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
   if wrapper not in props.get("ExecStart", ""):
     return f"ExecStart does not name {wrapper}: {props.get('ExecStart', '')!r}"
+  state = (props.get("ActiveState"), props.get("SubState"), props.get("Result"))
   pid = props.get("ExecMainPID", "0")
-  if props.get("ActiveState") == "active" and pid not in ("", "0"):
-    if wrapper.encode() not in _cmdline(pid):
-      return f"modem.service runs, but pid {pid} is not {wrapper} (restart did not happen)"
-  return None  # an inactive (LTE guard parked) service runs the wrapper at its next start
+  if state[:2] == ("active", "running") and pid not in ("", "0"):
+    if wrapper.encode() in _cmdline(pid):
+      return None
+    return f"modem.service runs, but pid {pid} is not {wrapper} (restart did not happen)"
+  if state == ("inactive", "dead", "success"):
+    return None  # stopped cleanly: its next start runs the wrapper
+  return f"modem.service is {'/'.join(str(x) for x in state)} pid={pid}, not running the wrapper"
 
 
 def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = WRAPPER_PATH,
@@ -146,6 +160,10 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
 
   if not os.path.isfile(wrapper):
     return fail(f"wrapper {wrapper} missing, drop-in not written")
+  try:  # dry run: the wrapper would fall back to stock on this modem.py (stock still runs, but say so)
+    problems = stock_problems(load_stock(stock))
+  except Exception as e:
+    problems = [f"cannot load {stock}: {e!r}"]
   content = f"# agnos20pnw: written by {wrapper} --install at boot\n[Service]\nExecStart=\nExecStart=/usr/bin/python3 -u {wrapper}\n"
   try:
     try:
@@ -168,10 +186,20 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
         r = _run(cmd, timeout=20)
         if r.returncode != 0:
           return fail(f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}")
+      time.sleep(SETTLE_S)  # a wrapper that dies at start shows as auto-restart/failed only after a moment
       why = check_active(wrapper)
       if why:
-        return fail(why)
+        print(f"modem_pnw: {why}; restarting modem.service once more", flush=True)
+        r = _run(["sudo", "systemctl", "restart", "modem.service"], timeout=20)
+        if r.returncode != 0:
+          return fail(f"systemctl restart modem.service rc={r.returncode}: {r.stderr.strip()}")
+        time.sleep(SETTLE_S)
+        why = check_active(wrapper)
+        if why:
+          return fail(why)
       print(f"modem_pnw: installed {dropin}, modem.service runs {wrapper} (restarted if it was running)")
+    if problems:
+      return fail(f"wrapper would run STOCK modem.py: {'; '.join(problems)}")
     if os.path.exists(marker):
       os.remove(marker)
   except (OSError, subprocess.SubprocessError) as e:
