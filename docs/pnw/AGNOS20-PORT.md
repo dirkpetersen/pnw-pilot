@@ -622,3 +622,40 @@ Checked and **not** real, so nobody "fixes" them: `abctl --set_active` needs no 
 not `/dev/bsg/*`; upstream 1.0 runs it as `comma` too); qcomgpsd and the LPA do take `/dev/shm/modem.lock`; USB nodes
 `root:root 664` are writable for `comma` (it is in group `root`; there is no `plugdev` rule in 20.8); modem.py has no GPS
 code at all, so it injects no time; modem.py does apply a new APN at once (`_params_changed`).
+
+## 10. LTE on an LTE-only carrier (2026-12-20, `system/hardware/tici/modem_pnw.py`)
+
+**Cause.** AGNOS 20.8 `/usr/comma/modem.py` (`_do_searching()`) dials only when `AT+CREG?` (circuit-switched) AND
+`AT+CGREG?` both say home or roaming. An LTE-only network has no CS domain. Measured on the device (US Mobile on Verizon,
+311480, EG25-G): `+CREG: 2,3` (denied), `+CGREG: 2,1,...,7`, `+CEREG: 0,1`, `+COPS: 0,0,"US  Mobile",7`. modem.py stays in
+SEARCHING forever and `/dev/shm/modem` says `registration: denied`. On 19.7 (ModemManager) the same SIM worked. Upstream
+agnos-builder (65b6cbf) has the same code.
+
+**Fix.** `modem_pnw.py` loads the stock `/usr/comma/modem.py` by path, replaces only `Modem._do_searching`, and calls the
+stock `main()`. In the new `_do_searching` the data registration decides: `+CGREG`, else `+CEREG`. CS registration no
+longer blocks the dial. Roaming: when roaming is not allowed (`GsmRoaming`), CS or PS roaming keeps it in SEARCHING.
+`registration` in `/dev/shm/modem` is now the PS value (so the LTE guard's "no coverage" check sees `home`, not the CS
+`denied`). `_do_searching` is the only place modem.py reads CREG; the CONNECTED state does not check registration.
+If modem.py does not have the expected names, or `_do_searching` no longer queries CREG and CGREG, the wrapper logs
+`modem_pnw: ... running STOCK modem.py` as an error and runs stock modem.py unchanged.
+
+**Install.** `/` is read-only. `install_modem_dropin()` in `hardware.py` (called from `initialize_hardware()`, which
+hardwared runs at every start) writes `/run/systemd/system/modem.service.d/pnw-lte-only.conf` (tmpfs, written again at
+every boot) with `ExecStart=/usr/bin/python3 -u /data/openpilot/system/hardware/tici/modem_pnw.py`, then
+`systemctl daemon-reload` and `systemctl try-restart modem.service`, only when the content changed and only when
+`/usr/comma/modem.py` exists (AGNOS 20). `try-restart` does not start a modem.service the LTE throttle guard has parked;
+the guard's later `systemctl start` then runs the wrapper. The guard's journal reads are unchanged (same unit, same
+stock log lines). A failed step is a cloudlog error.
+
+**Verify on the device** (after the reboot that installs it):
+1. `cat /run/systemd/system/modem.service.d/pnw-lte-only.conf` shows the wrapper ExecStart, and
+   `systemctl show modem -p ExecStart` names `modem_pnw.py`.
+2. `journalctl -u modem -b | grep modem_pnw` shows `patched _do_searching` and then
+   `CS registration denied, packet domain home: dialing on packet-domain registration`. An error line
+   `running STOCK modem.py` means AGNOS changed modem.py: the patch is not active.
+3. `cat /dev/shm/modem` shows `"state": "CONNECTED"`, `"registration": "home"`, `"connected": true` and an `ip_address`.
+4. `ip -4 addr show ppp0` has an address; `ip route` has the ppp0 default route.
+5. hardwared log (cloudlog): `modem drop-in: installed ...` once per boot (`already current` after a hardwared restart).
+
+Tests: `system/hardware/tests/test_agnos20_modem_lte_only_pnw.py` (also loads the real 20.8 modem.py when the audit copy is
+on the machine). `system/hardware/tests` is not in `scripts/check-channel-tip.sh` `TEST_PATHS` yet.
