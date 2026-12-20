@@ -663,7 +663,11 @@ when `/usr/comma/modem.py` exists, under `timeout 300` (if the `timeout` program
 - Not OK: `systemctl reset-failed modem.service` (a crash-looping wrapper hits the start limit fast, and then a plain
   restart is refused), `systemctl restart modem.service`, check again.
 - A systemctl call that times out (20 s) is not a failure yet: systemd may still finish the job (stock modem.py can take
-  more than 20 s to stop, each AT command has a 5 s timeout). It waits up to 30 s for the check to pass.
+  more than 20 s to stop, each AT command has a 5 s timeout). A timed-out `daemon-reload` or `reset-failed` goes on to
+  the restart; a timed-out `try-restart`/`restart` waits up to 30 s for the check to pass, then waits 2 s and checks
+  again (a wrapper shows active at exec and can crash a moment later).
+- After the explicit `restart` of the retry, a stopped service is not OK (restart always starts it); only after
+  `try-restart` does inactive/dead/success count as parked by the LTE guard.
 - Every failure once the drop-in may be in place rolls back to stock (remove the drop-in, `daemon-reload`,
   `reset-failed`, `restart`), then fails loudly. A drop-in that is already current counts as done only when the check
   passes. `try-restart` does not start a cleanly stopped modem.service; the guard's later `systemctl start` runs the

@@ -132,9 +132,10 @@ def _cmdline(pid: str) -> bytes:
     return b""  # the process is gone: check_active() reports it as not the wrapper, the retry runs
 
 
-def check_active(wrapper: str) -> str | None:
-  """None when modem.service runs the wrapper, or is cleanly stopped (parked by the LTE guard) with the wrapper loaded.
-  Anything else (failed, auto-restart, deactivating, active without a main PID) is a reason string."""
+def check_active(wrapper: str, allow_parked: bool = True) -> str | None:
+  """None when modem.service runs the wrapper, or (allow_parked) is cleanly stopped (parked by the LTE guard) with the
+  wrapper loaded. Anything else (failed, auto-restart, deactivating, active without a main PID) is a reason string.
+  After an explicit `systemctl restart` stopped is not OK: restart always starts the unit."""
   # sudo: talks to PID 1 directly, no D-Bus (may not be up yet this early in boot)
   r = _run(["sudo", "systemctl", "show", "modem", "-p", "ExecStart", "-p", "ActiveState", "-p", "SubState",
             "-p", "Result", "-p", "ExecMainPID"])
@@ -149,7 +150,7 @@ def check_active(wrapper: str) -> str | None:
     if wrapper.encode() in _cmdline(pid):
       return None
     return f"modem.service runs, but pid {pid} is not {wrapper} (restart did not happen)"
-  if state == ("inactive", "dead", "success"):
+  if state == ("inactive", "dead", "success") and allow_parked:
     return None  # stopped cleanly: its next start runs the wrapper
   return f"modem.service is {'/'.join(str(x) for x in state)} pid={pid}, not running the wrapper"
 
@@ -190,23 +191,29 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
     """Every failure once the drop-in may be in place: back to stock first, then report."""
     return fail(reason + (rollback() if os.path.exists(dropin) else ""))
 
-  def run_then_check(cmds: list[list[str]]) -> str | None:
+  def run_then_check(cmds: list[list[str]], allow_parked: bool) -> str | None:
     """Run the systemctl steps, then check_active(). None = modem.service runs (or will run) the wrapper.
-    A step that times out is not a failure yet: systemd may still finish the job, so wait for the check."""
-    for cmd in cmds:
+    A step that times out is not a failure yet: systemd may still finish the job. A timed-out prerequisite
+    (daemon-reload, reset-failed) goes on to the next step; a timed-out restart waits for the check."""
+    for i, cmd in enumerate(cmds):
       try:
         r = _run(cmd, timeout=STEP_S)
       except subprocess.TimeoutExpired:
+        if i < len(cmds) - 1:
+          print(f"modem_pnw: {' '.join(cmd)} timed out after {STEP_S:.0f} s, going on with the next step", flush=True)
+          continue
         print(f"modem_pnw: {' '.join(cmd)} timed out after {STEP_S:.0f} s, waiting up to {WAIT_S:.0f} s for modem.service",
               flush=True)
         deadline = time.monotonic() + WAIT_S
-        while (why := check_active(wrapper)) is not None and time.monotonic() < deadline:
+        while (why := check_active(wrapper, allow_parked)) is not None and time.monotonic() < deadline:
           time.sleep(1)
-        return why if why is None else f"{' '.join(cmd)} timed out, then: {why}"
+        if why is not None:
+          return f"{' '.join(cmd)} timed out, then: {why}"
+        break  # it came up: settle and check again below, like the normal path
       if r.returncode != 0:
         return f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}"
     time.sleep(SETTLE_S)  # a wrapper that dies at start shows as auto-restart/failed only after a moment
-    return check_active(wrapper)
+    return check_active(wrapper, allow_parked)
 
   try:  # dry run: if the wrapper would not patch this modem.py, run stock unwrapped (no wrapper risk at all)
     problems = stock_problems(load_stock(stock))
@@ -232,11 +239,13 @@ def install(stock: str = STOCK_PATH, dropin: str = DROPIN_PATH, wrapper: str = W
           if r.returncode != 0:
             return fail_back(f"{' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}")
       # try-restart: a modem.service the LTE throttle guard parked (stopped) stays stopped
-      why = run_then_check([["sudo", "systemctl", "daemon-reload"], ["sudo", "systemctl", "try-restart", "modem.service"]])
+      why = run_then_check([["sudo", "systemctl", "daemon-reload"], ["sudo", "systemctl", "try-restart", "modem.service"]],
+                           allow_parked=True)
       if why:
         print(f"modem_pnw: {why}; restarting modem.service once more", flush=True)
         # reset-failed: a crash-looping wrapper hits the start limit fast, and then a plain restart is refused
-        why = run_then_check([["sudo", "systemctl", "reset-failed", "modem.service"], ["sudo", "systemctl", "restart", "modem.service"]])
+        why = run_then_check([["sudo", "systemctl", "reset-failed", "modem.service"], ["sudo", "systemctl", "restart", "modem.service"]],
+                             allow_parked=False)
       if why:
         return fail_back(why)
       print(f"modem_pnw: installed {dropin}, modem.service runs {wrapper} (restarted if it was running)")

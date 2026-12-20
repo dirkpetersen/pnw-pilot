@@ -250,6 +250,10 @@ def test_stock_info_logs_survive_the_wrapper(stock_path):
   assert "INFO modem: route set up for 10.0.0.2" in r.stderr
 
 
+START_LIMIT = ("failed", "failed", "start-limit-hit", "0")
+CRASHED = ("activating", "auto-restart", "exit-code", "0")
+
+
 class FakeSystemd:
   """mkdir/tee/mv act on real files; daemon-reload loads the drop-in; (try-)restart reruns the service.
   `after_restart` is the (ActiveState, SubState, Result, pid) a restart leads to (a crashing wrapper: auto-restart)."""
@@ -259,7 +263,7 @@ class FakeSystemd:
   def __init__(self, dropin, stock="/usr/bin/python3 -u /usr/comma/modem.py"):
     self.dropin, self.calls, self.fail, self.timeout = dropin, [], set(), set()
     self.stock = self.loaded = self.running = stock
-    self.state = self.RUNNING
+    self.state, self.pending = self.RUNNING, []
     self.after_restart = [self.RUNNING]  # one entry per restart; the last one repeats
 
   def _exec(self):
@@ -271,7 +275,9 @@ class FakeSystemd:
 
   def _restart(self):
     self.running = self.loaded
-    self.state = self.after_restart.pop(0) if len(self.after_restart) > 1 else self.after_restart[0]
+    nxt = self.after_restart.pop(0) if len(self.after_restart) > 1 else self.after_restart[0]
+    # a list = what successive `systemctl show` calls see (e.g. active at exec, then crashed)
+    self.state, self.pending = (nxt[0], list(nxt[1:])) if isinstance(nxt, list) else (nxt, [])
 
   def run(self, cmd, stdin=None, timeout=10):
     self.calls.append(cmd)
@@ -279,12 +285,16 @@ class FakeSystemd:
     verb = cmd[2] if cmd[1] == "systemctl" else cmd[1]
     if verb == "show":
       a, sub, res, pid = self.state
+      if self.pending:
+        self.state = self.pending.pop(0)
       out = f"ExecStart={{ path=/usr/bin/python3 ; argv[]={self.loaded} ; }}\nActiveState={a}\nSubState={sub}\n" + \
             f"Result={res}\nExecMainPID={pid}\n"
       return subprocess.CompletedProcess(cmd, 0, out, "")
     if verb in self.timeout:
       if verb in ("try-restart", "restart"):
         self._restart()  # systemd finishes the job after the caller gave up
+      elif verb == "reset-failed" and self.state[0] == "failed":
+        self.state = self.PARKED
       raise subprocess.TimeoutExpired(cmd, timeout)
     if verb in self.fail:
       return subprocess.CompletedProcess(cmd, 1, "", "denied")
@@ -387,6 +397,32 @@ class TestInstall:
     assert install()
     assert wrapper in sd.running and dropin.exists() and not marker.exists()
     assert ["sudo", "systemctl", "restart", "modem.service"] not in sd.calls  # no retry needed
+
+  def test_late_reset_failed_still_restarts(self, env):
+    # reset-failed times out but PID 1 finishes it (failed -> inactive/dead/success): the restart must still run,
+    # and that stopped state must not pass as "parked"
+    sd, install, dropin, marker, wrapper = env
+    sd.after_restart = [START_LIMIT, FakeSystemd.RUNNING]
+    sd.timeout = {"reset-failed"}
+    assert install()
+    assert ["sudo", "systemctl", "restart", "modem.service"] in sd.calls
+    assert wrapper in sd.running and sd.state == FakeSystemd.RUNNING
+
+  def test_stopped_after_explicit_restart_is_not_parked(self, env):
+    sd, install, dropin, marker, wrapper = env
+    sd.after_restart = [START_LIMIT, FakeSystemd.PARKED, FakeSystemd.RUNNING]  # the last one is the rollback's
+    assert not install()
+    assert "inactive/dead/success" in marker.read_text()
+    assert not dropin.exists()
+
+  def test_timeout_then_crash_right_after_exec_is_caught(self, env):
+    # stock is slow to stop, try-restart times out; the wrapper shows active at exec, then crashes
+    sd, install, dropin, marker, wrapper = env
+    sd.timeout = {"try-restart"}
+    sd.after_restart = [[FakeSystemd.RUNNING, CRASHED], CRASHED, FakeSystemd.RUNNING]
+    assert not install()
+    assert "auto-restart" in marker.read_text()
+    assert not dropin.exists()
 
   def test_timeout_that_never_settles_rolls_back(self, env):
     sd, install, dropin, marker, wrapper = env
