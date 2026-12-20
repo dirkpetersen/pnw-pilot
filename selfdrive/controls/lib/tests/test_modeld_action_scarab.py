@@ -1,0 +1,22 @@
+import numpy as np
+import pytest
+
+from openpilot.cereal import log
+from openpilot.selfdrive.modeld.modeld import get_action_from_model
+
+
+def _action(lat_accel, accel, v_ego):
+  out = {'action': np.array([[lat_accel, accel, 0., 0.]], dtype=np.float32)}
+  return get_action_from_model(out, log.ModelDataV2.Action(), 0.3, 0.4, v_ego)
+
+
+@pytest.mark.parametrize("v_ego, expected", [(1.0, 1.0 / 2.5**2), (2.5, 1.0 / 2.5**2), (10.0, 1.0 / 10.0**2)])
+def test_curvature_from_action_head_uses_2p5_floor(v_ego, expected):
+  # scarab2pnw: openpilot 1.0 divides the model's lateral accel by max(2.5, v)^2
+  assert _action(1.0, 0.0, v_ego).desiredCurvature == pytest.approx(expected)
+
+
+def test_should_stop_from_action_head():
+  assert _action(0.0, 0.0, 0.1).shouldStop
+  assert not _action(0.0, 0.5, 0.1).shouldStop
+  assert not _action(0.0, 0.0, 1.0).shouldStop

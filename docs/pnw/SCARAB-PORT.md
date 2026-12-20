@@ -1,0 +1,105 @@
+---
+updated: 2026-12-20          # git-derived; bump when you edit this file
+status: unreviewed     # current | drifted | superseded | unreviewed
+---
+
+# SCARAB-PORT: openpilot 1.0 driving model "Scarab" in pnw-pilot
+
+**STATUS: committed locally on `scarab2pnw` (base `2devpnw` 25dcceec9). Not pushed, not built on the
+device, not driven.** Analysis that led to this port: `~/mnt/d/TEMP/comma/model10/REPORT.md`.
+
+## What changed
+
+Two commits:
+
+1. `tinygrad_repo` pin `e6fbede15` -> `9ae5c0bd3` (the pin of openpilot 1.0, comma master `5df3948e3`).
+   The 1.0 runtime needs APIs that the old pin does not have (`Tensor.export`, `Tensor.compile`,
+   `lower_and_compile`, `examples/openpilot/compile_onnx.py` and `compile_warp.py`). The new pin deletes
+   `examples/openpilot/compile3.py`, so the old DM build path breaks with it. That is why the pin and
+   the port must ship together.
+2. The modeld port, copied from 1.0 where possible:
+   - `selfdrive/modeld/modeld.py`: 1.0 runtime. History (image, desire, feature queues) now lives
+     inside the ONNX; the runtime swaps the `state_*` buffers after each run. Both camera frames are
+     copied into one host buffer each cycle and uploaded once (lebowski used zero-copy blobs).
+     Chestnut (USB GPU, big model) code removed; 1.0 forces the small model anyway.
+     Names changed back to ours: `liveCalibration`, `roadCameraState`, `liveDelay`,
+     `VISION_STREAM_ROAD`, `dc.fcam/ecam`. pnw hooks kept: `DesireHelper(CP)` (auto2pnw) and
+     `RoadEdgeLaneChange` (roadedge2pnw). New from 1.0: modeld subscribes to `controlsState` and,
+     while lateral is not active, seeds the previous curvature with `controlsState.curvature`.
+   - Lateral: curvature now comes from the model's `action` head:
+     `desiredCurvature = action[0,0] / max(2.5, vEgo)^2`, `desiredAcceleration = action[0,1]`.
+     lebowski had no `action` output, so curvature and accel came from the plan
+     (`get_curvature_from_plan` / `get_accel_from_plan`). That code path stays as a fallback for a model
+     without an `action` head.
+   - `selfdrive/modeld/dmonitoringmodeld.py`: 1.0 loader (pkl from `compile_onnx.py`, output buffers).
+     **Our DM model `dmonitoring_model.onnx` is unchanged** (same `driverStateV2` layout incl.
+     `sleepProb`). The DM policy code (`selfdrive/monitoring/*`) is not touched.
+   - `selfdrive/modeld/helpers.py`, `selfdrive/modeld/SConscript`: 1.0 versions without Chestnut.
+     SConscript uses `larch64` (our SConstruct's name for the comma device; 1.0 says `comma_arm64`).
+   - Deleted: `compile_modeld.py`, `compile_dm_warp.py`, `get_model_metadata.py`,
+     `models/big_driving_supercombo.onnx`, and the big-model exclusions in `.lfsconfig` and
+     `release/release_files.py`.
+   - `models/driving_supercombo.onnx`: the 1.0 model (LFS oid `586696c9...840c`, 69.7 MB).
+   - New test: `selfdrive/controls/lib/tests/test_modeld_action_scarab.py` (curvature floor, shouldStop).
+
+Not changed: cereal (no `modelV2.big`), `fill_model_msg.py`, `parse_model_outputs.py`, `constants.py`
+(1.0 only removes unused constants), `common/file_chunker.py` (now unused, left in place).
+
+Build outputs (in `selfdrive/modeld/models/`, git-ignored): `driving_tinygrad.pkl`,
+`driving_warp_{1928x1208,1344x760}_tinygrad.pkl`, `dmonitoring_model_tinygrad.pkl`,
+`dm_warp_{1928x1208,1344x760}_tinygrad.pkl`. No chunked files anymore. A missing pkl makes modeld or
+dmonitoringmodeld raise `FileNotFoundError` at start (process not running alert); a failed compile
+fails the scons build.
+
+## LFS: blocker for the device
+
+The 1.0 model blob is **not** on the LFS server in our `.lfsconfig`
+(`gitlab.com/commaai/openpilot-lfs`): the batch API answers 404 for oid `586696c9...`, while the
+lebowski oid `659727c4...` downloads fine (checked 2026-12-20). comma 1.0 serves it from GitHub LFS.
+Before the device can build this branch, the blob must be on an LFS server the device fetches from.
+This needs an owner decision (for example: an `lfs.url` for the pnw-pilot GitHub LFS and a push of
+the blob there). Without it, `git lfs pull` on the device leaves a 135-byte pointer and the scons
+model compile fails.
+
+## pnw lateral consumers that read the curvature (retune list)
+
+All of these were tuned on plan-derived curvature from lebowski; they now see the action-head value:
+
+- `selfdrive/controls/controlsd.py`: `new_desired_curvature = modelV2.action.desiredCurvature`, then
+  lane centering, `clip_curvature` (lataccel cap, lataccel2pnw), steer-saturation demand
+  (`lat_accel_demand = new_desired_curvature * v^2`), angle command telemetry, `controlsState.desiredCurvature`.
+- `selfdrive/controls/lib/lane_centering.py` (lanecenter2pnw): trims the model curvature.
+- `selfdrive/controls/lib/pnw_vehicle.py` (steersatfloor2pnw): floor on `action.desiredCurvature * v^2`.
+- `selfdrive/selfdrived/sharp_turn_pnw.py`: `abs(action.desiredCurvature)`.
+- `selfdrive/selfdrived/selfdrived.py`: steer-saturation alert on `action.desiredCurvature * v^2`.
+- `selfdrive/controls/lib/ces_pnw/ces_pnw.py` and `ces_pnw/curvedb_shadow.py`: read
+  `controlsState.desiredCurvature` (telemetry and curve DB shadow).
+- `selfdrive/locationd/lagd.py`: lag estimate from `controlsState.desiredCurvature`.
+- Ford: `opendbc/car/ford/{lateral_curv_pnw,lateral_angle_pnw,fordlat_pnw,carcontroller}.py` consume
+  `actuators.curvature` (downstream of the above).
+
+Plan-based consumers (values change with the new model, formula unchanged): `vtsc_pnw` and
+`speedadjust_pnw` (`orientationRate`), `road_edge_pnw` and lane centering (lane lines, road edges),
+`ces_pnw` (`action.shouldStop`, plan), `longitudinal_planner.py` (e2e via `combine_stop_plan`).
+
+Speed floor: below 2.5 m/s the curvature is now `action / 6.25` (was `action / max(1, v)^2` in the
+old unused branch). Low-speed turns (parking lots, tight intersections) may feel weaker.
+
+## What to test on the car
+
+1. Build on boot: time it; all six pkls exist; no scons error. The first boot after deploy is longer.
+2. Parked, ignition on: `modelV2` and `driverStateV2` at 20 Hz; `modelV2.modelExecutionTime`
+   p50 and p99 (budget p99 < 50 ms; 1.0 copies both frames each cycle, so this may rise);
+   `frameDropPerc` near 0; no "model lagging" alert.
+3. DM plausibility: face, eyes, blink, phone and `sleepProb` react as before; distraction alerts still fire.
+4. Both cars: Lightning (narrow + wide road camera) and Tesla.
+5. Supervised drives on known roads: lane centering, curves (VTSC, lataccel cap), lane changes with
+   road-edge hold-off, stop-and-go and red lights (`shouldStop`), experimental-mode e2e. Compare
+   `ces_events` steering telemetry with lebowski drives on the same roads.
+
+## Rollback
+
+Revert to lebowski: put the channel back on the commit before the two scarab commits (or
+`git revert` both). The tinygrad pin goes back to `e6fbede15`; the device must run
+`git submodule update tinygrad_repo` and rebuild the lebowski pkls on boot. The lebowski model blob
+is still on the GitLab LFS server.
