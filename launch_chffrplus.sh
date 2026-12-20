@@ -21,6 +21,19 @@ function agnos_init {
   sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
   sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
 
+  # agnos20pnw: LTE-only carriers (docs/pnw/AGNOS20-PORT.md s10). Before manager: registration, athena and the
+  # updaters need the network. The helper prints and writes /data/pnw/MODEM_DROPIN_FAILED on any failure itself;
+  # this catches the case where it could not run at all. Its steps have timeouts (worst case about 1 min).
+  if [ -f /usr/comma/modem.py ]; then
+    /usr/bin/python3 "$DIR/system/hardware/tici/modem_pnw.py" --install
+    MODEM_PNW_RC=$?
+    if [ $MODEM_PNW_RC -ne 0 ]; then
+      echo "!! modem_pnw --install exited $MODEM_PNW_RC: LTE-only SIMs will not connect. See /data/pnw/MODEM_DROPIN_FAILED"
+      mkdir -p /data/pnw
+      [ -s /data/pnw/MODEM_DROPIN_FAILED ] || echo "modem_pnw --install exited $MODEM_PNW_RC at $(date -u +%FT%TZ)" > /data/pnw/MODEM_DROPIN_FAILED
+    fi
+  fi
+
   # Check if AGNOS update is required
   if [ $(< /VERSION) != "$AGNOS_VERSION" ]; then
     AGNOS_PY="$DIR/system/hardware/tici/agnos.py"

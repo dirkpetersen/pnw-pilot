@@ -53,45 +53,6 @@ NetworkStrength = log.DeviceState.NetworkStrength
 CELL_TYPES = (NetworkType.cell2G, NetworkType.cell3G, NetworkType.cell4G, NetworkType.cell5G)
 
 
-# agnos20pnw: stock modem.py dials only when CS (CREG) AND PS (CGREG) are registered, so an LTE-only carrier never
-# connects. modem_pnw.py runs it with packet-domain registration enough. / is read-only, so a drop-in in /run
-# (tmpfs, gone at reboot) points modem.service at the wrapper; it is written again at every boot.
-MODEM_STOCK_PATH = "/usr/comma/modem.py"
-MODEM_DROPIN_PATH = "/run/systemd/system/modem.service.d/pnw-lte-only.conf"
-MODEM_WRAPPER_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "modem_pnw.py")
-
-
-def install_modem_dropin(stock=MODEM_STOCK_PATH, dropin=MODEM_DROPIN_PATH, wrapper=MODEM_WRAPPER_PATH) -> bool:
-  """Point modem.service at modem_pnw.py. True when the drop-in was (re)written and the service restarted."""
-  from openpilot.common.swaglog import cloudlog
-  if not os.path.isfile(stock):
-    cloudlog.info(f"modem drop-in: no {stock} (not AGNOS 20), nothing to do")
-    return False
-  content = ("# agnos20pnw: written by openpilot system/hardware/tici/hardware.py at boot\n" +
-             f"[Service]\nExecStart=\nExecStart=/usr/bin/python3 -u {wrapper}\n")
-  try:
-    with open(dropin) as f:
-      if f.read() == content:
-        cloudlog.info(f"modem drop-in: {dropin} already current")
-        return False
-  except FileNotFoundError:
-    pass  # first install this boot
-  # try-restart: a modem.service the LTE throttle guard has parked (stopped) stays stopped
-  steps = [(["sudo", "mkdir", "-p", os.path.dirname(dropin)], None), (["sudo", "tee", dropin], content),
-           (["sudo", "systemctl", "daemon-reload"], None), (["sudo", "systemctl", "try-restart", "modem.service"], None)]
-  for cmd, stdin in steps:
-    try:
-      r = subprocess.run(cmd, input=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as e:
-      cloudlog.error(f"modem drop-in: {' '.join(cmd)} failed: {e!r}; LTE-only networks will not connect")
-      return False
-    if r.returncode != 0:
-      cloudlog.error(f"modem drop-in: {' '.join(cmd)} rc={r.returncode}: {r.stderr.strip()}; LTE-only networks will not connect")
-      return False
-  cloudlog.warning(f"modem drop-in: installed {dropin} (ExecStart -> {wrapper}), modem.service restarted if it was running")
-  return True
-
-
 def affine_irq(val, action):
   irqs = get_irqs_for_action(action)
   if len(irqs) == 0:
@@ -456,8 +417,6 @@ class Tici(HardwareBase):
       return 0
 
   def initialize_hardware(self):
-    install_modem_dropin()
-
     if self.amplifier is not None:
       self.amplifier.initialize_configuration()
 
