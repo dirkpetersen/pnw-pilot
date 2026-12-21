@@ -25,6 +25,18 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 RADAR_TO_CENTER = 2.7   # (deprecated) RADAR is ~ 2.7m ahead from center of car
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
+# radarvision2pnw: a radar that says it is faulted (blocked by snow, temporarily unavailable, wrong config) makes radard
+# drop its tracks for lead selection and use the vision-only path, until the radar is healthy this long (no flapping).
+RADAR_RECOVER_S = 2.0
+
+
+def radar_fallback_reasons(errors) -> list[str]:
+  """radarvision2pnw: the RadarData.Error flags that put radard on vision-only leads; [] = use the radar.
+  canError is NOT a reason: a CAN fault keeps today's behaviour (selfdrived disengages on it)."""
+  if errors.canError:
+    return []
+  return [k for k in ("radarFault", "radarUnavailableTemporary", "wrongConfig") if getattr(errors, k)]
+
 
 class KalmanParams:
   def __init__(self, dt: float):
@@ -253,6 +265,27 @@ class RadarD:
 
     self.ready = False
 
+    # radarvision2pnw: vision-only lead state (see radar_fallback_reasons) + healthy-tick count toward recovery
+    self.vision_only = False
+    self._radar_ok_n = 0
+    self._vision_only_n = 0
+
+  def _update_vision_only(self, errors) -> None:
+    reasons = radar_fallback_reasons(errors)
+    if reasons:
+      self._radar_ok_n = 0
+      if not self.vision_only:
+        self.vision_only = True
+        self._vision_only_n = 0
+        cloudlog.event("radar_vision_fallback", on=True, reasons=reasons, error=True)
+    elif self.vision_only:
+      self._radar_ok_n += 1
+      if self._radar_ok_n * DT_MDL >= RADAR_RECOVER_S:
+        self.vision_only = False
+        cloudlog.event("radar_vision_fallback", on=False, duration_s=round(self._vision_only_n * DT_MDL, 1))
+    if self.vision_only:
+      self._vision_only_n += 1
+
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
     self.current_time = 1e-9*max(sm.logMonoTime.values())
@@ -286,6 +319,10 @@ class RadarD:
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
+    self._update_vision_only(rr.errors)
+    # radarvision2pnw: a faulted radar's tracks are not trusted for the lead; the tracks above keep updating so they are warm
+    # when it recovers. Each published lead's `radar` field is False on this path, so radarState says the lead is vision-only.
+    lead_tracks = {} if self.vision_only else self.tracks
     self.radar_state.carStateMonoTime = sm.logMonoTime['carState']
 
     if len(sm['modelV2'].velocity.x):
@@ -302,10 +339,10 @@ class RadarD:
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
-      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego,
+      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[0], model_v_ego,
                                            self.lead_prob_filters[0].x, low_speed_override=True,
                                            vision_filter=self.vision_lead_filters[0])
-      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego,
+      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[1], model_v_ego,
                                            self.lead_prob_filters[1].x, low_speed_override=False,
                                            vision_filter=self.vision_lead_filters[1])
 

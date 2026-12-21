@@ -33,6 +33,7 @@ from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  #
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # madsresume2pnw: capability view
+from openpilot.selfdrive.controls.radard import radar_fallback_reasons  # radarvision2pnw
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
 from openpilot.system.version import get_build_metadata
@@ -293,6 +294,7 @@ class SelfdriveD:
     # alert ever fired. None can never equal an int, so it's sentinel-proof regardless of frame value.
     self.last_steer_saturated_frame = None  # last frame steerSaturated was added to self.events
     self.steer_saturated_open = False       # is a logging "episode" currently open (already logged)?
+    self.radar_fallback_prev: list[str] = []  # radarvision2pnw: last radar fault reasons, for the ces_events edge record
     self.steer_saturated_start_frame = 0    # frame the currently-open episode's rising edge fired
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
@@ -618,6 +620,7 @@ class SelfdriveD:
         self.events.add(EventName.radarTempUnavailable)
       elif any(self.sm['radarState'].radarErrors.to_dict().values()):
         self.events.add(EventName.radarFault)
+    self._radar_fallback_edge(CS)
     if not self.sm.valid['pandaStates']:
       self.events.add(EventName.usbError)
     if CS.canTimeout:
@@ -1253,6 +1256,24 @@ class SelfdriveD:
         durationS=round((self.steer_sat_sup_last - self.steer_sat_sup_start) * DT_CTRL, 2), escaped=self.steer_sat_sup_escaped)
     self.steer_sat_sup_start = None
     self.steer_sat_sup_last = None
+
+  def _radar_fallback_edge(self, CS) -> None:
+    """radarvision2pnw: one ces_events record when the radar starts or stops reporting a fault that puts radard on
+    vision-only leads. This is the raw radar flag edge; radard holds vision-only RADAR_RECOVER_S longer (its own
+    radar_vision_fallback cloudlog event has that exact window)."""
+    try:
+      if not self.sm.alive['radarState']:
+        return  # a dead radarState is commIssue's job; it is not "radar healthy", so no edge is decided here
+      reasons = radar_fallback_reasons(self.sm['radarState'].radarErrors)
+      if bool(reasons) != bool(self.radar_fallback_prev):
+        cloudlog.warning("radarvision2pnw: radar fault %s -> vision-only leads %s", reasons or self.radar_fallback_prev,
+                         "ON" if reasons else "OFF (after the radard recovery hold)")
+        self.ces_pnw.log_take_control_alert({"name": "radarVisionOnly", "phase": "start" if reasons else "end",
+                                             "vEgo": round(float(CS.vEgo), 2), "radarErr": reasons or self.radar_fallback_prev,
+                                             "otherEvents": [EVENT_NAME.get(e, str(e)) for e in self.events.names]})
+      self.radar_fallback_prev = reasons
+    except Exception:
+      cloudlog.exception("radarvision2pnw: radar fallback edge record failed")
 
   def _log_take_control_edge(self, CS) -> None:
     """takecontrol2pnw: PURE OBSERVATION — write the "Take Control" (steerSaturated) alert to

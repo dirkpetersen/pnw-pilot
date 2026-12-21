@@ -1045,14 +1045,24 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.SOFT_DISABLE: soft_disable_alert("Process Not Running"),
   },
 
+  # radarvision2pnw (owner 2026-12-20): a faulted radar (e.g. blocked by snow) no longer disengages or blocks engagement.
+  # radard follows vision-only leads while the radar reports the fault (radar_fallback_reasons), so this is information
+  # only: PERMANENT shows it engaged or not and never changes the state machine. No sound: a flapping sensorBlocked
+  # would re-chime on every return. canError keeps its own hard event.
   EventName.radarFault: {
-    ET.SOFT_DISABLE: soft_disable_alert("Radar Error: Restart the Car"),
-    ET.NO_ENTRY: NoEntryAlert("Radar Error: Restart the Car"),
+    ET.PERMANENT: Alert(
+      "Radar Blocked: Vision-only Following",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   EventName.radarTempUnavailable: {
-    ET.SOFT_DISABLE: soft_disable_alert("Radar Temporarily Unavailable"),
-    ET.NO_ENTRY: NoEntryAlert("Radar Temporarily Unavailable"),
+    ET.PERMANENT: Alert(
+      "Radar Unavailable: Vision-only Following",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   # Every frame from the camera should be processed by the model. If modeld

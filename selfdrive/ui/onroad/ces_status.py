@@ -48,8 +48,10 @@ import pyray as rl
 from cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw_constants import ces_enabled, ces_mode_lost, read_ces_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.controls.radard import radar_fallback_reasons  # radarvision2pnw
 
 # rain2pnw: magnitudes for the "RAIN armed" indicator, from the same source the controllers use
 # (defaults 3/5 mph; /data/pnw/rain.json can retune). Never fatal if the import is unavailable.
@@ -197,6 +199,7 @@ class CesStatusRenderer(Widget):
     self._clean_streak = 0       # fordlatui2pnw: consecutive clean 4-signal-at-speed polls
     self._4sig_ok = False        # fordlatui2pnw: panda proven to accept 4-signal this session (locks off the alarm)
     self._cached_layout = None   # (entries, box_w, box_h, fs, line_h) — rebuilt at poll time (5 Hz)
+    self._radar_layout = None    # radarvision2pnw: the lone radar line, drawn when the CES box itself is hidden
     self._card_layout = None     # dumpui2pnw: standstill grouped-card layout (built at poll time);
                                  #   takes precedence over _cached_layout when non-None
     self._card_metrics = None    # dumpui2pnw: (box_w_inner, label_w, col_w) — fixed, computed once
@@ -225,6 +228,9 @@ class CesStatusRenderer(Widget):
     if now - self._last_poll < _REFRESH_S:
       return
     self._last_poll = now
+    # radarvision2pnw: built before any CES early return -- the radar line must show with CES off or hidden too
+    radar = self._radar_line()
+    self._radar_layout = None if radar is None else self._one_line_layout(radar)
     # light-ces-gentle: the master is the INT CESMode (0=Off,1=Light,2=Standard); the overlay shows for
     # BOTH Light and Standard (any non-Off). read_ces_mode keeps back-compat with the old bool param.
     # silentexc3pnw: read_ces_mode logs its own read failures and never raises. cesmodehold2pnw: through a failed read it
@@ -363,7 +369,10 @@ class CesStatusRenderer(Widget):
 
   def _alarm_layout(self):
     """stophold2pnw (C): the single red NO-SIGNAL line as a cached layout tuple."""
-    entries = [("CES: NO SIGNAL", _C.RED, self.font_bold, None)]
+    return self._one_line_layout(("CES: NO SIGNAL", _C.RED, self.font_bold, None))
+
+  def _one_line_layout(self, line):
+    entries = [line]
     box_w = measure_text_cached(self.font_bold, entries[0][0], _FS).x + _PAD * 2
     box_h = _LINE_H + _PAD * 2
     return (entries, box_w, box_h, _FS, _LINE_H)
@@ -405,6 +414,19 @@ class CesStatusRenderer(Widget):
         return ("LONG MISMATCH - RESTART", _C.RED, self.font_bold, None)
     except Exception:
       pass
+    return None
+
+  def _radar_line(self):
+    """radarvision2pnw: the radar reports a fault (e.g. blocked by snow) and radard follows vision-only leads. Raw radar
+    flag, same predicate radard uses; radard stays vision-only RADAR_RECOVER_S after this clears. A dead radarState is
+    selfdrived's commIssue, not a radar state, so it shows nothing here."""
+    try:
+      if not ui_state.started or not ui_state.sm.alive["radarState"]:
+        return None
+      if radar_fallback_reasons(ui_state.sm["radarState"].radarErrors):
+        return ("RADAR: VISION ONLY", _C.ORANGE, self.font_bold, None)
+    except Exception:
+      cloudlog.exception("radarvision2pnw: radarState unreadable in the CES overlay")
     return None
 
   def _calib_line(self):
@@ -520,7 +542,7 @@ class CesStatusRenderer(Widget):
 
     # highest priority — abnormal states that must never be dropped by the cap (all appended before
     # the events below): long-mismatch (red), 4-signal fell to stock (red), (re)calibrating (orange).
-    for line in (self._mismatch_line(), self._steer_line(), self._calib_line(), self._upload_err_line()):
+    for line in (self._mismatch_line(), self._steer_line(), self._radar_line(), self._calib_line(), self._upload_err_line()):
       if line:
         out.append(line)
 
@@ -669,7 +691,7 @@ class CesStatusRenderer(Widget):
     # value — so the everything-OK width never jitters. (The only alarm carrying a live number,
     # "CALIBRATING NN%", is far narrower than the grid so it can't drive the box width anyway.)
     alarm_w = 0.0
-    for line in (self._mismatch_line(), self._steer_line(), self._calib_line(), self._upload_err_line()):
+    for line in (self._mismatch_line(), self._steer_line(), self._radar_line(), self._calib_line(), self._upload_err_line()):
       if line:
         rows.append(("full", line[0], line[1], line[2], None))
         alarm_w = max(alarm_w, measure_text_cached(line[2], line[0], fs).x)
@@ -793,9 +815,10 @@ class CesStatusRenderer(Widget):
       return
     # stophold2pnw (C): gate on the layout ALONE — the NO-SIGNAL alarm must render even when
     # HideCESDebug has turned the data overlay off (an alarm is not debug decoration).
-    if self._cached_layout is None:
+    layout = self._cached_layout if self._cached_layout is not None else self._radar_layout
+    if layout is None:
       return
-    entries, box_w, box_h, fs, line_h = self._cached_layout
+    entries, box_w, box_h, fs, line_h = layout
     bx = rect.x + rect.width - box_w - _MARGIN
     by = rect.y + rect.height - box_h - _MARGIN - self._bottom_offset  # everdrive2pnw: stack above ED
 
