@@ -27,16 +27,21 @@ LEAD_T = np.asarray(ModelConstants.LEAD_T_IDXS)
 GAP_TOL = 0.5  # m: the fused min gap may be this much below radar-only (plant noise), never more
 
 
-def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True, y_rel=0.):
+def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True, y_rel=0., v_ego=20., track_id=-1):
+  """v_ego: the wheel speed radard used, so vRel = vLead - v_ego"""
   lead = log.RadarState.LeadData.new_message()
   lead.dRel, lead.vLead, lead.aLeadK, lead.aLeadTau, lead.yRel = d_rel, v_lead, a_lead, _LEAD_ACCEL_TAU, y_rel
+  lead.vRel, lead.radarTrackId = v_lead - v_ego, track_id
   lead.modelProb, lead.status = model_prob, status
   return lead
 
 
-def model_v2(a=(0.,) * 6, n_leads=3, prob=1.0, d=40., v=20., y=0.):
-  """leadsV3 of one car at distance d (radar frame), lateral y (radar sign), speed v, with accel prediction a."""
+def model_v2(a=(0.,) * 6, n_leads=3, prob=1.0, d=40., v=20., y=0., v_ego=20.):
+  """leadsV3 of one car at distance d (radar frame), lateral y (radar sign), speed v, with accel prediction a.
+  v and v_ego (velocity.x, None = absent) are in the model's speed frame."""
   msg = log.ModelDataV2.new_message()
+  if v_ego is not None:
+    msg.init('velocity').x = [float(v_ego)] * len(ModelConstants.T_IDXS)
   for ml in msg.init('leadsV3', n_leads):
     ml.prob = prob
     ml.t = ModelConstants.LEAD_T_IDXS
@@ -126,6 +131,39 @@ class TestSameCar:
     lead = radar_lead(d_rel=40., v_lead=20.)
     assert fused(mpc, (-3.,) * 6, lead, **model_kw)[-1, 1] < mpc.process_lead(None, lead)[-1, 1] - 5.
 
+  def test_speed_is_compared_in_one_frame(self, mpc):
+    # Carbon (fcbfe354) finding 3: wheel speed 30, model ego speed 27.8 (7 % scale error), lead braking. The model sees the
+    # lead at 12.8 in its frame, radar(d) at 15.6 in the wheel frame: the same car (relative speed -15.0 vs -14.4).
+    lead = radar_lead(d_rel=40., v_lead=15.6, v_ego=30.)
+    assert fused(mpc, (-4.,) * 6, lead, v=12.8, v_ego=27.8)[-1, 1] < mpc.process_lead(None, lead)[-1, 1] - 5.
+
+
+class TestLeadSwap:
+  """Carbon (fcbfe354) finding 4: a new lead car must not inherit the previous car's low-passed model accel."""
+  @staticmethod
+  def accel_after_swap(mpc, lead_b, **model_kw):
+    mpc.model_a_filt[0] = None
+    lead_a = radar_lead(d_rel=35., v_lead=22., track_id=10 if lead_b.radarTrackId >= 0 else -1)
+    for _ in range(20):  # 1 s behind braking car A
+      mpc._model_lead_accel(model_v2(a=(-4.,) * 6, d=35., v=22.), 0, lead_a)
+    return mpc._model_lead_accel(model_v2(a=(0.,) * 6, d=lead_b.dRel, v=lead_b.vLead, **model_kw), 0, lead_b)
+
+  @pytest.mark.parametrize("lead_b", [radar_lead(d_rel=38., v_lead=25., track_id=24), radar_lead(d_rel=47., v_lead=22.),
+                                      radar_lead(d_rel=35., v_lead=31.)], ids=["new track id", "vision d jump", "vision v jump"])
+  def test_swap_restarts_the_filter(self, mpc, lead_b):
+    np.testing.assert_array_equal(self.accel_after_swap(mpc, lead_b), np.zeros(6))
+
+  @pytest.mark.parametrize("track_id", [10, -1])
+  def test_same_car_keeps_the_filter(self, mpc, track_id):
+    assert self.accel_after_swap(mpc, radar_lead(d_rel=35.5, v_lead=22., track_id=track_id)).max() < -3.
+
+  def test_reset_restarts_the_filter(self):
+    m = LongitudinalMpc()
+    m.model_a_filt[0] = np.full(6, -4.)
+    m.lead_prev[0] = (10, 35., 22.)
+    m.reset()
+    assert m.model_a_filt[0] is None and m.lead_prev[0] is None
+
 
 class TestJitter:
   def test_alternating_model_jitter_is_averaged_out(self, mpc):
@@ -164,8 +202,8 @@ class TestFcw:
 
 class TestModelLeadGuard:
   @pytest.mark.parametrize("msg", [model_v2(n_leads=0), model_v2(a=(0., float('nan'), 0., 0., 0., 0.)), model_v2(a=(0., 0.)),
-                                   model_v2(prob=float('nan'))],
-                           ids=["no leads", "nan accel", "short accel", "nan prob"])
+                                   model_v2(prob=float('nan')), model_v2(v_ego=None), model_v2(v_ego=float('nan'))],
+                           ids=["no leads", "nan accel", "short accel", "nan prob", "no ego speed", "nan ego speed"])
   def test_unusable_model_lead_is_radar_only_and_logged(self, msg, mocker):
     m = LongitudinalMpc()
     err = mocker.patch.object(long_mpc.cloudlog, 'error')

@@ -69,10 +69,13 @@ MIN_MODEL_LEAD_ACCEL = -4.0
 # lead2pnw (not upstream): the model lead must be the same car as the radar lead at t = 0 (else radar only)
 SAME_CAR_D = (0.25, 5.0)   # |dRel diff| < max(0.25 * dRel, 5 m), radard's match_vision_to_track rule
 SAME_CAR_Y = 2.0           # m, |yRel diff|
-SAME_CAR_V = (0.15, 2.5)   # |vLead diff| < max(0.15 * vLead, 2.5 m/s)
+SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * vLead, 2.5 m/s), both relative to ego so in one speed frame
 # lead2pnw (not upstream): low-pass of the model lead accel per lead slot, so 20 Hz model jitter cannot be half-wave
 # rectified by the pessimistic min into a closer obstacle (Carbon review of 261ad0ce)
 MODEL_A_TAU = 0.3          # s
+# lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in dRel or vLead in one tick
+LEAD_SWAP_D = 8.0          # m, as PnwVehicle._TIGHT_LEAD_JUMP_M
+LEAD_SWAP_V = 8.0          # m/s, as radard VisionLeadFilter._SWAP_JUMP_MS
 
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
   if personality==log.LongitudinalPersonality.relaxed:
@@ -234,12 +237,13 @@ class LongitudinalMpc:
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
     self.bad_model_lead_cnt = [0, 0]  # lead2pnw: per lead slot, so one slot's errors never hide the other's
     self.other_car_cnt = [0, 0]       # lead2pnw: model lead and radar lead were different cars (per slot)
-    self.model_a_filt = [None, None]  # lead2pnw: low-passed model lead accel per slot (None = not following a model lead)
     self.reset()
     self.source = LongitudinalPlanSource.cruise
 
   def reset(self):
     self.solver.reset()
+    self.model_a_filt = [None, None]  # lead2pnw: low-passed model lead accel per slot (None = not following a model lead)
+    self.lead_prev = [None, None]     # lead2pnw: (radarTrackId, dRel, vLead) of the last tick per slot, for the swap check
 
     self.x_sol = np.zeros((N+1, X_DIM))
     self.u_sol = np.zeros((N, 1))
@@ -312,35 +316,44 @@ class LongitudinalMpc:
     if model_v2 is None:
       return None
     leads = model_v2.leadsV3
+    vel = model_v2.velocity.x
     n = len(ModelConstants.LEAD_T_IDXS)
     if len(leads) > i and all(len(getattr(leads[i], k)) == n for k in "taxyv") and \
        np.allclose(leads[i].t, ModelConstants.LEAD_T_IDXS) and np.isfinite(leads[i].prob) and \
-       all(np.all(np.isfinite(getattr(leads[i], k))) for k in "axyv"):
+       all(np.all(np.isfinite(getattr(leads[i], k))) for k in "axyv") and len(vel) > 0 and np.isfinite(vel[0]):
       return leads[i]
     self.bad_model_lead_cnt[i] += 1
     if self.bad_model_lead_cnt[i] % 100 == 1:
-      cloudlog.error(f"lead2pnw: modelV2.leadsV3[{i}] unusable (count {len(leads)}), radar-only lead trajectory, n={self.bad_model_lead_cnt[i]}")
+      cloudlog.error(f"lead2pnw: modelV2.leadsV3[{i}] or velocity unusable (count {len(leads)}, velocity {len(vel)}), radar-only lead trajectory, " +
+                     f"n={self.bad_model_lead_cnt[i]}")
     return None
 
-  def _same_car(self, ml, radar_lead, i):
+  def _same_car(self, ml, model_v_ego, radar_lead, i):
     """lead2pnw: the model lead and the radar lead are the same car at t = 0 (distance, lateral, speed). A cut-in, an
-    adjacent-lane car or a one-frame plannerd/radard skew on a lead swap is not fused (logged, rate-limited)."""
-    d_model, v_model = ml.x[0] - RADAR_TO_CAMERA, ml.v[0]
+    adjacent-lane car or a one-frame plannerd/radard skew on a lead swap is not fused (logged, rate-limited).
+    Speed: ml.v is in the model's ego-speed frame and vLead in the wheel-speed frame, so compare speeds relative to ego
+    (ml.v[0] - modelV2.velocity.x[0] against vRel), as radard does for a vision lead."""
+    d_model, v_rel_model = ml.x[0] - RADAR_TO_CAMERA, ml.v[0] - model_v_ego
     ok = (abs(d_model - radar_lead.dRel) < max(SAME_CAR_D[0] * radar_lead.dRel, SAME_CAR_D[1]) and
           abs(-ml.y[0] - radar_lead.yRel) < SAME_CAR_Y and
-          abs(v_model - radar_lead.vLead) < max(SAME_CAR_V[0] * radar_lead.vLead, SAME_CAR_V[1]))
+          abs(v_rel_model - radar_lead.vRel) < max(SAME_CAR_V[0] * radar_lead.vLead, SAME_CAR_V[1]))
     if not ok:
       self.other_car_cnt[i] += 1
       if self.other_car_cnt[i] % 100 == 1:
-        cloudlog.warning(f"lead2pnw: leadsV3[{i}] (d {d_model:.1f} y {-ml.y[0]:.1f} v {v_model:.1f}) is not the radar lead " +
-                         f"(d {radar_lead.dRel:.1f} y {radar_lead.yRel:.1f} v {radar_lead.vLead:.1f}), radar-only, n={self.other_car_cnt[i]}")
+        cloudlog.warning(f"lead2pnw: leadsV3[{i}] (d {d_model:.1f} y {-ml.y[0]:.1f} vRel {v_rel_model:.1f}) is not the radar lead " +
+                         f"(d {radar_lead.dRel:.1f} y {radar_lead.yRel:.1f} vRel {radar_lead.vRel:.1f}), radar-only, n={self.other_car_cnt[i]}")
     return ok
 
   def _model_lead_accel(self, model_v2, i, radar_lead):
     """lead2pnw: low-passed leadsV3[i].a when it is usable, confident (radard's held modelProb AND the head's own prob)
-    and the same car as radar_lead; else None (radar only) and the slot filter restarts."""
+    and the same car as radar_lead; else None (radar only) and the slot filter restarts. A lead swap also restarts it."""
+    prev, self.lead_prev[i] = self.lead_prev[i], (radar_lead.radarTrackId, radar_lead.dRel, radar_lead.vLead)
+    if prev is not None and (prev[0] != radar_lead.radarTrackId or abs(prev[1] - radar_lead.dRel) > LEAD_SWAP_D or
+                             abs(prev[2] - radar_lead.vLead) > LEAD_SWAP_V):
+      self.model_a_filt[i] = None
     ml = self._usable_model_lead(model_v2, i)
-    if ml is None or not radar_lead.status or radar_lead.modelProb <= 0.5 or ml.prob <= 0.5 or not self._same_car(ml, radar_lead, i):
+    if ml is None or not radar_lead.status or radar_lead.modelProb <= 0.5 or ml.prob <= 0.5 or \
+       not self._same_car(ml, model_v2.velocity.x[0], radar_lead, i):
       self.model_a_filt[i] = None
       return None
     a = np.clip(np.asarray(ml.a), MIN_MODEL_LEAD_ACCEL, CLIP_MODEL_LEAD_ACCEL)
