@@ -269,6 +269,7 @@ class CesStatusRenderer(Widget):
       self._st = {}
       self._vtsc = {}
       self._cached_layout = None
+      self._card_layout = None   # radarvision2pnw: a standstill card built while CES was on must not stay frozen here
       if master_on and self._mem is None and grace_over:
         # master says CES should run but the mem-param store is unreachable: that IS a silence
         self._no_signal = True

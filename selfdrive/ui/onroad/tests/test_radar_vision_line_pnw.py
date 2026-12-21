@@ -28,7 +28,7 @@ def ui(monkeypatch):
   r = object.__new__(cs.CesStatusRenderer)
   r.__dict__.update(_last_poll=-1e9, _mem=None, _onroad_t0=None, _ces_enabled=False, _no_signal=False, _dump=False,
                     _st={}, _vtsc={}, _mapdl="", _fordlat={}, _steerfault_n=0, _4sig_ok=False, _last_spdlim=None, _spdlim_change_t=0.0,
-                    _cached_layout=None, _card_layout=None, _radar_layout=None, _bottom_offset=0.0,
+                    _cached_layout=None, _card_layout=None, _card_metrics=None, _radar_layout=None, _bottom_offset=0.0,
                     font=None, font_bold=None)
   return r, pnw, sm
 
@@ -102,3 +102,19 @@ def test_no_signal_alarm_does_not_hide_the_radar_line(ui, monkeypatch):
   assert shown(r) == ["CES: NO SIGNAL"]
   pnw.visionOnly = True
   assert shown(r) == ["CES: NO SIGNAL", "RADAR: VISION ONLY"]
+
+
+def test_ces_turned_off_at_standstill_drops_the_card_and_shows_the_radar_line(ui, monkeypatch):
+  r, pnw, sm = ui
+  mode = [2]
+  monkeypatch.setattr(cs, "read_ces_mode", lambda params, who: mode[0])
+  sm['carState'] = car.CarState.new_message(vEgo=0.0)   # standstill -> the grouped CES card
+  r._mem = types.SimpleNamespace(get=lambda k, return_default=False:
+                                 {"ts": cs.time.time(), "enabled": True, "button": 0} if k == "CESStatus" else None)
+  r._last_poll = -1e9
+  r._update_state()
+  assert r._card_layout is not None                      # CES on: the standstill card is built
+  mode[0] = 0                                             # the driver turns CES off
+  pnw.visionOnly = True
+  assert shown(r) == ["RADAR: VISION ONLY"]
+  assert r._card_layout is None
