@@ -2,6 +2,7 @@
 
 #include <future>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -87,4 +88,6 @@ private:
   // for nonblocking write
   std::future<void> future;
   SafeQueue<std::pair<std::string, std::string>> queue;
+  std::mutex writer_lock;  // paramsrace2pnw: guards queue push/pop decisions and writer_running
+  bool writer_running = false;
 };

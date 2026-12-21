@@ -224,18 +224,29 @@ void Params::clearAll(ParamKeyFlag key_flag) {
   fsync_dir(getParamPath());
 }
 
+// paramsrace2pnw: ported from bluepilot ef12df61f1 (#746). Queue, writer start and writer exit happen under one lock.
+// Before, a write queued while the writer was exiting was lost, and ~Params() then aborted on assert(queue.empty()).
 void Params::putNonBlocking(const std::string &key, const std::string &val) {
-   queue.push(std::make_pair(key, val));
+  std::lock_guard<std::mutex> lk(writer_lock);
+  queue.push(std::make_pair(key, val));
   // start thread on demand
-  if (!future.valid() || future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+  if (!writer_running) {
     future = std::async(std::launch::async, &Params::asyncWriteThread, this);
+    writer_running = true;  // after the start, so a failed start (throws) is tried again on the next write
   }
 }
 
 void Params::asyncWriteThread() {
   // TODO: write the latest one if a key has multiple values in the queue.
   std::pair<std::string, std::string> p;
-  while (queue.try_pop(p, 0)) {
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lk(writer_lock);
+      if (!queue.try_pop(p, 0)) {
+        writer_running = false;
+        return;
+      }
+    }
     // Params::put is Thread-Safe
     put(p.first, p.second);
   }
