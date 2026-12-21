@@ -125,6 +125,21 @@ def test_every_work_tree_command_has_the_smudge_filter_off(mocker):
   assert calls.index(pull) > calls.index(checkout)
 
 
+def test_finalize_resets_with_the_smudge_filter_off_then_lfs_checkout(mocker, tmp_path):
+  # the end-to-end test cannot force git to rewrite a file in finalize (it only does when the content differs)
+  calls = []
+  mocker.patch.object(updated, "run", side_effect=lambda cmd, cwd=None: calls.append(cmd) or "")
+  mocker.patch.object(updated, "check_lfs_files", side_effect=lambda p: calls.append(["check"]) or 1)
+  mocker.patch.object(updated, "set_consistent_flag")
+  mocker.patch.object(updated.shutil, "copytree")
+  mocker.patch.object(updated, "FINALIZED", str(tmp_path / "none"))
+  updated.finalize_update()
+  reset = next(c for c in calls if c[-2:] == ["reset", "--hard"])
+  assert "filter.lfs.smudge=" in reset
+  checkout = next(c for c in calls if c[-2:] == ["lfs", "checkout"])
+  assert calls.index(reset) < calls.index(checkout) < calls.index(["check"])
+
+
 # ---------------------------------------------------------------------------------------- end to end, real git-lfs
 FILTER_CONFIGS = {
   "installed": ("[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n" +
@@ -138,37 +153,42 @@ FILTER_CONFIGS = {
 
 @pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed on this machine")
 @pytest.mark.parametrize("config", list(FILTER_CONFIGS))
-def test_real_update_downloads_lfs_and_stages_real_files(tmp_path, monkeypatch, mocker, config):
+def test_real_updates_lebowski_to_scarab_and_back(tmp_path, monkeypatch, mocker, config):
+  """Three real updates (fetch_update + finalize_update) on one device: (1) step 1 alone, a lebowski-like tree with the
+  big model left as a pointer by lfs.fetchexclude; (2) to a Scarab-like tree (no big model); (3) the OTA rollback to
+  the c88ed0e54-like tree. Each one must stage real files and set .overlay_consistent."""
   home = tmp_path / "home"
   home.mkdir()
   monkeypatch.setenv("HOME", str(home))
   monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
   monkeypatch.delenv("GIT_LFS_SKIP_SMUDGE", raising=False)
+  monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
   author = ["-c", "user.name=t", "-c", "user.email=t@t"]
-  lfs_on = ["-c", "filter.lfs.clean=git-lfs clean -- %f", "-c", "filter.lfs.smudge=git-lfs smudge -- %f",
-            "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.required=true"]
 
   def git(cwd, *args):
-    return subprocess.check_output(["git", *author, *lfs_on, *args], cwd=cwd, stderr=subprocess.STDOUT, text=True)
+    return subprocess.check_output(["git", *author, *updated.LFS_ON, *args], cwd=cwd, stderr=subprocess.STDOUT, text=True)
 
   store, origin, src, overlay = tmp_path / "lfsstore.git", tmp_path / "origin.git", tmp_path / "src", tmp_path / "overlay"
   git(tmp_path, "init", "-q", "--bare", str(store))
   git(tmp_path, "init", "-q", "--bare", "-b", "3devpnw", str(origin))
   git(tmp_path, "init", "-q", "-b", "3devpnw", str(src))
-  (src / ".gitattributes").write_text(ATTRS)
-  (src / ".lfsconfig").write_text(f"[lfs]\n\turl = file://{store}\n")
-  _write(src, MODEL, b"old model " * 3000)
-  _write(src, LIB, CONTENT[LIB])
-  git(src, "add", ".")
-  git(src, "commit", "-q", "-m", "old")
   git(src, "remote", "add", "origin", str(origin))
-  git(src, "push", "-q", "origin", "3devpnw")
-  git(src, "lfs", "push", "--all", "origin")
-  git(tmp_path, "clone", "-q", "-b", "3devpnw", str(origin), str(overlay))  # the installed tree, real files
-  _write(src, MODEL, CONTENT[MODEL])  # the update changes the model
-  git(src, "commit", "-q", "-am", "new model")
-  git(src, "push", "-q", "origin", "3devpnw")
-  git(src, "lfs", "push", "--all", "origin")
+  lebowski_lfsconfig = f"[lfs]\n\turl = file://{store}\n\tfetchexclude = *big_driving_supercombo.onnx\n"
+
+  def push(msg):
+    git(src, "add", "-A")
+    git(src, "commit", "-q", "-m", msg)
+    git(src, "push", "-q", "origin", "3devpnw")
+    git(src, "lfs", "push", "--all", "origin")
+
+  (src / ".gitattributes").write_text(ATTRS)
+  (src / ".lfsconfig").write_text(lebowski_lfsconfig)
+  _write(src, MODEL, b"old lebowski " * 3000)
+  _write(src, LIB, CONTENT[LIB])
+  _write(src, BIG, CONTENT[BIG])
+  push("installed")
+  git(tmp_path, "clone", "-q", "-b", "3devpnw", str(origin), str(overlay))  # the installed tree
+  assert (overlay / BIG).read_bytes() == _pointer(CONTENT[BIG])  # fetchexclude: a pointer on the device too
 
   (home / ".gitconfig").write_text(FILTER_CONFIGS[config])  # from here on: the device's git config
   finalized = tmp_path / "finalized"
@@ -179,8 +199,32 @@ def test_real_update_downloads_lfs_and_stages_real_files(tmp_path, monkeypatch, 
   mocker.patch.object(updated.Updater, "target_branch", new_callable=mocker.PropertyMock, return_value="3devpnw")
   u = updated.Updater.__new__(updated.Updater)
   u.params = mocker.Mock()
-  u.fetch_update()
 
-  assert (finalized / MODEL).read_bytes() == CONTENT[MODEL]
-  assert (finalized / LIB).read_bytes() == CONTENT[LIB]
-  assert (finalized / ".overlay_consistent").exists()
+  def update_and_check(model):
+    if finalized.exists():
+      shutil.rmtree(finalized)
+    u.fetch_update()
+    assert (finalized / ".overlay_consistent").exists()
+    assert (finalized / MODEL).read_bytes() == model
+    assert (finalized / LIB).read_bytes() == CONTENT[LIB]
+
+  # (1) step 1 alone: the updater commits on the lebowski models
+  _write(src, "system/updated/updated.py", b"# new updater\n")
+  push("updlfs2pnw")
+  update_and_check(b"old lebowski " * 3000)
+  assert (finalized / "system/updated/updated.py").exists()
+  assert (finalized / BIG).read_bytes() == _pointer(CONTENT[BIG])
+
+  # (2) Scarab: new model, big model and its fetchexclude gone
+  _write(src, MODEL, CONTENT[MODEL])
+  os.remove(src / BIG)
+  (src / ".lfsconfig").write_text(f"[lfs]\n\turl = file://{store}\n")
+  push("scarab")
+  update_and_check(CONTENT[MODEL])
+  assert not (finalized / BIG).exists()
+
+  # (3) OTA rollback (git revert of the Scarab commit): big pointer + fetchexclude are back
+  git(src, "revert", "--no-edit", "HEAD")
+  git(src, "push", "-q", "origin", "3devpnw")
+  update_and_check(b"old lebowski " * 3000)
+  assert (finalized / BIG).read_bytes() == _pointer(CONTENT[BIG])
