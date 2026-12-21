@@ -16,7 +16,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, STOP_DISTANCE, T_IDXS, get_T_FOLLOW, \
                                                                           get_stopped_equivalence_factor
-from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU
+from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU, RADAR_TO_CAMERA
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
 from openpilot.selfdrive.test.longitudinal_maneuvers import plant as plant_mod
@@ -27,18 +27,22 @@ LEAD_T = np.asarray(ModelConstants.LEAD_T_IDXS)
 GAP_TOL = 0.5  # m: the fused min gap may be this much below radar-only (plant noise), never more
 
 
-def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True):
+def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True, y_rel=0.):
   lead = log.RadarState.LeadData.new_message()
-  lead.dRel, lead.vLead, lead.aLeadK, lead.aLeadTau = d_rel, v_lead, a_lead, _LEAD_ACCEL_TAU
+  lead.dRel, lead.vLead, lead.aLeadK, lead.aLeadTau, lead.yRel = d_rel, v_lead, a_lead, _LEAD_ACCEL_TAU, y_rel
   lead.modelProb, lead.status = model_prob, status
   return lead
 
 
-def model_v2(a=(0.,) * 6, n_leads=3, prob=1.0):
+def model_v2(a=(0.,) * 6, n_leads=3, prob=1.0, d=40., v=20., y=0.):
+  """leadsV3 of one car at distance d (radar frame), lateral y (radar sign), speed v, with accel prediction a."""
   msg = log.ModelDataV2.new_message()
   for ml in msg.init('leadsV3', n_leads):
     ml.prob = prob
     ml.t = ModelConstants.LEAD_T_IDXS
+    ml.x = [float(d + RADAR_TO_CAMERA + v * t) for t in LEAD_T]
+    ml.y = [float(-y)] * len(LEAD_T)
+    ml.v = [float(v)] * len(LEAD_T)
     ml.a = [float(x) for x in a]
   return msg
 
@@ -54,6 +58,13 @@ def mpc():
   return m
 
 
+def fused(mpc, a, lead, **model_kw):
+  """one tick of the model path for lead slot 0, from a fresh slot filter"""
+  mpc.model_a_filt[0] = None
+  model_kw = {"d": lead.dRel, "v": lead.vLead, "y": lead.yRel} | model_kw
+  return mpc.process_lead(mpc._model_lead_accel(model_v2(a=a, **model_kw), 0, lead), lead)
+
+
 class TestProcessLead:
   def test_no_model_is_the_old_radar_extrapolation(self, mpc):
     a = -1.5 * np.exp(-_LEAD_ACCEL_TAU * T_IDXS**2 / 2.)
@@ -61,37 +72,78 @@ class TestProcessLead:
 
   def test_low_radard_model_prob_is_radar_only(self, mpc):
     lead = radar_lead(model_prob=0.5)
-    np.testing.assert_array_equal(mpc.process_lead(model_v2(a=(-3.,) * 6).leadsV3[0], lead), mpc.process_lead(None, lead))
+    np.testing.assert_array_equal(fused(mpc, (-3.,) * 6, lead), mpc.process_lead(None, lead))
 
   def test_low_model_head_prob_is_radar_only(self, mpc):
     # radard holds modelProb > 0.5 for a few frames after the model loses the lead; the head's own prob decides
     lead = radar_lead(model_prob=0.95)
-    np.testing.assert_array_equal(mpc.process_lead(model_v2(a=(-3.,) * 6, prob=0.03).leadsV3[0], lead), mpc.process_lead(None, lead))
+    np.testing.assert_array_equal(fused(mpc, (-3.,) * 6, lead, prob=0.03), mpc.process_lead(None, lead))
 
   def test_model_braking_lowers_the_lead_trajectory(self, mpc):
     lead = radar_lead()
-    fused = mpc.process_lead(model_v2(a=(0., -2., -2., -2., -2., -2.)).leadsV3[0], lead)
+    f = fused(mpc, (0., -2., -2., -2., -2., -2.), lead)
     radar = mpc.process_lead(None, lead)
-    assert fused[-1, 1] < radar[-1, 1] - 5.  # the model sees the lead brake; radar (a=0) does not
-    assert fused[0, 1] == pytest.approx(radar[0, 1], abs=0.5)  # the start stays on the radar measurement
+    assert f[-1, 1] < radar[-1, 1] - 5.  # the model sees the lead brake; radar (a=0) does not
+    assert f[0, 1] == pytest.approx(radar[0, 1], abs=0.5)  # the start stays on the radar measurement
 
   @pytest.mark.parametrize("a", [(0.,) + (2.,) * 5, (-4.,) + (2.,) * 5, (6.,) * 6], ids=["+2", "brake-then-+2", "+6"])
   def test_an_optimistic_model_changes_nothing(self, mpc, a):
     lead = radar_lead(a_lead=a[0] if a[0] < 0 else 0.)
-    np.testing.assert_array_equal(mpc.process_lead(model_v2(a=a).leadsV3[0], lead), mpc.process_lead(None, lead))
+    np.testing.assert_array_equal(fused(mpc, a, lead), mpc.process_lead(None, lead))
 
   def test_never_less_pessimistic_than_radar_only(self, mpc):
     rng = np.random.default_rng(0)
     for _ in range(300):
       lead = radar_lead(d_rel=rng.uniform(2., 120.), v_lead=rng.uniform(0., 35.), a_lead=rng.uniform(-6., 3.))
-      fused = mpc.process_lead(model_v2(a=rng.uniform(-10., 10., 6)).leadsV3[0], lead)
-      assert np.all(obstacle(fused) <= obstacle(mpc.process_lead(None, lead)) + 1e-9)
+      f = fused(mpc, rng.uniform(-10., 10., 6), lead)
+      assert np.all(obstacle(f) <= obstacle(mpc.process_lead(None, lead)) + 1e-9)
 
   def test_model_accel_is_clipped_before_the_radar_residual(self, mpc):
     # model +6 now, -3 later, radar 0: the residual starts from the CLIPPED +2 (commaai 783741475). Unclipped, the residual
     # is -6 and the lead is predicted to slow faster (v at T_IDXS[7] 8.3 m/s instead of 10.9 m/s).
-    fused = mpc.process_lead(model_v2(a=(6.,) + (-3.,) * 5).leadsV3[0], radar_lead())
-    assert fused[7, 1] > 9.5
+    assert fused(mpc, (6.,) + (-3.,) * 5, radar_lead())[7, 1] > 9.5
+
+
+class TestSameCar:
+  """Carbon (261ad0ce): the model lead must be the radar lead's car, else a cut-in or an adjacent-lane car could make the
+  MPC brake for a car that is not in front (phantom braking)."""
+  @pytest.mark.parametrize("model_kw", [{"d": 55.}, {"y": 3.6}, {"v": 12.}], ids=["farther", "adjacent lane", "slower"])
+  def test_other_car_is_radar_only_and_logged(self, mpc, model_kw, mocker):
+    warn = mocker.patch.object(long_mpc.cloudlog, 'warning')
+    mpc.other_car_cnt = [0, 0]
+    lead = radar_lead(d_rel=40., v_lead=20.)
+    np.testing.assert_array_equal(fused(mpc, (-3.5,) * 6, lead, **model_kw), mpc.process_lead(None, lead))
+    assert warn.call_count == 1 and "is not the radar lead" in warn.call_args.args[0]
+
+  def test_lead_swap_with_a_stale_radar_frame(self, mpc, mocker):
+    # plannerd sees model frame k (close car A gone, far braking car B) with radar frame k-1 (car A at 25 m)
+    mocker.patch.object(long_mpc.cloudlog, 'warning')
+    lead = radar_lead(d_rel=25., v_lead=28.)
+    np.testing.assert_array_equal(fused(mpc, (-4.,) * 6, lead, d=85., v=22.), mpc.process_lead(None, lead))
+
+  @pytest.mark.parametrize("model_kw", [{"d": 43.}, {"y": 1.0}, {"v": 21.5}], ids=["d", "y", "v"])
+  def test_small_measurement_differences_still_fuse(self, mpc, model_kw):
+    lead = radar_lead(d_rel=40., v_lead=20.)
+    assert fused(mpc, (-3.,) * 6, lead, **model_kw)[-1, 1] < mpc.process_lead(None, lead)[-1, 1] - 5.
+
+
+class TestJitter:
+  def test_alternating_model_jitter_is_averaged_out(self, mpc):
+    # Carbon (261ad0ce): +-0.5 m/s^2 frame-to-frame model noise; the pessimistic min must not turn it into a closer obstacle
+    lead = radar_lead(d_rel=50., v_lead=30.)
+    mpc.model_a_filt[0] = None
+    for k in range(60):
+      j = 0.5 if k % 2 else -0.5
+      a = mpc._model_lead_accel(model_v2(a=(0.,) + (j,) * 5, d=50., v=30.), 0, lead)
+    out = mpc.process_lead(a, lead)
+    assert np.all(obstacle(out) >= obstacle(mpc.process_lead(None, lead)) - 3.)  # unfiltered: about 72 m closer at 10 s
+
+  def test_a_sustained_model_brake_passes_the_filter(self, mpc):
+    lead = radar_lead()
+    mpc.model_a_filt[0] = None
+    for _ in range(20):  # 1 s
+      a = mpc._model_lead_accel(model_v2(a=(0.,) + (-3.,) * 5), 0, lead)
+    assert a[1] < -2.9
 
 
 class TestFcw:
@@ -105,18 +157,27 @@ class TestFcw:
       for _ in range(4):
         m.update(rs, 20., model_v2=model)
       return m.crash_cnt
-    assert crash_cnt(model_v2(a=(0.,) + (-10.,) * 5)) >= crash_cnt(None)
-    assert crash_cnt(model_v2(a=(0.,) + (-10.,) * 5)) > 2
+    brake = model_v2(a=(0.,) + (-10.,) * 5, d=12., v=10.)
+    assert crash_cnt(brake) >= crash_cnt(None)
+    assert crash_cnt(brake) > 2
 
 
 class TestModelLeadGuard:
-  @pytest.mark.parametrize("msg", [model_v2(n_leads=0), model_v2(a=(0., float('nan'), 0., 0., 0., 0.)), model_v2(a=(0., 0.))],
-                           ids=["no leads", "nan accel", "short accel"])
+  @pytest.mark.parametrize("msg", [model_v2(n_leads=0), model_v2(a=(0., float('nan'), 0., 0., 0., 0.)), model_v2(a=(0., 0.)),
+                                   model_v2(prob=float('nan'))],
+                           ids=["no leads", "nan accel", "short accel", "nan prob"])
   def test_unusable_model_lead_is_radar_only_and_logged(self, msg, mocker):
     m = LongitudinalMpc()
     err = mocker.patch.object(long_mpc.cloudlog, 'error')
     assert m._usable_model_lead(msg, 0) is None
     assert err.call_count == 1 and m.bad_model_lead_cnt == [1, 0]
+
+  @pytest.mark.parametrize("field", ["x", "y", "v"])
+  def test_nan_position_or_speed_is_unusable(self, field, mocker):
+    msg = model_v2()
+    setattr(msg.leadsV3[0], field, [float('nan')] * 6)
+    mocker.patch.object(long_mpc.cloudlog, 'error')
+    assert LongitudinalMpc()._usable_model_lead(msg, 0) is None
 
   def test_wrong_time_axis_is_unusable(self, mocker):
     msg = model_v2()
@@ -139,16 +200,18 @@ class TestModelLeadGuard:
 
 class TestPlannerGate:
   @staticmethod
-  def model_v2_passed(mocker, op_long=True, alive=True, valid=True, disabled=False):
+  def model_v2_passed(mocker, op_long=True, alive=True, valid=True, disabled=False, service='modelV2'):
     Params().put_bool("DisableModelLeadPrediction", disabled)
-    plant = Plant(lead_relevancy=True, speed=20., distance_lead=40.)
-    plant.planner.CP.openpilotLongitudinalControl = op_long
-    upd = mocker.patch.object(plant.planner.mpc, 'update', wraps=plant.planner.mpc.update)
-    for attr, ok in (("alive", alive), ("valid", valid)):
-      mocker.patch.object(plant_mod._PlantSubMaster, attr, property(lambda sm, ok=ok: defaultdict(bool, {**dict.fromkeys(sm, True),
-                                                                                                   'modelV2': ok})))
-    plant.step(20., 1.0, 25., model_lead=(np.full(6, 20.), np.zeros(6)))
-    Params().put_bool("DisableModelLeadPrediction", False)
+    try:
+      plant = Plant(lead_relevancy=True, speed=20., distance_lead=40.)
+      plant.planner.CP.openpilotLongitudinalControl = op_long
+      upd = mocker.patch.object(plant.planner.mpc, 'update', wraps=plant.planner.mpc.update)
+      for attr, ok in (("alive", alive), ("valid", valid)):
+        mocker.patch.object(plant_mod._PlantSubMaster, attr, property(lambda sm, ok=ok: defaultdict(bool, {**dict.fromkeys(sm, True),
+                                                                                                     service: ok})))
+      plant.step(20., 1.0, 25., model_lead=(np.full(6, 20.), np.zeros(6)))
+    finally:
+      Params().put_bool("DisableModelLeadPrediction", False)
     return upd.call_args.kwargs['model_v2'], plant.planner
 
   @pytest.mark.parametrize("op_long", [True, False])
@@ -156,10 +219,11 @@ class TestPlannerGate:
     got, _ = self.model_v2_passed(mocker, op_long=op_long)
     assert (got is not None) == op_long
 
+  @pytest.mark.parametrize("service", ["modelV2", "radarState"])
   @pytest.mark.parametrize("alive,valid", [(False, True), (True, False)])
-  def test_dead_or_invalid_model_is_radar_only_and_logged(self, alive, valid, mocker):
+  def test_dead_or_invalid_model_is_radar_only_and_logged(self, alive, valid, service, mocker):
     err = mocker.patch('openpilot.selfdrive.controls.lib.longitudinal_planner.cloudlog.error')
-    got, planner = self.model_v2_passed(mocker, alive=alive, valid=valid)
+    got, planner = self.model_v2_passed(mocker, alive=alive, valid=valid, service=service)
     assert got is None and planner.model_lead_ok is False
     assert any("dead or invalid" in c.args[0] for c in err.call_args_list)
 
@@ -227,6 +291,24 @@ def test_lead_brakes_after_a_biased_model_period(v0, decel, bias):
   t_end = t1 + 10.
   assert_fused_not_worse(model=([v0, v0 + bias * (t_end + 15.)], [0., t_end + 15.]), t_from=30.,
                          **follow(P.standard, v0, t_end, [v0, v0, 0., 0.], [0., 30., t1, t_end]))
+
+
+# Carbon (261ad0ce): zero-mean 20 Hz model jitter on a correct model must not add braking or open the gap vs radar-only.
+# Measured Scarab frame-to-frame |da| of leadsV3[0].a: p95 0.04 (highway) to 0.16 m/s^2 (urban), so +-0.5 is 3x the worst p95.
+# At +-1.0 (6x the worst p95) the residual ripple after the filter opens the steady gap by about 1.4 m (the safe side) and
+# brakes at most about 0.11 m/s^2, so there only "no shorter gap" and braking within 0.15 m/s^2 are asserted.
+@pytest.mark.parametrize("pers", [P.aggressive, P.standard])
+@pytest.mark.parametrize("amp", [0.25, 0.5, 1.0])
+def test_zero_mean_model_jitter_changes_nothing(pers, amp):
+  v0 = 30.
+
+  def fn(t):
+    j = amp if round(t / 0.05) % 2 else -amp
+    return np.full(6, v0), np.array([0.] + [j] * 5)
+  f_logs, r_logs = assert_fused_not_worse(model_fn=fn, **follow(pers, v0, 40., [v0, v0], [0., 40.]))
+  if amp <= 0.5:
+    assert abs(f_logs[-1, 6] - r_logs[-1, 6]) < 1.0, f"steady gap fused {f_logs[-1, 6]:.1f} m, radar-only {r_logs[-1, 6]:.1f} m"
+  assert f_logs[:, 5].min() >= r_logs[:, 5].min() - (0.1 if amp <= 0.5 else 0.15), "jitter added braking"
 
 
 # Carbon: zero radar residual. At the brake moment the model sees the decel NOW (a[0] = a_lead) but says +2 after that.

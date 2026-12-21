@@ -331,12 +331,13 @@ class LongitudinalPlanner:
     # A dead or invalid modelV2 is never fused (radar-only), and each switch is logged.
     model_v2 = None
     if self.CP.openpilotLongitudinalControl and not self._model_lead_disabled_now():
-      model_ok = bool(sm.alive['modelV2'] and sm.valid['modelV2'])
+      # Carbon (261ad0ce): a stalled radard leaves a frozen radarState; never fuse live model leads onto it
+      model_ok = bool(sm.alive['modelV2'] and sm.valid['modelV2'] and sm.alive['radarState'] and sm.valid['radarState'])
       if model_ok != self.model_lead_ok:
         if model_ok:
-          cloudlog.warning("lead2pnw: modelV2 usable again, MPC lead trajectory model + radar")
+          cloudlog.warning("lead2pnw: modelV2 and radarState usable again, MPC lead trajectory model + radar")
         else:
-          cloudlog.error("lead2pnw: modelV2 dead or invalid, MPC lead trajectory radar-only")
+          cloudlog.error("lead2pnw: modelV2 or radarState dead or invalid, MPC lead trajectory radar-only")
         self.model_lead_ok = model_ok
       model_v2 = sm['modelV2'] if model_ok else None
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
