@@ -197,13 +197,54 @@ def test_main_counts_a_failed_repair_as_a_failed_pass_and_alerts(mocker, tmp_pat
   assert mocker.call("Offroad_UpdateFailed", True, extra_text=mocker.ANY) in alert.call_args_list
 
 
-def test_a_pass_that_fails_after_the_count_is_counted_once(mocker, tmp_path):
+@pytest.mark.parametrize("error", [RuntimeError("repair"), subprocess.CalledProcessError(1, ["find"], output="")])
+def test_a_local_failure_never_blocks_onroad_with_connectivity_needed(mocker, tmp_path, error):
+  """Past the 27 h / 84 route connectivity limit, a local failure must not set Offroad_ConnectivityNeeded (it blocks
+  onroad; at every boot passes 1-4 are below the UpdateFailed limit). A network failure still does."""
+  params = Params()
+  params.put("UptimeOnroad", 100 * 3600.0)
+  params.put("RouteCount", 200)
+  mocker.patch.object(updated, "repair_ownership", side_effect=error)
+  _, _, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
+  assert mocker.call("Offroad_ConnectivityNeeded", True) not in alert.call_args_list
+
+
+def test_a_network_failure_still_sets_connectivity_needed(mocker, tmp_path):
+  params = Params()
+  params.put("UptimeOnroad", 100 * 3600.0)
+  params.put("RouteCount", 200)
+
   def run(cmd, cwd=None):
     if cmd[:2] == ["git", "ls-remote"]:
       raise subprocess.CalledProcessError(128, cmd, output="Could not resolve host")
     return ""
   mocker.patch.object(updated, "repair_ownership")
   mocker.patch.object(updated, "init_overlay")
-  params, seen, _ = _run_main(mocker, tmp_path, run)
-  # pass 1 is the first_run wait (no check); then one failure per pass
-  assert [n for n, _ in seen] == [0, 1, 2, 3, 4]
+  _, _, alert = _run_main(mocker, tmp_path, run)
+  assert mocker.call("Offroad_ConnectivityNeeded", True) in alert.call_args_list
+
+
+@pytest.mark.parametrize("error", [RuntimeError("init"), subprocess.CalledProcessError(1, ["git", "fetch"], output="")])
+def test_both_invalidations_in_main_use_invalidate_overlay(mocker, tmp_path, error):
+  mocker.patch.object(updated, "init_overlay", side_effect=error)
+  invalidate = mocker.patch.object(updated, "invalidate_overlay")
+  _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
+  assert invalidate.call_count == 5  # once per failed pass
+
+
+def test_invalidate_overlay_withdraws_the_staged_update(mocker, tmp_path):
+  """main() removes .overlay_init after a failure; the consistent flag and UpdateAvailable must go with it, or the UI
+  offers an update that launch_chffrplus.sh will not install."""
+  finalized = tmp_path / "finalized"
+  finalized.mkdir()
+  (finalized / ".overlay_consistent").touch()
+  init = tmp_path / ".overlay_init"
+  init.touch()
+  mocker.patch.object(updated, "FINALIZED", str(finalized))
+  mocker.patch.object(updated, "OVERLAY_INIT", init)
+  mocker.patch.object(updated.os, "sync")
+  Params().put_bool("UpdateAvailable", True)
+  updated.invalidate_overlay()
+  assert not init.exists()
+  assert not (finalized / ".overlay_consistent").exists()
+  assert not Params().get_bool("UpdateAvailable")

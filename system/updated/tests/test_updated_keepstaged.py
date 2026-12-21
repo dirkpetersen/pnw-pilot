@@ -209,6 +209,8 @@ def test_non_command_error_in_check_still_invalidates(run_updater):
   pass1 = probe.timeline[[i for i, e in enumerate(probe.timeline) if e[0] == "sleep"][1] + 1:]
   k = [e[1] for e in pass1 if e[0] == "run"].index(["git", "ls-remote", "--heads"])
   r = run_updater([OK, (k, OSError("git: not found")), OFFLINE])
-  assert [o["update_available"] for o in r.observed] == [True, True, False]
+  # ownerfix2pnw: the invalidation withdraws the staged update at once (was [True, True, False]: the UI offered an
+  # update for one more pass that launch_chffrplus.sh would not install, because .overlay_init was already gone)
+  assert [o["update_available"] for o in r.observed] == [True, False, False]
   assert r.wipes == 2
   assert events(r, INVALIDATED)[0] == {"cmd": None, "fetch_started": False}

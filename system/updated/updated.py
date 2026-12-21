@@ -102,6 +102,14 @@ def set_consistent_flag(consistent: bool) -> None:
     consistent_file.unlink(missing_ok=True)
   os.sync()
 
+def invalidate_overlay() -> None:
+  """Make the next init_overlay() build the staging area again. ownerfix2pnw (review): without OVERLAY_INIT
+  launch_chffrplus.sh does not install a staged update, so withdraw it too; the UI must not offer it."""
+  set_consistent_flag(False)
+  Params().put_bool("UpdateAvailable", False)
+  OVERLAY_INIT.unlink(missing_ok=True)
+
+
 def parse_release_notes(basedir: str) -> bytes:
   try:
     with open(os.path.join(basedir, "RELEASES.md"), "rb") as f:
@@ -526,7 +534,9 @@ class Updater:
       else:
         extra_text = exception
       set_offroad_alert("Offroad_UpdateFailed", True, extra_text=extra_text)
-    elif failed_count > 0:
+    # ownerfix2pnw (review): not for a local failure. Offroad_ConnectivityNeeded blocks onroad, and no internet
+    # would fix a failed init_overlay; Offroad_UpdateFailed (above) reports that one after 5 passes.
+    elif failed_count > 0 and not self.local_failure:
       if dt_uptime_onroad > HOURS_NO_CONNECTIVITY_MAX and dt_route_count > ROUTES_NO_CONNECTIVITY_MAX:
         set_offroad_alert("Offroad_ConnectivityNeeded", True)
       elif dt_uptime_onroad > HOURS_NO_CONNECTIVITY_PROMPT and dt_route_count > ROUTES_NO_CONNECTIVITY_PROMPT:
@@ -726,7 +736,7 @@ def main() -> None:
           cloudlog.event("updated: kept staged update after a check failure", cmd=e.cmd)
         else:
           cloudlog.event("updated: invalidated overlay after update failure", cmd=e.cmd, fetch_started=fetch_started)
-          OVERLAY_INIT.unlink(missing_ok=True)
+          invalidate_overlay()
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
@@ -734,7 +744,7 @@ def main() -> None:
           update_failed_count += 1
           updater.local_failure = True
         cloudlog.event("updated: invalidated overlay after update failure", cmd=None, fetch_started=fetch_started)
-        OVERLAY_INIT.unlink(missing_ok=True)
+        invalidate_overlay()
 
       try:
         params.put("UpdaterState", "idle")
