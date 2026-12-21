@@ -124,6 +124,16 @@ def _run(d, cs, seconds, lane_change_prob=0.0):
   return d.lane_change_state
 
 
+def _stays_pre(d, cs, seconds, left_edge=False, right_edge=False):
+  """True if the state is preLaneChange on EVERY tick. A "blocks auto" test must check every tick, not the final state:
+  with lane_change_prob 0 a change that did start wrongly finishes and falls back to preLaneChange within ~1.5 s."""
+  states = []
+  for _ in range(int(round(seconds / DT_MDL))):
+    d.update(cs, True, 0.0, left_edge, right_edge)
+    states.append(d.lane_change_state)
+  return all(st == LaneChangeState.preLaneChange for st in states)
+
+
 def test_nudgeless_supported_on_tesla(monkeypatch):
   d = _dh(monkeypatch)
   assert d.nudgeless_supported
@@ -135,16 +145,14 @@ def test_nudgeless_supported_on_tesla(monkeypatch):
 def test_city_residential_class_blocks_auto(monkeypatch):
   d = _dh(monkeypatch, highway_class="residential")
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)  # well past AUTO_LANE_CHANGE_DELAY
-  assert state == LaneChangeState.preLaneChange  # never reaches laneChangeStarting via auto
+  assert _stays_pre(d, cs, 3.0)  # well past AUTO_LANE_CHANGE_DELAY; never reaches laneChangeStarting via auto
 
 
 def test_city_unknown_class_blocks_auto(monkeypatch):
   # fail-safe: no map data at all (mapd not running / stale) still must not auto-change on a city street
   d = _dh(monkeypatch, highway_class="")
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 # (b) freeway class allows auto ----------------------------------------------------------------
@@ -190,8 +198,7 @@ def test_44mph_unknown_class_still_blocked(monkeypatch):
   # one mph below the speed floor, no map data -- the boundary must still be blocked, not allowed
   d = _dh(monkeypatch, highway_class="")
   cs = _CS(V44, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 # (d) blindspot still blocks, even on a highway -------------------------------------------------
@@ -199,8 +206,16 @@ def test_44mph_unknown_class_still_blocked(monkeypatch):
 def test_blindspot_blocks_auto_on_highway(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True, left_blindspot=True)
-  state = _run(d, cs, AUTO_LANE_CHANGE_DELAY + 0.5)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY + 0.5)
+
+
+def test_blindspot_clearing_needs_the_full_delay(monkeypatch):
+  # the timer must not run while the blind spot is occupied: once it clears, a full AUTO_LANE_CHANGE_DELAY is needed
+  d = _dh(monkeypatch, highway_class="motorway")
+  assert _stays_pre(d, _CS(V50, left_blinker=True, left_blindspot=True), 2.0)
+  cs = _CS(V50, left_blinker=True)
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY - 0.1)
+  assert _run(d, cs, 0.3) == LaneChangeState.laneChangeStarting
 
 
 # (e) manual torque-nudge path is untouched, works on a city street -----------------------------
@@ -228,8 +243,7 @@ def test_manual_nudge_works_at_low_speed_offset_city_no_map(monkeypatch):
 def test_nudge_required_never_auto_even_on_highway(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway", nudge_required=True)
   cs = _CS(V50, left_blinker=True)
-  state = _run(d, cs, AUTO_LANE_CHANGE_DELAY + 0.5)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY + 0.5)
 
 
 # FIX 1 regression -- a dead/stalled mapd must not latch a stale freeway class ------------------
@@ -241,8 +255,7 @@ def test_stale_class_treated_as_unknown(monkeypatch):
   # STALE "motorway" reading must be blocked exactly like an unknown class would be.
   d = _dh(monkeypatch, highway_class="motorway", ts_age=MAP_CLASS_TTL_S + 1.0)
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_fresh_class_just_under_ttl_still_allows_auto(monkeypatch):
@@ -262,8 +275,7 @@ def test_timer_does_not_prime_off_highway(monkeypatch):
 
   # Hold the blinker off-highway well past AUTO_LANE_CHANGE_DELAY. Under the pre-fix code the timer
   # would accumulate unconditionally here and sit fully armed; with FIX 2 it must stay at 0.
-  state = _run(d, cs_city, AUTO_LANE_CHANGE_DELAY + 0.3)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs_city, AUTO_LANE_CHANGE_DELAY + 0.3)
   assert d.auto_lane_change_timer == 0.0
 
   # Flip on_highway true for exactly ONE tick (e.g. a momentary speed blip to the floor). A single
@@ -301,8 +313,7 @@ def test_future_ts_rejected(monkeypatch):
   mem = _FakeMem(highway_class="motorway", ts_value=future_ts)
   d = _dh(monkeypatch, mem=mem)
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_absent_ts_with_class_present(monkeypatch):
@@ -311,8 +322,7 @@ def test_absent_ts_with_class_present(monkeypatch):
   mem = _FakeMem(highway_class="motorway", ts_value=None)
   d = _dh(monkeypatch, mem=mem)
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_unparseable_ts(monkeypatch):
@@ -320,8 +330,7 @@ def test_unparseable_ts(monkeypatch):
   mem = _FakeMem(highway_class="motorway", ts_value="not-a-number")
   d = _dh(monkeypatch, mem=mem)
   cs = _CS(V35, left_blinker=True)
-  state = _run(d, cs, 3.0)
-  assert state == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 3.0)
 
 
 # lcengage2pnw: engage edge cases, ported from commaai 8201ea417 (wheel held through engage) and 4532320fb (blinker held
@@ -333,21 +342,11 @@ def _steps(d, cs, seconds, lateral_active=True, left_edge=False):
   return d.lane_change_state
 
 
-def _never_starts(d, cs, seconds, left_edge=False):
-  # every tick, not only the last: with lane_change_prob 0 a change that did start finishes and falls back to
-  # preLaneChange within ~1.5 s, so the final state alone cannot show it
-  states = []
-  for _ in range(int(round(seconds / DT_MDL))):
-    d.update(cs, True, 0.0, left_edge=left_edge)
-    states.append(d.lane_change_state)
-  return states[0] == LaneChangeState.preLaneChange and LaneChangeState.laneChangeStarting not in states
-
-
 def test_wheel_held_through_engage_is_not_a_nudge(monkeypatch):
   d = _dh(monkeypatch, highway_class="residential", nudge_required=True)
   held = _CS(V35, left_blinker=True, steering_pressed=True, steering_torque=1.0)
   _steps(d, held, 0.5, lateral_active=False)
-  assert _steps(d, held, 1.0) == LaneChangeState.preLaneChange  # still held: no lane change
+  assert _stays_pre(d, held, 1.0)  # still held: no lane change
   _steps(d, _CS(V35, left_blinker=True), DT_MDL)                  # driver releases the wheel
   assert _steps(d, held, 2 * DT_MDL) == LaneChangeState.laneChangeStarting  # a new press after engage is a nudge
 
@@ -365,7 +364,7 @@ def test_blinker_held_through_engage_never_auto_changes_but_a_nudge_does(monkeyp
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
   _steps(d, cs, 1.0, lateral_active=False)
-  assert _never_starts(d, cs, 3.0)
+  assert _stays_pre(d, cs, 3.0)
   assert _steps(d, _CS(V50, left_blinker=True, steering_pressed=True, steering_torque=1.0), DT_MDL) == LaneChangeState.laneChangeStarting
 
 
@@ -388,7 +387,7 @@ def test_lat_drop_after_a_timed_out_change_does_not_rearm_auto(monkeypatch):
     d.update(cs, True, 1.0)  # the change never completes -> timeout
   assert d.lane_change_state == LaneChangeState.off
   _steps(d, cs, DT_MDL, lateral_active=False)
-  assert _never_starts(d, cs, 3.0)
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_lat_drop_mid_change_does_not_restart_auto(monkeypatch):
@@ -401,18 +400,18 @@ def test_lat_drop_mid_change_does_not_restart_auto(monkeypatch):
     d.update(cs, True, 1.0)
   assert d.lane_change_state == LaneChangeState.laneChangeStarting
   _steps(d, cs, DT_MDL, lateral_active=False)
-  assert _never_starts(d, cs, 3.0)
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_blinker_held_through_engage_city_still_blocks_auto(monkeypatch):
   d = _dh(monkeypatch, highway_class="residential")
   cs = _CS(V35, left_blinker=True)
   _steps(d, cs, 1.0, lateral_active=False)
-  assert _never_starts(d, cs, 3.0)
+  assert _stays_pre(d, cs, 3.0)
 
 
 def test_blinker_held_through_engage_road_edge_still_blocks_auto(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
   _steps(d, cs, 1.0, lateral_active=False)
-  assert _never_starts(d, cs, 3.0, left_edge=True)
+  assert _stays_pre(d, cs, 3.0, left_edge=True)

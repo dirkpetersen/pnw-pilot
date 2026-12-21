@@ -9,7 +9,7 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.desire_helper import AUTO_LANE_CHANGE_DELAY, LaneChangeState
 from openpilot.selfdrive.controls.lib.road_edge_pnw import EDGE_CLEAR_TIME, EDGE_REACTION_TIME, RoadEdgeLaneChange
-from openpilot.selfdrive.controls.lib.tests.test_desire_helper import V35, V50, _CS, _dh
+from openpilot.selfdrive.controls.lib.tests.test_desire_helper import V35, V50, _CS, _dh, _stays_pre
 
 V15 = 15 * CV.MPH_TO_MS
 
@@ -77,7 +77,7 @@ def _run_edge(d, cs, seconds, left_edge=False, right_edge=False):
 def test_edge_blocks_auto_lane_change_toward_it(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
-  assert _run_edge(d, cs, AUTO_LANE_CHANGE_DELAY + 1.0, left_edge=True) == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY + 1.0, left_edge=True)
   assert d.edge_block_logged
 
 
@@ -98,14 +98,14 @@ def test_nudge_overrides_edge(monkeypatch):
 def test_blindspot_still_blocks_nudge_with_edge(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True, steering_pressed=True, steering_torque=1.0, left_blindspot=True)
-  assert _run_edge(d, cs, 1.0, left_edge=True) == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, 1.0, left_edge=True)
 
 
 def test_full_delay_needed_after_edge_clears(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
-  _run_edge(d, cs, AUTO_LANE_CHANGE_DELAY + 1.0, left_edge=True)
-  assert _run_edge(d, cs, AUTO_LANE_CHANGE_DELAY - 0.1) == LaneChangeState.preLaneChange
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY + 1.0, left_edge=True)
+  assert _stays_pre(d, cs, AUTO_LANE_CHANGE_DELAY - 0.1)
   assert _run_edge(d, cs, 0.3) == LaneChangeState.laneChangeStarting
 
 
@@ -182,7 +182,7 @@ def test_held_blinker_second_change_is_a_new_episode(monkeypatch):
   assert _run_edge(d, cs, AUTO_LANE_CHANGE_DELAY + 0.3) == LaneChangeState.laneChangeStarting
   _finish(d, cs)
   assert d.auto_lane_change_timer == 0.0 and not d.edge_block_logged
-  assert _run_edge(d, cs, 1.0, left_edge=True) == LaneChangeState.preLaneChange  # the next lane ends at an edge
+  assert _stays_pre(d, cs, 1.0, left_edge=True)  # the next lane ends at an edge
   assert logs == ["lane_change_edge_block"] * 2
 
 
