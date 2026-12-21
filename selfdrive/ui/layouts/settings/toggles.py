@@ -323,19 +323,30 @@ def sleep_status_text(disabled: bool, raw) -> str:
 FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FALLBACK
 
 
-def lka_fallback_status(toggle_on: bool, CP) -> str:
-  """lkafwd2pnw: what the panda runs with, against the toggle. The bit is set at car init (opendbc ford/interface.py)
-  and the truck stays on while parked and charging, so a changed toggle can wait a long time: say so, never hide it."""
+def lka_fallback_status(toggle_on: bool, started: bool, panda_states) -> tuple[str, str]:
+  """lkafwd2pnw: (title word, Status line) from what the RUNNING panda has, against the toggle. The bit is set at car init
+  (opendbc ford/interface.py) and the truck stays on while parked and charging, so a changed toggle can wait a long time:
+  say so, never hide it. Offroad the panda runs no car safety, so there is nothing live to compare. The title word is
+  short on purpose: the title shares one line with the switch (test_lka_fallback_title_fits_next_to_the_switch).
+  panda_states None = no live pandaStates."""
+  if not started:
+    return ("later", tr("on, takes effect at the next drive start")) if toggle_on else ("", tr("off"))
+  if panda_states is None:
+    return "error", tr("error no live panda state")
   try:
-    cfgs = list(CP.safetyConfigs) if CP is not None else []
-    active = bool(cfgs) and bool(int(cfgs[-1].safetyParam) & FORD_SAFETY_LKA_FALLBACK)
+    ford = [s for s in panda_states if s.safetyModel == "ford"]  # compare the enum, never str() it
+    active = any(int(s.safetyParam) & FORD_SAFETY_LKA_FALLBACK for s in ford)
   except (AttributeError, TypeError, ValueError) as e:
-    return f"error safety param unreadable ({e})"
-  if CP is None or not cfgs or str(getattr(CP, 'brand', '')) != "ford":  # other brands use 0x2000 for other things
-    return tr("on, takes effect at the next start in the truck") if toggle_on else tr("off")
+    return "error", f"error panda state unreadable ({e})"
+  if not ford:  # openpilot disabled (noOutput), card still starting, or another car: 0x2000 means nothing here
+    if toggle_on:
+      return "idle", tr("not active: the panda does not run Ford safety this drive (openpilot off, starting, or another car)")
+    return "", tr("off")
   if active == toggle_on:
-    return tr("active") if active else tr("off")
-  return tr("takes effect after a reboot or full ignition-off") if toggle_on else tr("still active until a reboot or full ignition-off")
+    return ("active", tr("active")) if active else ("", tr("off"))
+  if toggle_on:
+    return "later", tr("takes effect after a reboot or full ignition-off")
+  return "still on", tr("still active until a reboot or full ignition-off")
 
 
 def car_gate(veh, param: str) -> tuple[bool, str | None]:
@@ -358,7 +369,7 @@ class TogglesLayout(Widget):
     self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
     self._sleep_text_v = ""
     self._lkafb_read_at = -1e9  # lkafwd2pnw: throttle for the status line
-    self._lkafb_text = ""
+    self._lkafb_text = ("", "")
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
@@ -825,19 +836,24 @@ class TogglesLayout(Widget):
         self._sleep_text_v = f"error status unavailable ({e})"
     return self._sleep_text_v
 
-  def _lka_fallback_text(self) -> str:
-    """lkafwd2pnw: the toggle against the safety param of the last car start, re-read at most every 2 s."""
+  def _lka_fallback_status(self) -> tuple[str, str]:
+    """lkafwd2pnw: the toggle against the live panda safety param of this drive, re-read at most every 2 s."""
     now = time.monotonic()
     if now - self._lkafb_read_at > 2.0:
       self._lkafb_read_at = now
+      states = list(ui_state.sm["pandaStates"]) if ui_state.sm.alive["pandaStates"] else None
       try:
-        self._lkafb_text = lka_fallback_status(self._params.get_bool("AllowFordLkaFallback"), ui_state.CP)
+        self._lkafb_text = lka_fallback_status(self._params.get_bool("AllowFordLkaFallback"), ui_state.started, states)
       except UnknownKeyName as e:
-        self._lkafb_text = f"error status unavailable ({e})"
+        self._lkafb_text = ("error", f"error status unavailable ({e})")
     return self._lkafb_text
 
+  def _lka_fallback_text(self) -> str:
+    return self._lka_fallback_status()[1]
+
   def _lka_fallback_title_suffix(self) -> str:
-    return f" - {self._lka_fallback_text()}"
+    word = self._lka_fallback_status()[0]
+    return f" - {word}" if word else ""
 
   def _tailscale_title_suffix(self) -> str:
     word = ts_status.title_word(self._tailscale_text())
@@ -974,6 +990,8 @@ class TogglesLayout(Widget):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
     self._params.put_bool(param, state)
+    if param == "AllowFordLkaFallback":
+      self._lkafb_read_at = -1e9  # lkafwd2pnw: show the new state at once, not up to 2 s later
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

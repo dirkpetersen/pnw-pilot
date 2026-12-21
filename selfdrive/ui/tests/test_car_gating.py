@@ -268,24 +268,73 @@ def test_lka_fallback_row_exists_defaults_off_and_is_registered():
 
 
 
-def _ford_cp(param):
-  return SimpleNamespace(brand="ford", safetyConfigs=[SimpleNamespace(safetyParam=param)])
+def _panda(model, param):
+  """A real pandaStates entry: the code compares the capnp enum, which a SimpleNamespace string would not prove."""
+  from cereal import messaging
+  m = messaging.new_message('pandaStates', 1)
+  m.pandaStates[0].safetyModel = model
+  m.pandaStates[0].safetyParam = param
+  return list(m.pandaStates)
 
 
-@pytest.mark.parametrize("toggle, param, want", [
-  (True, 2 | 0x2000, "active"),
-  (False, 2, "off"),
-  (True, 2, "takes effect after a reboot or full ignition-off"),   # parked + charging: card never re-ran
-  (False, 2 | 0x2000, "still active until a reboot or full ignition-off"),
+FORD_ON, FORD_OFF = _panda("ford", 2 | 0x2000), _panda("ford", 2)
+
+
+@pytest.mark.parametrize("toggle, states, want", [
+  (True, FORD_ON, ("active", "active")),
+  (False, FORD_OFF, ("", "off")),
+  (True, FORD_OFF, ("later", "takes effect after a reboot or full ignition-off")),   # parked + charging: card never re-ran
+  (False, FORD_ON, ("still on", "still active until a reboot or full ignition-off")),
 ])
-def test_lka_fallback_status_shows_what_the_panda_runs(toggle, param, want):
+def test_lka_fallback_status_shows_what_the_panda_runs(toggle, states, want):
   """Carbon round 2 BLOCK: the bit is set only at car init, and the Lightning stays on while parked and charging (Rule 3),
-  so the row must show the LIVE state, not only the switch."""
-  assert T.lka_fallback_status(toggle, _ford_cp(param)) == want
+  so the row must show the LIVE state, not only the switch. Carbon mergeB: live = the running panda, not CarParamsPersistent."""
+  assert T.lka_fallback_status(toggle, True, states) == want
 
 
-def test_lka_fallback_status_unknown_or_other_car():
-  assert "next start" in T.lka_fallback_status(True, None)
-  assert T.lka_fallback_status(False, None) == "off"
-  tesla = SimpleNamespace(brand="tesla", safetyConfigs=[SimpleNamespace(safetyParam=0x2000)])
-  assert "next start" in T.lka_fallback_status(True, tesla)  # 0x2000 means something else on another brand
+def test_lka_fallback_status_offroad_never_claims_a_live_state():
+  """Offroad the panda runs no car safety; the last drive's bit is history, not state."""
+  for states in (FORD_ON, FORD_OFF, None):
+    assert T.lka_fallback_status(True, False, states) == ("later", "on, takes effect at the next drive start")
+    assert T.lka_fallback_status(False, False, states) == ("", "off")
+
+
+def test_lka_fallback_status_onroad_without_ford_safety_says_so():
+  """openpilot disabled (card sets noOutput), card still starting, or the Tesla: the bit is not live, and 0x2000 means
+  something else on another safety model."""
+  for states in (_panda("noOutput", 0), _panda("silent", 0), _panda("tesla", 0x2000)):
+    word, text = T.lka_fallback_status(True, True, states)
+    assert word == "idle" and "does not run Ford safety" in text
+    assert T.lka_fallback_status(False, True, states) == ("", "off")
+
+
+def test_lka_fallback_status_no_live_panda_state_is_an_error():
+  assert T.lka_fallback_status(True, True, None)[0] == "error"
+  assert T.lka_fallback_status(False, True, None)[0] == "error"
+  word, text = T.lka_fallback_status(True, True, [SimpleNamespace(safetyModel="ford", safetyParam="x")])
+  assert word == "error" and text.startswith("error panda state unreadable")
+
+
+def _every_lka_word():
+  words = set()
+  for toggle in (True, False):
+    for started in (True, False):
+      for states in (FORD_ON, FORD_OFF, _panda("noOutput", 0), None, [SimpleNamespace(safetyModel="ford", safetyParam="x")]):
+        words.add(T.lka_fallback_status(toggle, started, states)[0])
+  return words
+
+
+def test_lka_fallback_title_fits_next_to_the_switch():
+  """Carbon mergeB: a full sentence in the title pushed the switch off the 2160 px screen. Settings content is
+  2160 - 500 sidebar - 2 x 50 margin = 1560 px; ListItem keeps 2 x 20 padding and the switch needs 160, so the title
+  gets 1360. Measured with the device's Inter-Medium through PIL at the larger BIG_UI scale 1.242; PIL is close to
+  raylib's measure, not identical, so 5 % margin. Every word the row can show, plus the empty word."""
+  import os
+  ImageFont = pytest.importorskip("PIL.ImageFont")
+  from openpilot.common.basedir import BASEDIR
+  font = ImageFont.truetype(os.path.join(BASEDIR, "selfdrive", "assets", "fonts", "Inter-Medium.ttf"), round(50 * 1.242))
+  words = _every_lka_word()
+  assert words == {"", "active", "later", "still on", "idle", "error"}, words
+  for w in words:
+    title = "Allow Ford lane keeping as fallback" + (f" - {w}" if w else "")
+    assert font.getlength(title) <= (1560 - 2 * 20 - 160) * 0.95, title
