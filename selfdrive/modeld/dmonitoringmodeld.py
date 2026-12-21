@@ -116,7 +116,7 @@ def invalid_driverstate_packet(frame_id: int):
 
 def model_packet(model_output: np.ndarray, output_slices, nonfinite: NonFiniteGuard, frame_id: int, location_ts: int,
                  exec_time: float, gpu_exec_time: float):
-  if not nonfinite.ok(model_output):  # scarab2pnw: never publish NaN driver data as valid
+  if not nonfinite.ok(model_output) or not nonfinite.settled:  # scarab2pnw: no NaN driver data; stay invalid until settled
     return invalid_driverstate_packet(frame_id)
   raw_pred = model_output.tobytes() if SEND_RAW_PRED else b''
   parsed = parse_model_output(slice_outputs(model_output, output_slices))

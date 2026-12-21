@@ -126,11 +126,11 @@ def invalid_copies(last: dict) -> dict:
   return out
 
 
-def hold_invalid_until_settled(nonfinite: NonFiniteGuard, *msgs) -> None:
-  """scarab2pnw: a finite frame soon after a bad one comes from a model whose history was zeroed: keep it invalid."""
-  if not nonfinite.settled:
-    for m in msgs:
-      m.valid = False
+def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
+  """scarab2pnw: publish this frame's output? Not for a bad frame, and not for the frames after one while the zeroed
+  history refills: controlsd and plannerd use modelV2 whether it is valid or not (also during softDisabling), so
+  those frames re-send the last good output (frozen, valid=False) instead."""
+  return model_output is not None and nonfinite.settled
 
 
 class ModelState:
@@ -185,12 +185,12 @@ class ModelState:
                         'M_inv': self.input_queues.pop('tfm')}
 
   def reset_state(self) -> None:
-    """scarab2pnw: zero the recurrent state (queues) and the desire edge after a non-finite frame."""
+    """scarab2pnw: zero the recurrent state (queues) after a non-finite frame. prev_desire is kept: zeroing it would
+    make a desire that is still held (a lane change in progress) a new rising edge, a second lane-change pulse."""
     for name, next_name in self.state_pairs.items():
       shape, dtype = self.input_shapes[name]
       for bufs, key in ((self.input_queues, name), (self.outputs, next_name)):
         bufs[key] = Tensor(np.zeros(shape, dtype=dtype), device=bufs[key].device).realize()
-    self.prev_desire[:] = 0
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
@@ -380,7 +380,7 @@ def main(demo=False):
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 
-    if model_output is not None:
+    if publish_fresh(model_output, model.nonfinite):
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
@@ -404,13 +404,12 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, live_calib_seen)
-      hold_invalid_until_settled(model.nonfinite, modelv2_send, drivingdata_send, posenet_send)
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
       last_good = {'modelV2': modelv2_send, 'drivingModelData': drivingdata_send, 'cameraOdometry': posenet_send}
     else:
-      for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: non-finite frame, see NonFiniteGuard
+      for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: bad or unsettled frame, see NonFiniteGuard
         pm.send(svc, msg)
     last_vipc_frame_id = meta_main.frame_id
 

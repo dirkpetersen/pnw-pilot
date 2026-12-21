@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.modeld.helpers import MAX_NONFINITE_FRAMES, NONFINITE_WINDOW, SETTLE_FRAMES, NonFiniteGuard
-from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, hold_invalid_until_settled, invalid_copies
+from openpilot.selfdrive.modeld.helpers import EPISODE_WINDOW, MAX_EPISODES, MAX_NONFINITE_FRAMES, SETTLE_FRAMES, NonFiniteGuard
+from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, invalid_copies, publish_fresh
 
 
 def _action(lat_accel, accel, v_ego):
@@ -49,28 +49,52 @@ def test_guard_raises_on_a_nan_that_comes_and_goes():
 
 def test_guard_forgets_bad_frames_older_than_the_window():
   g = NonFiniteGuard('test')
-  for _ in range(5):
+  for _ in range(2):
     for _ in range(MAX_NONFINITE_FRAMES - 1):
       g.ok(BAD)
-    for _ in range(NONFINITE_WINDOW):
+    for _ in range(EPISODE_WINDOW):
       g.ok(GOOD)
-  assert g.total == 5 * (MAX_NONFINITE_FRAMES - 1)  # 95 bad frames, never 20 within 100: no raise
+  assert g.total == 2 * (MAX_NONFINITE_FRAMES - 1)  # never 20 within 100, 1 episode per minute: no raise
 
 
-def test_output_stays_invalid_until_settled():
-  from openpilot.cereal import messaging
+def _episodes(g, n, gap):
+  for _ in range(n):
+    g.ok(BAD)
+    for _ in range(gap):
+      g.ok(GOOD)
+
+
+def test_guard_raises_on_three_episodes_within_a_minute():
   g = NonFiniteGuard('test')
-  msgs = [messaging.new_message('modelV2', valid=True), messaging.new_message('cameraOdometry', valid=True)]
-  hold_invalid_until_settled(g, *msgs)
-  assert all(m.valid for m in msgs)  # no bad frame yet: valid
+  _episodes(g, 2, 40)  # a NaN every 2 s: 1 bad frame in 41, far below the 20 in 100 rule
+  with pytest.raises(RuntimeError, match="3 episodes within"):
+    g.ok(BAD)
+
+
+def test_guard_raises_on_too_many_episodes_in_a_drive():
+  g = NonFiniteGuard('test')
+  _episodes(g, MAX_EPISODES - 1, EPISODE_WINDOW // 2)  # 2 per minute, never 3
+  with pytest.raises(RuntimeError, match=f"{MAX_EPISODES} this drive"):
+    g.ok(BAD)
+
+
+def test_bad_frames_before_settling_are_one_episode():
+  g = NonFiniteGuard('test')
+  for _ in range(5):
+    g.ok(BAD)
+    for _ in range(SETTLE_FRAMES - 2):
+      g.ok(GOOD)
+  assert g.episodes == 1 and not g.settled  # still one episode, and never valid in between
+
+
+def test_fresh_output_only_when_settled():
+  g = NonFiniteGuard('test')
+  out = {'parsed': True}
+  assert publish_fresh(out, g) and not publish_fresh(None, g)
   g.ok(BAD)
   for i in range(SETTLE_FRAMES):
-    msgs = [messaging.new_message('modelV2', valid=True), messaging.new_message('cameraOdometry', valid=True)]
     g.ok(GOOD)
-    hold_invalid_until_settled(g, *msgs)
-    if i < SETTLE_FRAMES - 1:
-      assert not any(m.valid for m in msgs), i
-  assert all(m.valid for m in msgs)  # the 20th good frame in a row is valid again
+    assert publish_fresh(out, g) == (i == SETTLE_FRAMES - 1), i  # the 20th good frame in a row is published
 
 
 def _bare_model(output):
@@ -104,10 +128,23 @@ def test_run_drops_a_bad_frame_resets_state_and_recovers():
   m = _bare_model(np.array([0., np.nan, 0.], dtype=np.float32))
   assert m.run({}, {}, _inputs()) is None
   assert not m.input_queues['state_feat_q'].numpy().any() and not m.outputs['next_state_feat_q'].numpy().any()
-  assert not m.prev_desire.any()
   m.out = np.zeros(3, dtype=np.float32)
   assert m.run({}, {}, _inputs()) == {'parsed': True}
   assert m.nonfinite.count == 0
+
+
+def test_reset_does_not_make_a_held_desire_a_new_pulse():
+  m = _bare_model(np.zeros(3, dtype=np.float32))
+  m.prev_desire = np.zeros(2, dtype=np.float32)
+  held = _inputs()
+  held['desire_pulse'][1] = 1.0  # a lane change in progress: the desire is held
+  m.run({}, {}, {**held, 'desire_pulse': held['desire_pulse'].copy()})  # rising edge: pulse
+  assert m.npy['desire'][1] == 1.0
+  m.out = np.array([0., np.nan, 0.], dtype=np.float32)
+  assert m.run({}, {}, {**held, 'desire_pulse': held['desire_pulse'].copy()}) is None  # reset
+  m.out = np.zeros(3, dtype=np.float32)
+  m.run({}, {}, {**held, 'desire_pulse': held['desire_pulse'].copy()})
+  assert m.npy['desire'][1] == 0.0  # no second pulse after the reset
 
 
 def test_run_checks_the_recurrent_state():
@@ -160,6 +197,15 @@ def test_dm_nan_output_is_published_invalid_not_as_data():
   bad = model_packet(out, slices, g, 6, 0, 0.0, 0.0)
   assert not bad.valid and bad.driverStateV2.frameId == 6
   assert bad.driverStateV2.leftDriverData.phoneProb == 0.0  # default, not NaN
+
+
+def test_dm_periodic_nan_keeps_the_output_invalid_not_flapping():
+  from openpilot.selfdrive.modeld.dmonitoringmodeld import model_packet
+  slices, n = _dm_slices()
+  g = NonFiniteGuard('dmonitoringmodeld')
+  good, bad = np.zeros(n, dtype=np.float32), np.full(n, np.nan, dtype=np.float32)
+  valid = [model_packet(bad if i % 6 == 0 else good, slices, g, i, 0, 0.0, 0.0).valid for i in range(60)]
+  assert not any(valid)  # 17 bad in 100: under the rate rule, but never valid in between (selfdrived soft-disables)
 
 
 def test_meta_slices_full_for_scarab_and_short_meta_raises():
