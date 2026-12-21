@@ -254,6 +254,7 @@ class Car:
     # pscmlimlog2pnw: LOGGING ONLY -- one ces_events record per change of the PSCM's lateral-limit report (pscmlim_pnw.py).
     self._pscmlim = self._pscm_limit_logger()
     self._pscmlim_err = 0
+    self._cspnw_err = 0   # pscmtakecontrol2pnw: carStatePnw send failures (its own counter, so neither log hides the other)
 
     # teslastalk2pnw: LOGGING ONLY -- one ces_events record per change of the Raven's EPS-refusal verdict (epsref_pnw.py).
     # The verdict itself (and the alert) is opendbc carstate's; this only records it.
@@ -585,8 +586,7 @@ class Car:
 
     # pscmlimlog2pnw: also after sendcan. None on every car PnwVehicle names no message for (the Tesla).
     if self._pscmlim is not None:
-      self._log_pscm_limit(CS)
-      self._send_car_state_pnw(CS)
+      self._send_car_state_pnw(CS, self._log_pscm_limit(CS))
 
     # teslastalk2pnw: after sendcan, like the loggers above. None on every car but the Raven.
     if self._epsref is not None:
@@ -611,29 +611,33 @@ class Car:
       cloudlog.exception("pscmlimlog2pnw: logger construction FAILED -- PSCM lateral-limit reports on this drive will NOT be logged")
       return None
 
-  def _send_car_state_pnw(self, CS) -> None:
+  def _send_car_state_pnw(self, CS, fresh: bool) -> None:
     """pscmtakecontrol2pnw: publish the PSCM's lateral-limit report for selfdrived's Take Control check, every tick on a
-    car with the logger (the Lightning). valid follows carState, so a stale bus is not read as "no limit"."""
+    car with the logger (the Lightning). valid is False when carState is not valid or the decode did not run this tick
+    (fresh False), so a stale or frozen value is never published as live (Carbon 0149c694 #4); selfdrived logs it."""
     try:
-      msg = messaging.new_message('carStatePnw', valid=CS.canValid)
+      msg = messaging.new_message('carStatePnw', valid=CS.canValid and fresh)
       val = self._pscmlim.value
       msg.carStatePnw.pscmLatCtlLimSeen = val is not None
       msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
       self.pm.send('carStatePnw', msg)
     except Exception:
       # never into card; selfdrived logs the dead service too (its Take Control check goes dark)
-      self._pscmlim_err += 1
-      if self._pscmlim_err == 1 or self._pscmlim_err % 6000 == 0:
-        cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._pscmlim_err} ticks) -- PSCM-limit Take Control is DARK")
+      self._cspnw_err += 1
+      if self._cspnw_err == 1 or self._cspnw_err % 6000 == 0:
+        cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._cspnw_err} ticks) -- PSCM-limit Take Control is DARK")
 
-  def _log_pscm_limit(self, CS) -> None:
-    """pscmlimlog2pnw: one logger tick. An exception is logged (first, then every 6000 ticks) and never escapes into card."""
+  def _log_pscm_limit(self, CS) -> bool:
+    """pscmlimlog2pnw: one logger tick; True if it ran. An exception is logged (first, then every 6000 ticks) and never
+    escapes into card."""
     try:
       self._pscmlim.update(CS, self.sm['carControl'], time.monotonic())
+      return True
     except Exception:
       self._pscmlim_err += 1
       if self._pscmlim_err == 1 or self._pscmlim_err % 6000 == 0:
         cloudlog.exception(f"pscmlimlog2pnw: update FAILED ({self._pscmlim_err} ticks) -- PSCM lateral-limit logging is DARK")
+      return False
 
   def params_thread(self, evt):
     while not evt.is_set():

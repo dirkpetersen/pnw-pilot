@@ -460,7 +460,9 @@ CONFIGS = [
   ProcessConfig(
     proc_name="card",
     pubs=["pandaStates", "carControl", "onroadEvents", "onroadEventsPnw", "can"],  # onroadEventsPnw: capnpfork2pnw
-    subs=["sendcan", "carState", "carParams", "carOutput", "liveTracks", "carStatePnw"],  # carStatePnw: pscmtakecontrol2pnw
+    # pscmtakecontrol2pnw: NOT carStatePnw -- card publishes it only on the Lightning, and test_processes requires every
+    # sub on every segment (Carbon 0149c694 #6)
+    subs=["sendcan", "carState", "carParams", "carOutput", "liveTracks"],
     ignore=["logMonoTime", "carState.cumLagMs"],
     init_callback=card_fingerprint_callback,
     should_recv_callback=card_rcv_callback,

@@ -13,12 +13,24 @@ nearly every curve while the truck makes 0.95 to 1.00 of the turn. So the alert 
     line for NEAR_HOLD. Lines under LINE_PROB, and lines during a lane change, count for nothing.
 
 Once per curve: after it fires, it comes back only once the request has dropped below TURNING or the gate (lateral
-active, the driver hands off for 2 s) closed. openpilot's own check runs beside this, unchanged.
+active, the driver hands off for 2 s) closed. While it fires it is HELD until the truck has been neither short nor
+near the line for RELEASE, or the curve ends: a one-frame flicker of the flag or the shortfall must not end it
+mid-washout (Carbon 0149c694 #3). openpilot's own check runs beside this, unchanged.
+
+SIGNS (Carbon 0149c694 #1; measured on Lightning rlog 0000044b--d61c7c6182--16: desiredCurvature against
+carState.steeringAngleDeg (ISO, + left) corr -0.96, against livePose yaw (z down) +0.84; laneLines[1].y median -1.89 m,
+laneLines[2].y +1.55 m). desired_lateral_accel is POSITIVE TO THE RIGHT, and so is the calibrated yaw rate; the model's
+y is positive to the right. A right turn (accel > 0) runs wide LEFT, so its outer line is laneLines[1]; a left turn's
+is laneLines[2]. BluePilot's source takes accel > 0 as a left turn and so checks the INNER line; this port does not.
+
+Inputs must be finite: a non-finite one raises ValueError before any state changes, and selfdrived logs it (Rule 2),
+instead of it reading as "no shortfall" or "far from the line".
 
 Not ported: BluePilot's optional quiet "Steering at Limit" note (off by default there).
 Numbers are BluePilot's, from five steering modules (Super Duty, F-150, Escape, Mach-E); HALF_WIDTH is a full-size
-truck's, right for the Lightning. Not yet seen on our truck.
+truck's, right for the Lightning.
 """
+import math
 from collections import deque
 
 from cereal import log
@@ -32,6 +44,7 @@ HOLD = 0.5        # s
 LAG = 0.3         # s: the truck's response lag, over which the request is taken at its smallest
 CLEARANCE = 0.1   # m: the truck's side this close to the outer lane line (or over it)
 NEAR_HOLD = 0.3   # s
+RELEASE = 0.5     # s: while firing, neither short nor near the line this long before it stops
 HALF_WIDTH = 1.0  # m: half a full-size truck's body
 LINE_PROB = 0.5
 LANE_CHANGING = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
@@ -39,53 +52,68 @@ LANE_CHANGING = (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.lan
 HOLD_FRAMES = int(round(HOLD / DT_CTRL))
 LAG_FRAMES = int(round(LAG / DT_CTRL)) + 1
 NEAR_HOLD_FRAMES = int(round(NEAR_HOLD / DT_CTRL))
+RELEASE_FRAMES = int(round(RELEASE / DT_CTRL))
+
+
+def _finite(name: str, x: float) -> float:
+  if not math.isfinite(x):
+    raise ValueError(f"{name} is not finite ({x})")
+  return x
 
 
 def outer_clearance(model, desired_lateral_accel: float) -> float | None:
   """From the truck's side to the lane line outside the turn, m (negative: over it). None without a line the model is
-  sure of, or during a lane change. The model's y is to the right; a left turn (positive accel) runs wide right."""
+  sure of, or during a lane change. y is positive to the right; a RIGHT turn (accel > 0) runs wide LEFT, so its outer
+  line is laneLines[1] (y < 0); a left turn's is laneLines[2] (y > 0)."""
   if model is None or len(model.laneLines) < 3 or len(model.laneLineProbs) < 3:
     return None
   if model.meta.laneChangeState in LANE_CHANGING:
     return None
-  left = desired_lateral_accel > 0
-  i = 2 if left else 1
+  right = desired_lateral_accel > 0
+  i = 1 if right else 2
   points = model.laneLines[i].y
-  if len(points) == 0 or model.laneLineProbs[i] < LINE_PROB:
+  if len(points) == 0:
     return None
-  return (points[0] if left else -points[0]) - HALF_WIDTH
+  if _finite(f"laneLineProbs[{i}]", model.laneLineProbs[i]) < LINE_PROB:
+    return None
+  y = _finite(f"laneLines[{i}].y[0]", points[0])
+  return (-y if right else y) - HALF_WIDTH
 
 
 class SteerLimitPnw:
   def __init__(self):
     self._requests: deque[float] = deque(maxlen=LAG_FRAMES)
     self._last_frame = -1
-    self._short_frames = 0
-    self._near_frames = 0
-    self._flag_seen = False   # the module's flag, in this curve
-    self._armed = True
-    self._firing = False
-    self.reason = ""          # why the last True was returned: "shortfall" or "laneLine" (for the log)
+    self._reset()
+    self.reason = ""          # why it fired: "shortfall" or "laneLine" (for the log)
 
   def _reset(self) -> None:
     self._requests.clear()
     self._short_frames = 0
     self._near_frames = 0
-    self._flag_seen = False
+    self._flag_seen = False   # the module's flag, in this curve
     self._armed = True
     self._firing = False
+    self._quiet = 0           # while firing: frames neither short nor near the line
 
   def saturated(self, frame: int, desired_lateral_accel: float, speed: float, yaw_rate: float | None,
                 at_limit_flag: bool, model=None) -> bool:
     """Whether steerSaturated is raised this frame. Call on EVERY frame inside selfdrived's gate, whether or not
     openpilot's own check fires; a missed frame means the gate closed, and the alert starts over.
-    yaw_rate: the calibrated IMU's, rad/s, curvature's sign (None: no pose yet). at_limit_flag: the PSCM reports
-    LimitReached this frame. model: modelV2 for its lane lines (None: none)."""
+    yaw_rate: the calibrated IMU's, rad/s, + right like desired_lateral_accel (None: no trusted pose). at_limit_flag:
+    the PSCM reports LimitReached this frame. model: modelV2 for its lane lines (None: no trusted model).
+    Raises ValueError on a non-finite input, before any state changes."""
+    _finite("desired_lateral_accel", desired_lateral_accel)
+    _finite("speed", speed)
+    if yaw_rate is not None:
+      _finite("yaw_rate", yaw_rate)
+    turning = abs(desired_lateral_accel) > TURNING
+    clearance = outer_clearance(model, desired_lateral_accel) if turning else None   # may raise: before any state change
+
     if frame != self._last_frame + 1:
       self._reset()
     self._last_frame = frame
 
-    turning = abs(desired_lateral_accel) > TURNING
     if not turning:
       self._armed = True
       self._flag_seen = False
@@ -95,24 +123,29 @@ class SteerLimitPnw:
     same_side = all((a > 0) == (desired_lateral_accel > 0) for a in self._requests)
     request = min(abs(a) for a in self._requests) if same_side else 0.
 
+    short_now = False
     if yaw_rate is None or request <= TURNING:
       self._short_frames = 0
     else:
-      delivered = yaw_rate * speed * (1. if desired_lateral_accel > 0 else -1.)  # along the turn asked for
-      self._short_frames = self._short_frames + 1 if request - delivered > SHORTFALL else 0
+      delivered = yaw_rate * speed * (1. if desired_lateral_accel > 0 else -1.)  # along the turn asked for (both + right)
+      short_now = request - delivered > SHORTFALL
+      self._short_frames = self._short_frames + 1 if short_now else 0
 
     at_limit = turning and at_limit_flag
     self._flag_seen = self._flag_seen or at_limit
-
-    clearance = outer_clearance(model, desired_lateral_accel) if turning else None
-    self._near_frames = self._near_frames + 1 if clearance is not None and clearance < CLEARANCE else 0
+    near_now = clearance is not None and clearance < CLEARANCE
+    self._near_frames = self._near_frames + 1 if near_now else 0
 
     shortfall = at_limit and self._short_frames >= HOLD_FRAMES
     lane_line = self._flag_seen and self._near_frames >= NEAR_HOLD_FRAMES
-    if (shortfall or lane_line) and (self._armed or self._firing):
+    if (shortfall or lane_line) and self._armed:
       self._armed = False
       self._firing = True
+      self._quiet = 0
       self.reason = "shortfall" if shortfall else "laneLine"
       return True
-    self._firing = False
-    return False
+    if self._firing:
+      # held while the truck still runs wide in this curve; ends after RELEASE of neither, or when the curve ends
+      self._quiet = 0 if (short_now or near_now) else self._quiet + 1
+      self._firing = turning and self._quiet < RELEASE_FRAMES
+    return self._firing

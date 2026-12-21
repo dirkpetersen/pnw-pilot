@@ -1,5 +1,8 @@
 """pscmtakecontrol2pnw: "Take Control" when the Lightning's PSCM reports LimitReached and the truck runs wide
-(steer_limit_pnw.py, ported from BluePilot 6abd20e3a6), its wiring into selfdrived, and card's carStatePnw feed."""
+(steer_limit_pnw.py, ported from BluePilot 6abd20e3a6), its wiring into selfdrived, and card's carStatePnw feed.
+
+Signs (measured, see steer_limit_pnw.py): desired_lateral_accel and yaw rate are + to the RIGHT; the model's y is + to
+the right, laneLines[1] is the ego-left line (y < 0), laneLines[2] the ego-right line (y > 0)."""
 from types import SimpleNamespace
 
 import pytest
@@ -10,49 +13,63 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived import steer_limit_pnw as slp
 from openpilot.selfdrive.selfdrived.events import Events
-from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
-from openpilot.selfdrive.selfdrived.steer_limit_pnw import HOLD_FRAMES, NEAR_HOLD_FRAMES, SteerLimitPnw
+from openpilot.selfdrive.selfdrived.selfdrived import STEER_LIMIT_DARK_FRAMES, SelfdriveD
+from openpilot.selfdrive.selfdrived.steer_limit_pnw import HOLD_FRAMES, NEAR_HOLD_FRAMES, RELEASE_FRAMES, SteerLimitPnw
 
 EventName = log.OnroadEvent.EventName
 LCS = log.LaneChangeState
 V = 25.0                      # m/s
-ASK = 2.0                     # m/s^2 left turn asked
-SHORT = (ASK - 0.6) / V       # yaw rate making 0.6 m/s^2 less than asked (shortfall)
-MADE = (ASK - 0.1) / V        # making nearly all of it
+ASK = 2.0                     # m/s^2 asked; + = right turn
+RIGHT, LEFT = 1.0, -1.0
 
 
-def model(right_line_y=None, prob=0.9, lcs=LCS.off):
-  """A modelV2 stand-in. A left turn runs wide RIGHT, so the right line (index 2) is the outer one."""
-  lines = [SimpleNamespace(y=[-5.0]), SimpleNamespace(y=[-1.8]), SimpleNamespace(y=[] if right_line_y is None else [right_line_y]),
-           SimpleNamespace(y=[5.0])]
-  return SimpleNamespace(laneLines=lines, laneLineProbs=[0.9, 0.9, prob, 0.9], meta=SimpleNamespace(laneChangeState=lcs))
+def short(side):              # yaw rate making 0.6 m/s^2 less than asked
+  return side * (ASK - 0.6) / V
 
 
-def run(sl, frames, ask=ASK, yaw=SHORT, flag=True, mdl=None, start=0):
+def made(side):               # making nearly all of it
+  return side * (ASK - 0.1) / V
+
+
+def model(left_y=-1.8, right_y=1.8, prob=0.9, lcs=LCS.off):
+  """A modelV2 stand-in: [1] the ego-left line, [2] the ego-right line, y + right."""
+  lines = [SimpleNamespace(y=[-5.4]), SimpleNamespace(y=[] if left_y is None else [left_y]),
+           SimpleNamespace(y=[] if right_y is None else [right_y]), SimpleNamespace(y=[5.4])]
+  return SimpleNamespace(laneLines=lines, laneLineProbs=[0.9, prob, prob, 0.9], meta=SimpleNamespace(laneChangeState=lcs))
+
+
+def wide(side):
+  """The truck run wide to the OUTER line of a turn to `side` (0.05 m from it); the inner line far away."""
+  return model(left_y=-1.05, right_y=2.8) if side == RIGHT else model(left_y=-2.8, right_y=1.05)
+
+
+def hug(side):
+  """The truck hugging the INNER line of a turn to `side` (0.05 m from it); the outer line far away."""
+  return model(left_y=-2.8, right_y=1.05) if side == RIGHT else model(left_y=-1.05, right_y=2.8)
+
+
+def run(sl, frames, side=RIGHT, ask=ASK, yaw="short", flag=True, mdl=None, start=0):
   """Returns the frames (offset from start) that fired."""
-  return [i for i in range(frames) if sl.saturated(start + i, ask, V, yaw, flag, mdl)]
+  y = short(side) if yaw == "short" else made(side) if yaw == "made" else yaw
+  return [i for i in range(frames) if sl.saturated(start + i, side * ask, V, y, flag, mdl)]
 
 
 # ---------------------------------------------------------------- the rule
 
-def test_shortfall_at_the_limit_fires_once_after_hold():
+@pytest.mark.parametrize("side", [RIGHT, LEFT])
+def test_shortfall_at_the_limit_fires_after_hold(side):
   sl = SteerLimitPnw()
-  fired = run(sl, 300)
+  fired = run(sl, 300, side)
   assert fired and fired[0] >= HOLD_FRAMES - 1
   assert sl.reason == "shortfall"
   assert fired == list(range(fired[0], 300))   # held while it lasts
 
 
-def test_no_alert_without_the_pscm_flag():
-  assert run(SteerLimitPnw(), 300, flag=False) == []
-
-
-def test_no_alert_while_the_truck_makes_the_turn():
-  assert run(SteerLimitPnw(), 300, yaw=MADE) == []
-
-
-def test_no_alert_without_a_pose():
-  assert run(SteerLimitPnw(), 300, yaw=None) == []
+@pytest.mark.parametrize("side", [RIGHT, LEFT])
+def test_no_alert_without_the_flag_or_while_making_the_turn_or_without_a_pose(side):
+  assert run(SteerLimitPnw(), 300, side, flag=False) == []
+  assert run(SteerLimitPnw(), 300, side, yaw="made") == []
+  assert run(SteerLimitPnw(), 300, side, yaw=None) == []
 
 
 def test_not_turning_no_alert():
@@ -61,17 +78,32 @@ def test_not_turning_no_alert():
 
 def test_once_per_curve_then_rearms_after_the_curve():
   sl = SteerLimitPnw()
-  assert run(sl, 100)                                     # fires
-  assert run(sl, 10, yaw=MADE, start=100) == []           # stops
-  assert run(sl, 200, start=110) == []                    # same curve: does not come back
-  assert run(sl, 5, ask=0.5, yaw=0.0, start=310) == []    # the curve ends (re-arm)
-  assert run(sl, 100, start=315)                          # next curve: fires again
+  assert run(sl, 100)                                          # fires
+  assert run(sl, RELEASE_FRAMES + 10, yaw="made", start=100)[-1] < RELEASE_FRAMES   # held, then released
+  start = 100 + RELEASE_FRAMES + 10
+  assert run(sl, 200, start=start) == []                       # same curve: does not come back
+  assert run(sl, 5, ask=0.5, yaw=0.0, start=start + 200) == []  # the curve ends (re-arm)
+  assert run(sl, 100, start=start + 205)                       # next curve: fires again
+
+
+def test_a_one_frame_flicker_does_not_end_it_mid_washout():
+  """Carbon 0149c694 #3: one frame of LimitClose and no shortfall must not drop the alert for the rest of the curve."""
+  sl = SteerLimitPnw()
+  assert run(sl, 100)
+  assert run(sl, 1, flag=False, yaw="made", start=100) == [0]  # the flicker frame: still held
+  assert run(sl, 400, start=101) == list(range(400))           # and it keeps going while the truck washes out
+
+
+def test_released_when_the_curve_ends():
+  sl = SteerLimitPnw()
+  run(sl, 100)
+  assert run(sl, 1, ask=0.5, yaw=0.0, start=100) == []
 
 
 def test_a_gap_in_frames_starts_over():
   sl = SteerLimitPnw()
   run(sl, HOLD_FRAMES - 5)
-  assert run(sl, 10, start=HOLD_FRAMES + 50) == []        # the gate closed: the hold restarts
+  assert run(sl, 10, start=HOLD_FRAMES + 50) == []             # the gate closed: the hold restarts
 
 
 def test_request_taken_at_its_smallest_over_the_lag():
@@ -82,32 +114,71 @@ def test_request_taken_at_its_smallest_over_the_lag():
   assert fired and fired[0] >= HOLD_FRAMES + slp.LAG_FRAMES - 2
 
 
-def test_outer_lane_line_with_the_flag_seen_in_the_curve():
+# ---------------------------------------------------------------- the lane line, both turn directions
+
+@pytest.mark.parametrize("side", [RIGHT, LEFT])
+def test_outer_lane_line_fires_on_both_turns(side):
+  """Carbon 0149c694 #1: a right turn runs wide LEFT (laneLines[1]), a left turn wide RIGHT (laneLines[2])."""
   sl = SteerLimitPnw()
-  run(sl, 20, yaw=MADE, mdl=model(2.0))                   # flag seen, far from the line
-  fired = run(sl, 100, yaw=MADE, flag=False, mdl=model(1.05), start=20)   # flag gone, side 0.05 m from the line
+  run(sl, 20, side, yaw="made", mdl=model())                   # flag seen, centred in the lane
+  fired = run(sl, 100, side, yaw="made", flag=False, mdl=wide(side), start=20)
   assert fired and fired[0] >= NEAR_HOLD_FRAMES - 1
   assert sl.reason == "laneLine"
 
 
+@pytest.mark.parametrize("side", [RIGHT, LEFT])
+def test_hugging_the_inner_line_never_fires(side):
+  """Carbon 0149c694 #1, scenario B: the apex line is not the outer line."""
+  assert run(SteerLimitPnw(), 300, side, yaw="made", mdl=hug(side)) == []
+
+
+@pytest.mark.parametrize("side", [RIGHT, LEFT])
+def test_outer_clearance_picks_the_outer_line(side):
+  assert slp.outer_clearance(wide(side), side * ASK) == pytest.approx(0.05)
+  assert slp.outer_clearance(hug(side), side * ASK) == pytest.approx(1.8)
+
+
 def test_lane_line_needs_the_flag_in_this_curve():
-  assert run(SteerLimitPnw(), 100, yaw=MADE, flag=False, mdl=model(1.05)) == []
+  assert run(SteerLimitPnw(), 100, yaw="made", flag=False, mdl=wide(RIGHT)) == []
 
 
-@pytest.mark.parametrize("mdl", [model(1.05, prob=0.3), model(1.05, lcs=LCS.laneChangeStarting),
-                                 model(1.05, lcs=LCS.laneChangeFinishing), model(None)])
-def test_lane_line_ignored_when_unsure_or_changing_lanes(mdl):
-  assert run(SteerLimitPnw(), 100, yaw=MADE, mdl=mdl) == []
+@pytest.mark.parametrize("lcs", [LCS.laneChangeStarting, LCS.laneChangeFinishing])
+def test_lane_line_ignored_during_a_lane_change(lcs):
+  m = wide(RIGHT)
+  m.meta.laneChangeState = lcs
+  assert run(SteerLimitPnw(), 100, yaw="made", mdl=m) == []
+
+
+def test_lane_line_ignored_when_unsure_or_missing():
+  m = wide(RIGHT)
+  m.laneLineProbs[1] = 0.3
+  assert run(SteerLimitPnw(), 100, yaw="made", mdl=m) == []
+  assert run(SteerLimitPnw(), 100, yaw="made", mdl=model(left_y=None)) == []
 
 
 def test_pre_lane_change_still_counts():
-  assert run(SteerLimitPnw(), 100, yaw=MADE, mdl=model(1.05, lcs=LCS.preLaneChange))
+  m = wide(RIGHT)
+  m.meta.laneChangeState = LCS.preLaneChange
+  assert run(SteerLimitPnw(), 100, yaw="made", mdl=m)
 
 
-def test_right_turn_uses_the_left_line():
-  m = model()
-  m.laneLines[1] = SimpleNamespace(y=[-1.05])             # a right turn runs wide LEFT
-  assert run(SteerLimitPnw(), 100, ask=-ASK, yaw=-MADE, mdl=m)
+# ---------------------------------------------------------------- non-finite inputs (Rule 2)
+
+@pytest.mark.parametrize("kw", [{"ask": float("nan")}, {"yaw": float("inf")}, {"speed": float("nan")},
+                                {"line": float("nan")}, {"prob": float("nan")}])
+def test_non_finite_input_raises_and_changes_no_state(kw):
+  """Carbon 0149c694 #5: a NaN must not read as "no shortfall" nor poison the lag window."""
+  sl = SteerLimitPnw()
+  run(sl, HOLD_FRAMES - 1)                                     # one frame short of firing
+  m = wide(RIGHT)
+  if "line" in kw:
+    m.laneLines[1].y = [kw["line"]]
+  if "prob" in kw:
+    m.laneLineProbs[1] = kw["prob"]
+  with pytest.raises(ValueError):
+    sl.saturated(HOLD_FRAMES - 1, kw.get("ask", ASK), kw.get("speed", V), kw.get("yaw", short(RIGHT)), True, m)
+  # unchanged: the hold resumes where it was (a raise is not a frame; the next frame is one later)
+  assert sl.saturated(HOLD_FRAMES - 1, ASK, V, short(RIGHT), True, None)
 
 
 # ---------------------------------------------------------------- selfdrived
@@ -125,16 +196,23 @@ class _Lac:
   steeringAngleDeg = 0.0
 
 
-def feed(sd, lim=2, seen=True, alive=True, valid=True):
-  msg = log.Event.new_message(carStatePnw={"pscmLatCtlLim": lim, "pscmLatCtlLimSeen": seen})
-  sd.sm.data['carStatePnw'] = msg.carStatePnw
+def feed(sd, lim=2, seen=True, alive=True, valid=True, pose_ok=True, model_ok=True, pose_valid=True, inputs_ok=True,
+         angvel_ok=True, calib=True):
+  sd.sm.data['carStatePnw'] = log.Event.new_message(carStatePnw={"pscmLatCtlLim": lim, "pscmLatCtlLimSeen": seen}).carStatePnw
   sd.sm.alive['carStatePnw'] = alive
   sd.sm.valid['carStatePnw'] = valid
+  lp = log.Event.new_message(livePose={"inputsOK": inputs_ok, "sensorsOK": pose_ok,
+                                       "angularVelocityDevice": {"valid": angvel_ok}}).livePose
+  sd.sm.data['livePose'] = lp
+  sd.sm.alive['livePose'] = True
+  sd.sm.valid['livePose'] = pose_valid
+  sd.pose_calibrator.calib_valid = calib
+  sd.sm.data['modelV2'] = model()
+  sd.sm.alive['modelV2'] = sd.sm.valid['modelV2'] = model_ok
 
 
-def drive(sd, frames, yaw=SHORT):
-  sd.calibrated_pose = SimpleNamespace(angular_velocity=SimpleNamespace(yaw=yaw))
-  sd.sm.data['modelV2'] = None
+def drive(sd, frames, yaw=None):
+  sd.calibrated_pose = SimpleNamespace(angular_velocity=SimpleNamespace(yaw=short(RIGHT) if yaw is None else yaw))
   fired = []
   for f in range(1, frames + 1):
     sd.sm.frame = f
@@ -145,9 +223,13 @@ def drive(sd, frames, yaw=SHORT):
   return fired
 
 
+def lightning():
+  return SelfdriveD(CP=make_cp("ford", "FORD_F_150_LIGHTNING_MK1"))
+
+
 def test_selfdrived_lightning_raises_take_control():
   with OpenpilotPrefix():
-    sd = SelfdriveD(CP=make_cp("ford", "FORD_F_150_LIGHTNING_MK1"))
+    sd = lightning()
     assert sd.steer_limit is not None
     feed(sd)
     fired = drive(sd, 120)
@@ -155,22 +237,39 @@ def test_selfdrived_lightning_raises_take_control():
     assert sd.last_steer_saturated_frame == fired[-1]     # the takecontrol2pnw recorder sees it
 
 
-@pytest.mark.parametrize("kw", [{"lim": 1}, {"lim": 3}, {"seen": False}, {"alive": False}, {"valid": False}])
-def test_selfdrived_no_alert_without_a_live_limit_reached(kw):
+@pytest.mark.parametrize("kw", [{"lim": 1}, {"lim": 3}, {"seen": False}, {"alive": False}, {"valid": False},
+                                {"pose_ok": False}, {"model_ok": False}, {"pose_valid": False}, {"inputs_ok": False},
+                                {"angvel_ok": False}, {"calib": False}])
+def test_selfdrived_no_alert_without_trusted_inputs(kw):
   with OpenpilotPrefix():
-    sd = SelfdriveD(CP=make_cp("ford", "FORD_F_150_LIGHTNING_MK1"))
+    sd = lightning()
     feed(sd, **kw)
     assert drive(sd, 120) == []
 
 
-def test_selfdrived_dead_feed_is_logged(monkeypatch):
-  errors = []
-  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
+def test_selfdrived_stale_pose_is_not_used():
+  """Carbon 0149c694 #2: a frozen pose (locationd stalled) must not read as 'the truck is not turning'."""
   with OpenpilotPrefix():
-    sd = SelfdriveD(CP=make_cp("ford", "FORD_F_150_LIGHTNING_MK1"))
+    sd = lightning()
+    feed(sd)
+    sd.sm.alive['livePose'] = False
+    assert drive(sd, 120, yaw=0.0) == []
+
+
+def test_selfdrived_degraded_inputs_logged_once_per_change(monkeypatch):
+  errors, warns = [], []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.warning", lambda m, *a: warns.append(m))
+  with OpenpilotPrefix():
+    sd = lightning()
     feed(sd, alive=False)
-    drive(sd, 50)
-  assert sum("Take Control at the PSCM limit is DARK" in e for e in errors) == 1   # once per change, not per frame
+    drive(sd, STEER_LIMIT_DARK_FRAMES - 2)
+    assert not any("carStatePnw" in e for e in errors)        # under 1 s dead: no false DARK (card publish order)
+    drive(sd, 50)   # restarts frames at 1 (a gate gap) but the dead counter keeps counting
+    assert sum("carStatePnw alive=False" in e for e in errors) == 1
+    feed(sd)
+    drive(sd, 5)
+    assert sum("all inputs live" in w for w in warns) == 1
 
 
 def test_selfdrived_tesla_has_no_pscm_rule():
@@ -181,29 +280,53 @@ def test_selfdrived_tesla_has_no_pscm_rule():
     assert drive(sd, 120) == []
 
 
+def test_selfdrived_non_finite_input_is_logged_not_silent(monkeypatch):
+  seen = []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.exception", lambda m, *a: seen.append(m))
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd)
+    assert drive(sd, 10, yaw=float("nan")) == []
+  assert len(seen) == 1 and "NOT deciding" in seen[0]          # throttled: once, not per frame
+
+
 # ---------------------------------------------------------------- card
+
+def _stub(value, send=None):
+  sent = []
+  return SimpleNamespace(pm=SimpleNamespace(send=send or (lambda name, msg: sent.append((name, msg)))), _cspnw_err=0,
+                         _pscmlim_err=0, _pscmlim=SimpleNamespace(value=value)), sent
+
 
 def test_card_publishes_the_pscm_report():
   from openpilot.selfdrive.car.card import Car
-  sent = []
-  stub = SimpleNamespace(pm=SimpleNamespace(send=lambda name, msg: sent.append((name, msg))), _pscmlim_err=0,
-                         _pscmlim=SimpleNamespace(value=2))
-  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=True))
+  stub, sent = _stub(2)
+  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=True), True)
   stub._pscmlim = SimpleNamespace(value=None)
-  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=False))
-  (n1, m1), (n2, m2) = sent
-  assert n1 == n2 == 'carStatePnw'
+  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=False), True)
+  stub._pscmlim = SimpleNamespace(value=2)
+  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=True), False)   # the decode raised this tick
+  (n1, m1), (n2, m2), (n3, m3) = sent
+  assert n1 == n2 == n3 == 'carStatePnw'
   assert (m1.carStatePnw.pscmLatCtlLim, m1.carStatePnw.pscmLatCtlLimSeen, m1.valid) == (2, True, True)
   assert (m2.carStatePnw.pscmLatCtlLim, m2.carStatePnw.pscmLatCtlLimSeen, m2.valid) == (0, False, False)
+  assert m3.valid is False                                      # Carbon 0149c694 #4: never a frozen value as live
 
 
-def test_card_send_failure_never_escapes():
+def test_card_send_failure_never_escapes_and_has_its_own_counter():
   from openpilot.selfdrive.car.card import Car
-  stub = SimpleNamespace(pm=SimpleNamespace(send=lambda *a: (_ for _ in ()).throw(RuntimeError("x"))), _pscmlim_err=0,
-                         _pscmlim=SimpleNamespace(value=2))
-  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=True))
-  assert stub._pscmlim_err == 1
+  stub, _ = _stub(2, send=lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+  Car._send_car_state_pnw(stub, SimpleNamespace(canValid=True), True)
+  assert (stub._cspnw_err, stub._pscmlim_err) == (1, 0)
+
+
+def test_card_replay_does_not_require_carstatepnw():
+  """Carbon 0149c694 #6: card publishes carStatePnw only on the Lightning; as a required card sub it breaks replay."""
+  from openpilot.selfdrive.test.process_replay.process_replay import CONFIGS
+  card = next(c for c in CONFIGS if c.proc_name == "card")
+  assert "carStatePnw" not in card.subs
 
 
 def test_frames_constants():
   assert HOLD_FRAMES == round(0.5 / DT_CTRL) and NEAR_HOLD_FRAMES == round(0.3 / DT_CTRL)
+  assert RELEASE_FRAMES == round(0.5 / DT_CTRL)

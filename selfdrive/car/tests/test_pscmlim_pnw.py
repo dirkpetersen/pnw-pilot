@@ -129,6 +129,7 @@ class _StubCar:
     self.CP, self.CI = CP, CI
     self.sm = {"carControl": structs.CarControl()}
     self._pscmlim_err = 0
+    self._cspnw_err = 0
 
   _pscm_limit_logger = Car._pscm_limit_logger
   _log_pscm_limit = Car._log_pscm_limit
