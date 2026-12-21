@@ -93,3 +93,12 @@ def test_offroad_shows_nothing(ui):
   pnw.visionOnly = True         # the last radarStatePnw of a drive that ended vision-only
   cs.ui_state.started = False
   assert shown(r) is None
+
+
+def test_no_signal_alarm_does_not_hide_the_radar_line(ui, monkeypatch):
+  r, pnw, sm = ui
+  monkeypatch.setattr(cs, "ces_mode_lost", lambda who: True)   # CES master unreadable past its hold -> NO-SIGNAL alarm
+  r._onroad_t0 = cs.time.monotonic() - 1000.0                     # past the onroad grace
+  assert shown(r) == ["CES: NO SIGNAL"]
+  pnw.visionOnly = True
+  assert shown(r) == ["CES: NO SIGNAL", "RADAR: VISION ONLY"]

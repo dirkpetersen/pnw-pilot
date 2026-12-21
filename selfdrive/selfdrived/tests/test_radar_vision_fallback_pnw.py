@@ -77,8 +77,9 @@ class Chain:
   def close(self):
     self.prefix.__exit__(None, None, None)
 
-  def tick(self, **errors):
-    """One radard tick; returns the selfdrived event names of the last of its 5 selfdrived ticks."""
+  def tick(self, invalid=(), gear=car.CarState.GearShifter.drive, **errors):
+    """One radard tick; returns the selfdrived event names of the last of its 5 selfdrived ticks. `invalid` = selfdrived
+    inputs sent with valid=False, `gear` = carState gear (park = wrongGear, a disabling event)."""
     self.feed.tick(self.rd, **errors)
     pm = PM()
     self.rd.publish(pm)
@@ -95,6 +96,8 @@ class Chain:
           m = messaging.new_message(s, 0, valid=True)
         if s == 'longitudinalPlan':
           m.valid = radar['radarState'].valid
+        if s in invalid:
+          m.valid = False
         elif s == 'liveCalibration':
           m.liveCalibration.rpyCalib = [0.0, 0.0, 0.0]
           m.liveCalibration.calStatus = log.LiveCalibrationData.Status.calibrated
@@ -109,7 +112,7 @@ class Chain:
       self.sd.sm.update_msgs(self.t, msgs)
       self.t += DT_MDL / 5
       self.sd.events.clear()
-      self.sd.update_events(car.CarState.new_message(canValid=True, vEgo=20.0, gearShifter=car.CarState.GearShifter.drive,
+      self.sd.update_events(car.CarState.new_message(canValid=True, vEgo=20.0, gearShifter=gear,
                                                      cruiseState={'available': True}))
     return self.sd.events.names
 
@@ -164,3 +167,25 @@ def test_alert_and_record_cover_the_whole_debounced_episode(chain):
   recs = [r for r in chain.recs if r.get("name") == "radarVisionOnly"]
   assert [(r["name"], r["phase"], r["radarErr"]) for r in recs] == [
     ("radarVisionOnly", "start", ["radarFault"]), ("radarVisionOnly", "end", ["radarFault"])]
+
+
+@pytest.mark.parametrize("flag", ["radarFault", "radarUnavailableTemporary"])
+def test_radar_alert_does_not_hide_comm_issue_behind_another_disabling_event(flag):
+  """Another disabling event (wrongGear) + an invalid stream (liveDelay): commIssue and its log must be exactly what
+  they are with a healthy radar. The radar alert is not a system error, so it must not count in num_events."""
+  got = {}
+  for case in ("healthy", "vision"):
+    c = Chain()
+    try:
+      for _ in range(5):
+        c.tick()
+      kw = {flag: True} if case == "vision" else {}
+      names = c.tick(invalid=("liveDelay",), gear=car.CarState.GearShifter.park, **kw)
+      got[case] = (EventName.commIssue in names, c.sd.logged_comm_issue)
+      assert EventName.wrongGear in names
+      if case == "vision":
+        assert {EventName.radarFault, EventName.radarTempUnavailable} & set(names)
+    finally:
+      c.close()
+  assert got["healthy"][0] and got["healthy"][1]["invalid"] == ["liveDelay"]
+  assert got["vision"] == got["healthy"]

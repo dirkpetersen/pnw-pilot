@@ -230,7 +230,7 @@ class CesStatusRenderer(Widget):
     self._last_poll = now
     # radarvision2pnw: built before any CES early return -- the radar line must show with CES off or hidden too
     radar = self._radar_line()
-    self._radar_layout = None if radar is None else self._one_line_layout(radar)
+    self._radar_layout = None if radar is None else self._fixed_lines_layout(radar)
     # light-ces-gentle: the master is the INT CESMode (0=Off,1=Light,2=Standard); the overlay shows for
     # BOTH Light and Standard (any non-Off). read_ces_mode keeps back-compat with the old bool param.
     # silentexc3pnw: read_ces_mode logs its own read failures and never raises. cesmodehold2pnw: through a failed read it
@@ -368,14 +368,15 @@ class CesStatusRenderer(Widget):
           self._cached_layout = (entries, box_w, box_h, fs, line_h)
 
   def _alarm_layout(self):
-    """stophold2pnw (C): the single red NO-SIGNAL line as a cached layout tuple."""
-    return self._one_line_layout(("CES: NO SIGNAL", _C.RED, self.font_bold, None))
+    """stophold2pnw (C): the red NO-SIGNAL line as a cached layout tuple; radarvision2pnw: plus the radar line, which
+    the alarm must not hide."""
+    radar = self._radar_line()
+    return self._fixed_lines_layout(("CES: NO SIGNAL", _C.RED, self.font_bold, None), *([radar] if radar else []))
 
-  def _one_line_layout(self, line):
-    entries = [line]
-    box_w = measure_text_cached(self.font_bold, entries[0][0], _FS).x + _PAD * 2
-    box_h = _LINE_H + _PAD * 2
-    return (entries, box_w, box_h, _FS, _LINE_H)
+  def _fixed_lines_layout(self, *entries):
+    box_w = max(measure_text_cached(e[2], e[0], _FS).x for e in entries) + _PAD * 2
+    box_h = _LINE_H * len(entries) + _PAD * 2
+    return (list(entries), box_w, box_h, _FS, _LINE_H)
 
   # ---- shared bits -----------------------------------------------------------
   def _health_dots(self) -> list:

@@ -435,6 +435,7 @@ CONFIGS = [
       "driverCameraState", "roadCameraState", "wideRoadCameraState", "managerState", "liveTorqueParameters",
       "accelerometer", "gyroscope", "carOutput", "gpsLocationExternal", "gpsLocation", "controlsState",
       "carControl", "driverAssistance", "alertDebug", "audioFeedback",
+      "radarStatePnw",  # radarvision2pnw: radard's debounced vision-only state
     ],
     subs=["selfdriveState", "onroadEvents", "onroadEventsPnw"],  # onroadEventsPnw: capnpfork2pnw
     ignore=["logMonoTime"],
@@ -470,7 +471,7 @@ CONFIGS = [
   ProcessConfig(
     proc_name="radard",
     pubs=["liveTracks", "carState", "modelV2"],
-    subs=["radarState"],
+    subs=["radarState", "radarStatePnw"],  # radarvision2pnw
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
     should_recv_callback=MessageBasedRcvCallback("modelV2"),
