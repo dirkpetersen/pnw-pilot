@@ -1,6 +1,5 @@
 [lfs]
-	url = https://gitlab.com/commaai/openpilot-lfs.git/info/lfs
-	pushurl = ssh://git@gitlab.com/commaai/openpilot-lfs.git
+	url = https://github.com/dirkpetersen/pnw-pilot.git/info/lfs
 	locksverify = false
 	# ============================================================================================
 	# EXCLUDED BY DEFAULT — AND IT MUST STAY THAT WAY. Do not "fix" this by removing the exclude.
