@@ -55,29 +55,48 @@ model uncertain) falls through to stock single-counter wheel-touch logic. `_PHON
 
 ### Sleep counter (sleep2pnw, 2026-12-20) and maneuver/stop rules (dmturn2pnw, dmstop2pnw)
 
-A third counter, `awareness_sleep`, runs in active mode next to pose and phone. It counts a frame when
-`sleepProb > 0.5` (commaai `f14f4ca60`; the DM model's `sleep_prob_{lhd,rhd}` slice, sigmoid, 0..1) with a face
-and low pose std. Its timers are fixed to the strict stock values in every `DmMode` and every `dm.json` tier:
-green at 3 s, orange at 5 s, red at 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
+**Sleep detection on this model is UNPROVEN.** The threshold 0.5 is commaai's value (`f14f4ca60`) for "Super Leicht 2",
+a DM model two generations newer than ours (ours is the 2026-05-17 model from `2ed88a1dff`, which commaai only used to
+LOG sleepProb). Nobody has checked what our model outputs for closed eyes. On our model an awake driver reads at most
+0.025 in 10 laptop log segments; that says nothing about real sleep. If our sleep head stays under 0.5 for a sleeping
+driver, this guard does nothing and nothing reports it.
 
-- A wheel or pedal touch clears the sleep counter only when the driver is not asleep in that frame.
-- No 2 s snap-back: it recovers gradually at the stock recovery rate, and a red sleep alert stays until a touch
-  while awake or a disengage.
+Measurement plan (do before calling this a guard):
+1. Parked, ignition on, eyes closed for 20 s, head still and then nodding. Read
+   `driverStateV2.leftDriverData.sleepProb` with `scripts/device-probe.sh`. Repeat with sunglasses and at night.
+2. Read the `{"ev":"dmSleep"}` records in `ces_events.jsonl` after normal drives (awake `spMax` distribution, any
+   `n1` > 0 for an awake driver).
+3. Set `_SLEEP_THRESH` from that data. Lower than 0.5 is the safe direction if awake values stay near 0.025.
+
+How it works. A third counter, `awareness_sleep`, runs next to the pose/phone counters, in active AND passive mode.
+Each `driverStateV2` frame is one of three kinds:
+- ASLEEP: face seen, low pose std, `sleepProb > 0.5`; or `sleepProb` invalid (NaN, inf, outside 0..1), with any face
+  state, so an all-NaN model output counts as asleep. Invalid values are logged with `cloudlog.error`.
+- AWAKE: face seen, low pose std, valid `sleepProb <= 0.5`.
+- UNKNOWN: anything else (no face, high pose std).
+
+Its timers are fixed to the strict stock values in every `DmMode` and every `dm.json` tier: green 3 s, orange 5 s,
+red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
+- ASLEEP frames count down. UNKNOWN frames hold the counter, but once it has reached green they count down too, so a
+  sleeping head that drops out of view does not stop the alarm.
+- It recovers only after 2 s of continuous AWAKE frames, at the stock recovery rate. A red sleep alert stays until a
+  wheel/pedal touch with 2 s of AWAKE frames, or a disengage. A touch with no face never clears it.
 - At standstill it holds at the green threshold (commaai policy), but an orange or red sleep alert does not go away
   when the car stops.
 - 15 sleep green alerts (one count per 20 s at most, commaai `ad0171a72`) set `DriverTooDistracted`: no engagement
   until the next ignition cycle.
-- An invalid `sleepProb` (NaN, inf, outside 0..1) counts as asleep and is logged with `cloudlog.error`.
-- Sleep shows in `driverMonitoringState.distractedType` as bit `1 << 3`. The alerts are the normal
-  `preDriverDistracted` / `promptDriverDistracted` / `driverDistracted` events.
+- It shows as the normal `preDriverDistracted` / `promptDriverDistracted` / `driverDistracted` alert when it is more
+  severe than the pose/phone/wheel-touch alert. `awarenessStatus` is the minimum with the sleep counter, so a sleep red
+  also gives `forceDecel`. Sleep is bit `1 << 3` of `distractedType`.
+- Telemetry: dmonitoringd appends `{"ev":"dmSleep"}` to `ces_events.jsonl` once per second while the counter runs
+  (engaged, or always-on in a driving gear; never in Park): `spMax`, `spN`, `spBad`, `face`, `aw`, `lvl`, `n1`, `lock`
+  (`selfdrive/monitoring/sleeplog_pnw.py`).
 - Not ported: commaai `fa789752b` always-on sleep warning while disengaged (it needs a new `sleepWarning` event in
   `log.capnp`).
-- The 0.5 threshold is commaai's value for its newer model. On our model, 10 laptop log segments of an awake driver
-  read at most 0.025. Real sleep was never measured on our model.
 
 Turning (commaai `5dcaf3bef`): above 30 deg steering angle, 0.15 of the extra angle (max 0.39 rad) is taken off
 the head yaw error toward the turn, so looking into a turn is not pose distraction. At a stop (commaai `19d56f685`)
-an orange pose or phone alert is lifted back to the green threshold, so it goes away; in the passive wheel-touch
+an orange pose or phone alert is lifted back to the green threshold, so it goes away (also when the driver looks back at the road at the stop); in the passive wheel-touch
 path the stock commaai change applies (hold at green, recover at a stop, no always-on low-speed exemption).
 
 ### GLARE Layer-C knobs (unchanged, apply in every mode)

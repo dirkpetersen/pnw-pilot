@@ -130,6 +130,18 @@ class DistractedType:
   DISTRACTED_PHONE = 1 << 2
   DISTRACTED_SLEEP = 1 << 3  # sleep2pnw
 
+class SleepEvidence:  # sleep2pnw: what one driverStateV2 frame says about sleep
+  UNKNOWN = 0  # no face, high pose std, or no data: the sleep counter holds
+  AWAKE = 1    # face seen, low pose std, valid sleepProb at or below the threshold
+  ASLEEP = 2   # face seen, low pose std, sleepProb above the threshold; or sleepProb invalid (any face state)
+
+DM_ALERT_LEVEL = {
+  EventName.preDriverDistracted: 1, EventName.preDriverUnresponsive: 1,
+  EventName.promptDriverDistracted: 2, EventName.promptDriverUnresponsive: 2,
+  EventName.driverDistracted: 3, EventName.driverUnresponsive: 3,
+}
+SLEEP_ALERT = {1: EventName.preDriverDistracted, 2: EventName.promptDriverDistracted, 3: EventName.driverDistracted}
+
 class DriverPose:
   def __init__(self, settings):
     pitch_filter_raw_priors = (settings._PITCH_NATURAL_OFFSET, settings._PITCH_NATURAL_VAR, 2)
@@ -240,7 +252,10 @@ class DriverMonitoring:
     self._sleep_threshold_prompt = s._DISTRACTED_PROMPT_TIME_TILL_TERMINAL / s._DISTRACTED_TIME
     self.sleep_alert_1_cnt = 0
     self.sleep_alert_1_cnt_cooldown = 0
-    self._sleep_lvl_prev = 0
+    self.sleep_lvl = 0
+    self.sleep_evidence = SleepEvidence.UNKNOWN
+    self._sleep_awake_frames = 0
+    self.sleep_active = False  # the sleep counter ran this frame (engaged, or always-on in a driving gear)
 
     # dmroad2pnw: 3-way driver-monitoring timeout selector (param DmMode). _apply_dm_timeouts() derives
     # the pose/phone decay steps + pre/prompt thresholds from the effective timeout; only the ACTIVE
@@ -293,7 +308,6 @@ class DriverMonitoring:
     self._pose_clear_frames = 0
     self._phone_clear_frames = 0
     # End BluePilot
-    self.awareness_sleep = 1.  # sleep2pnw
 
   def _reset_events(self):
     self.current_events = Events()
@@ -456,6 +470,7 @@ class DriverMonitoring:
       self._apply_dm_timeouts()
 
   def _update_states(self, driver_state, cal_rpy, car_speed, op_engaged, standstill, demo_mode=False, steering_angle_deg=0.):
+    self.sleep_evidence = SleepEvidence.UNKNOWN  # sleep2pnw: set below only when this frame says something
     rhd_pred = driver_state.wheelOnRightProb
     # calibrates only when there's movement and either face detected
     if car_speed > self.settings._WHEELPOS_CALIB_MIN_SPEED and (driver_state.leftDriverData.faceProb > self.settings._FACE_THRESHOLD or
@@ -495,11 +510,15 @@ class DriverMonitoring:
     self.phone_prob = driver_data.phoneProb
     self.sleep_prob = driver_data.sleepProb
     if not (0. <= self.sleep_prob <= 1.):  # NaN fails this too
-      # sleep2pnw Rule 2: a broken sleep output must never read as "awake"; count it as asleep and say so
+      # sleep2pnw Rule 2: a broken sleep output (also an all-NaN model output, where faceProb is NaN too) must never
+      # read as "awake": it counts as asleep without the face/std condition, and is logged
       if self.sleep_prob_invalid_cnt % int(10. / self.settings._DT_DMON) == 0:
         cloudlog.error(f"sleep2pnw: invalid sleepProb {self.sleep_prob!r} (count {self.sleep_prob_invalid_cnt}), treating as asleep")
       self.sleep_prob_invalid_cnt += 1
       self.sleep_prob = 1.
+      self.sleep_evidence = SleepEvidence.ASLEEP
+    elif self.face_detected and self.pose.low_std:
+      self.sleep_evidence = SleepEvidence.ASLEEP if self.sleep_prob > self.settings._SLEEP_THRESH else SleepEvidence.AWAKE
 
     self.distracted_types = self._get_distracted_types()
     self.driver_distracted = (DistractedType.DISTRACTED_PHONE in self.distracted_types
@@ -546,7 +565,68 @@ class DriverMonitoring:
 
   def _update_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed):
     self._reset_events()
+    self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
+    # sleep2pnw: the sleep counter runs after, on its own, in active AND passive mode; no early return above skips it
+    self._update_sleep(driver_engaged, op_engaged, standstill, self.always_on and not wrong_gear)
+
+  def _update_sleep(self, driver_engaged, op_engaged, standstill, always_on_valid):
+    # sleep2pnw: ported policy of commaai 5ae0da0e4/f14f4ca60/ad0171a72, on its own counter with the strict stock timers.
+    # Decay on ASLEEP frames, and also on frames with no evidence (face lost, high std) once sleep has reached green:
+    # a sleeping head that drops out of view must not stop the countdown. Recover ONLY after 2 s of continuous AWAKE
+    # evidence; HOLD on every other frame.
+    # A wheel/pedal touch clears it only with that same 2 s of awake evidence, never with no face.
     self.sleep_alert_1_cnt_cooldown = max(self.sleep_alert_1_cnt_cooldown - 1, 0)
+    self.sleep_active = op_engaged or always_on_valid
+    if not self.sleep_active:
+      self.awareness_sleep = 1.
+      self._sleep_awake_frames = 0
+      self.sleep_lvl = 0
+      return
+    s = self.settings
+    self._sleep_awake_frames = self._sleep_awake_frames + 1 if self.sleep_evidence == SleepEvidence.AWAKE else 0
+    awake_held = self._sleep_awake_frames >= s._RECOVERY_DEBOUNCE_FRAMES
+    awareness_prev = self.awareness_sleep
+    asleep = self.sleep_evidence == SleepEvidence.ASLEEP or \
+             (self.sleep_evidence == SleepEvidence.UNKNOWN and self.sleep_lvl >= 1)
+    if asleep:
+      reaching_pre = self.awareness_sleep - self._sleep_step <= self._sleep_threshold_pre
+      always_on_red_exempt = always_on_valid and not op_engaged and (self.awareness_sleep - self._sleep_step <= 0)
+      # at standstill it holds at green (commaai policy); an orange/red sleep alert is never lifted by a stop
+      if not ((standstill and reaching_pre) or always_on_red_exempt):
+        self.awareness_sleep = max(self.awareness_sleep - self._sleep_step, -0.1)
+    elif awake_held:
+      if driver_engaged:
+        self.awareness_sleep = 1.
+      elif self.awareness_sleep > 0.:  # red stays until a touch while awake, or a disengage
+        self.awareness_sleep = min(self.awareness_sleep + ((s._RECOVERY_FACTOR_MAX - s._RECOVERY_FACTOR_MIN) *
+                                   (1. - self.awareness_sleep) + s._RECOVERY_FACTOR_MIN) * self._sleep_step, 1.)
+
+    a = self.awareness_sleep
+    lvl = 3 if a <= 0. else 2 if a <= self._sleep_threshold_prompt else 1 if a <= self._sleep_threshold_pre else 0
+    # count each new sleep green alert (commaai ad0171a72: alert 1 onset, 20 s cooldown)
+    if lvl >= 1 and self.sleep_lvl == 0 and self.sleep_alert_1_cnt_cooldown == 0:
+      self.sleep_alert_1_cnt = min(self.sleep_alert_1_cnt + 1, s._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT)
+      self.sleep_alert_1_cnt_cooldown = s._SLEEP_ALERT_1_CNT_COOLDOWN
+      cloudlog.warning(f"sleep2pnw: sleep alert {self.sleep_alert_1_cnt}/{s._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT}")
+    self.sleep_lvl = lvl
+    if lvl == 0:
+      return
+
+    names = self.current_events.names
+    other_lvl = max((DM_ALERT_LEVEL.get(n, 0) for n in names), default=0)
+    if lvl <= other_lvl:
+      return  # the distraction path already shows an alert at least this severe (and counted it)
+    if lvl == 3:
+      self.terminal_time += 1
+      if awareness_prev > 0.:
+        self.terminal_alert_cnt += 1
+    keep = [n for n in names if n not in DM_ALERT_LEVEL]
+    self._reset_events()
+    for n in keep:
+      self.current_events.add(n)
+    self.current_events.add(SLEEP_ALERT[lvl])
+
+  def _update_distraction_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed):
     # sleep2pnw: ported from commaai ad0171a72, too many sleep alerts block engagement until the next ignition cycle
     if self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT:
       if not self.too_distracted:
@@ -580,17 +660,9 @@ class DriverMonitoring:
     # Active mode = model can see driver. Passive mode (face lost, model uncertain)
     # falls through to the unchanged single-counter wheel-touch logic below.
     if self.active_monitoring_mode:
-      # sleep2pnw: sleep counts on its own counter. A wheel/pedal touch clears it only when the driver is not
-      # asleep in this frame (a slumped arm can press the wheel); it clears the pose/phone counters as before.
-      sleep_this_frame = (DistractedType.DISTRACTED_SLEEP in self.distracted_types
-                          and self.face_detected and self.pose.low_std)
       if driver_engaged:
-        if not sleep_this_frame:
-          self._reset_awareness()
-          return
-        awareness_sleep = self.awareness_sleep
         self._reset_awareness()
-        self.awareness_sleep = awareness_sleep
+        return
 
       pose_distracted_this_frame = (
         (DistractedType.DISTRACTED_POSE in self.distracted_types
@@ -614,11 +686,14 @@ class DriverMonitoring:
       def _standstill_lift(awareness, step, t_pre):
         return max(awareness, t_pre + step) if awareness > 0. else awareness
 
+      # lifted whether or not the driver is still distracted in this frame (looking back at the road at a stop too)
+      if standstill:
+        self.awareness_pose = _standstill_lift(self.awareness_pose, self._pose_step, self._pose_threshold_pre)
+        self.awareness_phone = _standstill_lift(self.awareness_phone, self._phone_step, self._phone_threshold_pre)
+
       # POSE counter: decay if distracted, snap-back to 1.0 after debounced clear
       if pose_distracted_this_frame:
-        if pose_standstill_exempt:
-          self.awareness_pose = _standstill_lift(self.awareness_pose, self._pose_step, self._pose_threshold_pre)
-        elif not pose_always_on_red_exempt:
+        if not (pose_standstill_exempt or pose_always_on_red_exempt):
           self.awareness_pose = max(self.awareness_pose - self._pose_step, -0.1)
         self._pose_clear_frames = 0
       else:
@@ -628,9 +703,7 @@ class DriverMonitoring:
 
       # PHONE counter: decay if distracted, snap-back to 1.0 after debounced clear
       if phone_distracted_this_frame:
-        if phone_standstill_exempt:
-          self.awareness_phone = _standstill_lift(self.awareness_phone, self._phone_step, self._phone_threshold_pre)
-        elif not phone_always_on_red_exempt:
+        if not (phone_standstill_exempt or phone_always_on_red_exempt):
           self.awareness_phone = max(self.awareness_phone - self._phone_step, -0.1)
         self._phone_clear_frames = 0
       else:
@@ -638,20 +711,8 @@ class DriverMonitoring:
         if self._phone_clear_frames >= self.settings._RECOVERY_DEBOUNCE_FRAMES:
           self.awareness_phone = 1.
 
-      # SLEEP counter (sleep2pnw): strict stock timers in every DmMode. At standstill it holds at the green threshold
-      # (commaai policy) but is never lifted back; it recovers gradually at the stock recovery rate, not by snap-back.
-      if sleep_this_frame:
-        sleep_reaching_pre = self.awareness_sleep - self._sleep_step <= self._sleep_threshold_pre
-        sleep_always_on_red_exempt = always_on_valid and not op_engaged and (self.awareness_sleep - self._sleep_step <= 0)
-        if not ((standstill and sleep_reaching_pre) or sleep_always_on_red_exempt):
-          self.awareness_sleep = max(self.awareness_sleep - self._sleep_step, -0.1)
-      elif self.awareness_sleep > 0.:
-        s = self.settings
-        self.awareness_sleep = min(self.awareness_sleep + ((s._RECOVERY_FACTOR_MAX - s._RECOVERY_FACTOR_MIN) *
-                                   (1. - self.awareness_sleep) + s._RECOVERY_FACTOR_MIN) * self._sleep_step, 1.)
-
       # Combined awareness for UI/state compatibility
-      self.awareness = min(self.awareness_pose, self.awareness_phone, self.awareness_sleep)
+      self.awareness = min(self.awareness_pose, self.awareness_phone)
 
       # PNW glare: recover the PASSIVE counter while fully attentive in active mode. Stock keeps
       # awareness_passive frozen here (this branch returns early), so under flapping glare it only ever
@@ -669,15 +730,7 @@ class DriverMonitoring:
         return 0
       pose_lvl  = _level(self.awareness_pose,  self._pose_threshold_pre,  self._pose_threshold_prompt)
       phone_lvl = _level(self.awareness_phone, self._phone_threshold_pre, self._phone_threshold_prompt)
-      sleep_lvl = _level(self.awareness_sleep, self._sleep_threshold_pre, self._sleep_threshold_prompt)
-      alert_lvl = max(pose_lvl, phone_lvl, sleep_lvl)
-
-      # sleep2pnw: count each new sleep green alert (commaai ad0171a72: alert 1 onset, 20 s cooldown)
-      if sleep_lvl >= 1 and self._sleep_lvl_prev == 0 and self.sleep_alert_1_cnt_cooldown == 0:
-        self.sleep_alert_1_cnt = min(self.sleep_alert_1_cnt + 1, self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT)
-        self.sleep_alert_1_cnt_cooldown = self.settings._SLEEP_ALERT_1_CNT_COOLDOWN
-        cloudlog.warning(f"sleep2pnw: sleep alert {self.sleep_alert_1_cnt}/{self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT}")
-      self._sleep_lvl_prev = sleep_lvl
+      alert_lvl = max(pose_lvl, phone_lvl)
 
       if alert_lvl == 3:
         self.terminal_time += 1
@@ -758,7 +811,7 @@ class DriverMonitoring:
       "faceDetected": self.face_detected,
       "isDistracted": self.driver_distracted,
       "distractedType": sum(self.distracted_types),
-      "awarenessStatus": self.awareness,
+      "awarenessStatus": min(self.awareness, self.awareness_sleep),  # sleep2pnw: sleep red -> forceDecel too
       "posePitchOffset": self.pose.pitch_offseter.filtered_stat.mean(),
       "posePitchValidCount": self.pose.pitch_offseter.filtered_stat.n,
       "poseYawOffset": self.pose.yaw_offseter.filtered_stat.mean(),

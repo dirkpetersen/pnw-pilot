@@ -116,12 +116,13 @@ def test_wheel_touch_does_not_clear_sleep_while_asleep():
   assert ev[at(SLEEP_TO_RED + 0.3)] == [EventName.driverDistracted]
 
 
-def test_wheel_touch_while_awake_clears_sleep():
+def test_wheel_touch_clears_sleep_only_after_2s_awake():
   dm = _dm("relaxed")
-  msgs = [ASLEEP] * at(SLEEP_TO_ORANGE + 1) + [AWAKE] * at(1)
-  touch = [False] * at(SLEEP_TO_ORANGE + 1) + [True] * at(1)
+  t0 = SLEEP_TO_ORANGE + 1
+  msgs = [ASLEEP] * at(t0) + [AWAKE] * at(3)
+  touch = [False] * at(t0) + [True] * at(3)
   ev = _run(dm, msgs, touch=touch)
-  assert ev[at(SLEEP_TO_ORANGE + 0.5)] == [EventName.promptDriverDistracted]
+  assert ev[at(t0 + 1.5)] == [EventName.promptDriverDistracted]  # touch + 1.5 s awake: not yet
   assert ev[-1] == []
   assert dm.awareness_sleep == 1.
 
@@ -137,7 +138,9 @@ def test_sleep_recovers_gradually_not_by_snap_back():
   dm = _dm("off")
   _run(dm, [ASLEEP] * at(SLEEP_TO_ORANGE + 0.5))
   a0 = dm.awareness_sleep
-  _run(dm, [AWAKE])
+  _run(dm, [AWAKE] * at(1.9))
+  assert dm.awareness_sleep == a0  # held during the 2 s awake debounce
+  _run(dm, [AWAKE] * 4)
   assert a0 < dm.awareness_sleep < 1.
   _run(dm, [AWAKE] * at(5))
   assert dm.awareness_sleep == 1.
@@ -229,3 +232,259 @@ def test_passive_mode_orange_goes_away_at_a_stop():
   ev = _run(_dm("off"), msgs, standstill=standstill)
   assert ev[at(t_stop - 0.2)] == [EventName.promptDriverUnresponsive]
   assert ev[at(t_stop + 1)] == []
+
+
+# ---- Fable review 921ca9725, findings 1/2/4/7: the sleep counter must not recover without positive awake evidence ----
+
+NO_FACE = make_msg(sleep=1.)
+NO_FACE.leftDriverData.faceProb = 0.
+HIGH_STD = make_msg(sleep=1.)
+HIGH_STD.leftDriverData.faceOrientationStd = [1., 1., 1.]
+
+
+def _first(ev, name):
+  return next((i * DT_DMON for i, e in enumerate(ev) if name in e), None)
+
+
+def _mix(a, b, frac_a, n):
+  # deterministic interleave: frac_a of the frames are `a`
+  out, acc = [], 0.
+  for _ in range(n):
+    acc += frac_a
+    if acc >= 1.:
+      acc -= 1.
+      out.append(a)
+    else:
+      out.append(b)
+  return out
+
+
+@pytest.mark.parametrize("other", [NO_FACE, HIGH_STD], ids=["face_60pct", "low_std_60pct"])
+def test_asleep_with_partial_face_or_std_still_goes_red(other):
+  ev = _run(_dm("relaxed"), _mix(ASLEEP, other, 0.6, at(60)))
+  # held until green (3 s / 0.6 = 5 s), then the no-evidence frames count too: red at 5 + 8 = 13 s
+  assert _first(ev, EventName.preDriverDistracted) == pytest.approx(SLEEP_TO_GREEN / 0.6, abs=0.3)
+  assert _first(ev, EventName.driverDistracted) == pytest.approx(SLEEP_TO_GREEN / 0.6 + SLEEP_TO_RED - SLEEP_TO_GREEN, abs=0.3)
+
+
+@pytest.mark.parametrize("duty", [0.5, 0.7, 0.8])
+def test_sleep_prob_flicker_still_goes_red(duty):
+  # 0.9 / 0.4 flicker: the 0.4 frames are awake evidence but never 2 s in a row, so the counter only decays or holds
+  ev = _run(_dm("relaxed"), _mix(make_msg(sleep=0.9), make_msg(sleep=0.4), duty, at(60)))
+  assert _first(ev, EventName.driverDistracted) == pytest.approx(SLEEP_TO_RED / duty, abs=1.)
+
+
+@pytest.mark.parametrize("p", [0.49, 0.5])
+def test_just_at_or_under_threshold_is_awake(p):
+  dm = _dm("off")
+  _run(dm, [make_msg(sleep=p)] * at(15))
+  assert dm.awareness_sleep == 1. and dm.sleep_lvl == 0
+
+
+def test_just_over_threshold_is_asleep():
+  ev = _run(_dm("off"), [make_msg(sleep=0.51)] * at(15))
+  assert _first(ev, EventName.driverDistracted) == pytest.approx(SLEEP_TO_RED, abs=0.2)
+
+
+def test_nodding_4s_asleep_2s_head_down_still_goes_red():
+  ev = _run(_dm("relaxed"), ([ASLEEP] * at(4) + [NO_FACE] * at(2)) * 6)
+  assert _first(ev, EventName.driverDistracted) is not None
+
+
+def test_head_drops_out_of_view_at_orange_alert_stays():
+  t0 = SLEEP_TO_ORANGE + 1
+  ev = _run(_dm("relaxed"), [ASLEEP] * at(t0) + [NO_FACE] * at(60))
+  # Carbon: orange must not self-heal when the head droops out of view; the countdown goes on to red at 11 s
+  assert all(DM_lvl(e) >= 2 for e in ev[at(t0):])
+  assert _first(ev, EventName.driverDistracted) == pytest.approx(SLEEP_TO_RED, abs=0.2)
+  assert all(DM_lvl(e) == 3 for e in ev[at(SLEEP_TO_RED + 0.5):])  # red also past the 30 s face-loss grace
+
+
+def test_face_lost_before_green_holds_not_decays():
+  # one sleepy frame then 20 s of no face (glare): no false sleep alert from the no-evidence frames
+  dm = _dm("relaxed")
+  ev = _run(dm, [ASLEEP] * at(1) + [NO_FACE] * at(20))
+  assert all(not (set(e) & {EventName.promptDriverDistracted, EventName.driverDistracted}) for e in ev[:at(20)])
+  assert dm.sleep_lvl == 0 and dm.awareness_sleep < 1.
+
+
+def DM_lvl(names):
+  return max((helpers.DM_ALERT_LEVEL.get(n, 0) for n in names), default=0)
+
+
+def test_touch_held_with_one_awake_frame_every_2_5s_still_alerts():
+  frames = []
+  for _ in range(24):
+    frames += [ASLEEP] * (at(2.5) - 1) + [make_msg(sleep=0.45)]
+  n = len(frames)
+  ev = _run(_dm("relaxed"), frames, touch=[True] * n)
+  assert _first(ev, EventName.driverDistracted) is not None
+
+
+def test_touch_held_with_face_lost_frames_still_alerts():
+  frames = []
+  for _ in range(12):
+    frames += [ASLEEP] * (at(4.5) - 1) + [NO_FACE]
+  ev = _run(_dm("relaxed"), frames, touch=[True] * len(frames))
+  assert _first(ev, EventName.driverDistracted) is not None
+
+
+def test_red_then_face_lost_frame_with_wheel_pressed_stays_red():
+  dm = _dm("off")
+  _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
+  ev = _run(dm, [NO_FACE] * at(3), touch=[True] * at(3))
+  assert all(EventName.driverDistracted in e for e in ev)
+  assert dm.awareness_sleep <= 0.
+
+
+def test_all_nan_model_output_counts_as_asleep(monkeypatch):
+  errors = []
+  monkeypatch.setattr(helpers.cloudlog, "error", lambda m, *a, **k: errors.append(m))
+  nan = float("nan")
+  msg = make_msg(sleep=nan)
+  d = msg.leftDriverData
+  d.faceProb = d.leftEyeProb = d.rightEyeProb = d.leftBlinkProb = d.rightBlinkProb = d.phoneProb = nan
+  d.faceOrientation = [nan] * 3
+  d.facePosition = [nan] * 2
+  d.faceOrientationStd = [nan] * 3
+  d.facePositionStd = [nan] * 2
+  ev = _run(_dm("relaxed"), [msg] * at(15))
+  assert _first(ev, EventName.driverDistracted) == pytest.approx(SLEEP_TO_RED, abs=0.2)
+  assert errors and "invalid sleepProb" in errors[0]
+
+
+def test_always_on_disengaged_sleep_alerts_but_never_red():
+  dm = _dm("relaxed")
+  dm.always_on = True
+  ev = _run(dm, [ASLEEP] * at(30), engaged=False)
+  assert _first(ev, EventName.promptDriverDistracted) == pytest.approx(SLEEP_TO_ORANGE, abs=0.2)
+  assert _first(ev, EventName.driverDistracted) is None
+
+
+def test_disengaged_without_always_on_is_quiet_and_resets():
+  dm = _dm("relaxed")
+  _run(dm, [ASLEEP] * at(SLEEP_TO_ORANGE + 1))
+  ev = _run(dm, [ASLEEP] * at(10), engaged=False)
+  assert all(e == [] for e in ev) and dm.awareness_sleep == 1.
+
+
+def test_stop_does_not_lift_red_pose_or_red_sleep():
+  stop = SLEEP_TO_RED + 1
+  standstill = [False] * at(stop) + [True] * at(3)
+  for msg in (POSE_DISTRACTED, ASLEEP):
+    ev = _run(_dm("off"), [msg] * at(stop + 3), standstill=standstill)
+    assert ev[-1] == [EventName.driverDistracted]
+
+
+def test_phone_orange_goes_away_at_a_stop():
+  phone = make_msg()
+  phone.leftDriverData.phoneProb = 1.
+  stop = SLEEP_TO_ORANGE + 1
+  ev = _run(_dm("off"), [phone] * at(stop + 3), standstill=[False] * at(stop) + [True] * at(3))
+  assert ev[at(stop - 0.2)] == [EventName.promptDriverDistracted]
+  assert ev[at(stop + 0.5)] == []
+
+
+def test_awareness_status_carries_sleep_red():
+  dm = _dm("off")
+  _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
+  assert dm.get_state_packet().driverMonitoringState.awarenessStatus < 0.  # controlsd forceDecel
+
+
+class _SM(dict):
+  pass
+
+
+def _sm(ds, enabled, lateral_only):
+  from cereal import messaging
+  sm = _SM()
+  cs = messaging.new_message('carState').carState
+  cs.vEgo = 25.
+  cs.gearShifter = "drive"
+  sm['carState'] = cs
+  sd = messaging.new_message('selfdriveState').selfdriveState
+  sd.enabled = enabled
+  sm['selfdriveState'] = sd
+  mads = messaging.new_message('madsState').madsState
+  mads.available = True
+  mads.lateralOnly = lateral_only
+  sm['madsState'] = mads
+  mv = messaging.new_message('modelV2').modelV2
+  mv.meta.disengagePredictions.brakeDisengageProbs = [0.]
+  sm['modelV2'] = mv
+  lc = messaging.new_message('liveCalibration').liveCalibration
+  lc.rpyCalib = [0., 0., 0.]
+  sm['liveCalibration'] = lc
+  sm['driverStateV2'] = ds
+  return sm
+
+
+@pytest.mark.parametrize("enabled,lateral_only,expect", [(True, False, True), (False, True, True), (False, False, False)])
+def test_run_step_sleep_runs_under_mads_lateral_only(enabled, lateral_only, expect):
+  dm = _dm("relaxed")
+  ev = []
+  for _ in range(at(SLEEP_TO_ORANGE + 0.5)):
+    dm.run_step(_sm(ASLEEP, enabled, lateral_only))
+    ev.append(dm.current_events.names)
+  assert (EventName.promptDriverDistracted in ev[-1]) == expect
+
+
+# ---- dmSleep telemetry (sleeplog_pnw) ----
+
+def _logger(lines, t):
+  from openpilot.selfdrive.monitoring.sleeplog_pnw import SleepLogger
+  return SleepLogger(write_fn=lines.append, threaded=False, clock=lambda: t[0])
+
+
+def test_sleeplog_one_record_per_second_only_while_active():
+  import json
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  for i in range(at(5)):
+    _run(dm, [make_msg(sleep=0.3 if i == 5 else 0.01)], engaged=i < at(2.5))
+    lg.step(dm, dm.sleep_prob)
+    t[0] += DT_DMON
+  recs = [json.loads(x) for x in lines]
+  assert len(recs) == 2  # 2 s engaged, nothing after the disengage
+  assert recs[0]["ev"] == "dmSleep" and recs[0]["spMax"] == 0.3 and recs[0]["spN"] == recs[0]["face"] > 0
+  assert recs[0]["aw"] == 1. and recs[0]["lvl"] == 0 and recs[0]["n1"] == 0 and recs[0]["lock"] is False
+
+
+def test_sleeplog_counts_invalid_values():
+  import json
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  for _ in range(at(1.2)):
+    _run(dm, [make_msg(sleep=float("nan"))])
+    lg.step(dm, float("nan"))
+    t[0] += DT_DMON
+  rec = json.loads(lines[0])
+  assert rec["spMax"] is None and rec["spN"] == 0 and rec["spBad"] > 0
+
+
+def test_sleeplog_write_failure_is_logged(monkeypatch):
+  from openpilot.selfdrive.monitoring import sleeplog_pnw
+  logged = []
+  monkeypatch.setattr(sleeplog_pnw.cloudlog, "exception", lambda m, *a, **k: logged.append(m))
+
+  def boom(_line):
+    raise OSError("disk full")
+  t = [0.]
+  lg = sleeplog_pnw.SleepLogger(write_fn=boom, threaded=False, clock=lambda: t[0])
+  dm = _dm("off")
+  for _ in range(at(1.2)):
+    _run(dm, [AWAKE])
+    lg.step(dm, 0.)
+    t[0] += DT_DMON
+  assert lg.write_errors == 1 and "FAILED" in logged[0]
+
+
+def test_looking_back_at_the_road_at_a_stop_clears_orange_at_once():
+  # Carbon finding 4: the stop lift must not need the driver to stay distracted
+  stop = SLEEP_TO_ORANGE + 1
+  msgs = [POSE_DISTRACTED] * at(stop) + [AWAKE] * at(3)
+  ev = _run(_dm("off"), msgs, standstill=[False] * at(stop) + [True] * at(3))
+  assert ev[at(stop - 0.2)] == [EventName.promptDriverDistracted]
+  assert ev[at(stop) + 1] == []
