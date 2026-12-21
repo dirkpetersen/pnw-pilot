@@ -125,8 +125,6 @@ def model_packet(model_output: np.ndarray, output_slices, nonfinite: NonFiniteGu
 
 
 def main():
-  config_realtime_process(7, 5)
-
   cloudlog.warning("connecting to driver stream")
   vipc_client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_DRIVER, True)
   while not vipc_client.connect(False):
@@ -138,6 +136,7 @@ def main():
 
   model = ModelState(cam_w, cam_h)
   cloudlog.warning("models loaded, dmonitoringmodeld starting")
+  config_realtime_process(7, 5)  # scarab2pnw: after the load, as modeld, so unpickling does not run as RT on core 7
 
   sm = SubMaster(["liveCalibration"])
   pm = PubMaster(["driverStateV2"])
