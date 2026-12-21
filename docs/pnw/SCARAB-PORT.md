@@ -58,9 +58,13 @@ The 1.0 model blob (oid `586696c9...840c`) is **not** on commaai's GitLab LFS
 (`gitlab.com/commaai/openpilot-lfs`): the batch API answers 404 (checked again 2026-12-20). All 249 LFS
 objects this branch needs were uploaded to pnw-pilot's own GitHub LFS, so `.lfsconfig` now has
 `lfs.url = https://github.com/dirkpetersen/pnw-pilot.git/info/lfs` and no GitLab `pushurl` (pushes go to the
-same GitHub LFS). The GitHub workflows use `git lfs pull` with `.lfsconfig`. The device updater
-(`system/updated/updated.py`) gets the LFS objects through the git-lfs smudge filter during its
-`git checkout` (correction 2026-12-20: earlier text said `git lfs pull`).
+same GitHub LFS). The GitHub workflows use `git lfs pull` with `.lfsconfig`. Until this branch the device updater
+(`system/updated/updated.py`) got the LFS objects through the git-lfs smudge filter during its
+`git checkout`; the smudge filter passes the whole object through git's memory, and on the 3X that ran out
+of memory on the 60.9 MB lebowski model (LEBOWSKI2PNW.md). Now, as in openpilot 1.0, the updater checks out
+with the smudge filter off and then runs `git lfs pull`, which writes the objects to disk directly and reads
+the `.lfsconfig` of the new tree. NOT yet run on the device: the first update to this branch is the test
+(watch `UpdaterState`, `LastUpdateException` and the staged `driving_supercombo.onnx` size, 69699274).
 
 Staged-tree check (`check_lfs_models`, in `finalize_update` before the update is marked consistent): every
 LFS file in `selfdrive/modeld/models` must have the size and sha256 of its LFS pointer in git. A pointer
