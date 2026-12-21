@@ -114,13 +114,14 @@ def invalid_copies(last: dict) -> dict:
   """scarab2pnw: for a dropped (non-finite) frame, each service's last good message marked valid=False.
 
   The content stays sensible for a consumer that does not check valid; selfdrived sees the invalid
-  modelV2 and raises commIssue. Before the first good frame it is a default message.
+  modelV2 and raises commIssue. Before the first good frame there is nothing to copy, and nothing is sent: a
+  default message has empty lists, which a consumer that indexes them (calibrationd) would crash on. That is the
+  same as modeld still starting, and NonFiniteGuard logs every bad frame.
   """
   out = {}
-  for svc in ('modelV2', 'drivingModelData', 'cameraOdometry'):
+  for svc, good in last.items():
     msg = messaging.new_message(svc, valid=False)
-    if svc in last:
-      setattr(msg, svc, getattr(last[svc], svc))
+    setattr(msg, svc, getattr(good, svc))
     out[svc] = msg
   return out
 

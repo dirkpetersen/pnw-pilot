@@ -93,10 +93,14 @@ def test_invalid_copies_keep_the_last_good_content():
   from openpilot.cereal import messaging
   good = messaging.new_message('modelV2')
   good.modelV2.frameId = 42
-  out = invalid_copies({'modelV2': good})
-  assert set(out) == {'modelV2', 'drivingModelData', 'cameraOdometry'}
+  out = invalid_copies({'modelV2': good, 'cameraOdometry': messaging.new_message('cameraOdometry')})
+  assert set(out) == {'modelV2', 'cameraOdometry'}
   assert all(not msg.valid for msg in out.values())
   assert out['modelV2'].modelV2.frameId == 42
+
+
+def test_nothing_is_sent_before_the_first_good_frame():
+  assert invalid_copies({}) == {}  # a default message has empty lists (calibrationd indexes them)
 
 
 def _dm_slices():

@@ -274,7 +274,9 @@ def main() -> NoReturn:
     timeout = 0 if sm.frame == -1 else 100
     sm.update(timeout)
 
-    if sm.updated['cameraOdometry']:
+    # scarab2pnw: an invalid cameraOdometry (a dropped camera frame, no liveCalibration seen yet, or modeld's re-sent
+    # copy of the last good frame after a non-finite model output) must not be fed into the calibration
+    if sm.updated['cameraOdometry'] and sm.valid['cameraOdometry']:
       calibrator.handle_v_ego(sm['carState'].vEgo)
       new_rpy = calibrator.handle_cam_odom(sm['cameraOdometry'].trans,
                                            sm['cameraOdometry'].rot,
