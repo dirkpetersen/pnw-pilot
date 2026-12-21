@@ -1,5 +1,5 @@
 ---
-updated: 2026-07-18          # git-derived; bump when you edit this file
+updated: 2026-12-20          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
@@ -52,6 +52,33 @@ Two independent awareness counters run in active mode; the more-severe one drive
 `min()`, snap-back to 1.0 after 2 s clean (`_RECOVERY_DEBOUNCE_FRAMES`). Passive mode (face lost /
 model uncertain) falls through to stock single-counter wheel-touch logic. `_PHONE_THRESH=0.6`,
 `_MAX_TERMINAL_ALERTS=10` remain as before.
+
+### Sleep counter (sleep2pnw, 2026-12-20) and maneuver/stop rules (dmturn2pnw, dmstop2pnw)
+
+A third counter, `awareness_sleep`, runs in active mode next to pose and phone. It counts a frame when
+`sleepProb > 0.5` (commaai `f14f4ca60`; the DM model's `sleep_prob_{lhd,rhd}` slice, sigmoid, 0..1) with a face
+and low pose std. Its timers are fixed to the strict stock values in every `DmMode` and every `dm.json` tier:
+green at 3 s, orange at 5 s, red at 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
+
+- A wheel or pedal touch clears the sleep counter only when the driver is not asleep in that frame.
+- No 2 s snap-back: it recovers gradually at the stock recovery rate, and a red sleep alert stays until a touch
+  while awake or a disengage.
+- At standstill it holds at the green threshold (commaai policy), but an orange or red sleep alert does not go away
+  when the car stops.
+- 15 sleep green alerts (one count per 20 s at most, commaai `ad0171a72`) set `DriverTooDistracted`: no engagement
+  until the next ignition cycle.
+- An invalid `sleepProb` (NaN, inf, outside 0..1) counts as asleep and is logged with `cloudlog.error`.
+- Sleep shows in `driverMonitoringState.distractedType` as bit `1 << 3`. The alerts are the normal
+  `preDriverDistracted` / `promptDriverDistracted` / `driverDistracted` events.
+- Not ported: commaai `fa789752b` always-on sleep warning while disengaged (it needs a new `sleepWarning` event in
+  `log.capnp`).
+- The 0.5 threshold is commaai's value for its newer model. On our model, 10 laptop log segments of an awake driver
+  read at most 0.025. Real sleep was never measured on our model.
+
+Turning (commaai `5dcaf3bef`): above 30 deg steering angle, 0.15 of the extra angle (max 0.39 rad) is taken off
+the head yaw error toward the turn, so looking into a turn is not pose distraction. At a stop (commaai `19d56f685`)
+an orange pose or phone alert is lifted back to the green threshold, so it goes away; in the passive wheel-touch
+path the stock commaai change applies (hold at green, recover at a stop, no always-on low-speed exemption).
 
 ### GLARE Layer-C knobs (unchanged, apply in every mode)
 
