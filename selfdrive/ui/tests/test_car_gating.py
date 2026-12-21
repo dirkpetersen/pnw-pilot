@@ -105,16 +105,16 @@ def run_update(monkeypatch, car, stored=None):
   return me, params
 
 
-@pytest.mark.parametrize("car", ["tesla", "lightning"])
+@pytest.mark.parametrize("car", ["tesla", "lightning", "can_ford"])
 def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   stored = {"DisableCoopSteer": True, "TeslaCommaOverridesFsd": True,
             "DisableEverDrive": True, "DisableFordSignSpeedLimit": True, "DisableMapdCarGps": True, "DisableFordConvenience": True,
-            "DisableSharpTurnHandsAlert": True, "FordAngleLateral": False}
+            "DisableSharpTurnHandsAlert": True, "FordAngleLateral": False, "AllowFordLkaFallback": True}
   me, params = run_update(monkeypatch, car, dict(stored))
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction"):
+                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -123,7 +123,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   assert me._toggles[SETTABLE_EVERYWHERE].enabled is True
   assert params.writes == [], "greying is display only: the stored params are never written"
   for k in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-            "DisableFordConvenience", "DisableSharpTurnHandsAlert"):
+            "DisableFordConvenience", "DisableSharpTurnHandsAlert", "AllowFordLkaFallback"):
     assert params.vals[k] is True
 
 
@@ -257,7 +257,7 @@ def test_lka_fallback_row_exists_defaults_off_and_is_registered():
   import inspect
   import re
   from pathlib import Path
-  assert "next drive start" in T.DESCRIPTIONS["AllowFordLkaFallback"]
+  assert "reboot of the comma or a full ignition-off" in T.DESCRIPTIONS["AllowFordLkaFallback"]
   assert T.car_gate(PnwVehicle(CARS["can_ford"]), "AllowFordLkaFallback")[0] is False
   hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
   assert re.search(r'\{"AllowFordLkaFallback", \{PERSISTENT, BOOL, "0"\}\}', hdr)
@@ -265,3 +265,27 @@ def test_lka_fallback_row_exists_defaults_off_and_is_registered():
   i = init.index('"AllowFordLkaFallback": (')
   block = init[i:init.index("\n      ),", i)]
   assert "Allow Ford lane keeping as fallback" in block and block.rstrip().rstrip(",").endswith("False")
+
+
+
+def _ford_cp(param):
+  return SimpleNamespace(brand="ford", safetyConfigs=[SimpleNamespace(safetyParam=param)])
+
+
+@pytest.mark.parametrize("toggle, param, want", [
+  (True, 2 | 0x2000, "active"),
+  (False, 2, "off"),
+  (True, 2, "takes effect after a reboot or full ignition-off"),   # parked + charging: card never re-ran
+  (False, 2 | 0x2000, "still active until a reboot or full ignition-off"),
+])
+def test_lka_fallback_status_shows_what_the_panda_runs(toggle, param, want):
+  """Carbon round 2 BLOCK: the bit is set only at car init, and the Lightning stays on while parked and charging (Rule 3),
+  so the row must show the LIVE state, not only the switch."""
+  assert T.lka_fallback_status(toggle, _ford_cp(param)) == want
+
+
+def test_lka_fallback_status_unknown_or_other_car():
+  assert "next start" in T.lka_fallback_status(True, None)
+  assert T.lka_fallback_status(False, None) == "off"
+  tesla = SimpleNamespace(brand="tesla", safetyConfigs=[SimpleNamespace(safetyParam=0x2000)])
+  assert "next start" in T.lka_fallback_status(True, tesla)  # 0x2000 means something else on another brand

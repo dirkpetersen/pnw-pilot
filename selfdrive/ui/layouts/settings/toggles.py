@@ -269,7 +269,9 @@ DESCRIPTIONS = {
     "By default openpilot always sends its own lane keeping frame, so Ford's own Lane Keeping Aid and lane-departure " +
     "vibration do not work while the truck runs openpilot. Turn this ON to let Ford's lane keeping work whenever " +
     "openpilot is not steering; openpilot takes over again as soon as it steers. CAN FD Fords (F-150 Lightning) only. " +
-    "Takes effect at the next drive start."
+    "It is set in the panda when openpilot starts with the car, so it takes effect after a reboot of the comma or a " +
+    "full ignition-off. Parked and charging, the truck stays on, so shifting into Drive does not apply it. " +
+    "The row shows whether the running drive has it."
   ),
   # toggles2pnw: troubleshooting switch for everything the comma WRITES to the Ford over CAN that is not driving control.
   "DisableFordConvenience": tr_noop(
@@ -318,6 +320,24 @@ def sleep_status_text(disabled: bool, raw) -> str:
   return "off, sleep is only logged" if disabled else "on"
 
 
+FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FALLBACK
+
+
+def lka_fallback_status(toggle_on: bool, CP) -> str:
+  """lkafwd2pnw: what the panda runs with, against the toggle. The bit is set at car init (opendbc ford/interface.py)
+  and the truck stays on while parked and charging, so a changed toggle can wait a long time: say so, never hide it."""
+  try:
+    cfgs = list(CP.safetyConfigs) if CP is not None else []
+    active = bool(cfgs) and bool(int(cfgs[-1].safetyParam) & FORD_SAFETY_LKA_FALLBACK)
+  except (AttributeError, TypeError, ValueError) as e:
+    return f"error safety param unreadable ({e})"
+  if CP is None or not cfgs or str(getattr(CP, 'brand', '')) != "ford":  # other brands use 0x2000 for other things
+    return tr("on, takes effect at the next start in the truck") if toggle_on else tr("off")
+  if active == toggle_on:
+    return tr("active") if active else tr("off")
+  return tr("takes effect after a reboot or full ignition-off") if toggle_on else tr("still active until a reboot or full ignition-off")
+
+
 def car_gate(veh, param: str) -> tuple[bool, str | None]:
   """(operable, reason it is greyed or None) for a car-gated toggle. Unknown car -> operable (troubleshooting toggles must be
   settable while parked at home). A param not in the table is operable."""
@@ -337,6 +357,8 @@ class TogglesLayout(Widget):
     self._cdb_text_v = cdb_status.STARTING_TEXT
     self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
     self._sleep_text_v = ""
+    self._lkafb_read_at = -1e9  # lkafwd2pnw: throttle for the status line
+    self._lkafb_text = ""
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
@@ -570,7 +592,7 @@ class TogglesLayout(Widget):
       # lkafwd2pnw: opt-IN; greyed (CAR_GATED, PnwVehicle.ford_lka_fallback) off a CAN FD Ford. Read once at car init (it is
       # a panda safety-param bit), so it applies at the next drive start; needs_restart stays False like DisableMapdCarGps.
       "AllowFordLkaFallback": (
-        lambda: tr("Allow Ford lane keeping as fallback"),
+        lambda: tr("Allow Ford lane keeping as fallback") + self._lka_fallback_title_suffix(),
         DESCRIPTIONS["AllowFordLkaFallback"],
         "chffr_wheel.png",
         False,
@@ -728,6 +750,11 @@ class TogglesLayout(Widget):
       if param == "DisableSleepDetection":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableSleepDetection"]) + "\n\nStatus: " + self._sleep_text())
 
+      # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
+      if param == "AllowFordLkaFallback":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
+                               + self._grey_suffix("AllowFordLkaFallback"))
+
       if param == "DisableCurveDbAutoInstall":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableCurveDbAutoInstall"]) + "\n\nStatus: " + self._curvedb_text())
 
@@ -797,6 +824,20 @@ class TogglesLayout(Widget):
       except UnknownKeyName as e:
         self._sleep_text_v = f"error status unavailable ({e})"
     return self._sleep_text_v
+
+  def _lka_fallback_text(self) -> str:
+    """lkafwd2pnw: the toggle against the safety param of the last car start, re-read at most every 2 s."""
+    now = time.monotonic()
+    if now - self._lkafb_read_at > 2.0:
+      self._lkafb_read_at = now
+      try:
+        self._lkafb_text = lka_fallback_status(self._params.get_bool("AllowFordLkaFallback"), ui_state.CP)
+      except UnknownKeyName as e:
+        self._lkafb_text = f"error status unavailable ({e})"
+    return self._lkafb_text
+
+  def _lka_fallback_title_suffix(self) -> str:
+    return f" - {self._lka_fallback_text()}"
 
   def _tailscale_title_suffix(self) -> str:
     word = ts_status.title_word(self._tailscale_text())
