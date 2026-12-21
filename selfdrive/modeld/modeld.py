@@ -33,7 +33,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, modeld_pkl_path, load_oob
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, modeld_pkl_path, load_oob, NonFiniteGuard
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -91,11 +91,19 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
-def check_finite(model_output: np.ndarray) -> None:
-  # scarab2pnw: a NaN would latch in controlsd's curvature rate limit and steer straight with no alert.
-  # Dying here gives processNotRunning. modeld has no restart_if_crash: it stays down until an ignition cycle or reboot.
-  if not np.isfinite(model_output).all():
-    raise RuntimeError(f"modeld: model output not finite ({np.count_nonzero(~np.isfinite(model_output))} of {model_output.size} values)")
+def invalid_copies(last: dict) -> dict:
+  """scarab2pnw: for a dropped (non-finite) frame, each service's last good message marked valid=False.
+
+  The content stays sensible for a consumer that does not check valid; selfdrived sees the invalid
+  modelV2 and raises commIssue. Before the first good frame it is a default message.
+  """
+  out = {}
+  for svc in ('modelV2', 'drivingModelData', 'cameraOdometry'):
+    msg = messaging.new_message(svc, valid=False)
+    if svc in last:
+      setattr(msg, svc, getattr(last[svc], svc))
+    out[svc] = msg
+  return out
 
 
 class ModelState:
@@ -108,6 +116,9 @@ class ModelState:
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    # scarab2pnw: float recurrent state is checked with the output (a NaN there feeds back); uint8 cannot be NaN
+    self.float_states = [nxt for name, nxt in self.state_pairs.items() if self.input_shapes[name][1].kind == 'f']
+    self.nonfinite = NonFiniteGuard('modeld')
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
 
@@ -145,6 +156,14 @@ class ModelState:
     self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
                         'M_inv': self.input_queues.pop('tfm')}
 
+  def reset_state(self) -> None:
+    """scarab2pnw: zero the recurrent state (queues) and the desire edge after a non-finite frame."""
+    for name, next_name in self.state_pairs.items():
+      shape, dtype = self.input_shapes[name]
+      for bufs, key in ((self.input_queues, name), (self.outputs, next_name)):
+        bufs[key] = Tensor(np.zeros(shape, dtype=dtype), device=bufs[key].device).realize()
+    self.prev_desire[:] = 0
+
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
 
@@ -165,7 +184,9 @@ class ModelState:
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     model_output = self.copy_outputs().numpy()[0]
-    check_finite(model_output)
+    if not self.nonfinite.ok(model_output, *(self.outputs[n].numpy() for n in self.float_states)):
+      self.reset_state()
+      return None
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
@@ -218,6 +239,7 @@ def main(demo=False):
                   "carControl", "controlsState", "liveDelay"])
 
   publish_state = PublishState()
+  last_good: dict = {}  # scarab2pnw: last published messages, re-sent as invalid for a dropped frame
   params = Params()
 
   # setup filter to track dropped frames
@@ -357,6 +379,10 @@ def main(demo=False):
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      last_good = {'modelV2': modelv2_send, 'drivingModelData': drivingdata_send, 'cameraOdometry': posenet_send}
+    else:
+      for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: non-finite frame, see NonFiniteGuard
+        pm.send(svc, msg)
     last_vipc_frame_id = meta_main.frame_id
 
 

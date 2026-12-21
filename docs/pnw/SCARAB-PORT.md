@@ -116,9 +116,19 @@ toward either side: lebowski 0.35 = 60 %, Scarab 0.35 = 70 %, Scarab 0.6 = 63 %.
 67 / 93 / 72 %. A too-high threshold misses an edge (the change toward a shoulder is not held off), so
 the hold-off stays an on-car check (test step 5).
 
-Non-finite model output: modeld raises `RuntimeError` ("model output not finite"). modeld has no
-`restart_if_crash`, so it stays down for the rest of the drive (processNotRunning, no engagement);
-an ignition cycle or reboot recovers.
+Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in modeld and dmonitoringmodeld:
+- One frame with a NaN/inf (modeld also checks its float recurrent state `state_desire_q`, `state_feat_q`):
+  the frame is not parsed. modeld re-sends its last good `modelV2`, `drivingModelData` and
+  `cameraOdometry` with `valid=False` and zeros the recurrent state; dmonitoringmodeld sends an empty
+  `driverStateV2` with `valid=False` (dmonitoringd then skips it and its own output goes invalid).
+  selfdrived raises `commIssue` (test: `selfdrive/selfdrived/tests/test_model_invalid_pnw.py`).
+  swaglog gets "model output not finite ... N in a row" for each frame.
+- 20 frames in a row (about 1 s): the process raises `RuntimeError`. modeld and dmonitoringmodeld have
+  no `restart_if_crash`, so they stay down for the rest of the drive (processNotRunning, no
+  engagement); an ignition cycle or reboot recovers.
+- MADS lateral-only (openpilot not engaged): `commIssue` and `processNotRunning` carry only
+  SOFT_DISABLE and NO_ENTRY. In the `disabled` state selfdrived shows only PERMANENT alerts, so MADS
+  drops lateral with the disengage chime and NO banner that says why. Not changed here.
 
 Speed floor: below 2.5 m/s the curvature is now `action / 6.25` (was `action / max(1, v)^2` in the
 old unused branch). Low-speed turns (parking lots, tight intersections) may feel weaker.

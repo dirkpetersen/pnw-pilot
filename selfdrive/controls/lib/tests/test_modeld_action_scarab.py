@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.modeld.modeld import check_finite, get_action_from_model
+from openpilot.selfdrive.modeld.helpers import MAX_NONFINITE_FRAMES, NonFiniteGuard
+from openpilot.selfdrive.modeld.modeld import ModelState, get_action_from_model, invalid_copies
 
 
 def _action(lat_accel, accel, v_ego):
@@ -22,29 +25,98 @@ def test_should_stop_from_action_head():
   assert not _action(0.0, 0.0, 1.0).shouldStop
 
 
-def test_non_finite_model_output_raises():
-  check_finite(np.zeros(8, dtype=np.float32))
-  for bad in (np.nan, np.inf):
-    out = np.zeros(8, dtype=np.float32)
-    out[3] = bad
-    with pytest.raises(RuntimeError, match="not finite"):
-      check_finite(out)
+def test_guard_drops_bad_frames_and_raises_on_a_run():
+  g = NonFiniteGuard('test', limit=3)
+  bad = np.array([0., np.nan], dtype=np.float32)
+  assert g.ok(np.zeros(2)) and g.count == 0
+  assert not g.ok(bad) and not g.ok(np.zeros(2), np.array([np.inf])) and g.count == 2
+  assert g.ok(np.zeros(2)) and g.count == 0 and g.total == 2  # recovered: the run starts again
+  g.ok(bad)
+  g.ok(bad)
+  with pytest.raises(RuntimeError, match="not finite for 3 frames"):
+    g.ok(bad)
 
 
-def test_run_checks_the_model_output():
-  # scarab2pnw: run() must call check_finite; a bare ModelState (no pkl) with fake parts, NaN in the output.
-  from types import SimpleNamespace
-  from openpilot.selfdrive.modeld.modeld import ModelState
+def _bare_model(output):
+  """A ModelState without a pkl: fake model parts, real NPY tensors for the recurrent state."""
+  from tinygrad.tensor import Tensor
   m = ModelState.__new__(ModelState)
   m.vision_input_names = []
   m.npy = {k: np.zeros(2, dtype=np.float32) for k in ('desire', 'traffic_convention', 'action_t')}
-  m.prev_desire = np.zeros(2, dtype=np.float32)
+  m.prev_desire = np.ones(2, dtype=np.float32)
   m.copy_inputs = m.run_model = lambda **kw: None
   m.run_warp = lambda **kw: None
-  m.warp_inputs, m.input_queues, m.outputs, m.state_pairs = {}, {}, {}, {}
-  m.copy_outputs = lambda: SimpleNamespace(numpy=lambda: np.full((1, 8), np.nan, dtype=np.float32))
-  m.parser = SimpleNamespace(parse_outputs=lambda d: pytest.fail("parsed a non-finite model output"))
+  m.warp_inputs = {}
+  m.input_shapes = {'state_feat_q': ((2, 3), np.dtype(np.float32))}
+  m.state_pairs = {'state_feat_q': 'next_state_feat_q'}
+  m.float_states = ['next_state_feat_q']
+  m.input_queues = {'state_feat_q': Tensor(np.full((2, 3), 7, dtype=np.float32), device='NPY').realize()}
+  m.outputs = {'next_state_feat_q': Tensor(np.full((2, 3), 8, dtype=np.float32), device='NPY').realize()}
+  m.out = output
+  m.copy_outputs = lambda: SimpleNamespace(numpy=lambda: m.out[np.newaxis])
+  m.parser = SimpleNamespace(parse_outputs=lambda d: {'parsed': True})
   m.output_slices = {}
-  inputs = {'desire_pulse': np.zeros(2, dtype=np.float32), 'traffic_convention': np.zeros(2), 'action_t': np.zeros(2)}
+  m.nonfinite = NonFiniteGuard('modeld')
+  return m
+
+
+def _inputs():
+  return {'desire_pulse': np.zeros(2, dtype=np.float32), 'traffic_convention': np.zeros(2), 'action_t': np.zeros(2)}
+
+
+def test_run_drops_a_bad_frame_resets_state_and_recovers():
+  m = _bare_model(np.array([0., np.nan, 0.], dtype=np.float32))
+  assert m.run({}, {}, _inputs()) is None
+  assert not m.input_queues['state_feat_q'].numpy().any() and not m.outputs['next_state_feat_q'].numpy().any()
+  assert not m.prev_desire.any()
+  m.out = np.zeros(3, dtype=np.float32)
+  assert m.run({}, {}, _inputs()) == {'parsed': True}
+  assert m.nonfinite.count == 0
+
+
+def test_run_checks_the_recurrent_state():
+  from tinygrad.tensor import Tensor
+  m = _bare_model(np.zeros(3, dtype=np.float32))
+  m.outputs['next_state_feat_q'] = Tensor(np.full((2, 3), np.nan, dtype=np.float32), device='NPY').realize()
+  assert m.run({}, {}, _inputs()) is None
+
+
+def test_run_raises_after_a_run_of_bad_frames():
+  m = _bare_model(np.full(3, np.inf, dtype=np.float32))
+  for _ in range(MAX_NONFINITE_FRAMES - 1):
+    assert m.run({}, {}, _inputs()) is None
   with pytest.raises(RuntimeError, match="not finite"):
-    m.run({}, {}, inputs)
+    m.run({}, {}, _inputs())
+
+
+def test_invalid_copies_keep_the_last_good_content():
+  from openpilot.cereal import messaging
+  good = messaging.new_message('modelV2')
+  good.modelV2.frameId = 42
+  out = invalid_copies({'modelV2': good})
+  assert set(out) == {'modelV2', 'drivingModelData', 'cameraOdometry'}
+  assert all(not msg.valid for msg in out.values())
+  assert out['modelV2'].modelV2.frameId == 42
+
+
+def _dm_slices():
+  sizes = {'wheel_on_right': 1} | {f'{k}_{sfx}': 1 for sfx in ('lhd', 'rhd') for k in (
+    'face_prob', 'left_eye_prob', 'right_eye_prob', 'left_blink_prob', 'right_blink_prob', 'sunglasses_prob',
+    'using_phone_prob', 'sleep_prob')} | {'face_descs_lhd': 12, 'face_descs_rhd': 12}
+  slices, i = {}, 0
+  for k, n in sizes.items():
+    slices[k], i = slice(i, i + n), i + n
+  return slices, i
+
+
+def test_dm_nan_output_is_published_invalid_not_as_data():
+  from openpilot.selfdrive.modeld.dmonitoringmodeld import model_packet
+  slices, n = _dm_slices()
+  g = NonFiniteGuard('dmonitoringmodeld')
+  good = model_packet(np.zeros(n, dtype=np.float32), slices, g, 5, 0, 0.0, 0.0)
+  assert good.valid and good.driverStateV2.leftDriverData.faceProb == pytest.approx(0.5)
+  out = np.zeros(n, dtype=np.float32)
+  out[slices['using_phone_prob_lhd']] = np.nan
+  bad = model_packet(out, slices, g, 6, 0, 0.0, 0.0)
+  assert not bad.valid and bad.driverStateV2.frameId == 6
+  assert bad.driverStateV2.leftDriverData.phoneProb == 0.0  # default, not NaN
