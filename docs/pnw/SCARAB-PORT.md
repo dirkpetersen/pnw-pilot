@@ -108,6 +108,10 @@ Plan-based consumers (values change with the new model, formula unchanged): `vts
 `speedadjust_pnw` (`orientationRate`), `road_edge_pnw` and lane centering (lane lines, road edges),
 `ces_pnw` (`action.shouldStop`, plan), `longitudinal_planner.py` (e2e via `combine_stop_plan`).
 
+`road_edge_pnw.EDGE_PROB` is 0.6 with Scarab (was 0.35, the sunnypilot value). Scarab is more confident of
+road edges: at 0.35 the edge gate was open in 74 to 100 % of frames (lebowski: 34 to 62 %), so it would
+hold off almost every auto lane change (offline comparison, owner decision 2026-12-20).
+
 Speed floor: below 2.5 m/s the curvature is now `action / 6.25` (was `action / max(1, v)^2` in the
 old unused branch). Low-speed turns (parking lots, tight intersections) may feel weaker.
 

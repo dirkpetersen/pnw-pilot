@@ -51,6 +51,15 @@ def test_far_edge_or_outer_lane_line_is_not_an_edge():
   assert r.left is False
 
 
+def test_mid_confidence_edge_is_not_an_edge():
+  r = RoadEdgeLaneChange()
+  m = _model(left_edge=True)
+  m.roadEdgeStds[0] = 0.5  # confidence 0.5: above the old 0.35, below EDGE_PROB 0.6 (Scarab is surer of edges)
+  for _ in range(_steps(EDGE_REACTION_TIME + 1)):
+    r.update(m, V50)
+  assert r.left is False
+
+
 def test_low_speed_resets():
   r = RoadEdgeLaneChange()
   for _ in range(_steps(EDGE_REACTION_TIME + 1)):

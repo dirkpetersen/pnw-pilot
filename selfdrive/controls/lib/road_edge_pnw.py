@@ -1,7 +1,7 @@
 """roadedge2pnw: no AUTO (nudgeless) lane change toward a road edge.
 
 Port of sunnypilot's RoadEdgeLaneChangeController (relc.py, sunnypilot 2d859a8ca + a06366ce9; MIT,
-rav4kumar / sunnypilot). Thresholds and timers are theirs, unchanged. A side counts as an edge when, for
+rav4kumar / sunnypilot). Thresholds and timers are theirs, unchanged, except EDGE_PROB (see below). A side counts as an edge when, for
 EDGE_REACTION_TIME, the model sees a confident road edge (1 - roadEdgeStds > EDGE_PROB), no lane line
 beyond our own on that side (laneLineProbs[0] / [3] < NEARSIDE_PROB) and the edge is close
 (|roadEdges.y[0]| - VEHICLE_EDGE_MARGIN < EDGE_CLEARANCE, metres). It clears EDGE_CLEAR_TIME after the
@@ -17,7 +17,7 @@ from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_MDL
 
 NEARSIDE_PROB = 0.2
-EDGE_PROB = 0.35
+EDGE_PROB = 0.6  # sunnypilot 0.35; Scarab is surer of road edges (0.35 -> gate open 74-100 % of frames vs 34-62 % lebowski)
 EDGE_REACTION_TIME = 1.0
 EDGE_CLEAR_TIME = 0.3
 MIN_SPEED = 20 * CV.MPH_TO_MS
