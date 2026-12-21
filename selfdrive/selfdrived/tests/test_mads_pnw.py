@@ -482,9 +482,12 @@ class TestNeverSuppresses:
     tree = _fn_ast(DriverMonitoring.run_step)
     assert any(isinstance(n, ast.Assign) and ast.unparse(n.value) == "sm['madsState']"
                for n in ast.walk(tree)), "run_step must read madsState"
-    assigns = [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
-               and any(ast.unparse(t) == "enabled" for t in n.targets)]
-    assert "sm['selfdriveState'].enabled or (mads.available and mads.lateralOnly)" in assigns
+    def assigns(name):
+      return [ast.unparse(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign)
+              and any(ast.unparse(t) == name for t in n.targets)]
+    # sleep2pnw split it in two: long_enabled is openpilot's own state, enabled adds MADS steering alone
+    assert assigns("long_enabled") == ["True", "sm['selfdriveState'].enabled"]  # demo branch, then the real one
+    assert "long_enabled or (mads.available and mads.lateralOnly)" in assigns("enabled")
     # parsed, not grepped -- the explanatory comment above the SubMaster also contains the string
     sub = _find_call(dmonitoringd.dmonitoringd_thread, "messaging", "SubMaster")
     assert sub is not None
