@@ -10,9 +10,13 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 Import('env', 'arch')
 
 # TODO: add GCC support to tinygrad?
-# tinygrad's CPU:LLVM backend requires libLLVM, skip the build on PC if it's not available
-if arch not in ('larch64', 'Darwin') and ctypes.util.find_library('LLVM') is None:
-  print("\033[93mmodeld: LLVM not found, skipping tinygrad model compilation. Install LLVM to compile models.\033[0m")
+# tinygrad's CPU:LLVM backend requires libLLVM, skip the build on PC if it's not available. The comma device
+# (larch64, DEV=QCOM) never skips: a failing compile there fails the build.
+# scarab2pnw: the same names tinygrad tries (tinygrad/runtime/autogen/llvm.py), so a versioned libLLVM-NN counts
+LLVM_NAMES = [f'LLVM-{v}' for v in range(21, 13, -1)] + ['LLVM']
+if arch not in ('larch64', 'Darwin') and not any(ctypes.util.find_library(n) for n in LLVM_NAMES):
+  print("\033[93mmodeld: LLVM not found, NOT compiling the models: modeld and dmonitoringmodeld will not start on this PC. "
+        "Install LLVM to compile models.\033[0m")
   Return()
 
 lenv = env.Clone()
@@ -39,15 +43,20 @@ compiler = Dir('#tinygrad_repo/examples/openpilot').abspath
 # build on all cores
 taskset = 'taskset -c 0-7 ' if arch == 'larch64' else ''
 
+# scarab2pnw: the six model/warp compiles run one at a time (shared SideEffect node). Under scons -j8 on the
+# 4 GB comma 3X, parallel DEV=QCOM compiles (each with its own worker pool and GPU buffers) can run out of memory.
+compile_lock = File('#selfdrive/modeld/models/.compile_lock')
+model_targets = []
+
 def compile_model(onnx_path, pkl_path):
   onnx_path, target_pkl_path = File(onnx_path).abspath, File(pkl_path).abspath
   cmd = (f'{tg_flags} {mac_brew_string} {taskset}python3 "{compiler}/compile_onnx.py" '
          f'"{onnx_path}" "{target_pkl_path}" --out-of-band --benchmark-runs 1')
-  lenv.Command(
+  model_targets.extend(lenv.Command(
     target_pkl_path,
     tinygrad_files + [onnx_path, Value(cmd)],
     Action(cmd, "  [ONNX] $TARGET"),
-  )
+  ))
 
 compile_model('models/dmonitoring_model.onnx', 'models/dmonitoring_model_tinygrad.pkl')
 compile_model('models/driving_supercombo.onnx', 'models/driving_tinygrad.pkl')
@@ -60,7 +69,7 @@ for cam_w, cam_h in camera_configs:
          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)} '
          f'--warp-to {model_w}x{model_h} --layout yuv420 --frames 2 '
          f'--output {warp_pkl_path}')
-  lenv.Command(warp_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  model_targets.extend(lenv.Command(warp_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], cmd))
 
 dm_w, dm_h = DM_INPUT_SIZE
 for cam_w, cam_h in camera_configs:
@@ -69,4 +78,7 @@ for cam_w, cam_h in camera_configs:
   cmd = (f'{tg_flags} {mac_brew_string} python3 "{compiler}/compile_warp.py" '
          f'--frame {cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size} --warp-to {dm_w}x{dm_h} '
          f'--layout luma --border-fill 16 --transform-device NPY --output {dm_pkl_path}')
-  lenv.Command(dm_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], cmd)
+  model_targets.extend(lenv.Command(dm_pkl_path, tinygrad_files + warp_deps + [Value(cmd)], cmd))
+
+assert len(model_targets) == 6, f"modeld SConscript: expected 6 model targets, got {len(model_targets)}"
+lenv.SideEffect(compile_lock, model_targets)
