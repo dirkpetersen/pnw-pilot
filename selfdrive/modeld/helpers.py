@@ -21,7 +21,10 @@ def load_oob(path):
 
 MAX_NONFINITE_FRAMES = 20  # scarab2pnw: bad frames in the last NONFINITE_WINDOW frames that raise (20 in a row = ~1 s)
 NONFINITE_WINDOW = 100  # ~5 s at 20 Hz
-SETTLE_FRAMES = 20  # good frames in a row after a bad one before the output counts as valid again (~1 s)
+# good frames in a row after a bad one before the output counts as valid again (~1 s). The model's history is full
+# only after 36 frames (Fable, measured): frames 20-35 give 81-95 % of the full-history curvature (lat accel error
+# <= 0.3 m/s^2). Kept at 20 on purpose: a longer frozen plan is worse at a curve entry or exit.
+SETTLE_FRAMES = 20
 MAX_EPISODES_IN_WINDOW, EPISODE_WINDOW = 3, 1200  # 3 bad episodes within ~60 s raise
 MAX_EPISODES = 10  # bad episodes in the life of the process (a drive) that raise
 MAX_UNSETTLED_FRAMES = 100  # ~5 s without SETTLE_FRAMES good frames in a row raise (a NaN every 6-20 frames)

@@ -127,9 +127,11 @@ def invalid_copies(last: dict) -> dict:
 
 
 def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
-  """scarab2pnw: publish this frame's output? Not for a bad frame, and not for the frames after one while the zeroed
-  history refills: controlsd and plannerd use modelV2 whether it is valid or not (also during softDisabling), so
-  those frames re-send the last good output (frozen, valid=False) instead."""
+  """scarab2pnw: publish this frame's output? Not for a bad frame, and not for the SETTLE_FRAMES frames after one,
+  whose plan comes from a nearly empty history (6-12 % of the right curvature at first): controlsd and plannerd use
+  modelV2 whether it is valid or not (also during softDisabling), so those frames re-send the last good output
+  (frozen, valid=False) instead. Frames 20-35 are published from a history that is not yet full (81-95 % of the
+  full-history curvature, see SETTLE_FRAMES)."""
   return model_output is not None and nonfinite.settled
 
 

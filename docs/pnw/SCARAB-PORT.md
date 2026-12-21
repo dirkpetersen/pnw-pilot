@@ -166,10 +166,16 @@ Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in mo
   the frame is not parsed. modeld re-sends its last good `modelV2`, `drivingModelData` and
   `cameraOdometry` with `valid=False` and zeros the recurrent state (before its first good frame it sends
   nothing: a default message has empty lists, which calibrationd would index and crash on). For its next 20
-  good frames (about 1 s, the model's history refills) it re-sends the same last good output again, frozen,
-  with `valid=False`: controlsd and plannerd use modelV2 whatever its `valid`, also in softDisabling, so a
-  plan from the empty history is never used. The desire edge (`prev_desire`) is kept over the reset, so a
-  lane change in progress does not get a second pulse. The model does lose the pulse already in its history. calibrationd now
+  good frames (about 1 s) it re-sends the same last good output again, frozen, with `valid=False`:
+  controlsd and plannerd use modelV2 whatever its `valid`, also in softDisabling, so a plan from the nearly
+  empty history (frames 1 to 4: 6 to 12 % of the right curvature, some with the wrong sign) is never used.
+  The history is full only after 36 frames (Fable, measured on 20 resets): frames 20 to 35 are published as
+  valid with 81 to 95 % of the full-history curvature in curves (lat accel error at most 0.3 m/s2, about
+  0.1 m of drift). `SETTLE_FRAMES` stays 20 on purpose: a 1.8 s frozen plan is worse at a curve entry or exit.
+  The desire edge (`prev_desire`) is kept over the reset, so a lane change in progress does not get a second
+  pulse. The model does lose the pulse already in its history: a reset early in a lane change can abort it,
+  and the car may go back to the first lane (Fable, open loop: 0.6 s into a change the first frames plan away
+  from it; 2 s or more into it the difference is small). What the car does in closed loop is not known. calibrationd now
   skips an invalid `cameraOdometry`; locationd already did; dmonitoringmodeld sends an empty
   `driverStateV2` with `valid=False` (dmonitoringd then skips it and its own output goes invalid), also until
   20 good frames in a row.
