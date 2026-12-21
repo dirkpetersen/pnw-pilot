@@ -82,7 +82,20 @@ resets with the smudge filter off and then runs `git lfs checkout` (local store,
 pull`/`checkout` get the LFS filter with `-c`: without it in git's config they skip the files and exit 0.
 Tested end to end (`system/updated/tests/test_lfs_model_check_pnw.py`): three real updates on one toy
 device (lebowski with the excluded big model, to Scarab, git revert back), with the LFS filter installed,
-with a smudge that fails, and with no LFS filter.
+with a smudge that fails, and with no LFS filter. Which files may stay pointers is asked from git-lfs
+(`git lfs ls-files --include/--exclude` with `lfs.fetchinclude`/`lfs.fetchexclude` from git config, else
+`.lfsconfig`), so it matches what `git lfs pull` skipped. AGNOS 20.8 has git-lfs only at
+`/usr/local/venv/bin/git-lfs`: the updater finds it (PATH, else that path), puts its directory first on
+PATH for every git command, and if it is missing fails before it writes anything, with `LastUpdateException`
+and the `Offroad_UpdateFailed` alert at once. Every git command runs with `GIT_TERMINAL_PROMPT=0`,
+`GIT_ASKPASS=echo` and stdin `/dev/null`, so a 401 fails instead of waiting for a password on the tmux tty.
+All 250 LFS objects of c88ed0e54, 3devpnw, 4devpnw and 3testpnw, and all 249 of Scarab, are downloadable
+from the pnw-pilot GitHub LFS (LFS batch API, download, checked 2026-12-20), so a rollback after
+`git lfs prune` can fetch the lebowski model again.
+
+Push order: step 1 (`updlfs2pnw:`) alone; Scarab only after the device has REBOOTED onto step 1 (the running
+updater is the one loaded at boot) and shows: installed commit = step 1, at least one swaglog line
+"updated: LFS check passed: 249 real, 4 plain, 1 excluded", `LastUpdateException` empty, `UpdaterState` idle.
 
 Verified 2026-12-20: a fresh clone of `scarab2pnw` under `~/mnt/d/TEMP/comma/model10/lfs-anon-test/`, with an
 empty `HOME`, no system git config, an empty credential helper and no prompts (`git lfs env` shows
@@ -152,14 +165,21 @@ Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in mo
 - One frame with a NaN/inf (modeld also checks its float recurrent state `state_desire_q`, `state_feat_q`):
   the frame is not parsed. modeld re-sends its last good `modelV2`, `drivingModelData` and
   `cameraOdometry` with `valid=False` and zeros the recurrent state (before its first good frame it sends
-  nothing: a default message has empty lists, which calibrationd would index and crash on). Its next 20
-  good frames (about 1 s, the model's history refills) are also sent with `valid=False`. calibrationd now
+  nothing: a default message has empty lists, which calibrationd would index and crash on). For its next 20
+  good frames (about 1 s, the model's history refills) it re-sends the same last good output again, frozen,
+  with `valid=False`: controlsd and plannerd use modelV2 whatever its `valid`, also in softDisabling, so a
+  plan from the empty history is never used. The desire edge (`prev_desire`) is kept over the reset, so a
+  lane change in progress does not get a second pulse. The model does lose the pulse already in its history. calibrationd now
   skips an invalid `cameraOdometry`; locationd already did; dmonitoringmodeld sends an empty
-  `driverStateV2` with `valid=False` (dmonitoringd then skips it and its own output goes invalid).
+  `driverStateV2` with `valid=False` (dmonitoringd then skips it and its own output goes invalid), also until
+  20 good frames in a row.
   selfdrived raises `commIssue` (test: `selfdrive/selfdrived/tests/test_model_invalid_pnw.py`).
   swaglog gets "model output not finite ... N in a row" for each frame.
-- 20 bad frames within the last 100 (about 5 s; 20 in a row is about 1 s): the process raises
-  `RuntimeError`, so a NaN that comes and goes cannot keep the car on a degraded model. modeld and dmonitoringmodeld have
+- The process raises `RuntimeError` on 20 bad frames within the last 100 (about 5 s; 20 in a row is about
+  1 s), on 3 bad episodes (a bad frame after the output had settled) within 1200 frames (about 60 s), or on
+  10 episodes in the life of the process. So a NaN that comes and goes cannot flip the car between enabled
+  and softDisabling for the rest of the drive. Frequent NaNs (more than one in 20 frames) keep the output
+  invalid without a pause, so selfdrived's 3 s soft disable runs out. modeld and dmonitoringmodeld have
   no `restart_if_crash`, so they stay down for the rest of the drive (processNotRunning, no
   engagement); an ignition cycle or reboot recovers.
 - MADS lateral-only (openpilot not engaged): `commIssue` and `processNotRunning` carry only
@@ -220,9 +240,20 @@ Getting the rollback onto the device:
   --recursive` and `git lfs pull`, checks every LFS file (`check_lfs_files`; the big model stays a pointer by
   `lfs.fetchexclude`, which the revert restores), and the build on boot
   makes the lebowski pkls.
-- Manual over SSH (a `git checkout`/`git reset` on the device): the updater's `git lfs prune` may have
-  removed the lebowski blob, so run `git submodule update --init tinygrad_repo && git lfs pull` and check
-  `stat -c %s selfdrive/modeld/models/driving_supercombo.onnx` (lebowski is about 60.9 MB, not ~130 bytes)
-  before the reboot.
+- Manual over SSH (a `git checkout`/`git reset` on the device): use the updater's options, so the smudge
+  filter does not pass a model through memory and `git lfs pull` does not skip the files with exit 0, and run
+  its check of every LFS file. The updater's `git lfs prune` may have removed the lebowski blob; the pull gets
+  it again. In `/data/openpilot`, with the device not engaged:
+  ```bash
+  export PATH=/usr/local/venv/bin:$PATH GIT_TERMINAL_PROMPT=0 &&
+  git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false reset --hard <pre-scarab commit> &&
+  git submodule update --init --recursive &&
+  git -c filter.lfs.clean='git-lfs clean -- %f' -c filter.lfs.smudge='git-lfs smudge -- %f' \
+    -c filter.lfs.process='git-lfs filter-process' -c filter.lfs.required=true lfs pull &&
+  PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages /usr/local/venv/bin/python3 -c \
+    "from openpilot.system.updated.updated import check_lfs_files; print(check_lfs_files('.'))"
+  ```
+  It must print 254 and no traceback before the reboot. Do not run it with sudo (root-owned `__pycache__`
+  breaks the updater's `git clean`).
 
 The lebowski model blob is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
