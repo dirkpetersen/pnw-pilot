@@ -5,7 +5,7 @@ import pytest
 
 from openpilot.cereal import log
 from openpilot.selfdrive.modeld.helpers import MAX_NONFINITE_FRAMES, NonFiniteGuard
-from openpilot.selfdrive.modeld.modeld import ModelState, get_action_from_model, invalid_copies
+from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, invalid_copies
 
 
 def _action(lat_accel, accel, v_ego):
@@ -120,3 +120,11 @@ def test_dm_nan_output_is_published_invalid_not_as_data():
   bad = model_packet(out, slices, g, 6, 0, 0.0, 0.0)
   assert not bad.valid and bad.driverStateV2.frameId == 6
   assert bad.driverStateV2.leftDriverData.phoneProb == 0.0  # default, not NaN
+
+
+def test_meta_slices_full_for_scarab_and_short_meta_raises():
+  check_meta_slices({'meta': slice(800, 855)})  # Scarab's meta (55 values)
+  with pytest.raises(RuntimeError, match="GAS_PRESS has 3 values"):
+    check_meta_slices({'meta': slice(800, 843)})
+  with pytest.raises(RuntimeError, match="no 'meta'"):
+    check_meta_slices({})

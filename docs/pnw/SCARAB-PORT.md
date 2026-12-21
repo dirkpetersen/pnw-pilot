@@ -116,6 +116,15 @@ toward either side: lebowski 0.35 = 60 %, Scarab 0.35 = 70 %, Scarab 0.6 = 63 %.
 67 / 93 / 72 %. A too-high threshold misses an edge (the change toward a shoulder is not held off), so
 the hold-off stays an on-car check (test step 5).
 
+Throttle gate (`longitudinal_planner.py`: `allow_throttle = gasPressProbs[1] > 0.4` above 2.5 m/s) and the
+other `meta` heads (`disengagePredictions`, `brakeDisengageProbs`, FCW): no threshold change. Offline
+comparison (8 HD segments): Scarab's `gasPressProbs[1]` is the same as or higher than lebowski's on every
+segment (p5 and p50), so it cuts the throttle less often: 0 % on all highway segments for both, 13 vs
+15 % in the city, 0 vs 2 % on the sharp curve. Not covered: snow, long downhill grades, highway
+stop-and-go. modeld checks at start that every `meta` slice `fill_model_msg` reads is full for the loaded
+model (`check_meta_slices`; Scarab's `meta` is 55 values) and raises if not, so a short `meta` cannot
+publish empty `gasPressProbs` (the planner would then read the throttle as always allowed).
+
 Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in modeld and dmonitoringmodeld:
 - One frame with a NaN/inf (modeld also checks its float recurrent state `state_desire_q`, `state_feat_q`):
   the frame is not parsed. modeld re-sends its last good `modelV2`, `drivingModelData` and

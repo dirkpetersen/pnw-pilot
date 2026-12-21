@@ -32,7 +32,7 @@ from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  #
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, modeld_pkl_path, load_oob, NonFiniteGuard
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -91,6 +91,25 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
+META_EXPECTED = {'ENGAGED': 1} | \
+  {k: len(ModelConstants.META_T_IDXS) for k in ('GAS_DISENGAGE', 'BRAKE_DISENGAGE', 'STEER_OVERRIDE', 'HARD_BRAKE_3', 'HARD_BRAKE_4',
+                                                'HARD_BRAKE_5')} | \
+  {k: len(ModelConstants.META_T_IDXS) + 1 for k in ('GAS_PRESS', 'BRAKE_PRESS')}
+
+
+def check_meta_slices(output_slices: dict) -> None:
+  """scarab2pnw: each Meta slice fill_model_msg reads must be full for the loaded model. numpy gives [] for a slice past
+  the end, and the planner then reads gasPressProbs as missing (allow_throttle True) with no error."""
+  meta = output_slices.get('meta')
+  if meta is None:
+    raise RuntimeError("modeld: the model has no 'meta' output")
+  width = meta.stop - meta.start
+  for name, n in META_EXPECTED.items():
+    got = len(range(width)[getattr(Meta, name)])
+    if got != n:
+      raise RuntimeError(f"modeld: meta.{name} has {got} values for this model, expected {n} (meta width {width})")
+
+
 def invalid_copies(last: dict) -> dict:
   """scarab2pnw: for a dropped (non-finite) frame, each service's last good message marked valid=False.
 
@@ -116,6 +135,7 @@ class ModelState:
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    check_meta_slices(self.output_slices)
     # scarab2pnw: float recurrent state is checked with the output (a NaN there feeds back); uint8 cannot be NaN
     self.float_states = [nxt for name, nxt in self.state_pairs.items() if self.input_shapes[name][1].kind == 'f']
     self.nonfinite = NonFiniteGuard('modeld')
