@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.modeld.helpers import MAX_NONFINITE_FRAMES, NonFiniteGuard
-from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, invalid_copies
+from openpilot.selfdrive.modeld.helpers import MAX_NONFINITE_FRAMES, NONFINITE_WINDOW, SETTLE_FRAMES, NonFiniteGuard
+from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, hold_invalid_until_settled, invalid_copies
 
 
 def _action(lat_accel, accel, v_ego):
@@ -25,16 +25,52 @@ def test_should_stop_from_action_head():
   assert not _action(0.0, 0.0, 1.0).shouldStop
 
 
+GOOD, BAD = np.zeros(2, dtype=np.float32), np.array([0., np.nan], dtype=np.float32)
+
+
 def test_guard_drops_bad_frames_and_raises_on_a_run():
-  g = NonFiniteGuard('test', limit=3)
-  bad = np.array([0., np.nan], dtype=np.float32)
-  assert g.ok(np.zeros(2)) and g.count == 0
-  assert not g.ok(bad) and not g.ok(np.zeros(2), np.array([np.inf])) and g.count == 2
-  assert g.ok(np.zeros(2)) and g.count == 0 and g.total == 2  # recovered: the run starts again
-  g.ok(bad)
-  g.ok(bad)
-  with pytest.raises(RuntimeError, match="not finite for 3 frames"):
-    g.ok(bad)
+  g = NonFiniteGuard('test')
+  assert g.ok(GOOD) and g.count == 0
+  assert not g.ok(BAD) and not g.ok(GOOD, np.array([np.inf])) and g.count == 2
+  assert g.ok(GOOD) and g.count == 0 and g.total == 2
+  for _ in range(MAX_NONFINITE_FRAMES - 3):
+    assert not g.ok(BAD)
+  with pytest.raises(RuntimeError, match=f"not finite for {MAX_NONFINITE_FRAMES} of the last"):
+    g.ok(BAD)  # the 20th bad frame within the window
+
+
+def test_guard_raises_on_a_nan_that_comes_and_goes():
+  g = NonFiniteGuard('test')
+  with pytest.raises(RuntimeError, match="not finite"):
+    for i in range(2 * MAX_NONFINITE_FRAMES):
+      g.ok(BAD if i % 2 else GOOD)  # every other frame bad: never two in a row
+  assert g.total == MAX_NONFINITE_FRAMES and g.count == 1
+
+
+def test_guard_forgets_bad_frames_older_than_the_window():
+  g = NonFiniteGuard('test')
+  for _ in range(5):
+    for _ in range(MAX_NONFINITE_FRAMES - 1):
+      g.ok(BAD)
+    for _ in range(NONFINITE_WINDOW):
+      g.ok(GOOD)
+  assert g.total == 5 * (MAX_NONFINITE_FRAMES - 1)  # 95 bad frames, never 20 within 100: no raise
+
+
+def test_output_stays_invalid_until_settled():
+  from openpilot.cereal import messaging
+  g = NonFiniteGuard('test')
+  msgs = [messaging.new_message('modelV2', valid=True), messaging.new_message('cameraOdometry', valid=True)]
+  hold_invalid_until_settled(g, *msgs)
+  assert all(m.valid for m in msgs)  # no bad frame yet: valid
+  g.ok(BAD)
+  for i in range(SETTLE_FRAMES):
+    msgs = [messaging.new_message('modelV2', valid=True), messaging.new_message('cameraOdometry', valid=True)]
+    g.ok(GOOD)
+    hold_invalid_until_settled(g, *msgs)
+    if i < SETTLE_FRAMES - 1:
+      assert not any(m.valid for m in msgs), i
+  assert all(m.valid for m in msgs)  # the 20th good frame in a row is valid again
 
 
 def _bare_model(output):

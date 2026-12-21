@@ -126,6 +126,13 @@ def invalid_copies(last: dict) -> dict:
   return out
 
 
+def hold_invalid_until_settled(nonfinite: NonFiniteGuard, *msgs) -> None:
+  """scarab2pnw: a finite frame soon after a bad one comes from a model whose history was zeroed: keep it invalid."""
+  if not nonfinite.settled:
+    for m in msgs:
+      m.valid = False
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
@@ -397,6 +404,7 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, live_calib_seen)
+      hold_invalid_until_settled(model.nonfinite, modelv2_send, drivingdata_send, posenet_send)
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)

@@ -1,4 +1,5 @@
 import sys
+from collections import deque
 from pathlib import Path
 
 from openpilot.system.hardware import AGNOS
@@ -18,32 +19,47 @@ def load_oob(path):
     return load_pickle(path, out_of_band=True)
 
 
-MAX_NONFINITE_FRAMES = 20  # scarab2pnw: ~1 s at 20 Hz
+MAX_NONFINITE_FRAMES = 20  # scarab2pnw: bad frames in the last NONFINITE_WINDOW frames that raise (20 in a row = ~1 s)
+NONFINITE_WINDOW = 100  # ~5 s at 20 Hz
+SETTLE_FRAMES = 20  # good frames in a row after a bad one before the output counts as valid again (~1 s)
 
 
 class NonFiniteGuard:
-  """scarab2pnw: a model frame with a NaN/inf output is dropped as invalid and logged; a run of them raises.
+  """scarab2pnw: a model frame with a NaN/inf output is dropped as invalid and logged; too many of them raise.
 
   One bad frame must not take the process down: modeld and dmonitoringmodeld have no restart_if_crash, so a
-  raise keeps openpilot out until an ignition cycle. A cause that stays for MAX_NONFINITE_FRAMES still raises.
+  raise keeps openpilot out until an ignition cycle. MAX_NONFINITE_FRAMES bad frames within NONFINITE_WINDOW
+  frames still raise, so a NaN that comes and goes cannot keep the car on a degraded model. `settled` is False
+  until SETTLE_FRAMES good frames in a row follow a bad one (modeld's history was zeroed by the bad frame).
   """
-  def __init__(self, name: str, limit: int = MAX_NONFINITE_FRAMES):
-    self.name, self.limit = name, limit
+  def __init__(self, name: str, limit: int = MAX_NONFINITE_FRAMES, window: int = NONFINITE_WINDOW, settle: int = SETTLE_FRAMES):
+    self.name, self.limit, self.settle = name, limit, settle
+    self.recent: deque[bool] = deque(maxlen=window)  # True = bad frame
     self.count = 0  # bad frames in a row
+    self.good_run = settle  # good frames in a row
     self.total = 0
+
+  @property
+  def settled(self) -> bool:
+    return self.good_run >= self.settle
 
   def ok(self, *arrays) -> bool:
     import numpy as np
     from openpilot.common.swaglog import cloudlog
     bad = sum(int(np.count_nonzero(~np.isfinite(a))) for a in arrays)
+    self.recent.append(bad > 0)
     if bad == 0:
       if self.count:
         cloudlog.warning(f"{self.name}: model output finite again after {self.count} bad frames ({self.total} total)")
       self.count = 0
+      self.good_run += 1
       return True
     self.count += 1
     self.total += 1
-    cloudlog.error(f"{self.name}: model output not finite ({bad} values), frame invalid, {self.count} in a row, {self.total} total")
-    if self.count >= self.limit:
-      raise RuntimeError(f"{self.name}: model output not finite for {self.count} frames in a row")
+    self.good_run = 0
+    in_window = sum(self.recent)
+    seen = f"{self.count} in a row, {in_window} in the last {len(self.recent)} frames, {self.total} total"
+    cloudlog.error(f"{self.name}: model output not finite ({bad} values), frame invalid, {seen}")
+    if in_window >= self.limit:
+      raise RuntimeError(f"{self.name}: model output not finite for {in_window} of the last {len(self.recent)} frames")
     return False
