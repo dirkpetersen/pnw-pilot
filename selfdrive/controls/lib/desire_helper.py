@@ -77,6 +77,7 @@ class DesireHelper:
     self.prev_one_blinker = False
     self.prev_steering_pressed = False  # lcengage2pnw
     self.steering_pressed = False       # lcengage2pnw: a wheel press that started after engaging
+    self.blinker_predates_active = False  # lcengage2pnw: the blinker was already on while lateral was not active
     self.desire = log.Desire.none
 
     # auto2xnor: nudgeless lane change — Tesla, plus the Ford F-150 Lightning.
@@ -128,6 +129,12 @@ class DesireHelper:
     # held through engage is not a lane change nudge.
     self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
     self.prev_steering_pressed = carstate.steeringPressed
+    # lcengage2pnw (Fable review): a blinker that was on while lateral was NOT active (comfort blink at engage, a latActive
+    # drop) permits the nudge path only, never the auto (nudgeless) change. Cycle the blinker for an auto change.
+    if not one_blinker:
+      self.blinker_predates_active = False
+    elif not lateral_active:
+      self.blinker_predates_active = True
 
     # fail-review fix: hysteresis latch for the HIGHWAY_MIN_SPEED floor — arm at/above HIGHWAY_MIN_SPEED,
     # only disarm once below HIGHWAY_DISARM_SPEED. Runs every tick (not just while a lane change is
@@ -222,13 +229,13 @@ class DesireHelper:
                          (right_edge and self.lane_change_direction == LaneChangeDirection.right))
         # log only when the edge is what holds the change: the auto path is live (nudgeless, highway, no blind spot) and
         # no nudge is starting it anyway
-        if (edge_detected and self.nudgeless_lane_change and on_highway and not blindspot_detected and not torque_applied
+        if (edge_detected and self.nudgeless_lane_change and not self.blinker_predates_active and on_highway and not blindspot_detected and not torque_applied
             and not self.edge_block_logged):
           self.edge_block_logged = True
           cloudlog.event("lane_change_edge_block", error=False, v_ego=round(v_ego, 2), on_highway=on_highway,
                          direction="left" if self.lane_change_direction == LaneChangeDirection.left else "right")
 
-        if self.nudgeless_lane_change and not blindspot_detected and not edge_detected and on_highway:
+        if self.nudgeless_lane_change and not self.blinker_predates_active and not blindspot_detected and not edge_detected and on_highway:
           self.auto_lane_change_timer += DT_MDL
         else:
           self.auto_lane_change_timer = 0.0
@@ -237,7 +244,8 @@ class DesireHelper:
         # nudge-only behavior a driver would expect making an ordinary city turn. `and on_highway` here
         # is redundant with the accumulation gate above (the timer can't exceed the delay without it) but
         # kept as defense-in-depth against a future refactor of the accumulation block.
-        auto_lane_change = self.nudgeless_lane_change and self.auto_lane_change_timer > AUTO_LANE_CHANGE_DELAY and on_highway
+        auto_lane_change = (self.nudgeless_lane_change and not self.blinker_predates_active and
+                            self.auto_lane_change_timer > AUTO_LANE_CHANGE_DELAY and on_highway)
 
         if not one_blinker or below_lane_change_speed:
           self.lane_change_state = LaneChangeState.off
@@ -287,7 +295,7 @@ class DesireHelper:
       self.lane_change_timer += DT_MDL
 
     # lcengage2pnw: ported from commaai 4532320fb. A blinker held through engage counts as a new blinker, so it still
-    # enters preLaneChange. The auto (nudgeless) change then still needs the full highway / road-edge / BSM hold there.
+    # enters preLaneChange, for a nudge only (blinker_predates_active above).
     self.prev_one_blinker = one_blinker and lateral_active
 
     self.desire = DESIRES[self.lane_change_direction][self.lane_change_state]

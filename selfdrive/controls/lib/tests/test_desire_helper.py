@@ -325,12 +325,22 @@ def test_unparseable_ts(monkeypatch):
 
 
 # lcengage2pnw: engage edge cases, ported from commaai 8201ea417 (wheel held through engage) and 4532320fb (blinker held
-# through engage). The nudgeless highway gate and the road-edge gate must still hold the auto change after engage.
+# through engage). A blinker that was on while lateral was not active permits a nudge only, never the auto change.
 
 def _steps(d, cs, seconds, lateral_active=True, left_edge=False):
   for _ in range(int(round(seconds / DT_MDL))):
     d.update(cs, lateral_active, 0.0, left_edge=left_edge)
   return d.lane_change_state
+
+
+def _never_starts(d, cs, seconds, left_edge=False):
+  # every tick, not only the last: with lane_change_prob 0 a change that did start finishes and falls back to
+  # preLaneChange within ~1.5 s, so the final state alone cannot show it
+  states = []
+  for _ in range(int(round(seconds / DT_MDL))):
+    d.update(cs, True, 0.0, left_edge=left_edge)
+    states.append(d.lane_change_state)
+  return states[0] == LaneChangeState.preLaneChange and LaneChangeState.laneChangeStarting not in states
 
 
 def test_wheel_held_through_engage_is_not_a_nudge(monkeypatch):
@@ -349,23 +359,60 @@ def test_blinker_held_through_engage_enters_pre_lane_change(monkeypatch):
   assert _steps(d, cs, DT_MDL) == LaneChangeState.preLaneChange
 
 
-def test_blinker_held_through_engage_auto_change_needs_the_full_highway_hold(monkeypatch):
-  d = _dh(monkeypatch, highway_class="")
+def test_blinker_held_through_engage_never_auto_changes_but_a_nudge_does(monkeypatch):
+  # Fable review scenario A: the comfort blink after a manual lane change is still on when the driver engages on the
+  # highway. No auto change; the driver can nudge, or cycle the blinker for an auto change.
+  d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
-  _steps(d, cs, 2.0, lateral_active=False)
-  assert _steps(d, cs, AUTO_LANE_CHANGE_DELAY - 0.1) == LaneChangeState.preLaneChange
-  assert _steps(d, cs, 0.2) == LaneChangeState.laneChangeStarting
+  _steps(d, cs, 1.0, lateral_active=False)
+  assert _never_starts(d, cs, 3.0)
+  assert _steps(d, _CS(V50, left_blinker=True, steering_pressed=True, steering_torque=1.0), DT_MDL) == LaneChangeState.laneChangeStarting
+
+
+def test_blinker_cycled_after_engage_auto_changes_again(monkeypatch):
+  d = _dh(monkeypatch, highway_class="motorway")
+  cs = _CS(V50, left_blinker=True)
+  _steps(d, cs, 1.0, lateral_active=False)
+  _steps(d, cs, 1.0)
+  _steps(d, _CS(V50), DT_MDL)  # blinker off
+  assert _steps(d, cs, AUTO_LANE_CHANGE_DELAY + 0.2) == LaneChangeState.laneChangeStarting
+
+
+def test_lat_drop_after_a_timed_out_change_does_not_rearm_auto(monkeypatch):
+  # Fable review scenario B: a change times out (driver held the wheel), blinker still on, then a one-frame latActive drop
+  d = _dh(monkeypatch, highway_class="motorway")
+  cs = _CS(V50, left_blinker=True)
+  _steps(d, _CS(V50), 0.5)
+  assert _steps(d, cs, 1.0) == LaneChangeState.laneChangeStarting
+  for _ in range(int(11 / DT_MDL)):
+    d.update(cs, True, 1.0)  # the change never completes -> timeout
+  assert d.lane_change_state == LaneChangeState.off
+  _steps(d, cs, DT_MDL, lateral_active=False)
+  assert _never_starts(d, cs, 3.0)
+
+
+def test_lat_drop_mid_change_does_not_restart_auto(monkeypatch):
+  # Fable review scenario C: a one-frame latActive drop cancels a change; it must not start again by itself
+  d = _dh(monkeypatch, highway_class="motorway")
+  cs = _CS(V50, left_blinker=True)
+  _steps(d, _CS(V50), 0.5)
+  _steps(d, cs, 1.0)
+  for _ in range(int(2 / DT_MDL)):
+    d.update(cs, True, 1.0)
+  assert d.lane_change_state == LaneChangeState.laneChangeStarting
+  _steps(d, cs, DT_MDL, lateral_active=False)
+  assert _never_starts(d, cs, 3.0)
 
 
 def test_blinker_held_through_engage_city_still_blocks_auto(monkeypatch):
   d = _dh(monkeypatch, highway_class="residential")
   cs = _CS(V35, left_blinker=True)
   _steps(d, cs, 1.0, lateral_active=False)
-  assert _steps(d, cs, 3.0) == LaneChangeState.preLaneChange
+  assert _never_starts(d, cs, 3.0)
 
 
 def test_blinker_held_through_engage_road_edge_still_blocks_auto(monkeypatch):
   d = _dh(monkeypatch, highway_class="motorway")
   cs = _CS(V50, left_blinker=True)
   _steps(d, cs, 1.0, lateral_active=False)
-  assert _steps(d, cs, 3.0, left_edge=True) == LaneChangeState.preLaneChange
+  assert _never_starts(d, cs, 3.0, left_edge=True)

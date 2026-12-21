@@ -3,6 +3,7 @@ from enum import StrEnum, auto
 
 from cereal import car, messaging
 from openpilot.common.realtime import DT_CTRL
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import Pose
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
@@ -22,6 +23,7 @@ class ExcessiveActuationCheck:
     self._excessive_counter = 0
     self._long_engaged_counter = 0
     self._lat_engaged_counter = 0
+    self._suppressed_counter = 0  # actuation2pnw: frames a lateral trip was held off only by the steering agreement
 
   def update(self, sm: messaging.SubMaster, CS: car.CarState, calibrated_pose: Pose) -> ExcessiveActuationType | None:
     # CS.aEgo can be noisy to bumps in the road, transitioning from standstill, losing traction, etc.
@@ -52,6 +54,15 @@ class ExcessiveActuationCheck:
     # livePose acceleration can be noisy due to bad mounting or aliased livePose measurements
     livepose_valid = abs(CS.aEgo - accel_calibrated) < 2
     self._excessive_counter = self._excessive_counter + 1 if livepose_valid and (excessive_long_actuation or excessive_lat_actuation) else 0
+
+    # actuation2pnw (Rule 2): the yaw rate says "trip" but the steering does not agree. This is the loose-mount signal, and
+    # the only trace if the agreement check hides a real event. One log line per episode.
+    suppressed = (livepose_valid and self._lat_engaged_counter > MIN_ENGAGE_BUFFER and not steering_agrees and
+                  abs(roll_compensated_lateral_accel) > ISO_LATERAL_ACCEL * 2)
+    self._suppressed_counter = self._suppressed_counter + 1 if suppressed else 0
+    if self._suppressed_counter == MIN_EXCESSIVE_ACTUATION_COUNT + 1:
+      cloudlog.event("excessive_actuation_suppressed", error=False, yaw_lat_accel=round(roll_compensated_lateral_accel, 2),
+                     steering_lat_accel=round(steering_lateral_accel, 2), v_ego=round(CS.vEgo, 2))
 
     excessive_type = None
     if self._excessive_counter > MIN_EXCESSIVE_ACTUATION_COUNT:

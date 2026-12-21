@@ -1,5 +1,8 @@
 import numpy as np
-from openpilot.selfdrive.controls.lib.stop_hold import RELEASE_DEBOUNCE_FRAMES
+
+# stophold2pnw: the planner holds a released stop for one 0.05 s frame. A literal on purpose: a longer hold in
+# stop_hold.py must fail this harness so a person decides, not pass because the harness follows the constant.
+MAX_NOT_STARTING_FRAMES = 1
 from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
 
 
@@ -69,10 +72,9 @@ class Maneuver:
         print("Crashed!!!!")
         valid = False
 
-      # stophold2pnw: the planner holds a released stop for RELEASE_DEBOUNCE_FRAMES - 1 frames (one plant step = one
-      # planner frame), so allow exactly that wait and no more (commaai 783741475 allows 0.5 s here)
+      # one plant step = one planner frame; allow MAX_NOT_STARTING_FRAMES in a row (commaai 783741475 allows 0.5 s here)
       not_starting_frames = not_starting_frames + 1 if self.ensure_start and log['v_rel'] > 0 and log['acceleration'] < 1e-3 else 0
-      if not_starting_frames > RELEASE_DEBOUNCE_FRAMES - 1:
+      if not_starting_frames > MAX_NOT_STARTING_FRAMES:
         print('LongitudinalPlanner not starting!')
         valid = False
 
