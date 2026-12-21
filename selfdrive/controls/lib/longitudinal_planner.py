@@ -88,6 +88,18 @@ class LongitudinalPlanner:
     self.allow_throttle = True
     self.vtsc = VTSCController(CP)   # vtsc: curve speed control, default OFF (behavior-neutral)
     self.veh = PnwVehicle(CP)   # standstillsoft2pnw: Lightning gentle standstill-launch accel cap (Tesla -> inf)
+    self.model_lead_ok = True  # lead2pnw: last state of the modelV2 alive/valid gate, to log its transitions
+    # lead2pnw: opt-out toggle "Disable Model Lead Prediction", re-read at 1 Hz (no restart). A failed read keeps the
+    # last value (default False = the feature runs) and is logged.
+    self.model_lead_disabled = False
+    self._model_lead_read_t = -1e9
+    self._model_lead_err_t = -1e9
+    try:
+      from openpilot.common.params import Params as _Pp
+      self._params = _Pp()
+    except Exception:
+      cloudlog.exception("lead2pnw: cannot open params -- DisableModelLeadPrediction is not read, model lead prediction stays ON")
+      self._params = None
     # speedadjust2pnw: limit-drop + police cruise cap, default OFF. fordtsr2pnw: told by capability whether the car's own
     # traffic-sign camera limit may be weighed against the map limit.
     self.speedadjust = SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit)
@@ -193,6 +205,21 @@ class LongitudinalPlanner:
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
+
+  def _model_lead_disabled_now(self) -> bool:
+    now = time.monotonic()
+    if self._params is not None and now - self._model_lead_read_t >= 1.0:
+      self._model_lead_read_t = now
+      try:
+        v = self._params.get_bool("DisableModelLeadPrediction")
+        if v != self.model_lead_disabled:
+          cloudlog.warning(f"lead2pnw: Disable Model Lead Prediction = {v}")
+        self.model_lead_disabled = v
+      except Exception:
+        if now - self._model_lead_err_t >= 60.:
+          self._model_lead_err_t = now
+          cloudlog.exception(f"lead2pnw: DisableModelLeadPrediction unreadable, keeping {self.model_lead_disabled}")
+    return self.model_lead_disabled
 
   def update(self, sm):
     if len(sm['carControl'].orientationNED) == 3:
@@ -300,10 +327,20 @@ class LongitudinalPlanner:
       baseline=get_T_FOLLOW(personality),
       dt=self.dt,
     )
-    # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475)
+    # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
+    # A dead or invalid modelV2 is never fused (radar-only), and each switch is logged.
+    model_v2 = None
+    if self.CP.openpilotLongitudinalControl and not self._model_lead_disabled_now():
+      model_ok = bool(sm.alive['modelV2'] and sm.valid['modelV2'])
+      if model_ok != self.model_lead_ok:
+        if model_ok:
+          cloudlog.warning("lead2pnw: modelV2 usable again, MPC lead trajectory model + radar")
+        else:
+          cloudlog.error("lead2pnw: modelV2 dead or invalid, MPC lead trajectory radar-only")
+        self.model_lead_ok = model_ok
+      model_v2 = sm['modelV2'] if model_ok else None
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                     t_follow_override=t_follow_override,
-                     model_v2=sm['modelV2'] if self.CP.openpilotLongitudinalControl else None)
+                     t_follow_override=t_follow_override, model_v2=model_v2)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

@@ -162,17 +162,18 @@ class Plant:
     model.modelV2.meta.disengagePredictions.gasPressProbs = [float(prob_throttle) for _ in range(6)]
 
     # lead2pnw: the model's lead trajectory, (v, a) at ModelConstants.LEAD_T_IDXS, as commaai 783741475 does in its harness.
-    # None publishes no leadsV3 (the old harness). The model never sees a radar-only lead (only_radar).
-    if model_lead is not None:
-      model_v, model_a = model_lead
-      model_x = d_rel + RADAR_TO_CAMERA + np.cumsum(np.diff(ModelConstants.LEAD_T_IDXS, prepend=0.) * np.asarray(model_v))
-      for j, ml in enumerate(model.modelV2.init('leadsV3', len(ModelConstants.LEAD_T_OFFSETS))):
-        ml.prob = 0.0 if self.only_radar or (self.only_lead2 and j != 1) else float(prob_lead)
-        ml.probTime = ModelConstants.LEAD_T_OFFSETS[j]
-        ml.t = ModelConstants.LEAD_T_IDXS
-        ml.x = [float(x) for x in model_x]
-        ml.v = [float(v) for v in model_v]
-        ml.a = [float(a) for a in model_a]
+    # None = no model lead (leadsV3 with prob 0, so the MPC uses radar alone): the old maneuvers keep testing the radar
+    # reaction. The model never sees a radar-only lead (only_radar).
+    model_prob = 0.0 if model_lead is None else float(prob_lead)
+    model_v, model_a = model_lead if model_lead is not None else (np.full(len(ModelConstants.LEAD_T_IDXS), v_lead), np.zeros(6))
+    model_x = d_rel + RADAR_TO_CAMERA + np.cumsum(np.diff(ModelConstants.LEAD_T_IDXS, prepend=0.) * np.asarray(model_v))
+    for j, ml in enumerate(model.modelV2.init('leadsV3', len(ModelConstants.LEAD_T_OFFSETS))):
+      ml.prob = 0.0 if self.only_radar or (self.only_lead2 and j != 1) else model_prob
+      ml.probTime = ModelConstants.LEAD_T_OFFSETS[j]
+      ml.t = ModelConstants.LEAD_T_IDXS
+      ml.x = [float(x) for x in model_x]
+      ml.v = [float(v) for v in model_v]
+      ml.a = [float(a) for a in model_a]
 
     control.controlsState.longControlState = LongCtrlState.pid if self.enabled else LongCtrlState.off
     ss.selfdriveState.experimentalMode = self.e2e

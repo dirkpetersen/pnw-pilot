@@ -21,10 +21,12 @@ class Maneuver:
     self.prob_throttle_values = kwargs.get("prob_throttle_values", [1.0 for i in range(len(self.breakpoints))])
     self.cruise_values = kwargs.get("cruise_values", [50.0 for i in range(len(self.breakpoints))])
     self.pitch_values = kwargs.get("pitch_values", [0.0 for i in range(len(self.breakpoints))])
-    # lead2pnw: the model's lead speed profile; default = the real lead (a correct model). A different profile
-    # simulates a wrong model (commaai 783741475 adversarial maneuvers).
+    # lead2pnw: the model's lead. Default: none (prob 0, radar alone), so the old maneuvers test the radar reaction.
+    # A speed profile (model_speed_lead_values / model_breakpoints, seen up to 10 s ahead) or model_lead_fn(t) -> (v, a)
+    # at LEAD_T_IDXS gives the MPC a model lead, right or wrong (commaai 783741475 adversarial maneuvers).
     self.model_breakpoints = kwargs.get("model_breakpoints", self.breakpoints)
-    self.model_speed_lead_values = kwargs.get("model_speed_lead_values", self.speed_lead_values)
+    self.model_speed_lead_values = kwargs.get("model_speed_lead_values", None)
+    self.model_lead_fn = kwargs.get("model_lead_fn", None)
 
     self.only_lead2 = kwargs.get("only_lead2", False)
     self.only_radar = kwargs.get("only_radar", False)
@@ -62,10 +64,15 @@ class Maneuver:
       cruise = np.interp(plant.current_time, self.breakpoints, self.cruise_values)
       pitch = np.interp(plant.current_time, self.breakpoints, self.pitch_values)
       prob_throttle = np.interp(plant.current_time, self.breakpoints, self.prob_throttle_values)
-      t_future = plant.current_time + np.asarray(ModelConstants.LEAD_T_IDXS)
-      model_v = np.interp(t_future, self.model_breakpoints, self.model_speed_lead_values)
-      model_a = (model_v - np.interp(t_future - DT_MDL, self.model_breakpoints, self.model_speed_lead_values)) / DT_MDL
-      log = plant.step(speed_lead, prob_lead, cruise, pitch, prob_throttle, model_lead=(model_v, model_a))
+      model_lead = None
+      if self.model_lead_fn is not None:
+        model_lead = self.model_lead_fn(plant.current_time)
+      elif self.model_speed_lead_values is not None:
+        t_future = plant.current_time + np.asarray(ModelConstants.LEAD_T_IDXS)
+        model_v = np.interp(t_future, self.model_breakpoints, self.model_speed_lead_values)
+        model_a = (model_v - np.interp(t_future - DT_MDL, self.model_breakpoints, self.model_speed_lead_values)) / DT_MDL
+        model_lead = (model_v, model_a)
+      log = plant.step(speed_lead, prob_lead, cruise, pitch, prob_throttle, model_lead=model_lead)
 
       d_rel = log['distance_lead'] - log['distance'] if self.lead_relevancy else 200.
       v_rel = speed_lead - log['speed'] if self.lead_relevancy else 0.

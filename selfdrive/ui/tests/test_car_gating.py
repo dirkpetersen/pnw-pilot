@@ -32,6 +32,7 @@ OPERABLE_ON = {
   "DisableSharpTurnHandsAlert": {"lightning"},
   "NudgeForLaneChange": {"lightning", "tesla"},
   "DisengageOnBrake": {"lightning", "tesla"},
+  "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
 SETTABLE_EVERYWHERE = "DisableFordConvenience"
@@ -112,7 +113,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-                 "DisableSharpTurnHandsAlert"):
+                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -198,3 +199,24 @@ def test_fsd_guard_row_exists_defaults_off_and_is_registered():
   i = init.index('"TeslaCommaOverridesFsd": (')
   block = init[i:init.index("\n      ),", i)]
   assert "Tesla: Comma overrides FSD" in block and block.rstrip().rstrip(",").endswith("False")  # no restart
+
+
+@pytest.mark.parametrize("op_long", [True, False])
+def test_model_lead_row_follows_openpilot_longitudinal(op_long):
+  """lead2pnw: operable exactly when the car has openpilot longitudinal (Tesla; Lightning only with AlphaLong)."""
+  ok, reason = T.car_gate(PnwVehicle(CARS["tesla"], live_op_long=op_long), "DisableModelLeadPrediction")
+  assert ok is op_long and (reason is None) is op_long
+
+
+def test_model_lead_row_exists_defaults_off_and_is_registered():
+  """lead2pnw: opt-out row, default "0" in params_keys.h, no restart."""
+  import inspect
+  import re
+  from pathlib import Path
+  assert "Turn this ON to use the radar alone" in T.DESCRIPTIONS["DisableModelLeadPrediction"]
+  hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
+  assert re.search(r'\{"DisableModelLeadPrediction", \{PERSISTENT, BOOL, "0"\}\}', hdr)
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"DisableModelLeadPrediction": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert "Disable Model Lead Prediction" in block and block.rstrip().rstrip(",").endswith("False")  # no restart

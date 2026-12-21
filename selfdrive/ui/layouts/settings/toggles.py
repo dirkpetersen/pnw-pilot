@@ -189,6 +189,12 @@ DESCRIPTIONS = {
     "\"Keep hands ready: sharp turn\" alert shows with a soft chime: the truck's steering can be slow to unwind at the " +
     "turn exit. Display only, it never changes steering. F-150 Lightning angle steering only. Turn this ON to hide it."
   ),
+  # lead2pnw: ON by default with openpilot longitudinal; this is the opt-OUT toggle.
+  "DisableModelLeadPrediction": tr_noop(
+    "By default, with openpilot longitudinal control, the follow distance planner also uses the driving model's " +
+    "prediction of how the car ahead will speed up or slow down. It is used only to brake earlier, never later, than " +
+    "the radar alone. Turn this ON to use the radar alone."
+  ),
   # coopsteer2pnw: Tesla Raven cooperative steering, ON by default; this is the opt-OUT toggle (owner
   # 2026-09-27: a toggle's default is always off). A plain toggle_item, so the description does not disable
   # it (that trap is action BUTTONS, not toggles).
@@ -283,6 +289,7 @@ CAR_GATED = {
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
+  "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
 
 
@@ -379,6 +386,13 @@ class TogglesLayout(Widget):
         lambda: tr("Disable Sharp-Turn Hands Alert"),
         DESCRIPTIONS["DisableSharpTurnHandsAlert"],
         "warning.png",
+        False,
+      ),
+      # lead2pnw: opt-OUT, no restart (the planner re-reads it at 1 Hz); greyed (CAR_GATED) without openpilot longitudinal.
+      "DisableModelLeadPrediction": (
+        lambda: tr("Disable Model Lead Prediction"),
+        DESCRIPTIONS["DisableModelLeadPrediction"],
+        "chffr_wheel.png",
         False,
       ),
       # coopsteer2pnw: opt-OUT (default off = feature on), no restart (controlsd re-reads it at ~1 Hz).
@@ -796,7 +810,7 @@ class TogglesLayout(Widget):
     for param in CAR_GATED:
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
-                  "DisableSharpTurnHandsAlert"):
+                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

@@ -63,7 +63,6 @@ MIN_X_LEAD_FACTOR = 0.5
 RADAR_RESIDUAL_DECAY_T = 2.0
 RADAR_RESIDUAL_W = np.exp(-T_IDXS / RADAR_RESIDUAL_DECAY_T)
 CLIP_MODEL_LEAD_ACCEL = 2.0
-LEAD_FALLBACK_RANGE = [2.5, 3.5]
 
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
   if personality==log.LongitudinalPersonality.relaxed:
@@ -86,8 +85,8 @@ def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
   else:
     raise NotImplementedError("Longitudinal personality not supported")
 
-def get_stopped_equivalence_factor(v_lead, brake=COMFORT_BRAKE):
-  return (v_lead**2) / (2 * brake)
+def get_stopped_equivalence_factor(v_lead):
+  return (v_lead**2) / (2 * COMFORT_BRAKE)
 
 def get_safe_obstacle_distance(v_ego, t_follow):
   return (v_ego**2) / (2 * COMFORT_BRAKE) + t_follow * v_ego + STOP_DISTANCE
@@ -223,7 +222,7 @@ class LongitudinalMpc:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
-    self.bad_model_lead_cnt = 0  # lead2pnw
+    self.bad_model_lead_cnt = [0, 0]  # lead2pnw: per lead slot, so one slot's errors never hide the other's
     self.reset()
     self.source = LongitudinalPlanSource.cruise
 
@@ -301,11 +300,13 @@ class LongitudinalMpc:
     if model_v2 is None:
       return None
     leads = model_v2.leadsV3
-    if len(leads) > i and len(leads[i].a) == len(ModelConstants.LEAD_T_IDXS) and np.all(np.isfinite(leads[i].a)):
+    n = len(ModelConstants.LEAD_T_IDXS)
+    if len(leads) > i and len(leads[i].a) == n and len(leads[i].t) == n and np.allclose(leads[i].t, ModelConstants.LEAD_T_IDXS) and \
+       np.all(np.isfinite(leads[i].a)):
       return leads[i]
-    self.bad_model_lead_cnt += 1
-    if self.bad_model_lead_cnt % 100 == 1:
-      cloudlog.error(f"lead2pnw: modelV2.leadsV3[{i}] unusable (count {len(leads)}), radar-only lead trajectory, n={self.bad_model_lead_cnt}")
+    self.bad_model_lead_cnt[i] += 1
+    if self.bad_model_lead_cnt[i] % 100 == 1:
+      cloudlog.error(f"lead2pnw: modelV2.leadsV3[{i}] unusable (count {len(leads)}), radar-only lead trajectory, n={self.bad_model_lead_cnt[i]}")
     return None
 
   def process_lead(self, model_lead, radar_lead):
@@ -335,21 +336,21 @@ class LongitudinalMpc:
     a_radar = a_lead * np.exp(-a_lead_tau * (T_IDXS**2) / 2.)
     radar_xv = self.integrate_lead(x_lead, v_lead, a_radar)
 
-    if model_lead is not None and model_prob > 0.5:
+    # lead2pnw: also the model head's own prob, not only radard's held (filtered) modelProb: in a vision dropout the
+    # filter keeps modelProb > 0.5 for a few frames while leadsV3[i] may already describe something else.
+    if model_lead is not None and model_prob > 0.5 and model_lead.prob > 0.5:
       a_model = np.interp(T_IDXS, ModelConstants.LEAD_T_IDXS, np.clip(model_lead.a, -10., CLIP_MODEL_LEAD_ACCEL))
       a_lead_traj = np.clip(a_model + (a_lead - a_model[0]) * RADAR_RESIDUAL_W, -10., np.maximum(a_radar, CLIP_MODEL_LEAD_ACCEL))
       lead_xv = self.integrate_lead(x_lead, v_lead, a_lead_traj)
 
-      # smoothly fall back to the more pessimistic radar trajectory when radar requires hard braking
-      x_obs_radar = radar_xv[0, 0] + get_stopped_equivalence_factor(radar_xv[0, 1], brake=max(-ACCEL_MIN, -a_lead))
-      d_hi, d_lo = (STOP_DISTANCE + get_stopped_equivalence_factor(v_ego, brake=a) for a in LEAD_FALLBACK_RANGE)
-      w = np.interp(x_obs_radar, [d_lo, d_hi + 0.5], [1.0, 0.0])
-
+      # lead2pnw: PESSIMISTIC ONLY (not upstream). Upstream blends toward the radar trajectory only when radar needs hard
+      # braking (weight w from LEAD_FALLBACK_RANGE, ab4d9a7b5, 0a3796ccf). In our plant a model that wrongly says the lead
+      # speeds up then caused a collision that radar-only avoids, and a steady positive bias shortened the follow gap
+      # (Fable review of 115fc055a). Here w = 1: at every horizon point the obstacle is the nearer of fused and radar-only,
+      # so the model can only make the MPC brake earlier, never later. Also covers vision-only leads (radarvision2pnw).
       x_obs_fused_comfort = lead_xv[:, 0] + get_stopped_equivalence_factor(lead_xv[:, 1])
       x_obs_radar_comfort = radar_xv[:, 0] + get_stopped_equivalence_factor(radar_xv[:, 1])
-      pessimistic = np.where((x_obs_radar_comfort < x_obs_fused_comfort)[:, None], radar_xv, lead_xv)
-      lead_xv = (1.0 - w) * lead_xv + w * pessimistic
-      return lead_xv
+      return np.where((x_obs_radar_comfort < x_obs_fused_comfort)[:, None], radar_xv, lead_xv)
 
     return radar_xv
 
@@ -364,6 +365,8 @@ class LongitudinalMpc:
     # lead2pnw: model_v2 is None (radar-only, the old behavior) unless the planner has openpilot longitudinal
     lead_xv_0 = self.process_lead(self._usable_model_lead(model_v2, 0), radarstate.leadOne)
     lead_xv_1 = self.process_lead(self._usable_model_lead(model_v2, 1), radarstate.leadTwo)
+    # lead2pnw: FCW sees the nearer lead position of fused and radar-only, so it never comes later than radar-only
+    fcw_lead_x = np.minimum(lead_xv_0[:, 0], self.process_lead(None, radarstate.leadOne)[:, 0])
 
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
@@ -395,7 +398,7 @@ class LongitudinalMpc:
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
-    if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
+    if (np.any(fcw_lead_x[FCW_IDXS] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
             radarstate.leadOne.modelProb > 0.9):
       self.crash_cnt += 1
     else:
