@@ -177,8 +177,10 @@ Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in mo
   swaglog gets "model output not finite ... N in a row" for each frame.
 - The process raises `RuntimeError` on 20 bad frames within the last 100 (about 5 s; 20 in a row is about
   1 s), on 3 bad episodes (a bad frame after the output had settled) within 1200 frames (about 60 s), or on
-  10 episodes in the life of the process. So a NaN that comes and goes cannot flip the car between enabled
-  and softDisabling for the rest of the drive. Frequent NaNs (more than one in 20 frames) keep the output
+  10 episodes in the life of the process, on 100 frames in a row (about 5 s) without settling (a NaN every
+  6 to 20 frames), or on 200 bad frames in the life of the process. So a NaN that comes and goes cannot flip
+  the car between enabled and softDisabling, or let it engage again after a short clean spell, for the rest
+  of the drive. Frequent NaNs (more than one in 20 frames) keep the output
   invalid without a pause, so selfdrived's 3 s soft disable runs out. modeld and dmonitoringmodeld have
   no `restart_if_crash`, so they stay down for the rest of the drive (processNotRunning, no
   engagement); an ignition cycle or reboot recovers.
@@ -232,7 +234,7 @@ echo "ROLLBACK OK"
 The file list must show only files of other features' commits made after scarab (none, if there are
 none).
 
-If it stops on a conflict: `git revert --abort` and reset the channel to the pre-scarab commit. Never
+If it stops on a conflict: `git revert --abort` and reset the channel to `base` (the last `updlfs2pnw:` commit), never to an older commit. Never
 push a half-done revert (old modeld with the new tinygrad pin does not build). A later commit from
 another feature that changes the same files (`modeld.py`, `SConscript`) can still conflict.
 Getting the rollback onto the device:
@@ -240,20 +242,34 @@ Getting the rollback onto the device:
   --recursive` and `git lfs pull`, checks every LFS file (`check_lfs_files`; the big model stays a pointer by
   `lfs.fetchexclude`, which the revert restores), and the build on boot
   makes the lebowski pkls.
-- Manual over SSH (a `git checkout`/`git reset` on the device): use the updater's options, so the smudge
-  filter does not pass a model through memory and `git lfs pull` does not skip the files with exit 0, and run
-  its check of every LFS file. The updater's `git lfs prune` may have removed the lebowski blob; the pull gets
-  it again. In `/data/openpilot`, with the device not engaged:
+- Manual over SSH: only if the OTA way cannot work. Prefer: move the channel first (the revert above,
+  pushed), then let the OTA do it. The manual target is ALWAYS the last step-1 `updlfs2pnw:` commit, the
+  parent of the commit "scarab2pnw: bump tinygrad_repo e6fbede15" (the same `base` as the rollback command),
+  never an older SHA such as c88ed0e54 or 6ccd86dfa: those have the old updater (smudge on, no LFS check, no
+  `check_lfs_files` for the last step below). With the device NOT engaged, in `/data/openpilot`, not as root
+  (root-owned `__pycache__` breaks the updater's `git clean`; only the two staging commands need sudo):
   ```bash
-  export PATH=/usr/local/venv/bin:$PATH GIT_TERMINAL_PROMPT=0 &&
-  git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false reset --hard <pre-scarab commit> &&
+  export PATH=/usr/local/venv/bin:$PATH GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= &&
+  PY="env PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages /usr/local/venv/bin/python3" &&
+  # 1. pause the updater and wait until it is idle, so nothing changes the tree under a live overlay
+  $PY -c "from openpilot.common.params import Params; Params().put_bool('DisableUpdates', True)" &&
+  until [ "$($PY -c "from openpilot.common.params import Params; print(Params().get('UpdaterState'))")" = "updates paused" ]; do sleep 5; done &&
+  # 2. no overlay on top of /data/openpilot, and no staged (Scarab) update to swap in at the next boot
+  { ! mountpoint -q /data/safe_staging/merged || sudo umount /data/safe_staging/merged; } &&
+  sudo rm -rf /data/safe_staging/finalized &&
+  # 3. the target: the last updlfs2pnw commit before the Scarab commits
+  base=$(git log --no-merges --format='%H%x09%s' HEAD | awk -F'\t' '$2 ~ /^scarab2pnw: bump tinygrad_repo e6fbede15/ {print $1; exit}') &&
+  [ -n "$base" ] && target=$(git rev-parse "$base^") &&
+  git log -1 --format=%s "$target" | grep -q '^updlfs2pnw: ' && echo "target $target: $(git log -1 --format=%s $target)" &&
+  # 4. reset with the smudge off, LFS files from the venv git-lfs, then the updater's check of every LFS file
+  git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false reset --hard "$target" &&
   git submodule update --init --recursive &&
   git -c filter.lfs.clean='git-lfs clean -- %f' -c filter.lfs.smudge='git-lfs smudge -- %f' \
     -c filter.lfs.process='git-lfs filter-process' -c filter.lfs.required=true lfs pull &&
-  PYTHONPATH=/data/openpilot:/data/pnw/agnos19-compat/site-packages /usr/local/venv/bin/python3 -c \
-    "from openpilot.system.updated.updated import check_lfs_files; print(check_lfs_files('.'))"
+  $PY -c "from openpilot.system.updated.updated import check_lfs_files; print(check_lfs_files('.'))"
   ```
-  It must print 254 and no traceback before the reboot. Do not run it with sudo (root-owned `__pycache__`
-  breaks the updater's `git clean`).
+  It must print 254 (the big model stays a pointer) and no traceback. Then reboot. Leave `DisableUpdates`
+  on until the channel no longer has Scarab (push the revert): with updates on, the next pass fetches the
+  channel again and stages Scarab for the reboot after that.
 
 The lebowski model blob is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
