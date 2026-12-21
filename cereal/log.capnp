@@ -2676,7 +2676,7 @@ struct Event {
     madsState @136 :Custom.MadsState;  # madsop2pnw: renamed from CustomReserved10 (same @136 wire slot)
     onroadEventsPnw @137 :Custom.OnroadEventsPnw;  # capnpfork2pnw: renamed from CustomReserved11 (same @137 slot) -- the fork's onroad events
     pandaStatesPnw @138 :Custom.PandaStatesPnw;    # capnpfork2pnw: renamed from CustomReserved12 (same @138 slot) -- fork-only per-panda fields
-    customReserved13 @139 :Custom.CustomReserved13;
+    radarStatePnw @139 :Custom.RadarStatePnw;      # radarvision2pnw: renamed from CustomReserved13 (same @139 slot) -- debounced vision-only state
     customReserved14 @140 :Custom.CustomReserved14;
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;

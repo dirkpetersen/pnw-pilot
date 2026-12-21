@@ -33,7 +33,7 @@ from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  #
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # madsresume2pnw: capability view
-from openpilot.selfdrive.controls.radard import radar_fallback_reasons  # radarvision2pnw
+from openpilot.selfdrive.controls.radard import vision_only_state  # radarvision2pnw
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
 from openpilot.system.version import get_build_metadata
@@ -156,7 +156,8 @@ class SelfdriveD:
     # TODO: de-couple selfdrived with card/conflate on carState without introducing controls mismatches
     self.car_state_sock = messaging.sub_sock('carState', timeout=20)
 
-    ignore = self.sensor_packets + self.gps_packets + ['alertDebug']
+    # radarvision2pnw: radarStatePnw is display/alert state only; vision_only_state() falls back (logged) when it is dead
+    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'radarStatePnw']
     if SIMULATION:
       ignore += ['driverCameraState', 'managerState']
     if REPLAY:
@@ -165,7 +166,7 @@ class SelfdriveD:
     self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'livePose', 'liveDelay',
                                    'managerState', 'liveParameters', 'radarState', 'liveTorqueParameters',
-                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark', 'audioFeedback'] + \
+                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark', 'audioFeedback', 'radarStatePnw'] + \
                                    self.camera_packets + self.sensor_packets + self.gps_packets,
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
@@ -294,7 +295,8 @@ class SelfdriveD:
     # alert ever fired. None can never equal an int, so it's sentinel-proof regardless of frame value.
     self.last_steer_saturated_frame = None  # last frame steerSaturated was added to self.events
     self.steer_saturated_open = False       # is a logging "episode" currently open (already logged)?
-    self.radar_fallback_prev: list[str] = []  # radarvision2pnw: last radar fault reasons, for the ces_events edge record
+    self.radar_vision_only = False  # radarvision2pnw: last debounced vision-only state, for the ces_events edge record
+    self.radar_vision_reasons: list[str] = []
     self.steer_saturated_start_frame = 0    # frame the currently-open episode's rising edge fired
     self.distance_traveled = 0
     self.last_functional_fan_frame = 0
@@ -614,13 +616,15 @@ class SelfdriveD:
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
     if self.CP.openpilotLongitudinalControl:
+      # radarvision2pnw: the radar alerts follow radard's DEBOUNCED vision-only state (information only, see events.py)
+      vision_only, reasons = vision_only_state(self.sm)
       if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
-      elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
-        self.events.add(EventName.radarTempUnavailable)
+      elif vision_only:
+        self.events.add(EventName.radarTempUnavailable if reasons == ['radarUnavailableTemporary'] else EventName.radarFault)
       elif any(self.sm['radarState'].radarErrors.to_dict().values()):
-        self.events.add(EventName.radarFault)
-    self._radar_fallback_edge(CS)
+        self.events.add(EventName.radarFault)   # radarStatePnw one tick behind radarState
+      self._radar_fallback_edge(CS, vision_only, reasons)
     if not self.sm.valid['pandaStates']:
       self.events.add(EventName.usbError)
     if CS.canTimeout:
@@ -1257,21 +1261,19 @@ class SelfdriveD:
     self.steer_sat_sup_start = None
     self.steer_sat_sup_last = None
 
-  def _radar_fallback_edge(self, CS) -> None:
-    """radarvision2pnw: one ces_events record when the radar starts or stops reporting a fault that puts radard on
-    vision-only leads. This is the raw radar flag edge; radard holds vision-only RADAR_RECOVER_S longer (its own
-    radar_vision_fallback cloudlog event has that exact window)."""
+  def _radar_fallback_edge(self, CS, vision_only: bool, reasons: list[str]) -> None:
+    """radarvision2pnw: one ces_events record when radard enters or leaves vision-only leads (its debounced state, so a
+    flapping radar inside the recovery hold makes no records)."""
     try:
-      if not self.sm.alive['radarState']:
-        return  # a dead radarState is commIssue's job; it is not "radar healthy", so no edge is decided here
-      reasons = radar_fallback_reasons(self.sm['radarState'].radarErrors)
-      if bool(reasons) != bool(self.radar_fallback_prev):
-        cloudlog.warning("radarvision2pnw: radar fault %s -> vision-only leads %s", reasons or self.radar_fallback_prev,
-                         "ON" if reasons else "OFF (after the radard recovery hold)")
-        self.ces_pnw.log_take_control_alert({"name": "radarVisionOnly", "phase": "start" if reasons else "end",
-                                             "vEgo": round(float(CS.vEgo), 2), "radarErr": reasons or self.radar_fallback_prev,
+      if vision_only:
+        self.radar_vision_reasons = reasons   # the episode's reasons, kept for its "end" record
+      if vision_only != self.radar_vision_only:
+        self.radar_vision_only = vision_only
+        cloudlog.warning("radarvision2pnw: vision-only leads %s (radar faults %s)", "ON" if vision_only else "OFF",
+                         self.radar_vision_reasons)
+        self.ces_pnw.log_take_control_alert({"name": "radarVisionOnly", "phase": "start" if vision_only else "end",
+                                             "vEgo": round(float(CS.vEgo), 2), "radarErr": self.radar_vision_reasons,
                                              "otherEvents": [EVENT_NAME.get(e, str(e)) for e in self.events.names]})
-      self.radar_fallback_prev = reasons
     except Exception:
       cloudlog.exception("radarvision2pnw: radar fallback edge record failed")
 

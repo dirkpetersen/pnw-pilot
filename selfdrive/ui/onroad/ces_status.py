@@ -51,7 +51,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw_constants import ces_enabled, ces_mode_lost, read_ces_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.selfdrive.controls.radard import radar_fallback_reasons  # radarvision2pnw
+from openpilot.selfdrive.controls.radard import vision_only_state  # radarvision2pnw
 
 # rain2pnw: magnitudes for the "RAIN armed" indicator, from the same source the controllers use
 # (defaults 3/5 mph; /data/pnw/rain.json can retune). Never fatal if the import is unavailable.
@@ -417,16 +417,15 @@ class CesStatusRenderer(Widget):
     return None
 
   def _radar_line(self):
-    """radarvision2pnw: the radar reports a fault (e.g. blocked by snow) and radard follows vision-only leads. Raw radar
-    flag, same predicate radard uses; radard stays vision-only RADAR_RECOVER_S after this clears. A dead radarState is
-    selfdrived's commIssue, not a radar state, so it shows nothing here."""
+    """radarvision2pnw: radard follows vision-only leads (radarStatePnw, debounced: shown for the whole episode including
+    the recovery hold). Only with openpilot longitudinal: with stock ACC the car's own radar does the following."""
     try:
-      if not ui_state.started or not ui_state.sm.alive["radarState"]:
+      if not ui_state.started or ui_state.CP is None or not ui_state.CP.openpilotLongitudinalControl:
         return None
-      if radar_fallback_reasons(ui_state.sm["radarState"].radarErrors):
+      if vision_only_state(ui_state.sm)[0]:
         return ("RADAR: VISION ONLY", _C.ORANGE, self.font_bold, None)
     except Exception:
-      cloudlog.exception("radarvision2pnw: radarState unreadable in the CES overlay")
+      cloudlog.exception("radarvision2pnw: radar state unreadable in the CES overlay")
     return None
 
   def _calib_line(self):

@@ -5,7 +5,9 @@ status: current
 
 # radarvision2pnw: a faulted radar falls back to vision-only leads
 
-Owner request 2026-12-20. No toggle: this is the default behaviour on every car with a radar.
+Owner request 2026-12-20. No toggle: this is the default behaviour. radard falls back on every car with a radar; the
+alert, the UI line and the ces_events record are only shown with openpilot longitudinal (with stock ACC the car's own
+radar does the following, so "vision only" would be false).
 
 ## Why
 
@@ -20,15 +22,26 @@ only the radar's own view of the road was impaired.
 | Radar reports | radard leads | selfdrived | UI (lower-right box) |
 |---|---|---|---|
 | healthy | radar tracks matched to the model leads (as before) | nothing | nothing |
-| `radarFault`, `radarUnavailableTemporary` or `wrongConfig` (and no `canError`) | **vision-only**: radar tracks are ignored for lead selection, the radarless path (`get_RadarState_from_vision` + `VisionLeadFilter`) supplies the leads; each lead has `radar=False` | `radarFault` / `radarTempUnavailable` is now an information alert (PERMANENT, small, LOWEST priority, no sound): "Radar Blocked: Vision-only Following" / "Radar Unavailable: Vision-only Following". No disengage, engagement allowed | `RADAR: VISION ONLY` (orange), also when the CES box is off or hidden |
-| `canError` (with or without other flags) | radar tracks (unchanged) | `canError`: disengages, as before | nothing |
-| radar healthy again | vision-only stays for `RADAR_RECOVER_S` = 2 s of continuous healthy reports, then radar tracks again (a flap restarts the 2 s) | alert clears at once | line clears at once |
+| `radarFault`, `radarUnavailableTemporary` or `wrongConfig` (and no `canError`) | **vision-only**: radar tracks are ignored for lead selection, the radarless path (`get_RadarState_from_vision` + `VisionLeadFilter`) supplies the leads; each lead has `radar=False`. `radarState` stays **valid** | `radarFault` / `radarTempUnavailable` is now an information alert (PERMANENT, small, LOWEST priority, no sound): "Radar Blocked: Vision-only Following" / "Radar Unavailable: Vision-only Following". No disengage, engagement allowed | `RADAR: VISION ONLY` (orange), also when the CES box is off or hidden |
+| `canError` (with or without other flags) | radar tracks (unchanged); `radarState` invalid as before | `canError`: disengages, as before | nothing |
+| radar healthy again | vision-only stays until `RADAR_RECOVER_S` = 2 s of continuous healthy reports, then radar tracks again (a flap restarts the 2 s; `canError` during an episode does not count as healthy) | alert stays for the whole debounced episode | line stays for the whole debounced episode |
+
+radard publishes its debounced state as `radarStatePnw` (`custom.RadarStatePnw`: `visionOnly`, `reasons`; the
+CustomReserved13 slot, log.capnp `Event` @139) beside every `radarState`. selfdrived and the UI read it through
+`vision_only_state()`; if `radarStatePnw` is not alive while `radarState` is, they fall back to the raw radar flags
+(without the hold) and log that once.
+
+**Validity.** `card.py` marks `liveTracks` invalid on ANY radar error. radard used `sm.all_checks()`, so a radar fault
+made `radarState` and `longitudinalPlan` invalid, which is `commIssue` (soft disable) and no lead chevron in the UI. radard
+now ignores the `liveTracks` valid flag only when the error is a fallback reason; `canError` still invalidates
+`radarState` exactly as before.
+
+**Tracks.** While the radar reports a fault, its points do not enter the `Track` Kalman filters: the tracks are dropped
+and start fresh from the first healthy report, so they warm up on clean data during the 2 s hold.
 
 The predicate is one function, `radar_fallback_reasons()` in `selfdrive/controls/radard.py`, used by radard, selfdrived
 (telemetry) and the UI. `wrongConfig` is included because selfdrived has always mapped it to `radarFault`, so making that
 event non-disengaging without also dropping the tracks would have followed a misconfigured radar.
-
-The radar tracks keep updating while vision-only, so they are warm when the radar recovers.
 
 ### What it does NOT change
 
@@ -45,18 +58,18 @@ The radar tracks keep updating while vision-only, so they are warm when the rada
 
 - radard: `cloudlog.event("radar_vision_fallback", on=True, reasons=[...], error=True)` on entry and
   `on=False, duration_s=...` on exit (this is the exact vision-only window, including the 2 s hold).
-- selfdrived: a `cloudlog.warning` plus one `ces_events.jsonl` record per raw radar edge:
+- selfdrived: a `cloudlog.warning` plus one `ces_events.jsonl` record per debounced edge (enter / leave vision-only):
   `{"ev":"alert","name":"radarVisionOnly","phase":"start"|"end","radarErr":[...],"otherEvents":[...]}`.
-  The `end` record is the raw radar flag clearing; radard switches back 2 s later.
+  A radar that flaps inside the 2 s hold makes no extra records.
 
 ## Verify on a drive
 
 1. In snow or with the radar covered, the alert and `RADAR: VISION ONLY` appear and openpilot stays engaged.
-2. `ces_events.jsonl`: one `radarVisionOnly` start and one end per episode, not a stream (a flapping sensor gives one
-   pair per flap).
+2. `ces_events.jsonl`: one `radarVisionOnly` start and one end per episode, not a stream. No `commIssue` in the rlog.
 3. rlog: `radarState.leadOne.radar == False` and `radarTrackId == -1` during the episode; `radarErrors.radarFault` true.
 4. Following distance and braking to a slowing lead still look sane on vision only (watch the first lead change).
-5. After the radar clears, `leadOne.radar` returns to True about 2 s later.
+5. After the radar clears, `leadOne.radar` returns to True about 2 s later, with no braking blip.
+6. The lead chevron stays on screen while vision-only.
 
 ## Open risks
 
@@ -64,5 +77,7 @@ The radar tracks keep updating while vision-only, so they are warm when the rada
   model miss. The driver is the backstop; the alert says so.
 - **Tesla's own behaviour is unknown here.** On the Raven `pcmCruise=True`: if the car's own cruise cancels because its
   radar is blocked, openpilot disengages through the cruise state regardless of this change. Not measured yet.
+- **A flapping radar keeps radard vision-only** as long as it flaps (each fault restarts the 2 s hold). That is on
+  purpose; the alert and the UI line stay up the whole time.
 - **No chime.** The alert is silent on purpose (a flapping `sensorBlocked` would re-chime every time it returns). The
   driver sees the banner and the box line.

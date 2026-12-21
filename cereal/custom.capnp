@@ -151,7 +151,13 @@ struct PandaStatePnw @0x897372de8fe0decd {
   madsDisengageReason @0 :UInt8;
 }
 
-struct CustomReserved13 @0xcd96dafb67a082d0 {
+# radarvision2pnw: radard's DEBOUNCED vision-only state, published beside radarState every radard tick. visionOnly =
+# radard ignores the radar tracks and follows the model's leads, because the radar reported a fault (reasons) and has
+# not yet been healthy for RADAR_RECOVER_S. reasons = every RadarData.Error flag seen during this episode.
+# Reuses the CustomReserved13 wire ID.
+struct RadarStatePnw @0xcd96dafb67a082d0 {
+  visionOnly @0 :Bool;
+  reasons @1 :List(Text);
 }
 
 struct CustomReserved14 @0xb057204d7deadf3f {

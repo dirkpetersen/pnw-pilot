@@ -1,11 +1,16 @@
 """radarvision2pnw: radarFault / radarTempUnavailable no longer disengage or block engagement (radard follows vision-only
-leads instead); canError keeps its hard behaviour. Real StateMachine + real alert texts; the ces_events edge record."""
-import types
-
+leads instead); canError keeps its hard behaviour. Real StateMachine + real alert texts, and the whole chain:
+liveTracks as card.py builds it -> the real RadarD with a real SubMaster -> radarState/radarStatePnw -> the real
+SelfdriveD.update_events (real SubMaster validity checks, so a commIssue from an invalid radarState shows up)."""
 import pytest
 
-from cereal import car
-from openpilot.selfdrive.selfdrived.events import ET, EventName, Events
+from cereal import car, log, messaging
+from opendbc.car import structs
+from openpilot.common.prefix import OpenpilotPrefix
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.radard import RADAR_RECOVER_S, RadarD
+from openpilot.selfdrive.controls.tests.test_radar_vision_fallback_pnw import PM, Feed
+from openpilot.selfdrive.selfdrived.events import ET, EVENTS, EventName, Events
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.selfdrive.selfdrived.state import State, StateMachine
 
@@ -53,45 +58,109 @@ def test_can_error_still_disengages():
   assert sm.state == State.disabled
 
 
-class FakeCes:
+class Chain:
+  """radard (real) -> selfdrived (real). Every other selfdrived input is a default message marked valid; the planner's
+  longitudinalPlan.valid is radarState.valid, as longitudinal_planner.py computes it (all_checks incl. radarState).
+  The selfdrived SubMaster runs in SIMULATION mode only to relax alive/frequency (one radard tick feeds 5 selfdrived
+  ticks of identical messages); validity, which is what radarState carries, is checked for real."""
   def __init__(self):
-    self.recs = []
+    self.prefix = OpenpilotPrefix()
+    self.prefix.__enter__()
+    cp = structs.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3", openpilotLongitudinalControl=True)
+    self.sd = SelfdriveD(CP=cp)
+    self.sd.sm.simulation = True
+    self.sd.initialized = True
+    self.recs: list[dict] = []
+    self.sd.ces_pnw.log_take_control_alert = self.recs.append   # the real ces_pnw otherwise; only the writer is captured
+    self.rd, self.feed, self.t = RadarD(), Feed(), 1.0
 
-  def log_take_control_alert(self, payload):
-    self.recs.append(payload)
+  def close(self):
+    self.prefix.__exit__(None, None, None)
+
+  def tick(self, **errors):
+    """One radard tick; returns the selfdrived event names of the last of its 5 selfdrived ticks."""
+    self.feed.tick(self.rd, **errors)
+    pm = PM()
+    self.rd.publish(pm)
+    radar = {s: m.as_reader() for s, m in pm.sent.items()}
+    for _ in range(5):
+      msgs = []
+      for s in self.sd.sm.services:
+        if s in radar:
+          msgs.append(radar[s])
+          continue
+        try:
+          m = messaging.new_message(s, valid=True)
+        except Exception:
+          m = messaging.new_message(s, 0, valid=True)
+        if s == 'longitudinalPlan':
+          m.valid = radar['radarState'].valid
+        elif s == 'liveCalibration':
+          m.liveCalibration.rpyCalib = [0.0, 0.0, 0.0]
+          m.liveCalibration.calStatus = log.LiveCalibrationData.Status.calibrated
+          m.liveCalibration.calPerc = 100
+        elif s == 'livePose':
+          m.livePose.posenetOK, m.livePose.inputsOK, m.livePose.sensorsOK = True, True, True
+        elif s == 'liveParameters':
+          m.liveParameters.valid = True
+        elif s == 'deviceState':
+          m.deviceState.freeSpacePercent = 90
+        msgs.append(m.as_reader())
+      self.sd.sm.update_msgs(self.t, msgs)
+      self.t += DT_MDL / 5
+      self.sd.events.clear()
+      self.sd.update_events(car.CarState.new_message(canValid=True, vEgo=20.0, gearShifter=car.CarState.GearShifter.drive,
+                                                     cruiseState={'available': True}))
+    return self.sd.events.names
 
 
-class FakeSM(dict):
-  alive = None
+@pytest.fixture
+def chain():
+  c = Chain()
+  yield c
+  c.close()
 
 
-def edge_harness():
-  d = object.__new__(SelfdriveD)
-  rr = car.RadarData.new_message()   # stands in for radarState: same .radarErrors field
-  d.sm = FakeSM(radarState=types.SimpleNamespace(radarErrors=rr.errors))
-  d.sm.alive = {'radarState': True}
-  d.ces_pnw, d.events, d.radar_fallback_prev = FakeCes(), Events(), []
-  return d, rr.errors
+def test_healthy_radar_no_radar_or_comm_events(chain):
+  for _ in range(5):
+    names = chain.tick()
+  assert not {EventName.commIssue, EventName.radarFault, EventName.radarTempUnavailable, EventName.canError} & set(names)
 
 
-def test_ces_events_record_on_each_edge_only():
-  d, errs = edge_harness()
-  cs = car.CarState.new_message(vEgo=25.0)
-  d._radar_fallback_edge(cs)
-  errs.radarFault = True
-  for _ in range(3):
-    d._radar_fallback_edge(cs)
-  errs.radarFault = False
-  d._radar_fallback_edge(cs)
-  assert [(r["name"], r["phase"], r["radarErr"]) for r in d.ces_pnw.recs] == [
+@pytest.mark.parametrize("flag,event", [("radarFault", EventName.radarFault), ("wrongConfig", EventName.radarFault),
+                                        ("radarUnavailableTemporary", EventName.radarTempUnavailable)])
+def test_vision_only_has_its_alert_and_no_comm_issue(chain, flag, event):
+  for _ in range(5):
+    healthy = set(chain.tick())   # the harness's own default-message events, the same with any radar state
+  # no disabling event in the baseline: one would hide commIssue (selfdrived adds it only when no other system error)
+  assert not any(ET.SOFT_DISABLE in EVENTS[e] or ET.IMMEDIATE_DISABLE in EVENTS[e] for e in healthy), healthy
+  for _ in range(20):
+    names = chain.tick(**{flag: True})
+    assert set(names) - healthy == {event}, "the radar fault may add its information alert and nothing else"
+    assert EventName.commIssue not in names
+
+
+def test_can_error_still_invalidates_and_disables(chain):
+  for _ in range(5):
+    chain.tick()
+  names = chain.tick(canError=True, radarFault=True)
+  assert EventName.canError in names
+  assert not chain.sd.sm.valid['radarState'] and not chain.sd.sm.all_checks()   # invalid exactly as before
+  assert chain.sd.events.contains(ET.IMMEDIATE_DISABLE)
+
+
+def test_alert_and_record_cover_the_whole_debounced_episode(chain):
+  """A flapping radar: the alert stays up through the recovery hold, and ces_events gets one start and one end."""
+  for _ in range(5):
+    chain.tick()
+  hold = int(round(RADAR_RECOVER_S / DT_MDL))
+  for _ in range(4):                       # pulses of 1 faulted tick every 1.5 s
+    assert EventName.radarFault in chain.tick(radarFault=True)
+    for _ in range(int(1.5 / DT_MDL)):
+      assert EventName.radarFault in chain.tick()
+  for _ in range(hold):
+    names = chain.tick()
+  assert EventName.radarFault not in names
+  recs = [r for r in chain.recs if r.get("name") == "radarVisionOnly"]
+  assert [(r["name"], r["phase"], r["radarErr"]) for r in recs] == [
     ("radarVisionOnly", "start", ["radarFault"]), ("radarVisionOnly", "end", ["radarFault"])]
-
-
-def test_dead_radar_state_is_not_read_as_healthy():
-  d, errs = edge_harness()
-  cs = car.CarState.new_message(vEgo=25.0)
-  errs.radarFault = True
-  d._radar_fallback_edge(cs)
-  d.sm.alive['radarState'], errs.radarFault = False, False   # dead: its last (or default) message reads healthy
-  d._radar_fallback_edge(cs)
-  assert [r["phase"] for r in d.ces_pnw.recs] == ["start"]   # no "end" from a dead radarState

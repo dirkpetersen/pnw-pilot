@@ -40,6 +40,7 @@ class UIState:
         "onroadEvents",
         "liveCalibration",
         "radarState",
+        "radarStatePnw",  # radarvision2pnw: debounced vision-only state for the lower-right box
         "deviceState",
         "pandaStates",
         "carParams",

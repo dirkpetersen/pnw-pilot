@@ -38,6 +38,30 @@ def radar_fallback_reasons(errors) -> list[str]:
   return [k for k in ("radarFault", "radarUnavailableTemporary", "wrongConfig") if getattr(errors, k)]
 
 
+_raw_fallback_logged = False
+
+
+def vision_only_state(sm) -> tuple[bool, list[str]]:
+  """radarvision2pnw: (vision-only, reasons) for a consumer of radard (selfdrived, UI). The DEBOUNCED radarStatePnw when
+  it is alive; else the raw radarState flags (no recovery hold), logged once per switch, so a dead radarStatePnw never
+  reads as healthy radar."""
+  global _raw_fallback_logged
+  alive = sm.alive['radarStatePnw']
+  broken = sm.alive['radarState'] and not alive   # radard publishes both each tick: one without the other is a fault
+  if broken != _raw_fallback_logged:
+    _raw_fallback_logged = broken
+    if broken:
+      cloudlog.error("radarvision2pnw: radarState alive but radarStatePnw not -- vision-only state from the raw radar flags " +
+                     "(no recovery hold)")
+    else:
+      cloudlog.warning("radarvision2pnw: radarStatePnw alive again")
+  if alive:
+    rs = sm['radarStatePnw']
+    return rs.visionOnly, list(rs.reasons)
+  reasons = radar_fallback_reasons(sm['radarState'].radarErrors) if sm.alive['radarState'] else []
+  return bool(reasons), reasons
+
+
 class KalmanParams:
   def __init__(self, dt: float):
     # Lead Kalman Filter params, calculating K from A, C, Q, R requires the control library.
@@ -267,17 +291,23 @@ class RadarD:
 
     # radarvision2pnw: vision-only lead state (see radar_fallback_reasons) + healthy-tick count toward recovery
     self.vision_only = False
+    self.vision_reasons: list[str] = []   # every fault flag seen in this vision-only episode
     self._radar_ok_n = 0
     self._vision_only_n = 0
 
-  def _update_vision_only(self, errors) -> None:
+  def _update_vision_only(self, errors) -> list[str]:
+    """Returns this tick's raw fault reasons. canError during an episode is not "healthy": it holds vision-only."""
     reasons = radar_fallback_reasons(errors)
     if reasons:
       self._radar_ok_n = 0
       if not self.vision_only:
         self.vision_only = True
         self._vision_only_n = 0
+        self.vision_reasons = []
         cloudlog.event("radar_vision_fallback", on=True, reasons=reasons, error=True)
+      self.vision_reasons += [r for r in reasons if r not in self.vision_reasons]
+    elif self.vision_only and errors.canError:
+      self._radar_ok_n = 0
     elif self.vision_only:
       self._radar_ok_n += 1
       if self._radar_ok_n * DT_MDL >= RADAR_RECOVER_S:
@@ -285,6 +315,7 @@ class RadarD:
         cloudlog.event("radar_vision_fallback", on=False, duration_s=round(self._vision_only_n * DT_MDL, 1))
     if self.vision_only:
       self._vision_only_n += 1
+    return reasons
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -295,7 +326,13 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
+    # radarvision2pnw: a faulted radar's points never enter the Track filters (they would carry bogus vLead/aLead into
+    # the recovery); the tracks start fresh from the first healthy report and warm up during the recovery hold.
+    reasons = self._update_vision_only(rr.errors)
+    if reasons or (self.vision_only and rr.errors.canError):
+      ar_pts = {}
+    else:
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
@@ -315,13 +352,16 @@ class RadarD:
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead, rpt[3])
 
     # *** publish radarState ***
-    self.radar_state_valid = sm.all_checks()
+    # radarvision2pnw: card marks liveTracks invalid on ANY radar error. For a fallback reason radard does not use the
+    # tracks, so that invalid flag must not invalidate radarState (it would be commIssue + no lead chevron).
+    # canError (reasons == []) still invalidates exactly as before.
+    others = [s for s in sm.services if s != 'liveTracks']
+    self.radar_state_valid = sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
+                             (sm.valid['liveTracks'] or bool(reasons))
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
-    self._update_vision_only(rr.errors)
-    # radarvision2pnw: a faulted radar's tracks are not trusted for the lead; the tracks above keep updating so they are warm
-    # when it recovers. Each published lead's `radar` field is False on this path, so radarState says the lead is vision-only.
+    # radarvision2pnw: through the recovery hold too, the leads are vision-only (lead.radar=False); radarStatePnw says so
     lead_tracks = {} if self.vision_only else self.tracks
     self.radar_state.carStateMonoTime = sm.logMonoTime['carState']
 
@@ -354,6 +394,12 @@ class RadarD:
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
 
+    pnw_msg = messaging.new_message("radarStatePnw")
+    pnw_msg.valid = self.radar_state_valid
+    pnw_msg.radarStatePnw.visionOnly = self.vision_only
+    pnw_msg.radarStatePnw.reasons = self.vision_reasons if self.vision_only else []
+    pm.send("radarStatePnw", pnw_msg)
+
 
 # fuses camera and radar data for best lead detection
 def main() -> None:
@@ -366,7 +412,7 @@ def main() -> None:
 
   # *** setup messaging
   sm = messaging.SubMaster(['modelV2', 'carState', 'liveTracks'], poll='modelV2')
-  pm = messaging.PubMaster(['radarState'])
+  pm = messaging.PubMaster(['radarState', 'radarStatePnw'])  # radarvision2pnw
 
   RD = RadarD(CP.radarDelay)
 
