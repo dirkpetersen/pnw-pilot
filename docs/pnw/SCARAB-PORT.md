@@ -5,12 +5,12 @@ status: unreviewed     # current | drifted | superseded | unreviewed
 
 # SCARAB-PORT: openpilot 1.0 driving model "Scarab" in pnw-pilot
 
-**STATUS: committed locally on `scarab2pnw` (base `2devpnw` 25dcceec9). Not pushed, not built on the
-device, not driven.** Analysis that led to this port: `~/mnt/d/TEMP/comma/model10/REPORT.md`.
+**STATUS: committed locally on `scarab2pnw`, rebased onto `2devpnw` 6ccd86dfa (AGNOS 20 + the LTE-only
+modem fix). Not pushed, not built on the device, not driven.** Analysis that led to this port: `~/mnt/d/TEMP/comma/model10/REPORT.md`.
 
 ## What changed
 
-Two commits:
+Three commits:
 
 1. `tinygrad_repo` pin `e6fbede15` -> `9ae5c0bd3` (the pin of openpilot 1.0, comma master `5df3948e3`).
    The 1.0 runtime needs APIs that the old pin does not have (`Tensor.export`, `Tensor.compile`,
@@ -41,6 +41,7 @@ Two commits:
      `release/release_files.py`.
    - `models/driving_supercombo.onnx`: the 1.0 model (LFS oid `586696c9...840c`, 69.7 MB).
    - New test: `selfdrive/controls/lib/tests/test_modeld_action_scarab.py` (curvature floor, shouldStop).
+3. `.lfsconfig`: `lfs.url` points at pnw-pilot's own GitHub LFS (next section).
 
 Not changed: cereal (no `modelV2.big`), `fill_model_msg.py`, `parse_model_outputs.py`, `constants.py`
 (1.0 only removes unused constants), `common/file_chunker.py` (now unused, left in place).
@@ -51,15 +52,40 @@ Build outputs (in `selfdrive/modeld/models/`, git-ignored): `driving_tinygrad.pk
 dmonitoringmodeld raise `FileNotFoundError` at start (process not running alert); a failed compile
 fails the scons build.
 
-## LFS: blocker for the device
+## LFS host
 
-The 1.0 model blob is **not** on the LFS server in our `.lfsconfig`
-(`gitlab.com/commaai/openpilot-lfs`): the batch API answers 404 for oid `586696c9...`, while the
-lebowski oid `659727c4...` downloads fine (checked 2026-12-20). comma 1.0 serves it from GitHub LFS.
-Before the device can build this branch, the blob must be on an LFS server the device fetches from.
-This needs an owner decision (for example: an `lfs.url` for the pnw-pilot GitHub LFS and a push of
-the blob there). Without it, `git lfs pull` on the device leaves a 135-byte pointer and the scons
-model compile fails.
+The 1.0 model blob (oid `586696c9...840c`) is **not** on commaai's GitLab LFS
+(`gitlab.com/commaai/openpilot-lfs`): the batch API answers 404 (checked again 2026-12-20). All 249 LFS
+objects this branch needs were uploaded to pnw-pilot's own GitHub LFS, so `.lfsconfig` now has
+`lfs.url = https://github.com/dirkpetersen/pnw-pilot.git/info/lfs` and no GitLab `pushurl` (pushes go to the
+same GitHub LFS). The device updater and the GitHub workflows use `git lfs pull` with `.lfsconfig`, so
+nothing else needed a change.
+
+Verified 2026-12-20: a fresh clone of `scarab2pnw` under `~/mnt/d/TEMP/comma/model10/lfs-anon-test/`, with an
+empty `HOME`, no system git config, an empty credential helper and no prompts (`git lfs env` shows
+`auth=none`), ran `git lfs pull` with exit 0. All 249 pointers were downloaded, 0 missing, and the
+Scarab file hashes to `586696c9...840c`. The lebowski oid `659727c4...` is also on the GitHub LFS.
+
+Not changed (stale text, not used by the device or the workflows): `docs/pnw/LEBOWSKI2PNW.md` and
+`docs/pnw/CHANGELOG-2026-09-21.md` (historical), and `docs/pnw/WIFI-NETWORK-POLICY.md`, which names
+`gitlab.com` as the updater's LFS host in the IPv6-over-LTE note. Whether GitHub's LFS download host is
+IPv6-reachable (and so leaks over LTE the same way) was not checked.
+
+## Verified on the laptop (after the rebase onto 6ccd86dfa)
+
+- `scons --cache-disable selfdrive/modeld/models/`: all six pkls build from scratch (CPU:LLVM), 0 errors.
+- Smoke script `~/mnt/d/TEMP/comma/model10/scripts/smoke_modeld.py`: the ported `ModelState` runs both
+  camera sizes (1928x1208, 1344x760), outputs are finite, the recurrent state changes the output, and
+  `modelV2.action` is filled; our DM model fills `driverStateV2` incl. `sleepProb` for both sizes.
+- Tests (with `GLIBC_TUNABLES=glibc.rtld.execstack=2` for acados): Scarab tests 4 passed;
+  `selfdrive/controls` 3903 passed, 7 skipped; `selfdrive/monitoring` 64; `selfdrive/selfdrived/tests` 384;
+  `system/hardware/tests` 149. Mutation: the curvature floor set back to 1.0 fails 1 Scarab test.
+- `taskset -c 0-7` in the model build (`selfdrive/modeld/SConscript`) with cores 4-7 offline in power
+  save: the kernel accepts an affinity mask if at least one CPU in it is active (from the kernel code; on the
+  laptop only checked with CPUs that do not exist, not with offline ones), and power save only takes
+  cores 4-7 offline (`hardware.py set_power_save`), so cores 0-3 keep the mask valid. `build.py` already
+  does the same with `sched_setaffinity(0, range(8))`. If no CPU in the mask were online, taskset exits
+  with `Invalid argument` and the scons build fails loudly. No change made.
 
 ## pnw lateral consumers that read the curvature (retune list)
 
@@ -99,7 +125,7 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 
 ## Rollback
 
-Revert to lebowski: put the channel back on the commit before the two scarab commits (or
-`git revert` both). The tinygrad pin goes back to `e6fbede15`; the device must run
+Revert to lebowski: put the channel back on the commit before the scarab commits (or
+`git revert` the model and pin commits; the `.lfsconfig` commit can stay). The tinygrad pin goes back to `e6fbede15`; the device must run
 `git submodule update tinygrad_repo` and rebuild the lebowski pkls on boot. The lebowski model blob
-is still on the GitLab LFS server.
+is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
