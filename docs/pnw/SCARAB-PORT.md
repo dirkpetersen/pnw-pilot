@@ -58,8 +58,14 @@ The 1.0 model blob (oid `586696c9...840c`) is **not** on commaai's GitLab LFS
 (`gitlab.com/commaai/openpilot-lfs`): the batch API answers 404 (checked again 2026-12-20). All 249 LFS
 objects this branch needs were uploaded to pnw-pilot's own GitHub LFS, so `.lfsconfig` now has
 `lfs.url = https://github.com/dirkpetersen/pnw-pilot.git/info/lfs` and no GitLab `pushurl` (pushes go to the
-same GitHub LFS). The device updater and the GitHub workflows use `git lfs pull` with `.lfsconfig`, so
-nothing else needed a change.
+same GitHub LFS). The GitHub workflows use `git lfs pull` with `.lfsconfig`. The device updater
+(`system/updated/updated.py`) gets the LFS objects through the git-lfs smudge filter during its
+`git checkout` (correction 2026-12-20: earlier text said `git lfs pull`).
+
+Staged-tree check (`check_lfs_models`, in `finalize_update` before the update is marked consistent): every
+LFS file in `selfdrive/modeld/models` must have the size and sha256 of its LFS pointer in git. A pointer
+left by a skipped or failed smudge fails the update loudly ("smudge did not run?"), and the device stays on
+the installed version, instead of a build failure on the next boot.
 
 Verified 2026-12-20: a fresh clone of `scarab2pnw` under `~/mnt/d/TEMP/comma/model10/lfs-anon-test/`, with an
 empty `HOME`, no system git config, an empty credential helper and no prompts (`git lfs env` shows
@@ -158,12 +164,12 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 ## Rollback
 
 Revert to lebowski: put the channel back on the commit before the scarab commits, or revert them
-newest first in ONE command. The command finds the commits by subject, so it also works after a rebase
-or cherry-pick. It keeps the `.lfsconfig` commit ("fetch LFS objects") and reverts the doc commits too
+newest first in ONE command. The command finds the commits by subject, so it also works after a rebase,
+a cherry-pick or a merge (`--no-merges`: a merge commit cannot be reverted without `-m`). It keeps the `.lfsconfig` commit ("fetch LFS objects") and reverts the doc commits too
 (the port commit adds this file, so a later doc change left in place gives a modify/delete conflict).
 
 ```bash
-git revert --no-edit $(git log --format='%h %s' -E --grep='^(scarab2pnw:|docs: SCARAB-PORT)' \
+git revert --no-edit $(git log --no-merges --format='%h %s' -E --grep='^(scarab2pnw:|docs: SCARAB-PORT)' \
   | grep -v 'fetch LFS objects' | cut -d' ' -f1)
 git ls-tree HEAD tinygrad_repo   # must show e6fbede15
 ```
