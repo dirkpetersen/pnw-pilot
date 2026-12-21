@@ -426,10 +426,15 @@ class Updater:
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
+    # scarab2pnw (as openpilot 1.0): check out with the LFS smudge filter OFF, then `git lfs pull` below. The smudge
+    # filter passes a whole object through git's memory (the 3X ran out of memory on the 60.9 MB lebowski model);
+    # `git lfs pull` writes it to disk directly, and reads the .lfsconfig of the NEW tree. check_lfs_models() in
+    # finalize_update() fails the update if a pointer is left.
+    nolfs = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
     cmds = [
-      ["git", "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
+      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
       ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", "reset", "--hard"],
+      ["git", *nolfs, "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],
       ["git", "submodule", "update", "--init", "--recursive"],
@@ -437,6 +442,8 @@ class Updater:
     ]
     r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
     cloudlog.info("git reset success: %s", '\n'.join(r))
+    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
+      cloudlog.info("git lfs pull: %s", run(["git", "lfs", "pull"], OVERLAY_MERGED))
 
     # TODO: show agnos download progress
     if AGNOS:

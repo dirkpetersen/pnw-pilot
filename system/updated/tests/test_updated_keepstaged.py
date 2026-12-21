@@ -33,7 +33,7 @@ FETCH_START = "attempting git fetch inside staging overlay"  # fetch_update()'s 
 FINALIZE_DONE = "done finalizing overlay"                    # logged right after set_consistent_flag(True)
 NOOP_CMDS = {("find",), ("sudo", "chmod"), ("git", "config"), ("git", "diff"), ("git", "ls-remote"), ("git", "checkout"),
              ("git", "branch"), ("git", "reset"), ("git", "clean"), ("git", "submodule"), ("git", "gc"), ("git", "lfs"),
-             ("git", "ls-files")}  # ls-files: check_lfs_models finds no model files in the fake tree
+             ("git", "ls-files"), ("git", "-c")}  # ls-files: no LFS files in the fake tree; -c: checkout/reset with LFS off
 
 
 class _StopLoop(BaseException):

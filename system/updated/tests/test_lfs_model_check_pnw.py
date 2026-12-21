@@ -56,3 +56,28 @@ def test_finalize_refuses_a_pointer_and_stays_inconsistent(repo, tmp_path, monke
   with pytest.raises(RuntimeError, match="smudge did not run"):
     updated.finalize_update()
   assert not (finalized / ".overlay_consistent").exists()
+
+
+@pytest.mark.parametrize("has_lfs", [True, False])
+def test_fetch_checks_out_without_smudge_then_pulls_lfs(mocker, has_lfs):
+  import openpilot.system.updated.updated as updated
+  calls = []
+
+  def fake_run(cmd, cwd=None):
+    calls.append(cmd)
+    return f"{MODEL}\n" if has_lfs and cmd[:2] == ["git", "ls-files"] else ""
+  mocker.patch.object(updated, "run", side_effect=fake_run)
+  mocker.patch.object(updated, "finalize_update")
+  mocker.patch.object(updated, "set_consistent_flag")
+  mocker.patch.object(updated, "AGNOS", False)
+  mocker.patch.object(updated.Updater, "target_branch", new_callable=mocker.PropertyMock, return_value="3devpnw")
+  u = updated.Updater.__new__(updated.Updater)
+  u.params = mocker.Mock()
+  u.fetch_update()
+  checkout = next(c for c in calls if "checkout" in c)
+  reset = next(c for c in calls if c[-2:] == ["reset", "--hard"])
+  assert "filter.lfs.smudge=" in checkout and "filter.lfs.smudge=" in reset
+  pulled = ["git", "lfs", "pull"] in calls
+  assert pulled == has_lfs
+  if has_lfs:
+    assert calls.index(["git", "lfs", "pull"]) > calls.index(checkout)
