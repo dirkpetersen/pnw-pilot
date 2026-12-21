@@ -93,7 +93,7 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 
 def check_finite(model_output: np.ndarray) -> None:
   # scarab2pnw: a NaN would latch in controlsd's curvature rate limit and steer straight with no alert.
-  # Dying here gives the processNotRunning alert, and the restart clears the recurrent state.
+  # Dying here gives processNotRunning. modeld has no restart_if_crash: it stays down until an ignition cycle or reboot.
   if not np.isfinite(model_output).all():
     raise RuntimeError(f"modeld: model output not finite ({np.count_nonzero(~np.isfinite(model_output))} of {model_output.size} values)")
 

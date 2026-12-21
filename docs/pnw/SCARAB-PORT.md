@@ -111,6 +111,14 @@ Plan-based consumers (values change with the new model, formula unchanged): `vts
 `road_edge_pnw.EDGE_PROB` is 0.6 with Scarab (was 0.35, the sunnypilot value). Scarab is more confident of
 road edges: at 0.35 the edge gate was open in 74 to 100 % of frames (lebowski: 34 to 62 %), so it would
 hold off almost every auto lane change (offline comparison, owner decision 2026-12-20).
+Full gate (all terms and timers) on highway frames, share of frames that block an auto lane change
+toward either side: lebowski 0.35 = 60 %, Scarab 0.35 = 70 %, Scarab 0.6 = 63 %. Edge confidence alone:
+67 / 93 / 72 %. A too-high threshold misses an edge (the change toward a shoulder is not held off), so
+the hold-off stays an on-car check (test step 5).
+
+Non-finite model output: modeld raises `RuntimeError` ("model output not finite"). modeld has no
+`restart_if_crash`, so it stays down for the rest of the drive (processNotRunning, no engagement);
+an ignition cycle or reboot recovers.
 
 Speed floor: below 2.5 m/s the curvature is now `action / 6.25` (was `action / max(1, v)^2` in the
 old unused branch). Low-speed turns (parking lots, tight intersections) may feel weaker.
@@ -120,7 +128,8 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 1. Build on boot: time it; all six pkls exist; no scons error. The first boot after deploy is longer.
 2. Parked, ignition on: `modelV2` and `driverStateV2` at 20 Hz; `modelV2.modelExecutionTime`
    p50 and p99 (budget p99 < 50 ms; 1.0 copies both frames each cycle, so this may rise);
-   `frameDropPerc` near 0; no "model lagging" alert.
+   `frameDropPerc` near 0; no "model lagging" alert. Parked soak before the first drive: some
+   minutes with ignition on, the modeld pid stays the same and swaglog has zero "not finite" lines.
 3. DM plausibility: face, eyes, blink, phone and `sleepProb` react as before; distraction alerts still fire.
 4. Both cars: Lightning (narrow + wide road camera) and Tesla.
 5. Supervised drives on known roads: lane centering, curves (VTSC, lataccel cap), lane changes with
@@ -130,20 +139,19 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 ## Rollback
 
 Revert to lebowski: put the channel back on the commit before the scarab commits, or revert them
-newest first in ONE command (the `.lfsconfig` commit `641ecb878` stays). Revert the doc commits too:
-the port commit adds this file, so reverting it after a later doc change stops on a modify/delete
-conflict, and a half-done revert (old modeld, new tinygrad pin) does not build.
+newest first in ONE command. The command finds the commits by subject, so it also works after a rebase
+or cherry-pick. It keeps the `.lfsconfig` commit ("fetch LFS objects") and reverts the doc commits too
+(the port commit adds this file, so a later doc change left in place gives a modify/delete conflict).
 
 ```bash
-git revert --no-edit $(git log --format=%h 7972033f8..HEAD -- docs/pnw/SCARAB-PORT.md) \
-  7972033f8 71e085f0c 8441feb5b 6e9637861 be73bd73c
+git revert --no-edit $(git log --format='%h %s' -E --grep='^(scarab2pnw:|docs: SCARAB-PORT)' \
+  | grep -v 'fetch LFS objects' | cut -d' ' -f1)
 git ls-tree HEAD tinygrad_repo   # must show e6fbede15
 ```
 
-The `$(git log ...)` part picks up the later edits of this file (this rollback text included).
-The SHAs are the scarab2pnw ones: after a rebase or cherry-pick onto a channel, find them by subject
-(`scarab2pnw:` and `docs: SCARAB-PORT`). `71e085f0c` is EDGE_PROB 0.6 and `7972033f8` is the modeld
-non-finite check; both go with the model. Checked on a throwaway branch: no conflict, tinygrad_repo at
-`e6fbede15`. The device must run
+If it stops on a conflict: `git revert --abort` and reset the channel to the pre-scarab commit. Never
+push a half-done revert (old modeld with the new tinygrad pin does not build). A later commit from
+another feature that changes the same files (`modeld.py`, `SConscript`) can still conflict.
+The device must run
 `git submodule update tinygrad_repo` and rebuild the lebowski pkls on boot. The lebowski model blob
 is on both the GitLab LFS server and the pnw-pilot GitHub LFS.

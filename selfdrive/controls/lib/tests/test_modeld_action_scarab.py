@@ -29,3 +29,22 @@ def test_non_finite_model_output_raises():
     out[3] = bad
     with pytest.raises(RuntimeError, match="not finite"):
       check_finite(out)
+
+
+def test_run_checks_the_model_output():
+  # scarab2pnw: run() must call check_finite; a bare ModelState (no pkl) with fake parts, NaN in the output.
+  from types import SimpleNamespace
+  from openpilot.selfdrive.modeld.modeld import ModelState
+  m = ModelState.__new__(ModelState)
+  m.vision_input_names = []
+  m.npy = {k: np.zeros(2, dtype=np.float32) for k in ('desire', 'traffic_convention', 'action_t')}
+  m.prev_desire = np.zeros(2, dtype=np.float32)
+  m.copy_inputs = m.run_model = lambda **kw: None
+  m.run_warp = lambda **kw: None
+  m.warp_inputs, m.input_queues, m.outputs, m.state_pairs = {}, {}, {}, {}
+  m.copy_outputs = lambda: SimpleNamespace(numpy=lambda: np.full((1, 8), np.nan, dtype=np.float32))
+  m.parser = SimpleNamespace(parse_outputs=lambda d: pytest.fail("parsed a non-finite model output"))
+  m.output_slices = {}
+  inputs = {'desire_pulse': np.zeros(2, dtype=np.float32), 'traffic_convention': np.zeros(2), 'action_t': np.zeros(2)}
+  with pytest.raises(RuntimeError, match="not finite"):
+    m.run({}, {}, inputs)
