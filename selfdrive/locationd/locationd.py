@@ -32,6 +32,10 @@ POSENET_STD_HIST_HALF = 20
 CAM_ODO_POSE_DELAY = 0.1 # dependent on the vision model context frames and temporal frequency
 CAM_ODO_ROT_STD_MULT = 10
 CAM_ODO_TRANS_STD_MULT = 4
+# locreset2pnw: after a non-finite reset the filter restarts from zeros. livePose stays invalid (valid and inputsOK
+# False) until this many cameraOdometry observations were accepted again (20 Hz -> 5 s), so no consumer reads the
+# zeroed state as a real pose.
+RESET_RECOVERY_CAMODO_OBS = 100
 
 
 def calculate_invalid_input_decay(invalid_limit, recovery_time, frequency):
@@ -66,6 +70,7 @@ class LocationEstimator:
     obs_kinds = [ObservationKind.PHONE_ACCEL, ObservationKind.PHONE_GYRO, ObservationKind.CAMERA_ODO_ROTATION, ObservationKind.CAMERA_ODO_TRANSLATION]
     self.observations = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
     self.observation_errors = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
+    self.reset_recovery_left = 0  # locreset2pnw: cameraOdometry observations still needed after a non-finite reset
 
   def reset(self, t: float, x_initial: np.ndarray = PoseKalman.initial_x, P_initial: np.ndarray = PoseKalman.initial_P):
     self.kf.init_state(x_initial, covs=P_initial, filter_time=t)
@@ -94,11 +99,14 @@ class LocationEstimator:
       cloudlog.warning("Observation timestamp is older than the max rewind threshold of the filter")
     return not invalid
 
-  def _finite_check(self, t: float, new_x: np.ndarray, new_P: np.ndarray):
+  def _finite_check(self, t: float, new_x: np.ndarray, new_P: np.ndarray) -> bool:
+    """True if the state is finite. Else resets the filter, holds livePose invalid, and returns False."""
     all_finite = np.isfinite(new_x).all() and np.isfinite(new_P).all()
     if not all_finite:
-      cloudlog.error("Non-finite values detected, kalman reset")
+      cloudlog.error(f"Non-finite values detected, kalman reset; livePose invalid for the next {RESET_RECOVERY_CAMODO_OBS} cameraOdometry")
       self.reset(t)
+      self.reset_recovery_left = RESET_RECOVERY_CAMODO_OBS
+    return bool(all_finite)
 
   def handle_log(self, t: float, which: str, msg: capnp._DynamicStructReader) -> HandleLogResult:
     new_x, new_P = None, None
@@ -113,7 +121,8 @@ class LocationEstimator:
 
       v = msg.acceleration.v
       meas = np.array([-v[2], -v[1], -v[0]])
-      if np.linalg.norm(meas) >= ACCEL_SANITY_CHECK:
+      # locreset2pnw: NaN compares False, so the norm check alone lets it into the filter
+      if not np.isfinite(meas).all() or np.linalg.norm(meas) >= ACCEL_SANITY_CHECK:
         return HandleLogResult.INPUT_INVALID
 
       acc_res = self.kf.predict_and_observe(sensor_time, ObservationKind.PHONE_ACCEL, meas)
@@ -133,6 +142,8 @@ class LocationEstimator:
 
       v = msg.gyroUncalibrated.v
       meas = np.array([-v[2], -v[1], -v[0]])
+      if not np.isfinite(meas).all():  # locreset2pnw
+        return HandleLogResult.INPUT_INVALID
 
       gyro_bias = self.kf.x[States.GYRO_BIAS]
       gyro_camodo_yawrate_err = np.abs((meas[2] - gyro_bias[2]) - self.camodo_yawrate_distribution[0])
@@ -178,6 +189,9 @@ class LocationEstimator:
 
       rot_calib_std = np.array(msg.rotStd)
       trans_calib_std = np.array(msg.transStd)
+      # locreset2pnw: NaN passes every comparison below
+      if not all(np.isfinite(a).all() for a in (rot_device, trans_device, rot_calib_std, trans_calib_std)):
+        return HandleLogResult.INPUT_INVALID
 
       if rot_calib_std.min() <= MIN_STD_SANITY_CHECK or trans_calib_std.min() <= MIN_STD_SANITY_CHECK:
         return HandleLogResult.INPUT_INVALID
@@ -211,14 +225,19 @@ class LocationEstimator:
 
     # locodo2pnw: rednose KalmanFilter.predict_and_observe returns None, so new_x/new_P are never set and the
     # old guard here never ran. Check the filter state itself (t is log time, never the rewound cam odo time).
-    self._finite_check(t, self.kf.x, self.kf.P)
+    if not self._finite_check(t, self.kf.x, self.kf.P):
+      return HandleLogResult.INPUT_INVALID
+    if which == "cameraOdometry" and self.reset_recovery_left > 0:
+      self.reset_recovery_left -= 1
+      if self.reset_recovery_left == 0:
+        cloudlog.warning("locationd: filter recovered after a non-finite reset, livePose valid again")
     return HandleLogResult.SUCCESS
 
   def get_msg(self, sensors_valid: bool, inputs_valid: bool, filter_initialized: bool):
     state, cov = self.kf.x, self.kf.P
     std = np.sqrt(np.diag(cov))
     filter_time_valid = bool(np.isfinite(self.kf.t))
-    filter_valid = filter_initialized and filter_time_valid
+    filter_valid = filter_initialized and filter_time_valid and self.reset_recovery_left == 0  # locreset2pnw
 
     orientation_ned, orientation_ned_std = state[States.NED_ORIENTATION], std[States.NED_ORIENTATION]
     velocity_device, velocity_device_std = state[States.DEVICE_VELOCITY], std[States.DEVICE_VELOCITY]
@@ -246,7 +265,7 @@ class LocationEstimator:
     new_mean = np.mean(self.posenet_stds[POSENET_STD_HIST_HALF:])
     std_spike = (new_mean / old_mean) > 4.0 and new_mean > 7.0
 
-    livePose.inputsOK = inputs_valid
+    livePose.inputsOK = inputs_valid and self.reset_recovery_left == 0  # locreset2pnw
     livePose.posenetOK = not std_spike or self.car_speed <= 5.0
     livePose.sensorsOK = sensors_valid
     livePose.timestamp = int(np.nan_to_num(self.kf.t) * 1e9)
