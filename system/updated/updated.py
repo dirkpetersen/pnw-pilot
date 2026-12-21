@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import os
 import re
 import datetime
@@ -176,6 +177,36 @@ def init_overlay() -> None:
   cloudlog.info(f"git diff output:\n{git_diff}")
 
 
+LFS_MODELS_DIR = "selfdrive/modeld/models"
+
+
+def check_lfs_models(path: str) -> int:
+  """scarab2pnw: every LFS-tracked file in LFS_MODELS_DIR must be the real object (size and sha256 from its LFS
+  pointer in git), not a ~130 byte pointer left by a skipped or failed smudge. A pointer would only fail later,
+  in the build on the next boot. Raises, so the update fails loudly and the device stays on the installed version.
+  Note: an lfs.fetchexclude'd model would fail here by design; the tree has none."""
+  files = [f for f in run(["git", "ls-files", "-z", "--", LFS_MODELS_DIR], path).split("\0") if f]
+  attrs = run(["git", "check-attr", "-z", "filter", "--", *files], path).split("\0") if files else []
+  lfs_files = [attrs[i] for i in range(0, len(attrs) - 2, 3) if attrs[i + 2] == "lfs"]
+  for f in lfs_files:
+    pointer = dict(line.split(" ", 1) for line in run(["git", "cat-file", "-p", f"HEAD:{f}"], path).splitlines() if " " in line)
+    if not pointer.get("version", "").startswith("https://git-lfs") or not pointer.get("oid", "").startswith("sha256:"):
+      raise RuntimeError(f"updated: {f} has the LFS attribute but its git blob is not an LFS pointer")
+    want_size, want_oid = int(pointer["size"]), pointer["oid"].removeprefix("sha256:")
+    real = os.path.join(path, f)
+    size = os.path.getsize(real)
+    if size != want_size:
+      raise RuntimeError(f"updated: {f} in the staged tree is {size} bytes, expected {want_size} (LFS pointer, smudge did not run?)")
+    h = hashlib.sha256()
+    with open(real, "rb") as fh:
+      for chunk in iter(lambda: fh.read(1 << 20), b""):
+        h.update(chunk)
+    if h.hexdigest() != want_oid:
+      raise RuntimeError(f"updated: {f} in the staged tree has sha256 {h.hexdigest()}, expected {want_oid}")
+  cloudlog.info(f"updated: LFS model check passed for {len(lfs_files)} files: {lfs_files}")
+  return len(lfs_files)
+
+
 def finalize_update() -> None:
   """Take the current OverlayFS merged view and finalize a copy outside of
   OverlayFS, ready to be swapped-in at BASEDIR. Copy using shutil.copytree"""
@@ -191,6 +222,7 @@ def finalize_update() -> None:
 
   run(["git", "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
+  check_lfs_models(FINALIZED)  # scarab2pnw: before the consistent flag, so a pointer is never staged as an update
 
   cloudlog.info("Starting git cleanup in finalized update")
   t = time.monotonic()
