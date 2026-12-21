@@ -91,6 +91,13 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
+def check_finite(model_output: np.ndarray) -> None:
+  # scarab2pnw: a NaN would latch in controlsd's curvature rate limit and steer straight with no alert.
+  # Dying here gives the processNotRunning alert, and the restart clears the recurrent state.
+  if not np.isfinite(model_output).all():
+    raise RuntimeError(f"modeld: model output not finite ({np.count_nonzero(~np.isfinite(model_output))} of {model_output.size} values)")
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
@@ -158,6 +165,7 @@ class ModelState:
     self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
     self.run_model(output_buffers=self.outputs, **self.input_queues)
     model_output = self.copy_outputs().numpy()[0]
+    check_finite(model_output)
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))

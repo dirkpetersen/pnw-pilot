@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.modeld.modeld import get_action_from_model
+from openpilot.selfdrive.modeld.modeld import check_finite, get_action_from_model
 
 
 def _action(lat_accel, accel, v_ego):
@@ -20,3 +20,12 @@ def test_should_stop_from_action_head():
   assert _action(0.0, 0.0, 0.1).shouldStop
   assert not _action(0.0, 0.5, 0.1).shouldStop
   assert not _action(0.0, 0.0, 1.0).shouldStop
+
+
+def test_non_finite_model_output_raises():
+  check_finite(np.zeros(8, dtype=np.float32))
+  for bad in (np.nan, np.inf):
+    out = np.zeros(8, dtype=np.float32)
+    out[3] = bad
+    with pytest.raises(RuntimeError, match="not finite"):
+      check_finite(out)
