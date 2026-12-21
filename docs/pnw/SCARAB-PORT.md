@@ -129,7 +129,21 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 
 ## Rollback
 
-Revert to lebowski: put the channel back on the commit before the scarab commits (or
-`git revert` the model and pin commits; the `.lfsconfig` commit can stay). The tinygrad pin goes back to `e6fbede15`; the device must run
+Revert to lebowski: put the channel back on the commit before the scarab commits, or revert them
+newest first in ONE command (the `.lfsconfig` commit `641ecb878` stays). Revert the doc commits too:
+the port commit adds this file, so reverting it after a later doc change stops on a modify/delete
+conflict, and a half-done revert (old modeld, new tinygrad pin) does not build.
+
+```bash
+git revert --no-edit $(git log --format=%h 7972033f8..HEAD -- docs/pnw/SCARAB-PORT.md) \
+  7972033f8 71e085f0c 8441feb5b 6e9637861 be73bd73c
+git ls-tree HEAD tinygrad_repo   # must show e6fbede15
+```
+
+The `$(git log ...)` part picks up the later edits of this file (this rollback text included).
+The SHAs are the scarab2pnw ones: after a rebase or cherry-pick onto a channel, find them by subject
+(`scarab2pnw:` and `docs: SCARAB-PORT`). `71e085f0c` is EDGE_PROB 0.6 and `7972033f8` is the modeld
+non-finite check; both go with the model. Checked on a throwaway branch: no conflict, tinygrad_repo at
+`e6fbede15`. The device must run
 `git submodule update tinygrad_repo` and rebuild the lebowski pkls on boot. The lebowski model blob
 is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
