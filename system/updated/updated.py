@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import fnmatch
 import hashlib
 import os
 import re
@@ -72,8 +71,22 @@ def write_time_to_param(params, param) -> None:
   t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
   params.put(param, t)
 
+# updlfs2pnw: AGNOS 20 has git-lfs only in the venv, not on the system PATH
+VENV_GIT_LFS = "/usr/local/venv/bin/git-lfs"
+GIT_LFS_MISSING = "updated: git-lfs not found"
+
+
+def find_git_lfs() -> str | None:
+  return shutil.which("git-lfs") or (VENV_GIT_LFS if os.access(VENV_GIT_LFS, os.X_OK) else None)
+
+
 def run(cmd: list[str], cwd: str | None = None) -> str:
-  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8')
+  # updlfs2pnw: never wait for a password on a tty (a 401 from a portal or the LFS server must fail, not hang the
+  # updater), and put git-lfs on git's PATH (`git lfs ...` and the LFS filter commands run it by name)
+  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo", "SSH_ASKPASS": "echo"}
+  if (lfs := find_git_lfs()) is not None:
+    env["PATH"] = os.path.dirname(lfs) + os.pathsep + env.get("PATH", "")
+  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8', stdin=subprocess.DEVNULL, env=env)
 
 
 def set_consistent_flag(consistent: bool) -> None:
@@ -188,15 +201,29 @@ LFS_ON = ["-c", "filter.lfs.clean=git-lfs clean -- %f", "-c", "filter.lfs.smudge
           "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.required=true"]
 
 
-def lfs_fetchexclude(path: str) -> list[str]:
-  """The lfs.fetchexclude patterns of the tree's .lfsconfig (files left as pointers on purpose)."""
-  try:
-    out = run(["git", "config", "-f", ".lfsconfig", "--get-all", "lfs.fetchexclude"], path)
-  except subprocess.CalledProcessError as e:
-    if e.returncode == 1:  # key not set (or no .lfsconfig)
-      return []
-    raise
-  return [p.strip() for line in out.splitlines() for p in line.split(",") if p.strip()]
+def _lfs_setting(path: str, key: str) -> str:
+  """A git-lfs setting as git-lfs reads it: git config first, else the tree's .lfsconfig. "" when unset."""
+  sources = [["git", "config", "--get-all", key]]
+  if os.path.exists(os.path.join(path, ".lfsconfig")):
+    sources.append(["git", "config", "-f", ".lfsconfig", "--get-all", key])
+  for cmd in sources:
+    try:
+      return ",".join(line.strip() for line in run(cmd, path).splitlines() if line.strip())
+    except subprocess.CalledProcessError as e:
+      if e.returncode != 1:  # 1 = key not set
+        raise
+  return ""
+
+
+def lfs_fetch_skipped(path: str) -> set[str]:
+  """Files that `git lfs pull` leaves as pointers on purpose (lfs.fetchinclude / lfs.fetchexclude), matched by
+  git-lfs itself (`git lfs ls-files --include/--exclude` uses the same path filter as the fetch)."""
+  include, exclude = _lfs_setting(path, "lfs.fetchinclude"), _lfs_setting(path, "lfs.fetchexclude")
+  if not include and not exclude:
+    return set()
+  all_files = set(run(["git", *LFS_ON, "lfs", "ls-files", "-n"], path).splitlines())
+  flt = ([f"--include={include}"] if include else []) + ([f"--exclude={exclude}"] if exclude else [])
+  return all_files - set(run(["git", *LFS_ON, "lfs", "ls-files", "-n", *flt], path).splitlines())
 
 
 def _file_hash(path: str, h) -> str:
@@ -224,7 +251,7 @@ def check_lfs_files(path: str) -> int:
     raise RuntimeError("updated: no filter=lfs files found in the staged tree, the LFS check cannot run")
   batch = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(f"{sha}\n" for _, sha, _ in entries).encode(),
                          capture_output=True, check=True).stdout
-  excludes = lfs_fetchexclude(path)
+  skipped = lfs_fetch_skipped(path)
   pos, n_real, excluded = 0, 0, []
   for mode, sha, f in entries:
     header_end = batch.index(b"\n", pos)
@@ -243,7 +270,7 @@ def check_lfs_files(path: str) -> int:
       continue
     pointer = dict(line.split(" ", 1) for line in blob.decode().splitlines() if " " in line)
     want_size, want_oid = int(pointer["size"]), pointer["oid"].removeprefix("sha256:")
-    if any(fnmatch.fnmatch(f, pat) for pat in excludes) and file_size == len(blob) and _file_hash(real, hashlib.sha1()) == \
+    if f in skipped and file_size == len(blob) and _file_hash(real, hashlib.sha1()) == \
        hashlib.sha1(blob).hexdigest():
       excluded.append(f)
       continue
@@ -271,8 +298,8 @@ def finalize_update() -> None:
   shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True)
 
   # updlfs2pnw: LFS smudge off here too. copytree changes stat data, so git may re-check LFS files: with the smudge
-  # on it would pass a whole object through memory; with no clean filter (git-lfs not installed in git's config)
-  # the entry looks modified and reset writes the POINTER. `git lfs checkout` then writes the real files from the
+  # on it would pass a whole object through memory. NOLFS (empty process=) also turns the clean filter off, so a
+  # racy entry looks modified and reset writes the POINTER (installed git-lfs or not). `git lfs checkout` then writes the real files from the
   # local LFS store (no download), and check_lfs_files() fails the update if anything is still wrong.
   run(["git", *NOLFS, "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
@@ -420,7 +447,8 @@ class Updater:
     # updatebackoff2pnw (Fable review): stock alerted after 16 consecutive failures, which at the flat 5 min
     # retry was 75 min. Under the fetch backoff the 16th failure comes ~17.6 h later, so a device that never
     # stays up that long would never show the alert (Rule 2). The 5th failure lands at 5+10+20+40 = 75 min.
-    if failed_count > 4 and exception is not None and self.has_internet:
+    # updlfs2pnw: a missing git-lfs fails every pass the same way, so show it at once
+    if exception is not None and ((failed_count > 4 and self.has_internet) or exception.startswith(GIT_LFS_MISSING)):
       if build_metadata.tested_channel:
         extra_text = "Ensure the software is correctly installed. Uninstall and re-install if this error persists."
       else:
@@ -467,6 +495,8 @@ class Updater:
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...")
+    if find_git_lfs() is None:  # before anything is written: without it no LFS file can be downloaded or checked
+      raise RuntimeError(f"{GIT_LFS_MISSING} on PATH or at {VENV_GIT_LFS}; updates cannot install")
 
     # TODO: cleanly interrupt this and invalidate old update
     set_consistent_flag(False)

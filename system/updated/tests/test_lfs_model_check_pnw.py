@@ -97,6 +97,90 @@ def test_no_lfs_files_is_an_error_not_a_pass(tmp_path):
     check_lfs_files(str(tmp_path))
 
 
+NEEDS_LFS = pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed on this machine")
+
+
+@NEEDS_LFS
+@pytest.mark.parametrize("lfsconfig, local", [
+  ("[lfs]\n\tfetchexclude = big_driving_supercombo.onnx\n", None),  # basename, any directory
+  ("[lfs]\n\tfetchexclude = /selfdrive/modeld/models/big_driving_supercombo.onnx\n", None),  # root-anchored
+  ("[lfs]\n\tfetchexclude = selfdrive/modeld/models/big_*.onnx, *.wav\n", None),  # a list
+  ("[lfs]\n\tfetchinclude = selfdrive/modeld/models/driving_*,third_party,selfdrive/assets\n", None),  # include only
+  ("[lfs]\n", "*big_driving_supercombo.onnx"),  # local git config, as git-lfs reads it
+])
+def test_fetch_filter_is_matched_by_git_lfs_rules(repo, lfsconfig, local):
+  (repo / ".lfsconfig").write_text(lfsconfig)
+  if local:
+    _git(repo, "config", "lfs.fetchexclude", local)
+  _download(repo, MODEL, LIB)
+  assert check_lfs_files(str(repo)) == 5
+
+
+@NEEDS_LFS
+def test_a_pointer_outside_the_fetch_filter_still_fails(repo):
+  (repo / ".lfsconfig").write_text("[lfs]\n\tfetchexclude = selfdrive/modeld/models/big\n")  # a prefix, not a path
+  _download(repo, MODEL, LIB)
+  with pytest.raises(RuntimeError, match="big_driving_supercombo.onnx .* not downloaded"):
+    check_lfs_files(str(repo))
+
+
+@NEEDS_LFS
+def test_no_lfsconfig_is_no_filter_not_an_error(repo):
+  os.remove(repo / ".lfsconfig")
+  _download(repo, MODEL, LIB)
+  with pytest.raises(RuntimeError, match="big_driving_supercombo.onnx .* not downloaded"):  # not CalledProcessError
+    check_lfs_files(str(repo))
+  _download(repo, BIG)
+  assert check_lfs_files(str(repo)) == 5
+
+
+def test_git_never_prompts_and_finds_the_venv_git_lfs(mocker):
+  mocker.patch.object(updated, "find_git_lfs", return_value="/usr/local/venv/bin/git-lfs")
+  r, w = os.pipe()  # stand-in for an inherited tty on fd 0
+  saved = os.dup(0)
+  os.dup2(r, 0)
+  try:
+    out = updated.run(["sh", "-c", "echo $GIT_TERMINAL_PROMPT $GIT_ASKPASS; echo ${PATH%%:*}; readlink /proc/self/fd/0"])
+  finally:
+    os.dup2(saved, 0)
+    for fd in (saved, r, w):
+      os.close(fd)
+  assert out.split("\n")[:3] == ["0 echo", "/usr/local/venv/bin", "/dev/null"]  # stdin: never a tty
+
+
+def test_find_git_lfs_falls_back_to_the_venv(mocker, tmp_path):
+  fake = tmp_path / "git-lfs"
+  fake.write_text("#!/bin/sh\n")
+  fake.chmod(0o755)
+  mocker.patch.object(updated.shutil, "which", return_value=None)
+  mocker.patch.object(updated, "VENV_GIT_LFS", str(fake))
+  assert updated.find_git_lfs() == str(fake)
+  fake.chmod(0o644)
+  assert updated.find_git_lfs() is None
+
+
+def test_missing_git_lfs_fails_before_anything_and_alerts_at_once(mocker):
+  mocker.patch.object(updated, "find_git_lfs", return_value=None)
+  run = mocker.patch.object(updated, "run")
+  mocker.patch.object(updated, "set_consistent_flag")
+  u = updated.Updater.__new__(updated.Updater)
+  u.params = mocker.Mock()
+  with pytest.raises(RuntimeError, match=updated.GIT_LFS_MISSING) as e:
+    u.fetch_update()
+  assert run.call_count == 0
+
+  alert = mocker.patch.object(updated, "set_offroad_alert")
+  mocker.patch.object(updated, "get_build_metadata", return_value=mocker.Mock(tested_channel=False))
+  mocker.patch.object(updated.Updater, "target_branch", new_callable=mocker.PropertyMock, return_value="3devpnw")
+  for prop in ("update_available", "update_ready"):
+    mocker.patch.object(updated.Updater, prop, new_callable=mocker.PropertyMock, return_value=False)
+  mocker.patch.object(updated, "parse_release_notes", return_value=b"")
+  real = updated.Updater()
+  real._has_internet = False
+  real.set_params(False, 1, str(e.value))  # first failure, even offline
+  assert any(c.args[:2] == ("Offroad_UpdateFailed", True) for c in alert.call_args_list)
+
+
 def test_finalize_refuses_a_pointer_and_stays_inconsistent(repo, tmp_path, monkeypatch):
   finalized = tmp_path / "finalized"
   monkeypatch.setattr(updated, "OVERLAY_MERGED", str(repo))
@@ -151,7 +235,7 @@ FILTER_CONFIGS = {
 }
 
 
-@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="git-lfs is not installed on this machine")
+@NEEDS_LFS
 @pytest.mark.parametrize("config", list(FILTER_CONFIGS))
 def test_real_updates_lebowski_to_scarab_and_back(tmp_path, monkeypatch, mocker, config):
   """Three real updates (fetch_update + finalize_update) on one device: (1) step 1 alone, a lebowski-like tree with the
