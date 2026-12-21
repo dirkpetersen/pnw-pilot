@@ -145,7 +145,44 @@ def dismount_overlay() -> None:
     run(["sudo", "umount", "-l", OVERLAY_MERGED])
 
 
+def _foreign_owned(uid: int) -> list[str]:
+  """Paths in BASEDIR that another user owns (stops at the first). A folder this user cannot read is still printed,
+  as itself. An error with nothing printed is an error, not "nothing found"."""
+  cmd = ["find", BASEDIR, "-xdev", "!", "-uid", str(uid), "-print", "-quit"]
+  r = subprocess.run(cmd, capture_output=True, encoding='utf8')
+  found = r.stdout.splitlines()
+  if not found and r.returncode != 0:
+    raise subprocess.CalledProcessError(r.returncode, cmd, output=r.stdout + r.stderr)
+  return found
+
+
+def repair_ownership() -> None:
+  """ownerfix2pnw: ported from bluepilot eeb123012e (#599). The updater runs as comma and `git clean -xdff` in the
+  overlay cannot empty a folder that root owns in BASEDIR (e.g. __pycache__ written by a `sudo python3`), so every
+  update failed until someone fixed it by hand (2026-12-20). Give those paths back, using the same sudo the updater
+  already uses for the overlay mount. A repair that fails, or leaves a foreign path, raises: the pass fails loudly
+  (LastUpdateException) instead of failing later at `git clean`."""
+  uid = os.getuid()
+  if uid == 0:
+    return  # root can clean anything; and `! -uid 0` would hand every comma file to root
+  first = _foreign_owned(uid)
+  if not first:
+    return
+  cloudlog.warning(f"updated: files in {BASEDIR} owned by another user, first {first[0]}; repairing ownership")
+  # overlayfs: the lower layer (BASEDIR) must not change under a mounted overlay. Take it down; the rest of
+  # init_overlay() then makes it again because OVERLAY_INIT is gone.
+  dismount_overlay()
+  OVERLAY_INIT.unlink(missing_ok=True)
+  fixed = run(["sudo", "-n", "find", BASEDIR, "-xdev", "!", "-uid", str(uid), "-print",
+               "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"]).splitlines()
+  cloudlog.event("updated: repaired file ownership", count=len(fixed), paths=fixed[:20])
+  left = _foreign_owned(uid)
+  if left:
+    raise RuntimeError(f"ownership repair left {left[0]} owned by another user; git clean will fail")
+
+
 def init_overlay() -> None:
+  repair_ownership()
 
   # Re-create the overlay if BASEDIR/.git has changed since we created the overlay
   if OVERLAY_INIT.is_file() and os.path.ismount(OVERLAY_MERGED):
