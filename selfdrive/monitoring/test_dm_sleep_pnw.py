@@ -516,7 +516,7 @@ def test_sleeplog_counts_asleep_frames():
   assert rec["asleepN"] == 7 and rec["drop"] == 0
 
 
-def test_sleeplog_drops_a_record_while_the_previous_write_still_runs(monkeypatch):
+def test_sleeplog_drops_records_when_the_writer_queue_is_full(monkeypatch):
   import threading
   from openpilot.selfdrive.monitoring import sleeplog_pnw
   errors = []
@@ -529,12 +529,54 @@ def test_sleeplog_drops_a_record_while_the_previous_write_still_runs(monkeypatch
   t = [0.]
   lg = sleeplog_pnw.SleepLogger(write_fn=slow, threaded=True, clock=lambda: t[0])
   dm = _dm("off")
-  for _ in range(at(3.2)):
+  import time as _time
+  made = 0
+  for _ in range(at(8.2)):
     _run(dm, [AWAKE])
-    lg.step(dm, 0.)
+    dropped = lg.dropped
+    if lg.step(dm, 0.) is not None or lg.dropped > dropped:
+      made += 1
+      deadline = _time.monotonic() + 2.
+      while made == 1 and not lg._q.empty() and _time.monotonic() < deadline:
+        _time.sleep(0.01)  # let the writer take the first record and block on it
     t[0] += DT_DMON
-  assert lg.dropped == 2 and errors and "dropped" in errors[0]
+  # 1 record in the blocked writer, QUEUE_MAX waiting, the rest dropped; one writer thread only
+  assert made > 1 + sleeplog_pnw.QUEUE_MAX
+  assert lg.dropped == made - 1 - sleeplog_pnw.QUEUE_MAX and errors and "dropped" in errors[0]
   assert sum(th.name == "dmsleeplog" for th in threading.enumerate()) == 1
   release.set()
-  lg._writer.join(5.)
-  assert len(written) == 1
+  lg._q.join()
+  assert len(written) == 1 + sleeplog_pnw.QUEUE_MAX
+
+
+# ---- Carbon round 2 ----
+
+def test_always_on_disengage_from_sleep_red_clears_it():
+  dm = _dm("relaxed")
+  dm.always_on = True
+  _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
+  assert dm.sleep_lvl == 3
+  t_before = dm.terminal_time
+  ev = _run(dm, [AWAKE] * at(3), engaged=False)
+  assert all(DM_lvl(e) < 3 for e in ev) and dm.awareness_sleep == 1.
+  assert dm.terminal_time == t_before
+
+
+def test_always_on_orange_sleep_blocks_engagement():
+  dm = _dm("relaxed")
+  dm.always_on = True
+  ev = _run(dm, [ASLEEP] * at(15), engaged=False)
+  onset = _first(ev, EventName.promptDriverDistracted)
+  assert onset == pytest.approx(SLEEP_TO_ORANGE, abs=0.2)
+  assert EventName.tooDistracted in ev[at(onset)]
+  assert EventName.tooDistracted not in ev[at(SLEEP_TO_GREEN + 0.5)]
+  assert EventName.tooDistracted in ev[-1]
+
+
+def test_driver_view_demo_does_not_run_the_sleep_counter():
+  dm = _dm("relaxed")
+  for _ in range(at(45)):
+    dm.run_step(_sm(ASLEEP, False, False), demo=True)
+  assert not dm.sleep_active and dm.awareness_sleep == 1.
+  assert dm.sleep_alert_1_cnt == 0 and dm.terminal_time == 0 and not dm.too_distracted
+  assert dm.params.puts == {}

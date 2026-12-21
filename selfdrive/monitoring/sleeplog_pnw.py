@@ -12,20 +12,23 @@ lvl: sleep alert level 0..3 · n1: sleep green alerts this ignition cycle (15 = 
 
 Only in frames where run_step ran AND DriverMonitoring.sleep_active (engaged, or always-on in a driving gear), so never
 in Park (Rule 3), and never from stale DM state.
-NOT A CONTROL INPUT. The write is on ONE daemon thread at a time; if the previous write still runs (storage stall), the
-record is dropped, counted and logged (Rule 2). A write failure is logged loudly and counted.
+NOT A CONTROL INPUT. ONE persistent daemon writer thread (not realtime, drop_realtime) reads a bounded queue; when the
+queue is full (storage stall) the record is dropped, counted and logged (Rule 2). A write failure is logged and counted.
 """
 import json
 import math
+import queue
 import threading
 import time
 
+from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.accdrop_pnw import append_to_ces_log
 from openpilot.selfdrive.monitoring.helpers import SleepEvidence
 
 EV_NAME = "dmSleep"
 PERIOD_S = 1.0
+QUEUE_MAX = 5  # records waiting for the writer; more than this (a long /data stall) are dropped and counted
 
 
 class SleepLogger:
@@ -35,6 +38,7 @@ class SleepLogger:
     self._clock = clock
     self.write_errors = 0
     self.dropped = 0
+    self._q = queue.Queue(maxsize=QUEUE_MAX)
     self._writer = None
     self._reset(None)
 
@@ -69,16 +73,25 @@ class SleepLogger:
            "lock": bool(dm.too_distracted)}
     self._reset(now)
     if self._threaded:
-      if self._writer is not None and self._writer.is_alive():
+      if self._writer is None:
+        self._writer = threading.Thread(target=self._run_writer, daemon=True, name="dmsleeplog")
+        self._writer.start()
+      try:
+        self._q.put_nowait(rec)
+      except queue.Full:
         self.dropped += 1
         if self.dropped == 1 or self.dropped % 60 == 0:
-          cloudlog.error(f"sleep2pnw: dmSleep writer still busy, record dropped ({self.dropped} so far)")
+          cloudlog.error(f"sleep2pnw: dmSleep writer queue full, record dropped ({self.dropped} so far)")
         return None
-      self._writer = threading.Thread(target=self._write, args=(rec,), daemon=True, name="dmsleeplog")
-      self._writer.start()
     else:
       self._write(rec)
     return rec
+
+  def _run_writer(self) -> None:
+    drop_realtime()  # dmonitoringd is SCHED_FIFO; file writes must not run at its priority
+    while True:
+      self._write(self._q.get())
+      self._q.task_done()
 
   def _write(self, rec: dict) -> None:
     try:

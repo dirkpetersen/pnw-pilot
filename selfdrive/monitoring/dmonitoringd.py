@@ -49,7 +49,8 @@ def dmonitoringd_thread():
         sleep_log = SleepLogger()
       ds = sm['driverStateV2']
       # DM state is stale when run_step did not run: the logger resets instead of logging it (no records in Park)
-      sleep_log.step(DM, (ds.rightDriverData if DM.wheel_on_right else ds.leftDriverData).sleepProb, active=ran)
+      sleep_log.step(DM, (ds.rightDriverData if DM.wheel_on_right else ds.leftDriverData).sleepProb,
+                     active=ran and not demo_mode)
     except Exception:
       sleep_log_err += 1
       if sleep_log_err == 1 or sleep_log_err % 1200 == 0:

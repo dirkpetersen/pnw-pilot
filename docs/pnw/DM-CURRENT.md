@@ -83,6 +83,9 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   wheel/pedal touch with 2 s of AWAKE frames, or a disengage. A touch with no face never clears it.
 - At standstill it holds at the green threshold (commaai policy), but an orange or red sleep alert does not go away
   when the car stops.
+- AlwaysOnDM, disengaged: the counter runs but stops just above red; an orange sleep alert also gives `tooDistracted`
+  (no engagement while orange). A red sleep alert is cleared by the disengage, as stock does for the other counter.
+- Driver View (demo mode) does not run the sleep counter: no lockout and no telemetry from a parked preview.
 - 15 sleep green alerts (one count per 20 s at most, commaai `ad0171a72`) set `DriverTooDistracted`: no engagement
   until the next ignition cycle.
 - It shows as the normal `preDriverDistracted` / `promptDriverDistracted` / `driverDistracted` alert when it is more

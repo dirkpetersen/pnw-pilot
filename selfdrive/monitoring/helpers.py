@@ -256,6 +256,7 @@ class DriverMonitoring:
     self.sleep_evidence = SleepEvidence.UNKNOWN
     self._sleep_awake_frames = 0
     self.sleep_active = False  # the sleep counter ran this frame (engaged, or always-on in a driving gear)
+    self.demo = False          # Driver View preview: the sleep counter does not run (no lockout, no telemetry)
 
     # dmroad2pnw: 3-way driver-monitoring timeout selector (param DmMode). _apply_dm_timeouts() derives
     # the pose/phone decay steps + pre/prompt thresholds from the effective timeout; only the ACTIVE
@@ -576,8 +577,10 @@ class DriverMonitoring:
     # evidence; HOLD on every other frame.
     # A wheel/pedal touch clears it only with that same 2 s of awake evidence, never with no face.
     self.sleep_alert_1_cnt_cooldown = max(self.sleep_alert_1_cnt_cooldown - 1, 0)
-    self.sleep_active = op_engaged or always_on_valid
-    if not self.sleep_active:
+    # Driver View (demo) fakes "engaged in Drive"; it must not latch the lockout or write telemetry while parked.
+    # Always-on, disengaged, sleep red: reset, like the stock "disengage resets only on red if always on".
+    self.sleep_active = (op_engaged or always_on_valid) and not self.demo
+    if not self.sleep_active or (always_on_valid and not op_engaged and self.awareness_sleep <= 0.):
       self.awareness_sleep = 1.
       self._sleep_awake_frames = 0
       self.sleep_lvl = 0
@@ -609,6 +612,10 @@ class DriverMonitoring:
       self.sleep_alert_1_cnt_cooldown = s._SLEEP_ALERT_1_CNT_COOLDOWN
       cloudlog.warning(f"sleep2pnw: sleep alert {self.sleep_alert_1_cnt}/{s._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT}")
     self.sleep_lvl = lvl
+    # always-on: no engagement while a sleep alert is orange (stock does the same for the other counter)
+    if self.always_on and self.awareness_sleep <= self._sleep_threshold_prompt and \
+       EventName.tooDistracted not in self.current_events.names:
+      self.current_events.add(EventName.tooDistracted)
     if lvl == 0:
       return
 
@@ -828,6 +835,7 @@ class DriverMonitoring:
     return dat
 
   def run_step(self, sm, demo=False):
+    self.demo = demo
     if demo:
       highway_speed = 30
       enabled = True
