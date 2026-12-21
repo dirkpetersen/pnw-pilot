@@ -615,16 +615,12 @@ class SelfdriveD:
           self.events.add(EventName.cameraFrameRate)
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
-    radar_info = None   # radarvision2pnw: the information-only radar alert, added after the commIssue logic below
     if self.CP.openpilotLongitudinalControl:
-      # radarvision2pnw: the radar alerts follow radard's DEBOUNCED vision-only state (information only, see events.py)
+      # radarvision2pnw: a vision-only radar raises no alert (owner 2026-12-20): the lower-right box shows it
+      # (ces_status._radar_line); here only the ces_events record of radard's DEBOUNCED vision-only state
       vision_only, reasons = vision_only_state(self.sm)
       if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
-      elif vision_only:
-        radar_info = EventName.radarTempUnavailable if reasons == ['radarUnavailableTemporary'] else EventName.radarFault
-      elif any(self.sm['radarState'].radarErrors.to_dict().values()):
-        radar_info = EventName.radarFault   # radarStatePnw one tick behind radarState
       self._radar_fallback_edge(CS, vision_only, reasons)
     if not self.sm.valid['pandaStates']:
       self.events.add(EventName.usbError)
@@ -654,10 +650,6 @@ class SelfdriveD:
         self.logged_comm_issue = logs
     else:
       self.logged_comm_issue = None
-    # radarvision2pnw: not a system error (PERMANENT only), so it must not count in num_events above: it would hide
-    # commIssue (and its log) whenever another disabling event is active
-    if radar_info is not None:
-      self.events.add(radar_info)
 
     if not self.CP.notCar:
       if not self.sm['livePose'].posenetOK:

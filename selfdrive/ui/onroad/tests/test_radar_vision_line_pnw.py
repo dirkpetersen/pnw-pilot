@@ -68,10 +68,25 @@ def test_raw_flags_are_not_the_source_while_radarstatepnw_is_alive(ui):
   assert shown(r) is None
 
 
-def test_dead_radarstatepnw_falls_back_to_the_raw_flags(ui):
+@pytest.mark.parametrize("flag", ["radarFault", "radarUnavailableTemporary", "wrongConfig"])
+def test_dead_radarstatepnw_falls_back_to_the_raw_flags(ui, flag):
   r, pnw, sm = ui
   sm.alive['radarStatePnw'] = False
-  sm['radarState'].radarErrors.radarFault = True
+  setattr(sm['radarState'].radarErrors, flag, True)
+  assert shown(r) == ["RADAR: VISION ONLY"]
+
+
+@pytest.mark.parametrize("button,hide", [(1, False), (0, True)])
+def test_ces_on_but_its_box_suppressed_still_shows_the_radar_line(ui, monkeypatch, button, hide):
+  """The white alert is gone (owner 2026-12-20): CES on in a non-auto button mode, or HideCESDebug, must still show it."""
+  r, pnw, sm = ui
+  monkeypatch.setattr(cs, "read_ces_mode", lambda params, who: 2)
+  cs.ui_state.params = types.SimpleNamespace(get_bool=lambda k: hide and k == "HideCESDebug")
+  sm['carState'] = car.CarState.new_message(vEgo=20.0)
+  r._mem = types.SimpleNamespace(get=lambda k, return_default=False:
+                                 {"ts": cs.time.time(), "enabled": True, "button": button} if k == "CESStatus" else None)
+  assert shown(r) is None
+  pnw.visionOnly = True
   assert shown(r) == ["RADAR: VISION ONLY"]
 
 

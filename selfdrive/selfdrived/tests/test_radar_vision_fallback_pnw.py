@@ -1,7 +1,9 @@
 """radarvision2pnw: radarFault / radarTempUnavailable no longer disengage or block engagement (radard follows vision-only
 leads instead); canError keeps its hard behaviour. Real StateMachine + real alert texts, and the whole chain:
 liveTracks as card.py builds it -> the real RadarD with a real SubMaster -> radarState/radarStatePnw -> the real
-SelfdriveD.update_events (real SubMaster validity checks, so a commIssue from an invalid radarState shows up)."""
+SelfdriveD.update_events (real SubMaster validity checks, so a commIssue from an invalid radarState shows up).
+Since 2026-12-20 (owner) selfdrived raises no radar alert at all: the lower-right box shows vision-only
+(selfdrive/ui/onroad/tests/test_radar_vision_line_pnw.py); selfdrived keeps canError and the ces_events record."""
 import pytest
 
 from cereal import car, log, messaging
@@ -132,15 +134,17 @@ def test_healthy_radar_no_radar_or_comm_events(chain):
 
 @pytest.mark.parametrize("flag,event", [("radarFault", EventName.radarFault), ("wrongConfig", EventName.radarFault),
                                         ("radarUnavailableTemporary", EventName.radarTempUnavailable)])
-def test_vision_only_has_its_alert_and_no_comm_issue(chain, flag, event):
+def test_vision_only_raises_no_event_and_no_comm_issue(chain, flag, event):
   for _ in range(5):
     healthy = set(chain.tick())   # the harness's own default-message events, the same with any radar state
   # no disabling event in the baseline: one would hide commIssue (selfdrived adds it only when no other system error)
   assert not any(ET.SOFT_DISABLE in EVENTS[e] or ET.IMMEDIATE_DISABLE in EVENTS[e] for e in healthy), healthy
   for _ in range(20):
     names = chain.tick(**{flag: True})
-    assert set(names) - healthy == {event}, "the radar fault may add its information alert and nothing else"
-    assert EventName.commIssue not in names
+    assert set(names) == healthy, "a vision-only radar adds no event (the lower-right box shows it)"
+    assert event not in names and EventName.commIssue not in names
+  recs = [r for r in chain.recs if r.get("name") == "radarVisionOnly"]
+  assert [(r["phase"], r["radarErr"]) for r in recs] == [("start", [flag])]
 
 
 def test_can_error_still_invalidates_and_disables(chain):
@@ -152,27 +156,27 @@ def test_can_error_still_invalidates_and_disables(chain):
   assert chain.sd.events.contains(ET.IMMEDIATE_DISABLE)
 
 
-def test_alert_and_record_cover_the_whole_debounced_episode(chain):
-  """A flapping radar: the alert stays up through the recovery hold, and ces_events gets one start and one end."""
+def test_record_covers_the_whole_debounced_episode_without_an_alert(chain):
+  """A flapping radar: no radar alert at any time, and ces_events gets one start and one end."""
   for _ in range(5):
     chain.tick()
   hold = int(round(RADAR_RECOVER_S / DT_MDL))
   for _ in range(4):                       # pulses of 1 faulted tick every 1.5 s
-    assert EventName.radarFault in chain.tick(radarFault=True)
+    assert not set(RADAR_EVENTS) & set(chain.tick(radarFault=True))
     for _ in range(int(1.5 / DT_MDL)):
-      assert EventName.radarFault in chain.tick()
+      assert not set(RADAR_EVENTS) & set(chain.tick())
   for _ in range(hold):
     names = chain.tick()
-  assert EventName.radarFault not in names
+  assert not set(RADAR_EVENTS) & set(names)
   recs = [r for r in chain.recs if r.get("name") == "radarVisionOnly"]
   assert [(r["name"], r["phase"], r["radarErr"]) for r in recs] == [
     ("radarVisionOnly", "start", ["radarFault"]), ("radarVisionOnly", "end", ["radarFault"])]
 
 
 @pytest.mark.parametrize("flag", ["radarFault", "radarUnavailableTemporary"])
-def test_radar_alert_does_not_hide_comm_issue_behind_another_disabling_event(flag):
+def test_vision_only_does_not_hide_comm_issue_behind_another_disabling_event(flag):
   """Another disabling event (wrongGear) + an invalid stream (liveDelay): commIssue and its log must be exactly what
-  they are with a healthy radar. The radar alert is not a system error, so it must not count in num_events."""
+  they are with a healthy radar, and no radar event is added."""
   got = {}
   for case in ("healthy", "vision"):
     c = Chain()
@@ -184,7 +188,7 @@ def test_radar_alert_does_not_hide_comm_issue_behind_another_disabling_event(fla
       got[case] = (EventName.commIssue in names, c.sd.logged_comm_issue)
       assert EventName.wrongGear in names
       if case == "vision":
-        assert {EventName.radarFault, EventName.radarTempUnavailable} & set(names)
+        assert not set(RADAR_EVENTS) & set(names)
     finally:
       c.close()
   assert got["healthy"][0] and got["healthy"][1]["invalid"] == ["liveDelay"]

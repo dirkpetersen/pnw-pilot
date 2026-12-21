@@ -1049,6 +1049,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   # radard follows vision-only leads while the radar reports the fault (radar_fallback_reasons), so this is information
   # only: PERMANENT shows it engaged or not and never changes the state machine. No sound: a flapping sensorBlocked
   # would re-chime on every return. canError keeps its own hard event.
+  # Not raised by selfdrived since 2026-12-20 (owner): the information is shown in the lower-right box only.
   EventName.radarFault: {
     ET.PERMANENT: Alert(
       "Radar Blocked: Vision-only Following",
