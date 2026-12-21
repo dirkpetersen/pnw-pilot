@@ -10,7 +10,7 @@ sleep counter uses (null when none) · spN: those frames · spBad: invalid frame
 asleepN: ASLEEP-evidence frames · drop: records dropped so far (writer still busy) ·
 face: frames with a face and low pose std · aw: sleep counter (1 = fresh, <= 0 = red) ·
 lvl: sleep alert level 0..3 · n1: sleep green alerts this ignition cycle (15 = lockout) · lock: DriverTooDistracted ·
-off: DisableSleepDetection is ON (aw/lvl/n1 are then what the alert WOULD have been; nothing was shown or enforced).
+off: DisableSleepDetection is ON (the counter does not run: aw 1, lvl 0, n1 frozen; spMax/spN/asleepN are the raw evidence).
 
 Only in frames where run_step ran AND DriverMonitoring.sleep_active (engaged, or always-on in a driving gear), so never
 in Park (Rule 3), and never from stale DM state.

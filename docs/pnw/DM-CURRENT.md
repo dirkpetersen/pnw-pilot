@@ -81,6 +81,10 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   sleeping head that drops out of view does not stop the alarm.
 - It recovers only after 2 s of continuous AWAKE frames, at the stock recovery rate. A red sleep alert stays until a
   wheel/pedal touch with 2 s of AWAKE frames, or a disengage. A touch with no face never clears it.
+- Red while MADS steers: the brake ends cruise but MADS keeps steering, so DM stays engaged and a brake was not a
+  "disengage". A brake press during red, after the last ASLEEP frame, now counts as the touch: brake (even a tap) and
+  be seen awake for 2 s, and red clears before the 30 s terminal lockout. A driver still seen asleep stays red; a brake
+  while asleep followed by no brake once awake stays red. (Carbon round 4, finding 1.)
 - At standstill it holds at the green threshold (commaai policy), but an orange or red sleep alert does not go away
   when the car stops.
 - AlwaysOnDM, disengaged: the counter runs but stops just above red; an orange sleep alert also gives `tooDistracted`
@@ -104,14 +108,15 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   (`selfdrive/monitoring/sleeplog_pnw.py`). `spMax`/`spN` use only frames with a face and low pose std (the frames the
   counter uses); the model outputs a sleepProb also with no face, and those values are not in `spMax` (Carbon finding 5).
 - **Opt-out toggle `DisableSleepDetection`** (Settings > Toggles, "Disable Sleep Detection", default `"0"` = sleep
-  detection ON, both cars, never greyed, no restart; dmonitoringd re-reads it every 2 s). ON: the counter still runs
-  and `dmSleep` still logs (with `"off": true`; `aw`/`lvl`/`n1` are then what the alert would have been), but sleep
-  gives no alert, no `distractedType` sleep bit, no `forceDecel` (`awarenessStatus` ignores the sleep counter), no
-  `tooDistracted` and no 15-alert lockout. Pose/phone/wheel-touch monitoring is unchanged. The row shows the live
-  `SleepDetectionStatus` written by dmonitoringd (`on, 2 of 15 sleep alerts this drive` / `on, ... engagement blocked`
-  / `off, sleep is only logged`). An unreadable key keeps sleep detection ON and logs an error. If the toggle is turned
-  OFF during a drive after 15 counted alerts, the lockout fires at once (the count keeps running while it is ON).
-  (Carbon finding 2.)
+  detection ON, both cars, never greyed, no restart; dmonitoringd re-reads it every 2 s). ON: the sleep counter does
+  not run (held at 1, no alert count), so nothing builds up that fires when the toggle is turned OFF again; `dmSleep`
+  still logs the raw evidence (`spMax`, `spN`, `asleepN`, with `"off": true`). Sleep then gives no alert, no
+  `distractedType` sleep bit, no `forceDecel`, no `tooDistracted` and no 15-alert lockout. A lockout that was already
+  set stays until the ignition cycle. Pose/phone/wheel-touch monitoring is unchanged. The row shows the live
+  `SleepDetectionStatus` written by dmonitoringd (`on, 2 of 15 sleep alerts this drive` / `off, sleep is only logged`
+  / `on|off, engagement blocked by driver monitoring until the next ignition cycle` whenever `DriverTooDistracted` is
+  set, from any cause). An unreadable key keeps sleep detection ON and logs an error. (Carbon finding 2, round 4
+  findings 2 and 3.)
 - Not ported: commaai `fa789752b` always-on sleep warning while disengaged (it needs a new `sleepWarning` event in
   `log.capnp`).
 

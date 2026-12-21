@@ -395,12 +395,13 @@ class _SM(dict):
   pass
 
 
-def _sm(ds, enabled, lateral_only):
+def _sm(ds, enabled, lateral_only, brake=False):
   from cereal import messaging
   sm = _SM()
   cs = messaging.new_message('carState').carState
   cs.vEgo = 25.
   cs.gearShifter = "drive"
+  cs.brakePressed = brake
   sm['carState'] = cs
   sd = messaging.new_message('selfdriveState').selfdriveState
   sd.enabled = enabled
@@ -608,17 +609,66 @@ def test_mads_steering_alone_orange_and_red_sleep_block_engagement(enabled, late
   assert blocked[-1] is expect_block  # red
 
 
-def test_disable_sleep_detection_no_alert_no_decel_no_lockout_but_counter_runs():
+def test_disable_sleep_detection_no_alert_no_decel_no_lockout_and_no_counting():
   dm = _dm("relaxed")
   dm.sleep_disabled = True
-  dm.sleep_alert_1_cnt = S._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT  # as if 15 alerts were already counted
   for _ in range(at(SLEEP_TO_RED + 5)):
     dm.run_step(_sm(ASLEEP, False, True))
     assert dm.current_events.names == [] and not _no_entry(dm)
     assert dm.get_state_packet().driverMonitoringState.awarenessStatus >= 0.  # no forceDecel
   assert not dm.too_distracted and dm.params.puts == {} and dm.terminal_time == 0
-  assert dm.sleep_lvl == 3 and dm.awareness_sleep < 0.  # still counted, for dmSleep telemetry
+  assert dm.sleep_lvl == 0 and dm.awareness_sleep == 1. and dm.sleep_alert_1_cnt == 0  # nothing to fire later
+  assert dm.sleep_active  # the dmSleep telemetry still runs
   assert DistractedType.DISTRACTED_SLEEP not in dm.distracted_types and not dm.driver_distracted
+
+
+def test_turning_sleep_detection_back_on_starts_fresh():
+  # Carbon round 4 finding 2: a red counter must not survive a disable/enable cycle
+  dm = _dm("relaxed")
+  for _ in range(at(SLEEP_TO_RED + 1)):
+    dm.run_step(_sm(ASLEEP, True, False))
+  assert dm.sleep_lvl == 3
+  dm.sleep_disabled = True
+  dm.run_step(_sm(AWAKE, True, False))
+  dm.sleep_disabled = False
+  dm.run_step(_sm(AWAKE, True, False))
+  assert dm.current_events.names == [] and dm.get_state_packet().driverMonitoringState.awarenessStatus == 1.
+
+
+def _red_then(dm, frames):
+  for _ in range(at(SLEEP_TO_RED + 1)):
+    dm.run_step(_sm(ASLEEP, True, False))
+  assert dm.sleep_lvl == 3
+  names = []
+  for ds, brake in frames:
+    dm.run_step(_sm(ds, False, True, brake=brake))  # the brake ends cruise, MADS keeps steering
+    names.append(dm.current_events.names)
+  return names
+
+
+def test_mads_brake_and_awake_clears_sleep_red_before_the_lockout():
+  # Carbon round 4 finding 1: brake (cruise off, MADS steers on) + 2 s seen awake clears red
+  dm = _dm("relaxed")
+  names = _red_then(dm, [(AWAKE, True)] * at(2.5) + [(AWAKE, False)] * at(1))
+  assert EventName.driverDistracted not in names[-1] and dm.sleep_lvl == 0
+  assert not dm.too_distracted and dm.terminal_time < S._MAX_TERMINAL_DURATION
+
+
+def test_mads_brake_tap_then_awake_clears_sleep_red():
+  dm = _dm("relaxed")
+  names = _red_then(dm, [(AWAKE, True)] * at(0.3) + [(AWAKE, False)] * at(2.5))
+  assert EventName.driverDistracted not in names[-1]
+
+
+@pytest.mark.parametrize("frames", [
+  [(ASLEEP, True)] * at(5),                                  # still seen asleep, foot on the brake
+  [(ASLEEP, True)] * at(1) + [(AWAKE, False)] * at(5),       # braked while asleep, then no brake once awake
+  [(AWAKE, False)] * at(5),                                  # awake, but no brake and no touch
+])
+def test_mads_sleep_red_stays_without_a_brake_while_awake(frames):
+  dm = _dm("relaxed")
+  names = _red_then(dm, frames)
+  assert EventName.driverDistracted in names[-1]
 
 
 def test_disable_sleep_detection_keeps_pose_alerts():
@@ -631,10 +681,12 @@ def test_disable_sleep_detection_keeps_pose_alerts():
 def test_sleep_status_text():
   dm = _dm("off")
   assert dm.sleep_status() == "on, 0 of 15 sleep alerts this drive"
-  dm.sleep_alert_1_cnt = 15
-  assert "blocked" in dm.sleep_status()
   dm.sleep_disabled = True
-  assert dm.sleep_status().startswith("off")
+  assert dm.sleep_status() == "off, sleep is only logged"
+  dm.too_distracted = True  # a lockout from any cause, also after a dmonitoringd restart (count back at 0)
+  assert dm.sleep_status().startswith("off, engagement blocked")
+  dm.sleep_disabled = False
+  assert dm.sleep_status().startswith("on, engagement blocked")
 
 
 def test_dmonitoringd_toggle_reader_and_status_writer(monkeypatch):
@@ -681,7 +733,8 @@ def test_sleeplog_still_logs_when_disabled():
     lg.step(dm, 1.)
     t[0] += DT_DMON
   rec = json.loads(lines[0])
-  assert rec["off"] is True and rec["asleepN"] > 0 and rec["spMax"] == 1.
+  assert rec["off"] is True and rec["asleepN"] > 0 and rec["spMax"] == 1.  # raw evidence
+  assert rec["aw"] == 1. and rec["lvl"] == 0 and rec["n1"] == 0  # the counter does not run
 
 
 def test_sleeplog_spmax_ignores_frames_without_a_face():
