@@ -15,6 +15,7 @@ import stat
 import time
 
 from cereal import log  # tightfollow2pnw: LongitudinalPersonality enum for the aggressive-only check
+from opendbc.car.ford.values import FordFlags  # lkafwd2pnw: CAN FD Ford capability
 from openpilot.common.swaglog import cloudlog  # rule2fixes2pnw: _load_curve_config failures are logged
 from openpilot.selfdrive.controls.lib.ces_pnw.icbm_shape import MODES as SHAPE_MODES   # curveshape2pnw
 from openpilot.selfdrive.controls.lib.drive_helpers import lat_accel_target_source   # curvebrain2pnw: curve_lat_a's clip
@@ -988,6 +989,10 @@ class PnwVehicle:
 
     # toggles2pnw (DISPLAY ONLY): the Lightning has an EverDrive charger box whose status the UI can show. Nothing actuates on it.
     self.everdrive: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+
+    # lkafwd2pnw: a CAN FD Ford, where the panda can forward the camera's Lane_Assist_Data1 (safety-param bit LKA_FALLBACK,
+    # toggle AllowFordLkaFallback). Mirrors opendbc/car/ford/interface.py, which sets the bit only on CAN FD.
+    self.ford_lka_fallback: bool = brand == "ford" and bool(int(getattr(CP, 'flags', 0) or 0) & FordFlags.CANFD)
 
     # chargelog2pnw: the car's carstate publishes BattStatus (opendbc battstatus_pnw.py). Mirrors opendbc/car/pnw_vehicle.py's
     # battery_status; without it the ces_events batt records say "unsupported" instead of "absent".

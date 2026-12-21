@@ -264,6 +264,13 @@ DESCRIPTIONS = {
     "Maps use the comma's own GPS instead of the truck's. By default the F-150 Lightning's GPS is used, which keeps " +
     "maps working when the comma's GPS view is blocked. F-150 Lightning only. Takes effect at the next start of the comma."
   ),
+  # lkafwd2pnw: opt-IN, default OFF.
+  "AllowFordLkaFallback": tr_noop(
+    "By default openpilot always sends its own lane keeping frame, so Ford's own Lane Keeping Aid and lane-departure " +
+    "vibration do not work while the truck runs openpilot. Turn this ON to let Ford's lane keeping work whenever " +
+    "openpilot is not steering; openpilot takes over again as soon as it steers. CAN FD Fords (F-150 Lightning) only. " +
+    "Takes effect at the next drive start."
+  ),
   # toggles2pnw: troubleshooting switch for everything the comma WRITES to the Ford over CAN that is not driving control.
   "DisableFordConvenience": tr_noop(
     "For troubleshooting. Stops the comma from re-arming Pro Power Onboard (the only non-driving CAN write it makes on the " +
@@ -294,6 +301,7 @@ CAR_GATED = {
   "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
+  "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
@@ -557,6 +565,14 @@ class TogglesLayout(Widget):
         lambda: tr("Disable Ford GPS for Maps"),
         DESCRIPTIONS["DisableMapdCarGps"],
         "speed_limit.png",
+        False,
+      ),
+      # lkafwd2pnw: opt-IN; greyed (CAR_GATED, PnwVehicle.ford_lka_fallback) off a CAN FD Ford. Read once at car init (it is
+      # a panda safety-param bit), so it applies at the next drive start; needs_restart stays False like DisableMapdCarGps.
+      "AllowFordLkaFallback": (
+        lambda: tr("Allow Ford lane keeping as fallback"),
+        DESCRIPTIONS["AllowFordLkaFallback"],
+        "chffr_wheel.png",
         False,
       ),
       # toggles2pnw: opt-OUT, no restart (opendbc re-reads it at ~1 Hz). Operable on EVERY car, by owner request (not in CAR_GATED).
@@ -850,7 +866,7 @@ class TogglesLayout(Widget):
     for param in CAR_GATED:
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
-                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction"):
+                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

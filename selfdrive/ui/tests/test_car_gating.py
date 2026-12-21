@@ -15,12 +15,12 @@ LIGHTNING = "FORD_F_150_LIGHTNING_MK1"
 TESLA = "TESLA_MODEL_S_HW3"
 
 
-def cp(fp, brand):
-  return SimpleNamespace(carFingerprint=fp, brand=brand, openpilotLongitudinalControl=False, alphaLongitudinalAvailable=False)
+def cp(fp, brand, flags=0):
+  return SimpleNamespace(carFingerprint=fp, brand=brand, flags=flags, openpilotLongitudinalControl=False, alphaLongitudinalAvailable=False)
 
 
-CARS = {"lightning": cp(LIGHTNING, "ford"), "tesla": cp(TESLA, "tesla"), "none": None,
-        "mock": cp("MOCK", "mock"), "empty": cp("", "")}
+CARS = {"lightning": cp(LIGHTNING, "ford", flags=1), "tesla": cp(TESLA, "tesla"), "none": None,  # flags 1 = FordFlags.CANFD
+        "mock": cp("MOCK", "mock"), "empty": cp("", ""), "can_ford": cp("FORD_ESCAPE_MK4", "ford")}
 # param -> the cars on which it is OPERABLE when the car is known
 OPERABLE_ON = {
   "DisableCoopSteer": {"tesla"},
@@ -33,6 +33,7 @@ OPERABLE_ON = {
   "NudgeForLaneChange": {"lightning", "tesla"},
   "DisengageOnBrake": {"lightning", "tesla"},
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
 SETTABLE_EVERYWHERE = "DisableFordConvenience"
@@ -249,3 +250,18 @@ def test_sleep_detection_row_defaults_off_both_cars_with_live_status():
 ])
 def test_sleep_status_text(disabled, raw, expect):
   assert T.sleep_status_text(disabled, raw) == expect
+
+
+def test_lka_fallback_row_exists_defaults_off_and_is_registered():
+  """lkafwd2pnw: owner title, greyed off a CAN FD Ford with a reason, default "0", says when it applies, no restart."""
+  import inspect
+  import re
+  from pathlib import Path
+  assert "next drive start" in T.DESCRIPTIONS["AllowFordLkaFallback"]
+  assert T.car_gate(PnwVehicle(CARS["can_ford"]), "AllowFordLkaFallback")[0] is False
+  hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
+  assert re.search(r'\{"AllowFordLkaFallback", \{PERSISTENT, BOOL, "0"\}\}', hdr)
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"AllowFordLkaFallback": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert "Allow Ford lane keeping as fallback" in block and block.rstrip().rstrip(",").endswith("False")

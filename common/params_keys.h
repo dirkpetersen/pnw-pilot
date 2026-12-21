@@ -296,6 +296,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // whenever there IS EverDrive data. No migration entry: this key is new, it has no positive-sense
     // predecessor on any device, so TogglesInvertedMigrated does not apply to it.
     {"DisableEverDrive", {PERSISTENT, BOOL, "0"}},
+    // lkafwd2pnw: opt-IN (owner 2026-12-20). ON = while openpilot is not steering, the panda forwards the camera's
+    // Lane_Assist_Data1 so Ford's own lane keeping and lane-departure vibration work. Becomes Ford safety-param bit 0x2000
+    // (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
+    {"AllowFordLkaFallback", {PERSISTENT, BOOL, "0"}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control
     // (today: the Pro Power Onboard re-arm, opendbc ford carcontroller via lightning_extra_pnw.ConvenienceGate). Default 0 = the
     // features run as before. Read by opendbc at ~1 Hz, no restart. Any future convenience TX (chime, tailgate, body comfort) MUST honour it.
