@@ -63,6 +63,9 @@ MIN_X_LEAD_FACTOR = 0.5
 RADAR_RESIDUAL_DECAY_T = 2.0
 RADAR_RESIDUAL_W = np.exp(-T_IDXS / RADAR_RESIDUAL_DECAY_T)
 CLIP_MODEL_LEAD_ACCEL = 2.0
+# lead2pnw (not upstream): the pessimistic min turns every negative model error into braking, so bound it at a decel a
+# real lead reaches; a harder real brake is still seen by the radar (its accel is clipped at -10 below)
+MIN_MODEL_LEAD_ACCEL = -4.0
 # lead2pnw (not upstream): the model lead must be the same car as the radar lead at t = 0 (else radar only)
 SAME_CAR_D = (0.25, 5.0)   # |dRel diff| < max(0.25 * dRel, 5 m), radard's match_vision_to_track rule
 SAME_CAR_Y = 2.0           # m, |yRel diff|
@@ -340,7 +343,7 @@ class LongitudinalMpc:
     if ml is None or not radar_lead.status or radar_lead.modelProb <= 0.5 or ml.prob <= 0.5 or not self._same_car(ml, radar_lead, i):
       self.model_a_filt[i] = None
       return None
-    a = np.clip(np.asarray(ml.a), -10., CLIP_MODEL_LEAD_ACCEL)
+    a = np.clip(np.asarray(ml.a), MIN_MODEL_LEAD_ACCEL, CLIP_MODEL_LEAD_ACCEL)
     f = self.model_a_filt[i]
     self.model_a_filt[i] = a if f is None else f + (self.dt / (MODEL_A_TAU + self.dt)) * (a - f)
     return self.model_a_filt[i]

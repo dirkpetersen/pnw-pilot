@@ -207,6 +207,8 @@ class LongitudinalPlanner:
       self._stopgo_log_err("StopGoStatus publish")
 
   def _model_lead_disabled_now(self) -> bool:
+    # lead2pnw: a read failure keeps the LAST value, not the default (TOGGLE-CONVENTIONS step 5 says default): a
+    # troubleshooting switch the driver turned ON must stay ON (same as DisableFordConvenience). Logged every 60 s.
     now = time.monotonic()
     if self._params is not None and now - self._model_lead_read_t >= 1.0:
       self._model_lead_read_t = now

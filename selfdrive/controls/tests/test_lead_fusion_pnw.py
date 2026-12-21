@@ -311,6 +311,34 @@ def test_zero_mean_model_jitter_changes_nothing(pers, amp):
   assert f_logs[:, 5].min() >= r_logs[:, 5].min() - (0.1 if amp <= 0.5 else 0.15), "jitter added braking"
 
 
+# Fable (261ad0ce6) finding 1: a model that WRONGLY says the lead brakes (lead at a constant speed). The min rule turns every
+# negative model error into braking, so the size is pinned here. Measured at the time of writing, standard gap, set speed +5
+# (peak decel / speed lost): -2 for 2 s: -0.94 / 1.90 at 30 m/s; -3 for 2 s: -1.39 / 2.82; -10 for 5 frames: -0.32 / 0.50
+# (-2.03 / 2.89 without the -4 clip, -3.50 / 3.8 also without the 0.3 s filter). No FCW in any case.
+@pytest.mark.parametrize("v0", [15., 30.])
+@pytest.mark.parametrize("model_a,pulse,a_min,v_loss", [(-2., 2., -1.1, 2.2), (-3., 2., -1.6, 3.2), (-10., 0.25, -0.5, 0.8)],
+                         ids=["-2 for 2 s", "-3 for 2 s", "-10 for 5 frames"])
+def test_wrongly_pessimistic_model_is_bounded(v0, model_a, pulse, a_min, v_loss, mocker):
+  T0 = 30.
+
+  def fn(t):
+    a = np.full(6, model_a if T0 <= t < T0 + pulse else 0.)
+    a[0] = 0.
+    return np.full(6, v0), a
+  step = mocker.spy(Plant, 'step')
+  _, logs = run(model_fn=fn, **follow(P.standard, v0, 50., [v0, v0], [0., 50.]))
+  m = logs[:, 0] >= T0
+  assert logs[m, 5].min() >= a_min, f"peak decel {logs[m, 5].min():.2f} m/s^2"
+  assert v0 - logs[m, 3].min() <= v_loss, f"speed lost {v0 - logs[m, 3].min():.2f} m/s"
+  assert not any(r['fcw'] for r in step.spy_return_list)
+
+
+def test_model_lead_accel_low_clip(mpc):
+  lead = radar_lead()
+  mpc.model_a_filt[0] = None
+  assert mpc._model_lead_accel(model_v2(a=(0.,) + (-10.,) * 5), 0, lead).min() == long_mpc.MIN_MODEL_LEAD_ACCEL == -4.
+
+
 # Carbon: zero radar residual. At the brake moment the model sees the decel NOW (a[0] = a_lead) but says +2 after that.
 @pytest.mark.parametrize("pers", [P.aggressive, P.standard])
 @pytest.mark.parametrize("v0,decel", [(20., 3.5), (30., 3.5), (30., 5.)])
