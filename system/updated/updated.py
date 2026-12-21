@@ -83,7 +83,10 @@ def find_git_lfs() -> str | None:
 def run(cmd: list[str], cwd: str | None = None) -> str:
   # updlfs2pnw: never wait for a password on a tty (a 401 from a portal or the LFS server must fail, not hang the
   # updater), and put git-lfs on git's PATH (`git lfs ...` and the LFS filter commands run it by name)
-  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "echo", "SSH_ASKPASS": "echo"}
+  # GIT_ASKPASS empty, NOT echo: with echo, git-lfs sends the prompt text as a password on a 401, is refused and
+  # asks again, without end (measured 501 requests in 20 s on git-lfs 3.6.1). Empty also stops core.askPass and
+  # SSH_ASKPASS; BatchMode stops an ssh remote from asking.
+  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes"}
   if (lfs := find_git_lfs()) is not None:
     env["PATH"] = os.path.dirname(lfs) + os.pathsep + env.get("PATH", "")
   return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8', stdin=subprocess.DEVNULL, env=env)

@@ -140,12 +140,58 @@ def test_git_never_prompts_and_finds_the_venv_git_lfs(mocker):
   saved = os.dup(0)
   os.dup2(r, 0)
   try:
-    out = updated.run(["sh", "-c", "echo $GIT_TERMINAL_PROMPT $GIT_ASKPASS; echo ${PATH%%:*}; readlink /proc/self/fd/0"])
+    out = updated.run(["sh", "-c", "echo $GIT_TERMINAL_PROMPT x${GIT_ASKPASS}x; echo ${PATH%%:*}; readlink /proc/self/fd/0"])
   finally:
     os.dup2(saved, 0)
     for fd in (saved, r, w):
       os.close(fd)
-  assert out.split("\n")[:3] == ["0 echo", "/usr/local/venv/bin", "/dev/null"]  # stdin: never a tty
+  assert out.split("\n")[:3] == ["0 xx", "/usr/local/venv/bin", "/dev/null"]  # stdin: never a tty
+
+
+@NEEDS_LFS
+def test_lfs_pull_fails_fast_on_a_401(repo, monkeypatch):
+  """An LFS server that always answers 401 (repo made private, a proxy): `git lfs pull` must fail, not wait for a
+  password and not retry without end."""
+  import http.server
+  import threading
+  requests = []
+
+  class Always401(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+      requests.append(self.path)
+      self.send_response(401)
+      self.send_header("WWW-Authenticate", 'Basic realm="x"')
+      self.send_header("Content-Length", "0")
+      self.end_headers()
+    do_GET = do_POST
+
+    def log_message(self, *args):
+      pass
+
+  server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Always401)
+  threading.Thread(target=server.serve_forever, daemon=True).start()
+  home = repo.parent / "home"
+  home.mkdir()
+  monkeypatch.setenv("HOME", str(home))  # no credential helper from the user's config
+  monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+  (repo / ".lfsconfig").write_text(f"[lfs]\n\turl = http://127.0.0.1:{server.server_port}/lfs\n")
+  result: list = []
+
+  def pull():
+    try:
+      updated.run(["git", *updated.LFS_ON, "lfs", "pull"], str(repo))
+      result.append("exit 0")
+    except subprocess.CalledProcessError as e:
+      result.append(e)
+
+  t = threading.Thread(target=pull, daemon=True)
+  t.start()
+  t.join(15)
+  server.shutdown()  # ends a pull that is still looping
+  server.server_close()
+  t.join(15)
+  assert result and isinstance(result[0], subprocess.CalledProcessError), result
+  assert 1 <= len(requests) <= 10, f"{len(requests)} requests"
 
 
 def test_find_git_lfs_falls_back_to_the_venv(mocker, tmp_path):
