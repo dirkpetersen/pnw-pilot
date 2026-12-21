@@ -89,7 +89,8 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   severe than the pose/phone/wheel-touch alert. `awarenessStatus` is the minimum with the sleep counter, so a sleep red
   also gives `forceDecel`. Sleep is bit `1 << 3` of `distractedType`.
 - Telemetry: dmonitoringd appends `{"ev":"dmSleep"}` to `ces_events.jsonl` once per second while the counter runs
-  (engaged, or always-on in a driving gear; never in Park): `spMax`, `spN`, `spBad`, `face`, `aw`, `lvl`, `n1`, `lock`
+  (engaged, or always-on in a driving gear; only in frames where dmonitoringd ran its step; never in Park): `spMax`,
+  `spN`, `spBad`, `asleepN`, `drop`, `face`, `aw`, `lvl`, `n1`, `lock`
   (`selfdrive/monitoring/sleeplog_pnw.py`).
 - Not ported: commaai `fa789752b` always-on sleep warning while disengaged (it needs a new `sleepWarning` event in
   `log.capnp`).

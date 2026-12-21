@@ -4,7 +4,6 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.monitoring.helpers import DriverMonitoring
-from openpilot.selfdrive.monitoring.sleeplog_pnw import SleepLogger
 
 
 def dmonitoringd_thread():
@@ -21,7 +20,7 @@ def dmonitoringd_thread():
 
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
   demo_mode=False
-  sleep_log = SleepLogger()  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs
+  sleep_log = None  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs (lazy import below)
   sleep_log_err = 0
 
   # 20Hz <- dmonitoringmodeld
@@ -32,18 +31,25 @@ def dmonitoringd_thread():
       continue
 
     valid = sm.all_checks()
+    ran = False
     if demo_mode and sm.valid['driverStateV2']:
       DM.run_step(sm, demo=demo_mode)
+      ran = True
     elif valid:
       DM.run_step(sm, demo=demo_mode)
+      ran = True
 
     # publish
     dat = DM.get_state_packet(valid=valid)
     pm.send('driverMonitoringState', dat)
 
     try:
+      if sleep_log is None:
+        from openpilot.selfdrive.monitoring.sleeplog_pnw import SleepLogger
+        sleep_log = SleepLogger()
       ds = sm['driverStateV2']
-      sleep_log.step(DM, (ds.rightDriverData if DM.wheel_on_right else ds.leftDriverData).sleepProb)
+      # DM state is stale when run_step did not run: the logger resets instead of logging it (no records in Park)
+      sleep_log.step(DM, (ds.rightDriverData if DM.wheel_on_right else ds.leftDriverData).sleepProb, active=ran)
     except Exception:
       sleep_log_err += 1
       if sleep_log_err == 1 or sleep_log_err % 1200 == 0:

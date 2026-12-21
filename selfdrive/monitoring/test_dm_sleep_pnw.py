@@ -488,3 +488,53 @@ def test_looking_back_at_the_road_at_a_stop_clears_orange_at_once():
   ev = _run(_dm("off"), msgs, standstill=[False] * at(stop) + [True] * at(3))
   assert ev[at(stop - 0.2)] == [EventName.promptDriverDistracted]
   assert ev[at(stop) + 1] == []
+
+
+def test_sleeplog_writes_nothing_when_run_step_did_not_run():
+  # Fable round 2 finding 1: stale DM state (sleep_active still True) must not be logged, e.g. in Park
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  _run(dm, [ASLEEP] * at(4))
+  assert dm.sleep_active
+  for _ in range(at(3)):
+    lg.step(dm, 0.9, active=False)
+    t[0] += DT_DMON
+  assert lines == []
+
+
+def test_sleeplog_counts_asleep_frames():
+  import json
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  for i in range(at(1.2)):
+    _run(dm, [ASLEEP if i < 7 else AWAKE])
+    lg.step(dm, dm.sleep_prob)
+    t[0] += DT_DMON
+  rec = json.loads(lines[0])
+  assert rec["asleepN"] == 7 and rec["drop"] == 0
+
+
+def test_sleeplog_drops_a_record_while_the_previous_write_still_runs(monkeypatch):
+  import threading
+  from openpilot.selfdrive.monitoring import sleeplog_pnw
+  errors = []
+  monkeypatch.setattr(sleeplog_pnw.cloudlog, "error", lambda m, *a, **k: errors.append(m))
+  release, written = threading.Event(), []
+
+  def slow(line):
+    release.wait(5.)
+    written.append(line)
+  t = [0.]
+  lg = sleeplog_pnw.SleepLogger(write_fn=slow, threaded=True, clock=lambda: t[0])
+  dm = _dm("off")
+  for _ in range(at(3.2)):
+    _run(dm, [AWAKE])
+    lg.step(dm, 0.)
+    t[0] += DT_DMON
+  assert lg.dropped == 2 and errors and "dropped" in errors[0]
+  assert sum(th.name == "dmsleeplog" for th in threading.enumerate()) == 1
+  release.set()
+  lg._writer.join(5.)
+  assert len(written) == 1

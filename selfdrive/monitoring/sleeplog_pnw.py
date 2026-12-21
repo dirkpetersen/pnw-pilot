@@ -6,11 +6,14 @@ separate process from the ces_pnw writer, and driverMonitoringState has no sleep
 dmonitoringd appends the record itself, like card's accdrop/epsref loggers.
 
 FIELDS. spMax: max valid sleepProb in the second (null when no valid frame) · spN: valid frames · spBad: invalid
-frames (NaN/inf/out of 0..1) · face: frames with a face and low pose std · aw: sleep counter (1 = fresh, <= 0 = red) ·
+frames (NaN/inf/out of 0..1) · asleepN: ASLEEP-evidence frames · drop: records dropped so far (writer still busy) ·
+face: frames with a face and low pose std · aw: sleep counter (1 = fresh, <= 0 = red) ·
 lvl: sleep alert level 0..3 · n1: sleep green alerts this ignition cycle (15 = lockout) · lock: DriverTooDistracted.
 
-Only while DriverMonitoring.sleep_active (engaged, or always-on in a driving gear), so never in Park (Rule 3).
-NOT A CONTROL INPUT. The write is on a daemon thread; a failure is logged loudly and counted (Rule 2).
+Only in frames where run_step ran AND DriverMonitoring.sleep_active (engaged, or always-on in a driving gear), so never
+in Park (Rule 3), and never from stale DM state.
+NOT A CONTROL INPUT. The write is on ONE daemon thread at a time; if the previous write still runs (storage stall), the
+record is dropped, counted and logged (Rule 2). A write failure is logged loudly and counted.
 """
 import json
 import math
@@ -31,16 +34,18 @@ class SleepLogger:
     self._threaded = threaded
     self._clock = clock
     self.write_errors = 0
+    self.dropped = 0
+    self._writer = None
     self._reset(None)
 
   def _reset(self, t0):
     self._t0 = t0
     self._sp_max = None
-    self._sp_n = self._sp_bad = self._face = 0
+    self._sp_n = self._sp_bad = self._face = self._asleep = 0
 
-  def step(self, dm, raw_sleep_prob: float) -> dict | None:
-    """One dmonitoringd frame, after run_step. Returns the record when one is emitted (tests)."""
-    if not dm.sleep_active:
+  def step(self, dm, raw_sleep_prob: float, active: bool = True) -> dict | None:
+    """One dmonitoringd frame. `active` = run_step ran in this frame. Returns the record when one is emitted (tests)."""
+    if not (active and dm.sleep_active):
       self._reset(None)
       return None
     now = self._clock()
@@ -53,15 +58,24 @@ class SleepLogger:
       self._sp_bad += 1
     if dm.sleep_evidence != SleepEvidence.UNKNOWN and dm.face_detected:
       self._face += 1
+    if dm.sleep_evidence == SleepEvidence.ASLEEP:
+      self._asleep += 1
     if now - self._t0 < PERIOD_S:
       return None
     rec = {"t": round(time.time(), 1), "ev": EV_NAME, "v": 1,  # noqa: TID251 -- wall-clock log stamp
            "spMax": round(self._sp_max, 4) if self._sp_max is not None else None, "spN": self._sp_n, "spBad": self._sp_bad,
+           "asleepN": self._asleep, "drop": self.dropped,
            "face": self._face, "aw": round(dm.awareness_sleep, 3), "lvl": dm.sleep_lvl, "n1": dm.sleep_alert_1_cnt,
            "lock": bool(dm.too_distracted)}
     self._reset(now)
     if self._threaded:
-      threading.Thread(target=self._write, args=(rec,), daemon=True, name="dmsleeplog").start()
+      if self._writer is not None and self._writer.is_alive():
+        self.dropped += 1
+        if self.dropped == 1 or self.dropped % 60 == 0:
+          cloudlog.error(f"sleep2pnw: dmSleep writer still busy, record dropped ({self.dropped} so far)")
+        return None
+      self._writer = threading.Thread(target=self._write, args=(rec,), daemon=True, name="dmsleeplog")
+      self._writer.start()
     else:
       self._write(rec)
     return rec
