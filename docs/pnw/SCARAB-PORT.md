@@ -158,7 +158,8 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 2. Parked, ignition on: `modelV2` and `driverStateV2` at 20 Hz; `modelV2.modelExecutionTime`
    p50 and p99 (budget p99 < 50 ms; 1.0 copies both frames each cycle, so this may rise);
    `frameDropPerc` near 0; no "model lagging" alert. Parked soak before the first drive: some
-   minutes with ignition on, the modeld pid stays the same and swaglog has zero "not finite" lines.
+   minutes with ignition on, the modeld pid stays the same, and in the same swaglog files COUNT both: at least
+   1 "models loaded" line from modeld (proves the right log was searched) and 0 "not finite" lines.
 3. DM plausibility: face, eyes, blink, phone and `sleepProb` react as before; distraction alerts still fire.
 4. Both cars: Lightning (narrow + wide road camera) and Tesla.
 5. Supervised drives on known roads: lane centering, curves (VTSC, lataccel cap), lane changes with
@@ -168,19 +169,37 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 ## Rollback
 
 Revert to lebowski: put the channel back on the commit before the scarab commits, or revert them
-newest first in ONE command. The command finds the commits by subject, so it also works after a rebase,
-a cherry-pick or a merge (`--no-merges`: a merge commit cannot be reverted without `-m`). It keeps the `.lfsconfig` commit ("fetch LFS objects") and reverts the doc commits too
-(the port commit adds this file, so a later doc change left in place gives a modify/delete conflict).
+newest first in ONE command. The command finds the commits by SUBJECT (not body lines), only after the
+parent of the newest tinygrad bump commit (so an earlier revert and re-apply is not picked up), skips merge
+commits (a merge cannot be reverted without `-m`) and `Revert "..."` commits, and keeps the `.lfsconfig`
+commit ("fetch LFS objects"). It reverts the doc commits too (the port commit adds this file). Every step is
+chained with `&&`: it stops at the first failure, and `ROLLBACK OK` prints only if the revert ran and
+`tinygrad_repo` is back at `e6fbede15`.
 
 ```bash
-git revert --no-edit $(git log --no-merges --format='%h %s' -E --grep='^(scarab2pnw:|docs: SCARAB-PORT)' \
-  | grep -v 'fetch LFS objects' | cut -d' ' -f1)
-git ls-tree HEAD tinygrad_repo   # must show e6fbede15
+base=$(git log --no-merges --format='%H%x09%s' | awk -F'\t' '$2 ~ /^scarab2pnw: bump tinygrad_repo e6fbede15/ {print $1; exit}') &&
+[ -n "$base" ] && base="$base^" &&
+shas=$(git log --no-merges --format='%h%x09%s' "$base..HEAD" |
+  awk -F'\t' '($2 ~ /^scarab2pnw: / || $2 ~ /^docs: SCARAB-PORT/) && $2 !~ /^scarab2pnw: fetch LFS objects /{print $1}') &&
+[ -n "$shas" ] && echo "reverting $(echo $shas | wc -w) commits: $shas" &&
+git revert --no-edit $shas &&
+[ "$(git ls-tree HEAD tinygrad_repo | awk '{print $3}')" = e6fbede1576f0a201e0b2c112499552a61280abd ] &&
+echo "files still different from before scarab:" && git diff --name-only "$base" HEAD &&
+echo "ROLLBACK OK"
 ```
+
+The file list must show `.lfsconfig` and only files of other features' commits made after scarab.
 
 If it stops on a conflict: `git revert --abort` and reset the channel to the pre-scarab commit. Never
 push a half-done revert (old modeld with the new tinygrad pin does not build). A later commit from
 another feature that changes the same files (`modeld.py`, `SConscript`) can still conflict.
-The device must run
-`git submodule update tinygrad_repo` and rebuild the lebowski pkls on boot. The lebowski model blob
-is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
+Getting the rollback onto the device:
+- OTA (push the revert to the channel): the updater does the rest. It runs `git submodule update --init
+  --recursive` and `git lfs pull`, checks the LFS model files (`check_lfs_models`), and the build on boot
+  makes the lebowski pkls.
+- Manual over SSH (a `git checkout`/`git reset` on the device): the updater's `git lfs prune` may have
+  removed the lebowski blob, so run `git submodule update --init tinygrad_repo && git lfs pull` and check
+  `stat -c %s selfdrive/modeld/models/driving_supercombo.onnx` (lebowski is about 60.9 MB, not ~130 bytes)
+  before the reboot.
+
+The lebowski model blob is on both the GitLab LFS server and the pnw-pilot GitHub LFS.
