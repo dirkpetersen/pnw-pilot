@@ -101,6 +101,14 @@ class TestCalibrationd:
     assert c.valid_blocks == 0
     assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
     np.testing.assert_allclose(c.rpy, [0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0], atol=1e-2)
+    # calseed2pnw: after a remount the warp is already seeded, so recalibration completes in INPUTS_NEEDED blocks
+    new_mount = np.array([0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0])
+    for _ in range(BLOCK_SIZE * INPUTS_NEEDED - 10):
+      # camera odometry sees the new mount through the current warp
+      process_messages(c, new_mount - c.get_smooth_rpy(), 1)
+    assert c.valid_blocks == INPUTS_NEEDED
+    assert c.cal_status == log.LiveCalibrationData.Status.calibrated
+    assert c.get_msg(True).liveCalibration.calPerc == 100
 
     c = Calibrator(param_put=False)
     process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
