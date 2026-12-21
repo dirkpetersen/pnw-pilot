@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import fnmatch
 import hashlib
 import os
 import re
@@ -177,34 +178,83 @@ def init_overlay() -> None:
   cloudlog.info(f"git diff output:\n{git_diff}")
 
 
-LFS_MODELS_DIR = "selfdrive/modeld/models"
+# updlfs2pnw: git options for every command that writes the work tree: the LFS smudge filter OFF. The smudge filter
+# passes a whole object through git's memory (the 3X ran out of memory on a 60.9 MB model); LFS files are written by
+# `git lfs pull` / `git lfs checkout` instead, which stream to disk.
+NOLFS = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
+# For `git lfs pull` / `git lfs checkout`: without the LFS filter in git's config they print "Git LFS is not installed",
+# skip writing the files and still exit 0. Passing it here makes them work whatever the device's git config is.
+LFS_ON = ["-c", "filter.lfs.clean=git-lfs clean -- %f", "-c", "filter.lfs.smudge=git-lfs smudge -- %f",
+          "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.required=true"]
 
 
-def check_lfs_models(path: str) -> int:
-  """scarab2pnw: every LFS-tracked file in LFS_MODELS_DIR must be the real object (size and sha256 from its LFS
-  pointer in git), not a ~130 byte pointer left by a skipped or failed smudge. A pointer would only fail later,
-  in the build on the next boot. Raises, so the update fails loudly and the device stays on the installed version.
-  Note: an lfs.fetchexclude'd model would fail here by design; the tree has none."""
-  files = [f for f in run(["git", "ls-files", "-z", "--", LFS_MODELS_DIR], path).split("\0") if f]
-  attrs = run(["git", "check-attr", "-z", "filter", "--", *files], path).split("\0") if files else []
-  lfs_files = [attrs[i] for i in range(0, len(attrs) - 2, 3) if attrs[i + 2] == "lfs"]
-  for f in lfs_files:
-    pointer = dict(line.split(" ", 1) for line in run(["git", "cat-file", "-p", f"HEAD:{f}"], path).splitlines() if " " in line)
-    if not pointer.get("version", "").startswith("https://git-lfs") or not pointer.get("oid", "").startswith("sha256:"):
-      raise RuntimeError(f"updated: {f} has the LFS attribute but its git blob is not an LFS pointer")
-    want_size, want_oid = int(pointer["size"]), pointer["oid"].removeprefix("sha256:")
+def lfs_fetchexclude(path: str) -> list[str]:
+  """The lfs.fetchexclude patterns of the tree's .lfsconfig (files left as pointers on purpose)."""
+  try:
+    out = run(["git", "config", "-f", ".lfsconfig", "--get-all", "lfs.fetchexclude"], path)
+  except subprocess.CalledProcessError as e:
+    if e.returncode == 1:  # key not set (or no .lfsconfig)
+      return []
+    raise
+  return [p.strip() for line in out.splitlines() for p in line.split(",") if p.strip()]
+
+
+def _file_hash(path: str, h) -> str:
+  with open(path, "rb") as fh:  # 1 MB chunks: a 70 MB model must not be read into memory at once
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+      h.update(chunk)
+  return h.hexdigest()
+
+
+def check_lfs_files(path: str) -> int:
+  """updlfs2pnw: every filter=lfs file of the staged tree must be its real object: size and sha256 of its LFS pointer
+  in git (a file whose git blob is not a pointer must equal that blob). A ~130 byte pointer left by a skipped or failed
+  LFS download would fail only later: a model in the build on the next boot, a .so or a sound at run time. Files
+  matching the tree's lfs.fetchexclude may stay pointers. Raises if anything is wrong, or if no LFS file is found
+  at all (that means the check could not see the tree), so the update fails and the device stays on its version.
+  Returns the number of files checked."""
+  t = time.monotonic()
+  entries = []
+  for item in run(["git", "ls-files", "-s", "-z", ":(attr:filter=lfs)"], path).split("\0"):
+    if item:
+      meta, f = item.split("\t", 1)
+      mode, sha = meta.split()[:2]
+      entries.append((mode, sha, f))
+  if not entries:
+    raise RuntimeError("updated: no filter=lfs files found in the staged tree, the LFS check cannot run")
+  batch = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(f"{sha}\n" for _, sha, _ in entries).encode(),
+                         capture_output=True, check=True).stdout
+  excludes = lfs_fetchexclude(path)
+  pos, n_real, excluded = 0, 0, []
+  for mode, sha, f in entries:
+    header_end = batch.index(b"\n", pos)
+    size = int(batch[pos:header_end].split()[2])
+    blob = batch[header_end + 1:header_end + 1 + size]
+    pos = header_end + 1 + size + 1
     real = os.path.join(path, f)
-    size = os.path.getsize(real)
-    if size != want_size:
-      raise RuntimeError(f"updated: {f} in the staged tree is {size} bytes, expected {want_size} (LFS pointer, smudge did not run?)")
-    h = hashlib.sha256()
-    with open(real, "rb") as fh:
-      for chunk in iter(lambda: fh.read(1 << 20), b""):
-        h.update(chunk)
-    if h.hexdigest() != want_oid:
-      raise RuntimeError(f"updated: {f} in the staged tree has sha256 {h.hexdigest()}, expected {want_oid}")
-  cloudlog.info(f"updated: LFS model check passed for {len(lfs_files)} files: {lfs_files}")
-  return len(lfs_files)
+    if mode == "120000":  # a symlink: git stores the link target
+      if os.readlink(real).encode() != blob:
+        raise RuntimeError(f"updated: {f} (symlink, LFS attribute) points elsewhere than in git")
+      continue
+    file_size = os.path.getsize(real)
+    if not blob.startswith(b"version https://git-lfs"):  # committed as a plain file: must equal the blob
+      if _file_hash(real, hashlib.sha1(b"blob %d\0" % file_size)) != sha:
+        raise RuntimeError(f"updated: {f} (plain blob, LFS attribute) differs from git")
+      continue
+    pointer = dict(line.split(" ", 1) for line in blob.decode().splitlines() if " " in line)
+    want_size, want_oid = int(pointer["size"]), pointer["oid"].removeprefix("sha256:")
+    if any(fnmatch.fnmatch(f, pat) for pat in excludes) and file_size == len(blob) and _file_hash(real, hashlib.sha1()) == \
+       hashlib.sha1(blob).hexdigest():
+      excluded.append(f)
+      continue
+    if file_size != want_size:
+      raise RuntimeError(f"updated: {f} in the staged tree is {file_size} bytes, expected {want_size} (LFS pointer, not downloaded?)")
+    if _file_hash(real, hashlib.sha256()) != want_oid:
+      raise RuntimeError(f"updated: {f} in the staged tree has the wrong sha256, expected {want_oid}")
+    n_real += 1
+  n_plain = len(entries) - n_real - len(excluded)
+  cloudlog.info(f"updated: LFS check passed: {n_real} real, {n_plain} plain, {len(excluded)} excluded pointers {excluded}, {time.monotonic() - t:.2f} s")
+  return len(entries)
 
 
 def finalize_update() -> None:
@@ -220,9 +270,14 @@ def finalize_update() -> None:
     shutil.rmtree(FINALIZED)
   shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True)
 
-  run(["git", "reset", "--hard"], FINALIZED)
+  # updlfs2pnw: LFS smudge off here too. copytree changes stat data, so git may re-check LFS files: with the smudge
+  # on it would pass a whole object through memory; with no clean filter (git-lfs not installed in git's config)
+  # the entry looks modified and reset writes the POINTER. `git lfs checkout` then writes the real files from the
+  # local LFS store (no download), and check_lfs_files() fails the update if anything is still wrong.
+  run(["git", *NOLFS, "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
-  check_lfs_models(FINALIZED)  # scarab2pnw: before the consistent flag, so a pointer is never staged as an update
+  run(["git", *LFS_ON, "lfs", "checkout"], FINALIZED)
+  check_lfs_files(FINALIZED)  # before the consistent flag, so a pointer is never staged as an update
 
   cloudlog.info("Starting git cleanup in finalized update")
   t = time.monotonic()
@@ -426,15 +481,13 @@ class Updater:
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
-    # scarab2pnw (as openpilot 1.0): check out with the LFS smudge filter OFF, then `git lfs pull` below. The smudge
-    # filter passes a whole object through git's memory (the 3X ran out of memory on the 60.9 MB lebowski model);
-    # `git lfs pull` writes it to disk directly, and reads the .lfsconfig of the NEW tree. check_lfs_models() in
-    # finalize_update() fails the update if a pointer is left.
-    nolfs = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false"]
+    # updlfs2pnw (as openpilot 1.0): check out with the LFS smudge filter OFF (NOLFS), then `git lfs pull` below,
+    # which writes to disk directly and reads the .lfsconfig of the NEW tree. check_lfs_files() in finalize_update()
+    # fails the update if a pointer is left.
     cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
+      ["git", *NOLFS, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
       ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", *nolfs, "reset", "--hard"],
+      ["git", *NOLFS, "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],
       ["git", "submodule", "update", "--init", "--recursive"],
@@ -442,8 +495,7 @@ class Updater:
     ]
     r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
     cloudlog.info("git reset success: %s", '\n'.join(r))
-    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
-      cloudlog.info("git lfs pull: %s", run(["git", "lfs", "pull"], OVERLAY_MERGED))
+    cloudlog.info("git lfs pull: %s", run(["git", *LFS_ON, "lfs", "pull"], OVERLAY_MERGED))
 
     # TODO: show agnos download progress
     if AGNOS:
