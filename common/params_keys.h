@@ -246,6 +246,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SkipWideCameraUpload", {PERSISTENT, BOOL, "0"}},  // uploadprio2pnw: skip uploading the WIDE road camera (ecamera.hevc) in pass 2 -- half the video bytes of the pass-2 backlog. Skipped-not-marked (never xattr-stamped), so the files upload again as soon as this goes back off -- BUT note the deleter also stops counting ecamera as "un-uploaded" while this is on (uploadable_firehose_files), which is the point (it frees those segments for reclaim), so under disk pressure some skipped ecamera files will have been deleted by then. Destruction of any never-uploaded firehose file is still logged at ERROR. Unlike DeferHDVideoUpload, which is a temporary hold and keeps its full deleter protection. Default OFF (no behaviour change).
     {"LastUploadError", {CLEAR_ON_MANAGER_START, STRING}},  // uploadretry2pnw: last hard upload failure (HTTP status/exc) for the CES overlay, change-only; removed on next success + on startup
     {"DmMode", {PERSISTENT, INT, "0"}},  // dmroad2pnw: 3-way driver-monitoring timeout selector. 0=Off (stock strict everywhere), 1=Highway (900s pose/1800s phone on freeway or divided-2-lane, stock elsewhere), 2=Relaxed (10800s/3600s everywhere). Default OFF. Does NOT touch the glare knobs.
+    // sleep2pnw: sleep detection is ON by default; this is the opt-OUT toggle (sleep then only logs to dmSleep telemetry).
+    // SleepDetectionStatus is written by dmonitoringd (change-only) and shown under the toggle.
+    {"DisableSleepDetection", {PERSISTENT, BOOL, "0"}},
+    {"SleepDetectionStatus", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, STRING}},
     // lebowski2pnw: used by the master-snapshot modeld (usbgpu state); registration verbatim from commaai/master.
     // Without these, modeld crash-loops with UnknownKeyName at startup (caught in the port review).
     {"UsbGpuPresent", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},

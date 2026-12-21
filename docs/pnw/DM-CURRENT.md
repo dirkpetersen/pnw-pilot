@@ -85,6 +85,13 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   when the car stops.
 - AlwaysOnDM, disengaged: the counter runs but stops just above red; an orange sleep alert also gives `tooDistracted`
   (no engagement while orange). A red sleep alert is cleared by the disengage, as stock does for the other counter.
+- MADS steering alone (`madsState.lateralOnly`, `selfdriveState.enabled` False): the counter runs (openpilot steers), and
+  an orange or red sleep alert gives `tooDistracted` (`NO_ENTRY`) also with AlwaysOnDM off. So a RES/SET press cannot
+  re-engage openpilot, and `madsresume2pnw` does not auto-resume (its `noEntry` gate reads `selfdriveState.engageable`).
+  Fully engaged, sleep gives no `tooDistracted` (stock). (Carbon review of wt-merge, finding 1.)
+  Not changed, flagged: the pose/phone/wheel-touch counter has the same gap. Its `tooDistracted` is still emitted only
+  with AlwaysOnDM (`helpers.py` `_update_distraction_events`), so an orange/red pose or phone alert while MADS steers
+  alone does not block RES/SET or the auto-resume.
 - Driver View (demo mode) does not run the sleep counter: no lockout and no telemetry from a parked preview.
 - 15 sleep green alerts (one count per 20 s at most, commaai `ad0171a72`) set `DriverTooDistracted`: no engagement
   until the next ignition cycle.
@@ -93,8 +100,18 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   also gives `forceDecel`. Sleep is bit `1 << 3` of `distractedType`.
 - Telemetry: dmonitoringd appends `{"ev":"dmSleep"}` to `ces_events.jsonl` once per second while the counter runs
   (engaged, or always-on in a driving gear; only in frames where dmonitoringd ran its step; never in Park): `spMax`,
-  `spN`, `spBad`, `asleepN`, `drop`, `face`, `aw`, `lvl`, `n1`, `lock`
-  (`selfdrive/monitoring/sleeplog_pnw.py`).
+  `spN`, `spBad`, `asleepN`, `drop`, `face`, `aw`, `lvl`, `n1`, `lock`, `off`
+  (`selfdrive/monitoring/sleeplog_pnw.py`). `spMax`/`spN` use only frames with a face and low pose std (the frames the
+  counter uses); the model outputs a sleepProb also with no face, and those values are not in `spMax` (Carbon finding 5).
+- **Opt-out toggle `DisableSleepDetection`** (Settings > Toggles, "Disable Sleep Detection", default `"0"` = sleep
+  detection ON, both cars, never greyed, no restart; dmonitoringd re-reads it every 2 s). ON: the counter still runs
+  and `dmSleep` still logs (with `"off": true`; `aw`/`lvl`/`n1` are then what the alert would have been), but sleep
+  gives no alert, no `distractedType` sleep bit, no `forceDecel` (`awarenessStatus` ignores the sleep counter), no
+  `tooDistracted` and no 15-alert lockout. Pose/phone/wheel-touch monitoring is unchanged. The row shows the live
+  `SleepDetectionStatus` written by dmonitoringd (`on, 2 of 15 sleep alerts this drive` / `on, ... engagement blocked`
+  / `off, sleep is only logged`). An unreadable key keeps sleep detection ON and logs an error. If the toggle is turned
+  OFF during a drive after 15 counted alerts, the lockout fires at once (the count keeps running while it is ON).
+  (Carbon finding 2.)
 - Not ported: commaai `fa789752b` always-on sleep warning while disengaged (it needs a new `sleepWarning` event in
   `log.capnp`).
 

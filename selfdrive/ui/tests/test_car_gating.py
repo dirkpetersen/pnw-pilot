@@ -220,3 +220,32 @@ def test_model_lead_row_exists_defaults_off_and_is_registered():
   i = init.index('"DisableModelLeadPrediction": (')
   block = init[i:init.index("\n      ),", i)]
   assert "Disable Model Lead Prediction" in block and block.rstrip().rstrip(",").endswith("False")  # no restart
+
+
+def test_sleep_detection_row_defaults_off_both_cars_with_live_status():
+  """sleep2pnw: opt-out row, default "0", no restart, both cars (never greyed), status line from dmonitoringd."""
+  import inspect
+  import re
+  from pathlib import Path
+  assert "DisableSleepDetection" not in T.CAR_GATED
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS["DisableSleepDetection"]
+  hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
+  assert re.search(r'\{"DisableSleepDetection", \{PERSISTENT, BOOL, "0"\}\}', hdr)
+  assert re.search(r'\{"SleepDetectionStatus", \{CLEAR_ON_MANAGER_START \| CLEAR_ON_IGNITION_ON, STRING\}\}', hdr)
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"DisableSleepDetection": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert "Disable Sleep Detection" in block and block.rstrip().rstrip(",").endswith("False")  # no restart
+  assert "self._sleep_text()" in init
+
+
+@pytest.mark.parametrize("disabled,raw,expect", [
+  (False, None, "on"),
+  (True, b"", "off, sleep is only logged"),
+  (False, b"on, 2 of 15 sleep alerts this drive", "on, 2 of 15 sleep alerts this drive"),
+  (True, "off, sleep is only logged", "off, sleep is only logged"),
+  (True, b"on, 2 of 15 sleep alerts this drive", "off, sleep is only logged"),  # status from before the flip
+  (False, b"off, sleep is only logged", "on"),
+])
+def test_sleep_status_text(disabled, raw, expect):
+  assert T.sleep_status_text(disabled, raw) == expect

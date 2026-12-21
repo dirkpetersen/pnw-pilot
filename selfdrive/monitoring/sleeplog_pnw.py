@@ -5,10 +5,12 @@ the data to tune it (and to see false sleep alerts before the 15-alert lockout s
 separate process from the ces_pnw writer, and driverMonitoringState has no sleep fields (no log.capnp changes), so
 dmonitoringd appends the record itself, like card's accdrop/epsref loggers.
 
-FIELDS. spMax: max valid sleepProb in the second (null when no valid frame) · spN: valid frames · spBad: invalid
-frames (NaN/inf/out of 0..1) · asleepN: ASLEEP-evidence frames · drop: records dropped so far (writer still busy) ·
+FIELDS. spMax: max valid sleepProb in the second over frames with a face and low pose std, the only frames the
+sleep counter uses (null when none) · spN: those frames · spBad: invalid frames (NaN/inf/out of 0..1) ·
+asleepN: ASLEEP-evidence frames · drop: records dropped so far (writer still busy) ·
 face: frames with a face and low pose std · aw: sleep counter (1 = fresh, <= 0 = red) ·
-lvl: sleep alert level 0..3 · n1: sleep green alerts this ignition cycle (15 = lockout) · lock: DriverTooDistracted.
+lvl: sleep alert level 0..3 · n1: sleep green alerts this ignition cycle (15 = lockout) · lock: DriverTooDistracted ·
+off: DisableSleepDetection is ON (aw/lvl/n1 are then what the alert WOULD have been; nothing was shown or enforced).
 
 Only in frames where run_step ran AND DriverMonitoring.sleep_active (engaged, or always-on in a driving gear), so never
 in Park (Rule 3), and never from stale DM state.
@@ -55,11 +57,12 @@ class SleepLogger:
     now = self._clock()
     if self._t0 is None:
       self._t0 = now
-    if math.isfinite(raw_sleep_prob) and 0. <= raw_sleep_prob <= 1.:
+    if not (math.isfinite(raw_sleep_prob) and 0. <= raw_sleep_prob <= 1.):
+      self._sp_bad += 1
+    elif dm.sleep_evidence != SleepEvidence.UNKNOWN:
+      # Carbon 5: a no-face / high-std frame still has a sleepProb, but it is not conditioned on a face: not in spMax
       self._sp_n += 1
       self._sp_max = raw_sleep_prob if self._sp_max is None else max(self._sp_max, raw_sleep_prob)
-    else:
-      self._sp_bad += 1
     if dm.sleep_evidence != SleepEvidence.UNKNOWN and dm.face_detected:
       self._face += 1
     if dm.sleep_evidence == SleepEvidence.ASLEEP:
@@ -70,7 +73,7 @@ class SleepLogger:
            "spMax": round(self._sp_max, 4) if self._sp_max is not None else None, "spN": self._sp_n, "spBad": self._sp_bad,
            "asleepN": self._asleep, "drop": self.dropped,
            "face": self._face, "aw": round(dm.awareness_sleep, 3), "lvl": dm.sleep_lvl, "n1": dm.sleep_alert_1_cnt,
-           "lock": bool(dm.too_distracted)}
+           "lock": bool(dm.too_distracted), "off": bool(dm.sleep_disabled)}
     self._reset(now)
     if self._threaded:
       if self._writer is None:

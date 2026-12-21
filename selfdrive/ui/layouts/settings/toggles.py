@@ -88,6 +88,14 @@ DESCRIPTIONS = {
     "takes effect at the next drive start, and the device never reboots for it. If the table was changed by hand, auto-install " +
     "holds and never overwrites it. Applies to both cars. Turn this ON to disable auto-install."
   ),
+  # sleep2pnw: ON by default on both cars; this is the opt-OUT toggle.
+  "DisableSleepDetection": tr_noop(
+    "Sleep detection is ON by default: when the driver camera sees a sleeping driver for 3 s you get an alert, at 11 s a red " +
+    "alert (with openpilot longitudinal control the car also slows down), and 15 sleep alerts in one drive block engagement " +
+    "until the next ignition cycle. Sleep detection on " +
+    "this driver camera model is not yet proven. Applies to both cars. Turn this ON to disable it: sleep is then only logged, " +
+    "with no alert, no slowdown and no lockout. The other driver monitoring alerts do not change."
+  ),
   "RecordAudio": tr_noop("Record and store microphone audio while driving. The audio will be included in the dashcam video in comma connect."),
   # mapdstate2pnw: repurposed from the old "Get map for this location" on-demand-download toggle.
   # Coverage is now automatic (mapd_configd downloads the state/nation you're currently in as soon as
@@ -293,6 +301,15 @@ CAR_GATED = {
 }
 
 
+def sleep_status_text(disabled: bool, raw) -> str:
+  """sleep2pnw: the live line under Disable Sleep Detection, from dmonitoringd (it runs only while the car is on; without its
+  status the row shows the setting)."""
+  raw = raw.decode() if isinstance(raw, bytes) else (raw or "")
+  if raw and raw.startswith("off") == disabled:  # a status from before the toggle was flipped is not shown
+    return raw
+  return "off, sleep is only logged" if disabled else "on"
+
+
 def car_gate(veh, param: str) -> tuple[bool, str | None]:
   """(operable, reason it is greyed or None) for a car-gated toggle. Unknown car -> operable (troubleshooting toggles must be
   settable while parked at home). A param not in the table is operable."""
@@ -310,6 +327,8 @@ class TogglesLayout(Widget):
     self._ts_text = ts_status.DISABLED_TEXT
     self._cdb_read_at = -1e9  # curvedbpull2pnw: throttle for the status line
     self._cdb_text_v = cdb_status.STARTING_TEXT
+    self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
+    self._sleep_text_v = ""
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
@@ -433,6 +452,13 @@ class TogglesLayout(Widget):
       "AlwaysOnDM": (
         lambda: tr("Always-On Driver Monitoring"),
         DESCRIPTIONS["AlwaysOnDM"],
+        "monitoring.png",
+        False,
+      ),
+      # sleep2pnw: opt-OUT, no restart (dmonitoringd re-reads it every 2 s); both cars, never greyed.
+      "DisableSleepDetection": (
+        lambda: tr("Disable Sleep Detection"),
+        DESCRIPTIONS["DisableSleepDetection"],
         "monitoring.png",
         False,
       ),
@@ -683,6 +709,9 @@ class TogglesLayout(Widget):
       if param == "DisableTailscale":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableTailscale"]) + "\n\nStatus: " + self._tailscale_text())
 
+      if param == "DisableSleepDetection":
+        toggle.set_description(lambda: tr(DESCRIPTIONS["DisableSleepDetection"]) + "\n\nStatus: " + self._sleep_text())
+
       if param == "DisableCurveDbAutoInstall":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableCurveDbAutoInstall"]) + "\n\nStatus: " + self._curvedb_text())
 
@@ -741,6 +770,17 @@ class TogglesLayout(Widget):
       except UnknownKeyName as e:
         self._cdb_text_v = f"error status unavailable ({e})"
     return self._cdb_text_v
+
+  def _sleep_text(self) -> str:
+    """Status under Disable Sleep Detection: dmonitoringd's SleepDetectionStatus, re-read at most every 2 s."""
+    now = time.monotonic()
+    if now - self._sleep_read_at > 2.0:
+      self._sleep_read_at = now
+      try:
+        self._sleep_text_v = sleep_status_text(self._params.get_bool("DisableSleepDetection"), self._params.get("SleepDetectionStatus"))
+      except UnknownKeyName as e:
+        self._sleep_text_v = f"error status unavailable ({e})"
+    return self._sleep_text_v
 
   def _tailscale_title_suffix(self) -> str:
     word = ts_status.title_word(self._tailscale_text())

@@ -580,3 +580,121 @@ def test_driver_view_demo_does_not_run_the_sleep_counter():
   assert not dm.sleep_active and dm.awareness_sleep == 1.
   assert dm.sleep_alert_1_cnt == 0 and dm.terminal_time == 0 and not dm.too_distracted
   assert dm.params.puts == {}
+
+
+# ---- Carbon round 3 (wt-merge review): MADS steering alone, DisableSleepDetection, spMax only from face frames ----
+
+def _no_entry(dm):
+  # what selfdrived does with the DM events: engageable = not NO_ENTRY; madsresume2pnw refuses on it (gate noEntry)
+  from openpilot.selfdrive.selfdrived.events import ET, Events
+  ev = Events()
+  ev.add_from_msg(dm.get_state_packet().driverMonitoringState.events)
+  return ev.contains(ET.NO_ENTRY)
+
+
+@pytest.mark.parametrize("enabled,lateral_only,expect_block", [(False, True, True), (True, False, False)])
+def test_mads_steering_alone_orange_and_red_sleep_block_engagement(enabled, lateral_only, expect_block):
+  dm = _dm("relaxed")
+  assert not dm.always_on
+  blocked, names = [], []
+  for _ in range(at(SLEEP_TO_RED + 2)):
+    dm.run_step(_sm(ASLEEP, enabled, lateral_only))
+    blocked.append(_no_entry(dm))
+    names.append(dm.current_events.names)
+  assert not any(blocked[:at(SLEEP_TO_ORANGE - 0.2)])  # green alone does not block
+  assert EventName.promptDriverDistracted in names[at(SLEEP_TO_ORANGE + 0.5)]
+  assert blocked[at(SLEEP_TO_ORANGE + 0.5)] is expect_block  # orange
+  assert EventName.driverDistracted in names[-1]
+  assert blocked[-1] is expect_block  # red
+
+
+def test_disable_sleep_detection_no_alert_no_decel_no_lockout_but_counter_runs():
+  dm = _dm("relaxed")
+  dm.sleep_disabled = True
+  dm.sleep_alert_1_cnt = S._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT  # as if 15 alerts were already counted
+  for _ in range(at(SLEEP_TO_RED + 5)):
+    dm.run_step(_sm(ASLEEP, False, True))
+    assert dm.current_events.names == [] and not _no_entry(dm)
+    assert dm.get_state_packet().driverMonitoringState.awarenessStatus >= 0.  # no forceDecel
+  assert not dm.too_distracted and dm.params.puts == {} and dm.terminal_time == 0
+  assert dm.sleep_lvl == 3 and dm.awareness_sleep < 0.  # still counted, for dmSleep telemetry
+  assert DistractedType.DISTRACTED_SLEEP not in dm.distracted_types and not dm.driver_distracted
+
+
+def test_disable_sleep_detection_keeps_pose_alerts():
+  dm = _dm("off")
+  dm.sleep_disabled = True
+  ev = _run(dm, [POSE_DISTRACTED] * at(SLEEP_TO_RED + 1))
+  assert EventName.driverDistracted in ev[-1]
+
+
+def test_sleep_status_text():
+  dm = _dm("off")
+  assert dm.sleep_status() == "on, 0 of 15 sleep alerts this drive"
+  dm.sleep_alert_1_cnt = 15
+  assert "blocked" in dm.sleep_status()
+  dm.sleep_disabled = True
+  assert dm.sleep_status().startswith("off")
+
+
+def test_dmonitoringd_toggle_reader_and_status_writer(monkeypatch):
+  from openpilot.common.params import UnknownKeyName
+  from openpilot.selfdrive.monitoring import dmonitoringd as D
+  errors = []
+  monkeypatch.setattr(D.cloudlog, "error", lambda m, *a, **k: errors.append(m))
+
+  class P:
+    def __init__(self, val):
+      self.val, self.puts = val, []
+
+    def get_bool(self, k):
+      assert k == "DisableSleepDetection"
+      if self.val is None:
+        raise UnknownKeyName(k)
+      return self.val
+
+    def put_nonblocking(self, k, v):
+      if self.val is None:
+        raise UnknownKeyName(k)
+      self.puts.append((k, v))
+  assert D.read_sleep_disabled(P(True)) is True and D.read_sleep_disabled(P(False)) is False
+  assert D.read_sleep_disabled(P(None)) is False and "stays ON" in errors[-1]  # unreadable: feature stays on, loudly
+  dm, p = _dm("off"), P(False)
+  last = D.publish_sleep_status(p, dm, None)
+  last = D.publish_sleep_status(p, dm, last)
+  assert p.puts == [("SleepDetectionStatus", "on, 0 of 15 sleep alerts this drive")]  # change-only
+  dm.sleep_disabled = True
+  D.publish_sleep_status(p, dm, last)
+  assert p.puts[-1] == ("SleepDetectionStatus", "off, sleep is only logged")
+  D.publish_sleep_status(P(None), dm, None)  # unregistered key: logged, dmonitoringd keeps running
+  assert "not registered" in errors[-1]
+
+
+def test_sleeplog_still_logs_when_disabled():
+  import json
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  dm.sleep_disabled = True
+  for _ in range(at(1.2)):
+    _run(dm, [ASLEEP])
+    lg.step(dm, 1.)
+    t[0] += DT_DMON
+  rec = json.loads(lines[0])
+  assert rec["off"] is True and rec["asleepN"] > 0 and rec["spMax"] == 1.
+
+
+def test_sleeplog_spmax_ignores_frames_without_a_face():
+  import json
+  lines, t = [], [0.]
+  lg = _logger(lines, t)
+  dm = _dm("off")
+  no_face = make_msg(sleep=0.45)
+  no_face.leftDriverData.faceProb = 0.1
+  for i in range(at(1.2)):
+    msg = no_face if i == 3 else make_msg(sleep=0.02)
+    _run(dm, [msg])
+    lg.step(dm, msg.leftDriverData.sleepProb)
+    t[0] += DT_DMON
+  rec = json.loads(lines[0])
+  assert rec["spMax"] == 0.02 and rec["spN"] == rec["face"] > 0 and rec["off"] is False

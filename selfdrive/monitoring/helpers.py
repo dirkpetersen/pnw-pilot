@@ -257,6 +257,9 @@ class DriverMonitoring:
     self._sleep_awake_frames = 0
     self.sleep_active = False  # the sleep counter ran this frame (engaged, or always-on in a driving gear)
     self.demo = False          # Driver View preview: the sleep counter does not run (no lockout, no telemetry)
+    # DisableSleepDetection (opt-out, set by dmonitoringd): the counter still runs for dmSleep telemetry, but sleep makes
+    # no alert, no forceDecel, no tooDistracted and no lockout
+    self.sleep_disabled = False
 
     # dmroad2pnw: 3-way driver-monitoring timeout selector (param DmMode). _apply_dm_timeouts() derives
     # the pose/phone decay steps + pre/prompt thresholds from the effective timeout; only the ACTIVE
@@ -384,7 +387,7 @@ class DriverMonitoring:
     if self.phone_prob > self.settings._PHONE_THRESH:
       distracted_types.append(DistractedType.DISTRACTED_PHONE)
 
-    if self.sleep_prob > self.settings._SLEEP_THRESH:
+    if self.sleep_prob > self.settings._SLEEP_THRESH and not self.sleep_disabled:
       distracted_types.append(DistractedType.DISTRACTED_SLEEP)
 
     return distracted_types
@@ -564,13 +567,15 @@ class DriverMonitoring:
     elif self.face_detected and self.pose.low_std:
       self.hi_stds = 0
 
-  def _update_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed):
+  def _update_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed, long_enabled=None):
+    # long_enabled: selfdriveState.enabled; op_engaged also counts MADS steering alone. None = same as op_engaged.
     self._reset_events()
     self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
     # sleep2pnw: the sleep counter runs after, on its own, in active AND passive mode; no early return above skips it
-    self._update_sleep(driver_engaged, op_engaged, standstill, self.always_on and not wrong_gear)
+    self._update_sleep(driver_engaged, op_engaged, standstill, self.always_on and not wrong_gear,
+                       op_engaged if long_enabled is None else long_enabled)
 
-  def _update_sleep(self, driver_engaged, op_engaged, standstill, always_on_valid):
+  def _update_sleep(self, driver_engaged, op_engaged, standstill, always_on_valid, long_enabled=True):
     # sleep2pnw: ported policy of commaai 5ae0da0e4/f14f4ca60/ad0171a72, on its own counter with the strict stock timers.
     # Decay on ASLEEP frames, and also on frames with no evidence (face lost, high std) once sleep has reached green:
     # a sleeping head that drops out of view must not stop the countdown. Recover ONLY after 2 s of continuous AWAKE
@@ -612,8 +617,11 @@ class DriverMonitoring:
       self.sleep_alert_1_cnt_cooldown = s._SLEEP_ALERT_1_CNT_COOLDOWN
       cloudlog.warning(f"sleep2pnw: sleep alert {self.sleep_alert_1_cnt}/{s._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT}")
     self.sleep_lvl = lvl
-    # always-on: no engagement while a sleep alert is orange (stock does the same for the other counter)
-    if self.always_on and self.awareness_sleep <= self._sleep_threshold_prompt and \
+    if self.sleep_disabled:
+      return  # DisableSleepDetection: counted for telemetry only
+    # No engagement while a sleep alert is orange or red: always-on (stock does the same for the other counter), and
+    # while MADS steers alone (selfdriveState.enabled False), so neither RES/SET nor madsresume2pnw can re-engage cruise.
+    if (self.always_on or not long_enabled) and self.awareness_sleep <= self._sleep_threshold_prompt and \
        EventName.tooDistracted not in self.current_events.names:
       self.current_events.add(EventName.tooDistracted)
     if lvl == 0:
@@ -635,7 +643,7 @@ class DriverMonitoring:
 
   def _update_distraction_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed):
     # sleep2pnw: ported from commaai ad0171a72, too many sleep alerts block engagement until the next ignition cycle
-    if self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT:
+    if self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT and not self.sleep_disabled:
       if not self.too_distracted:
         self.params.put_bool_nonblocking("DriverTooDistracted", True)
         cloudlog.error(f"sleep2pnw: {self.sleep_alert_1_cnt} sleep alerts, engagement blocked until ignition cycle")
@@ -810,6 +818,15 @@ class DriverMonitoring:
       self.dcam_uncertain_alerted = True
 
 
+  def sleep_status(self) -> str:
+    """sleep2pnw: one line for the DisableSleepDetection settings row (dmonitoringd writes it to SleepDetectionStatus)."""
+    if self.sleep_disabled:
+      return "off, sleep is only logged"
+    n, lock = self.sleep_alert_1_cnt, self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
+    if n >= lock:
+      return f"on, {n} sleep alerts: engagement blocked until the next ignition cycle"
+    return f"on, {n} of {lock} sleep alerts this drive"
+
   def get_state_packet(self, valid=True):
     # build driverMonitoringState packet
     dat = messaging.new_message('driverMonitoringState', valid=valid)
@@ -818,7 +835,8 @@ class DriverMonitoring:
       "faceDetected": self.face_detected,
       "isDistracted": self.driver_distracted,
       "distractedType": sum(self.distracted_types),
-      "awarenessStatus": min(self.awareness, self.awareness_sleep),  # sleep2pnw: sleep red -> forceDecel too
+      # sleep2pnw: sleep red -> forceDecel too, unless DisableSleepDetection
+      "awarenessStatus": self.awareness if self.sleep_disabled else min(self.awareness, self.awareness_sleep),
       "posePitchOffset": self.pose.pitch_offseter.filtered_stat.mean(),
       "posePitchValidCount": self.pose.pitch_offseter.filtered_stat.n,
       "poseYawOffset": self.pose.yaw_offseter.filtered_stat.mean(),
@@ -839,6 +857,7 @@ class DriverMonitoring:
     if demo:
       highway_speed = 30
       enabled = True
+      long_enabled = True
       wrong_gear = False
       standstill = False
       driver_engaged = False
@@ -850,7 +869,8 @@ class DriverMonitoring:
       # includes MADS holding lateral alone after a brake press. Reading selfdriveState.enabled
       # alone would switch driver monitoring off exactly while the car steers itself.
       mads = sm['madsState']
-      enabled = sm['selfdriveState'].enabled or (mads.available and mads.lateralOnly)
+      long_enabled = sm['selfdriveState'].enabled
+      enabled = long_enabled or (mads.available and mads.lateralOnly)
       wrong_gear = sm['carState'].gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
       standstill = sm['carState'].standstill
       driver_engaged = sm['carState'].steeringPressed or sm['carState'].gasPressed
@@ -881,5 +901,6 @@ class DriverMonitoring:
       op_engaged=enabled,
       standstill=standstill,
       wrong_gear=wrong_gear,
-      car_speed=highway_speed
+      car_speed=highway_speed,
+      long_enabled=long_enabled,
     )

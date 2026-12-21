@@ -1,9 +1,28 @@
 #!/usr/bin/env python3
 import cereal.messaging as messaging
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.monitoring.helpers import DriverMonitoring
+
+
+def read_sleep_disabled(params) -> bool:
+  # sleep2pnw: DisableSleepDetection; an unreadable key keeps sleep detection ON (the default) and says so
+  try:
+    return params.get_bool("DisableSleepDetection")
+  except UnknownKeyName:
+    cloudlog.error("sleep2pnw: DisableSleepDetection is not registered (stale params_pyx?), sleep detection stays ON")
+    return False
+
+
+def publish_sleep_status(params, DM, last: str | None) -> str:
+  st = DM.sleep_status()
+  if st != last:
+    try:
+      params.put_nonblocking("SleepDetectionStatus", st)
+    except UnknownKeyName:
+      cloudlog.error(f"sleep2pnw: SleepDetectionStatus is not registered (stale params_pyx?), settings row not updated: {st}")
+  return st
 
 
 def dmonitoringd_thread():
@@ -19,6 +38,8 @@ def dmonitoringd_thread():
                             'madsState'], poll='driverStateV2')
 
   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+  DM.sleep_disabled = read_sleep_disabled(params)
+  sleep_status = publish_sleep_status(params, DM, None)
   demo_mode=False
   sleep_log = None  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs (lazy import below)
   sleep_log_err = 0
@@ -60,6 +81,8 @@ def dmonitoringd_thread():
     if sm['driverStateV2'].frameId % 40 == 1:
       DM.always_on = params.get_bool("AlwaysOnDM")
       demo_mode = params.get_bool("IsDriverViewEnabled")
+      DM.sleep_disabled = read_sleep_disabled(params)
+      sleep_status = publish_sleep_status(params, DM, sleep_status)
 
     # save rhd virtual toggle every 5 mins
     if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and
