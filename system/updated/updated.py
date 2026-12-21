@@ -86,7 +86,8 @@ def run(cmd: list[str], cwd: str | None = None) -> str:
   # GIT_ASKPASS empty, NOT echo: with echo, git-lfs sends the prompt text as a password on a 401, is refused and
   # asks again, without end (measured 501 requests in 20 s on git-lfs 3.6.1). Empty also stops core.askPass and
   # SSH_ASKPASS; BatchMode stops an ssh remote from asking.
-  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes"}
+  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes",
+         "SSH_ASKPASS_REQUIRE": "never"}
   if (lfs := find_git_lfs()) is not None:
     env["PATH"] = os.path.dirname(lfs) + os.pathsep + env.get("PATH", "")
   return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8', stdin=subprocess.DEVNULL, env=env)
@@ -205,13 +206,14 @@ LFS_ON = ["-c", "filter.lfs.clean=git-lfs clean -- %f", "-c", "filter.lfs.smudge
 
 
 def _lfs_setting(path: str, key: str) -> str:
-  """A git-lfs setting as git-lfs reads it: git config first, else the tree's .lfsconfig. "" when unset."""
-  sources = [["git", "config", "--get-all", key]]
+  """A git-lfs setting as git-lfs reads it: git config first, else the tree's .lfsconfig; one value, the last one
+  wins (checked with git-lfs 3.7.1: of two fetchexclude lines only the second applies). "" when unset."""
+  sources = [["git", "config", "--get", key]]
   if os.path.exists(os.path.join(path, ".lfsconfig")):
-    sources.append(["git", "config", "-f", ".lfsconfig", "--get-all", key])
+    sources.append(["git", "config", "-f", ".lfsconfig", "--get", key])
   for cmd in sources:
     try:
-      return ",".join(line.strip() for line in run(cmd, path).splitlines() if line.strip())
+      return run(cmd, path).strip()
     except subprocess.CalledProcessError as e:
       if e.returncode != 1:  # 1 = key not set
         raise
@@ -252,8 +254,11 @@ def check_lfs_files(path: str) -> int:
       entries.append((mode, sha, f))
   if not entries:
     raise RuntimeError("updated: no filter=lfs files found in the staged tree, the LFS check cannot run")
-  batch = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(f"{sha}\n" for _, sha, _ in entries).encode(),
-                         capture_output=True, check=True).stdout
+  cat = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(f"{sha}\n" for _, sha, _ in entries).encode(),
+                       capture_output=True)
+  if cat.returncode != 0:  # stderr apart from the blobs, but in the error: LastUpdateException shows it
+    raise RuntimeError(f"updated: git cat-file --batch failed ({cat.returncode}): {cat.stderr.decode(errors='replace')}")
+  batch = cat.stdout
   skipped = lfs_fetch_skipped(path)
   pos, n_real, excluded = 0, 0, []
   for mode, sha, f in entries:

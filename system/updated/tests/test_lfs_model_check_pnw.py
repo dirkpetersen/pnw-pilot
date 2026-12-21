@@ -36,6 +36,8 @@ def _write(root, rel, data: bytes):
 
 @pytest.fixture
 def repo(tmp_path):
+  if shutil.which("git-lfs") is None:  # the check asks git-lfs which files may stay pointers
+    pytest.skip("git-lfs is not installed on this machine")
   """A tree as git sees it: pointers for the LFS objects, a plain blob with the LFS attribute, a symlink, an excluded model."""
   r = tmp_path / "repo"
   r.mkdir()
@@ -114,6 +116,22 @@ def test_fetch_filter_is_matched_by_git_lfs_rules(repo, lfsconfig, local):
     _git(repo, "config", "lfs.fetchexclude", local)
   _download(repo, MODEL, LIB)
   assert check_lfs_files(str(repo)) == 5
+
+
+@NEEDS_LFS
+def test_the_last_fetchexclude_wins_as_in_git_lfs(repo):
+  (repo / ".lfsconfig").write_text("[lfs]\n\tfetchexclude = *big_driving_supercombo.onnx\n\tfetchexclude = *.wav\n")
+  _download(repo, MODEL, LIB)
+  with pytest.raises(RuntimeError, match="big_driving_supercombo.onnx .* not downloaded"):  # the first line is not used
+    check_lfs_files(str(repo))
+
+
+def test_cat_file_error_text_reaches_the_exception(repo, mocker):
+  real_run = subprocess.run
+  mocker.patch.object(updated.subprocess, "run", side_effect=lambda cmd, **kw: real_run(
+    ["sh", "-c", "echo fatal: bad pack >&2; exit 128"], **kw) if cmd[:2] == ["git", "cat-file"] else real_run(cmd, **kw))
+  with pytest.raises(RuntimeError, match="fatal: bad pack"):
+    check_lfs_files(str(repo))
 
 
 @NEEDS_LFS
@@ -238,6 +256,7 @@ def test_finalize_refuses_a_pointer_and_stays_inconsistent(repo, tmp_path, monke
 
 
 def test_every_work_tree_command_has_the_smudge_filter_off(mocker):
+  mocker.patch.object(updated, "find_git_lfs", return_value="/usr/bin/git-lfs")
   calls = []
   mocker.patch.object(updated, "run", side_effect=lambda cmd, cwd=None: calls.append(cmd) or "")
   mocker.patch.object(updated, "finalize_update")

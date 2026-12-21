@@ -70,6 +70,7 @@ def run_updater(mocker, tmp_path):
     mocker.patch.object(updated, "system_time_valid", return_value=True)
     mocker.patch.object(updated, "get_build_metadata", return_value=mocker.Mock(tested_channel=False))
     mocker.patch.object(updated, "set_offroad_alert")
+    mocker.patch.object(updated, "find_git_lfs", return_value="/usr/bin/git-lfs")  # the run does not depend on the host
     mocker.patch.object(updated, "check_lfs_files", return_value=1)  # the fake tree has no files; tested in test_lfs_model_check_pnw
     state = {"mounted": False, "calls": 0}
     mocker.patch.object(updated.os.path, "ismount", side_effect=lambda p: str(p) == updated.OVERLAY_MERGED and state["mounted"])
