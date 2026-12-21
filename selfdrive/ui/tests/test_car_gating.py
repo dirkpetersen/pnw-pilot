@@ -309,8 +309,9 @@ def test_lka_fallback_status_onroad_without_ford_safety_says_so():
 
 
 def test_lka_fallback_status_no_live_panda_state_is_an_error():
-  assert T.lka_fallback_status(True, True, None)[0] == "error"
-  assert T.lka_fallback_status(False, True, None)[0] == "error"
+  for states in (None, []):  # Carbon mergeB 2: an empty list is missing data, not "off"
+    assert T.lka_fallback_status(True, True, states)[0] == "error"
+    assert T.lka_fallback_status(False, True, states)[0] == "error"
   word, text = T.lka_fallback_status(True, True, [SimpleNamespace(safetyModel="ford", safetyParam="x")])
   assert word == "error" and text.startswith("error panda state unreadable")
 
@@ -324,17 +325,35 @@ def _every_lka_word():
   return words
 
 
+@pytest.mark.parametrize("alive, valid, want", [(True, True, "active"), (False, True, "error"), (True, False, "error")])
+def test_lka_fallback_reads_only_live_and_valid_panda_states(monkeypatch, alive, valid, want):
+  """Carbon mergeB 2: pandad keeps publishing with valid=False when panda comms are unhealthy; that is not live state."""
+  class FakeSM(dict):
+    pass
+  sm = FakeSM(pandaStates=FORD_ON)
+  sm.alive, sm.valid = {"pandaStates": alive}, {"pandaStates": valid}
+  fake = SimpleNamespace(started=True, sm=sm)
+  monkeypatch.setattr(T, "ui_state", fake)
+  me = SimpleNamespace(_params=SimpleNamespace(get_bool=lambda k: True), _lkafb_read_at=-1e9, _lkafb_text=("", ""))
+  assert T.TogglesLayout._lka_fallback_status(me)[0] == want
+
+
 def test_lka_fallback_title_fits_next_to_the_switch():
   """Carbon mergeB: a full sentence in the title pushed the switch off the 2160 px screen. Settings content is
-  2160 - 500 sidebar - 2 x 50 margin = 1560 px; ListItem keeps 2 x 20 padding and the switch needs 160, so the title
-  gets 1360. Measured with the device's Inter-Medium through PIL at the larger BIG_UI scale 1.242; PIL is close to
-  raylib's measure, not identical, so 5 % margin. Every word the row can show, plus the empty word."""
+  2160 - 500 sidebar - 2 x 50 margin = 1560 px. The title starts after padding + the 80 px row icon + padding (120 px)
+  and the 160 px switch starts at 1560 - 160, so the title gets 1280 px. Measured as the device draws it (BIG unset:
+  Inter-Medium at 50 x FONT_SCALE 1.16); PIL is close to raylib's measure, not identical, so 5 % margin. Every word the
+  row can show, plus the empty word. PIL is required: a missing font library must fail here, never skip."""
   import os
-  ImageFont = pytest.importorskip("PIL.ImageFont")
+  from PIL import ImageFont
   from openpilot.common.basedir import BASEDIR
-  font = ImageFont.truetype(os.path.join(BASEDIR, "selfdrive", "assets", "fonts", "Inter-Medium.ttf"), round(50 * 1.242))
+  from openpilot.system.ui.widgets.list_view import ICON_SIZE, ITEM_PADDING
+  from openpilot.system.ui.widgets.toggle import WIDTH as SWITCH_W
+  font = ImageFont.truetype(os.path.join(BASEDIR, "selfdrive", "assets", "fonts", "Inter-Medium.ttf"), round(50 * 1.16))
+  room = (1560 - (ITEM_PADDING + ICON_SIZE + ITEM_PADDING) - SWITCH_W) * 0.95
+  assert room == 1280 * 0.95
   words = _every_lka_word()
   assert words == {"", "active", "later", "still on", "idle", "error"}, words
   for w in words:
     title = "Allow Ford lane keeping as fallback" + (f" - {w}" if w else "")
-    assert font.getlength(title) <= (1560 - 2 * 20 - 160) * 0.95, title
+    assert font.getlength(title) <= room, title

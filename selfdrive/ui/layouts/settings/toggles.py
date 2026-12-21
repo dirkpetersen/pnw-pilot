@@ -328,10 +328,10 @@ def lka_fallback_status(toggle_on: bool, started: bool, panda_states) -> tuple[s
   (opendbc ford/interface.py) and the truck stays on while parked and charging, so a changed toggle can wait a long time:
   say so, never hide it. Offroad the panda runs no car safety, so there is nothing live to compare. The title word is
   short on purpose: the title shares one line with the switch (test_lka_fallback_title_fits_next_to_the_switch).
-  panda_states None = no live pandaStates."""
+  panda_states None or empty = no live, valid pandaStates (an error, never "off")."""
   if not started:
     return ("later", tr("on, takes effect at the next drive start")) if toggle_on else ("", tr("off"))
-  if panda_states is None:
+  if not panda_states:
     return "error", tr("error no live panda state")
   try:
     ford = [s for s in panda_states if s.safetyModel == "ford"]  # compare the enum, never str() it
@@ -841,7 +841,8 @@ class TogglesLayout(Widget):
     now = time.monotonic()
     if now - self._lkafb_read_at > 2.0:
       self._lkafb_read_at = now
-      states = list(ui_state.sm["pandaStates"]) if ui_state.sm.alive["pandaStates"] else None
+      sm = ui_state.sm
+      states = list(sm["pandaStates"]) if sm.alive["pandaStates"] and sm.valid["pandaStates"] else None
       try:
         self._lkafb_text = lka_fallback_status(self._params.get_bool("AllowFordLkaFallback"), ui_state.started, states)
       except UnknownKeyName as e:
