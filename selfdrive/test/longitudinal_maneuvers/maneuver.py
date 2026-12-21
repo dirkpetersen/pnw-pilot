@@ -1,4 +1,5 @@
 import numpy as np
+from openpilot.selfdrive.controls.lib.stop_hold import RELEASE_DEBOUNCE_FRAMES
 from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
 
 
@@ -43,6 +44,7 @@ class Maneuver:
 
     valid = True
     logs = []
+    not_starting_frames = 0
     while plant.current_time < self.duration:
       speed_lead = np.interp(plant.current_time, self.breakpoints, self.speed_lead_values)
       prob_lead = np.interp(plant.current_time, self.breakpoints, self.prob_lead_values)
@@ -67,7 +69,10 @@ class Maneuver:
         print("Crashed!!!!")
         valid = False
 
-      if self.ensure_start and log['v_rel'] > 0 and log['acceleration'] < 1e-3:
+      # stophold2pnw: the planner holds a released stop for RELEASE_DEBOUNCE_FRAMES - 1 frames (one plant step = one
+      # planner frame), so allow exactly that wait and no more (commaai 783741475 allows 0.5 s here)
+      not_starting_frames = not_starting_frames + 1 if self.ensure_start and log['v_rel'] > 0 and log['acceleration'] < 1e-3 else 0
+      if not_starting_frames > RELEASE_DEBOUNCE_FRAMES - 1:
         print('LongitudinalPlanner not starting!')
         valid = False
 

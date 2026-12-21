@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller imp
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
@@ -108,6 +109,7 @@ class LongitudinalPlanner:
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_should_stop = False
+    self.stop_hold = StopHold()  # stophold2pnw: debounced stop release (stop_hold.py)
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
@@ -327,7 +329,8 @@ class LongitudinalPlanner:
     handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental, output_a_target_e2e)
     output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental, handoff, output_a_target_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
-    self.output_should_stop = should_stop
+    # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
+    self.output_should_stop = self.stop_hold.update(should_stop)
     if e2e_binds:
       self.mpc.source = LongitudinalPlanSource.e2e
     self._stopgo_publish(sm, output_a_target_mpc, output_should_stop_mpc, output_should_stop_e2e)

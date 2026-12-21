@@ -75,6 +75,8 @@ class DesireHelper:
     self.lane_change_ll_prob = 1.0
     self.keep_pulse_timer = 0.0
     self.prev_one_blinker = False
+    self.prev_steering_pressed = False  # lcengage2pnw
+    self.steering_pressed = False       # lcengage2pnw: a wheel press that started after engaging
     self.desire = log.Desire.none
 
     # auto2xnor: nudgeless lane change — Tesla, plus the Ford F-150 Lightning.
@@ -121,6 +123,11 @@ class DesireHelper:
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+
+    # lcengage2pnw: ported from commaai 8201ea417. Only count steering presses that start after engaging, so a wheel
+    # held through engage is not a lane change nudge.
+    self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
+    self.prev_steering_pressed = carstate.steeringPressed
 
     # fail-review fix: hysteresis latch for the HIGHWAY_MIN_SPEED floor — arm at/above HIGHWAY_MIN_SPEED,
     # only disarm once below HIGHWAY_DISARM_SPEED. Runs every tick (not just while a lane change is
@@ -192,7 +199,7 @@ class DesireHelper:
         # Update lane change direction
         self.lane_change_direction = self.get_lane_change_direction(carstate)
 
-        torque_applied = carstate.steeringPressed and \
+        torque_applied = self.steering_pressed and \
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
 
@@ -279,7 +286,9 @@ class DesireHelper:
     else:
       self.lane_change_timer += DT_MDL
 
-    self.prev_one_blinker = one_blinker
+    # lcengage2pnw: ported from commaai 4532320fb. A blinker held through engage counts as a new blinker, so it still
+    # enters preLaneChange. The auto (nudgeless) change then still needs the full highway / road-edge / BSM hold there.
+    self.prev_one_blinker = one_blinker and lateral_active
 
     self.desire = DESIRES[self.lane_change_direction][self.lane_change_state]
 

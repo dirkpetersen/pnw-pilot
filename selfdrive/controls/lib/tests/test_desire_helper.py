@@ -322,3 +322,50 @@ def test_unparseable_ts(monkeypatch):
   cs = _CS(V35, left_blinker=True)
   state = _run(d, cs, 3.0)
   assert state == LaneChangeState.preLaneChange
+
+
+# lcengage2pnw: engage edge cases, ported from commaai 8201ea417 (wheel held through engage) and 4532320fb (blinker held
+# through engage). The nudgeless highway gate and the road-edge gate must still hold the auto change after engage.
+
+def _steps(d, cs, seconds, lateral_active=True, left_edge=False):
+  for _ in range(int(round(seconds / DT_MDL))):
+    d.update(cs, lateral_active, 0.0, left_edge=left_edge)
+  return d.lane_change_state
+
+
+def test_wheel_held_through_engage_is_not_a_nudge(monkeypatch):
+  d = _dh(monkeypatch, highway_class="residential", nudge_required=True)
+  held = _CS(V35, left_blinker=True, steering_pressed=True, steering_torque=1.0)
+  _steps(d, held, 0.5, lateral_active=False)
+  assert _steps(d, held, 1.0) == LaneChangeState.preLaneChange  # still held: no lane change
+  _steps(d, _CS(V35, left_blinker=True), DT_MDL)                  # driver releases the wheel
+  assert _steps(d, held, 2 * DT_MDL) == LaneChangeState.laneChangeStarting  # a new press after engage is a nudge
+
+
+def test_blinker_held_through_engage_enters_pre_lane_change(monkeypatch):
+  d = _dh(monkeypatch, highway_class="residential", nudge_required=True)
+  cs = _CS(V35, left_blinker=True)
+  _steps(d, cs, 0.5, lateral_active=False)
+  assert _steps(d, cs, DT_MDL) == LaneChangeState.preLaneChange
+
+
+def test_blinker_held_through_engage_auto_change_needs_the_full_highway_hold(monkeypatch):
+  d = _dh(monkeypatch, highway_class="")
+  cs = _CS(V50, left_blinker=True)
+  _steps(d, cs, 2.0, lateral_active=False)
+  assert _steps(d, cs, AUTO_LANE_CHANGE_DELAY - 0.1) == LaneChangeState.preLaneChange
+  assert _steps(d, cs, 0.2) == LaneChangeState.laneChangeStarting
+
+
+def test_blinker_held_through_engage_city_still_blocks_auto(monkeypatch):
+  d = _dh(monkeypatch, highway_class="residential")
+  cs = _CS(V35, left_blinker=True)
+  _steps(d, cs, 1.0, lateral_active=False)
+  assert _steps(d, cs, 3.0) == LaneChangeState.preLaneChange
+
+
+def test_blinker_held_through_engage_road_edge_still_blocks_auto(monkeypatch):
+  d = _dh(monkeypatch, highway_class="motorway")
+  cs = _CS(V50, left_blinker=True)
+  _steps(d, cs, 1.0, lateral_active=False)
+  assert _steps(d, cs, 3.0, left_edge=True) == LaneChangeState.preLaneChange

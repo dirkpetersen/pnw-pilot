@@ -316,7 +316,7 @@ class SelfdriveD:
       cloudlog.exception("ces_pnw: CESController construction FAILED -> CES inert (stock behavior)")
       self.ces_pnw = CESStub()
     self.ces_pnw.wheel_weight = self.wheel_weight   # wheelweight2pnw: the ces_events records read its ww* fields
-    self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+    self.personality = self._personality_param = self.params.get("LongitudinalPersonality", return_default=True)
     self.recalibrating_seen = False
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -1351,7 +1351,11 @@ class SelfdriveD:
       self.disable_sharp_turn = self.params.get_bool("DisableSharpTurnHandsAlert")  # handsready2pnw
       self.comma_overrides_fsd = self.params.get_bool("TeslaCommaOverridesFsd")  # fsdguard2pnw
       self.manual_experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl  # ces2xnor
-      self.personality = self.params.get("LongitudinalPersonality", return_default=True)
+      # personalityflicker2pnw: ported from commaai 3bf769c86. Take the param only when it CHANGES: before the
+      # button's put_nonblocking lands, the old value would otherwise flip self.personality back for a moment.
+      personality = self.params.get("LongitudinalPersonality", return_default=True)
+      if personality != self._personality_param:
+        self.personality = self._personality_param = personality
       time.sleep(0.1)
 
   def run(self):
