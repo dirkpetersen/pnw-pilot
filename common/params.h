@@ -74,9 +74,9 @@ public:
   inline int putBool(const std::string &key, bool val) {
     return put(key.c_str(), val ? "1" : "0", 1);
   }
-  void putNonBlocking(const std::string &key, const std::string &val);
-  inline void putBoolNonBlocking(const std::string &key, bool val) {
-    putNonBlocking(key, val ? "1" : "0");
+  int putNonBlocking(const std::string &key, const std::string &val);  // see params.cc for the return value
+  inline int putBoolNonBlocking(const std::string &key, bool val) {
+    return putNonBlocking(key, val ? "1" : "0");
   }
 
 private:

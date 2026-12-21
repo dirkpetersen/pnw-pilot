@@ -50,24 +50,51 @@ def test_two_nonblocking_writes_then_free():
 
 
 NO_THREADS = """
-import os, resource, shutil, tempfile
+import os, resource, shutil, sys, tempfile
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 
+warm, readonly = sys.argv[1] == "1", sys.argv[2] == "1"
 d = tempfile.mkdtemp(dir="/dev/shm")
 try:
   p = Params(d)
+  if warm:
+    cloudlog.error("warm up")  # this process now has its log socket, as a running daemon does
+  if readonly:
+    os.chmod(os.path.join(d, os.environ.get("OPENPILOT_PREFIX", "d")), 0o500)  # the synchronous write cannot make its temp file
   resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))  # every new thread fails with EAGAIN: std::async throws
-  p.put_bool_nonblocking("IsMetric", True)
+  if sys.argv[3] == "bool":
+    p.put_bool_nonblocking("IsMetric", True)
+  else:
+    p.put_nonblocking("IsMetric", True)
   del p
-  if not Params(d).get_bool("IsMetric"):
+  if not readonly and not Params(d).get_bool("IsMetric"):
     raise SystemExit("the write was lost when the writer thread could not start")
 finally:
+  os.chmod(os.path.join(d, os.environ.get("OPENPILOT_PREFIX", "d")), 0o700)
   shutil.rmtree(d)
 """
 
 
+def _no_threads(warm: bool, readonly: bool, method: str = "bool") -> subprocess.CompletedProcess:
+  return subprocess.run([sys.executable, "-c", NO_THREADS, str(int(warm)), str(int(readonly)), method], cwd=BASEDIR,
+                        capture_output=True, text=True, timeout=60)
+
+
 @pytest.mark.skipif(os.getuid() == 0, reason="RLIMIT_NPROC does not apply to root")
-def test_a_writer_thread_that_cannot_start_writes_synchronously():
-  r = subprocess.run([sys.executable, "-c", NO_THREADS], cwd=BASEDIR, capture_output=True, text=True, timeout=60)
-  assert r.returncode == 0, r.stderr[-2000:]
+@pytest.mark.parametrize("method", ["bool", "str"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_a_writer_thread_that_cannot_start_writes_synchronously(warm, method):
+  r = _no_threads(warm, readonly=False, method=method)
+  assert r.returncode == 0, r.stderr[-2000:]  # cold: no cloudlog attempt, which would abort in libzmq
   assert "writer thread did not start" in r.stderr  # the fallback says so (Rule 2)
+  # cloudlog gets it when the process already has its log socket (its StreamHandler echoes to stderr)
+  assert ("params: put_nonblocking(IsMetric): writer thread did not start, written synchronously" in r.stderr) == warm
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="RLIMIT_NPROC does not apply to root, nor do file modes")
+def test_a_failed_synchronous_write_says_the_value_is_lost():
+  r = _no_threads(warm=True, readonly=True)
+  assert r.returncode == 0, r.stderr[-2000:]
+  assert "synchronous write of IsMetric FAILED" in r.stderr
+  assert "synchronous write FAILED, the value is lost" in r.stderr  # and cloudlog has it

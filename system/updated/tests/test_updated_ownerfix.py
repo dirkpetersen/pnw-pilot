@@ -26,10 +26,13 @@ def tree(mocker, tmp_path):
   calls = []
   mocker.patch.object(updated, "dismount_overlay", side_effect=lambda: calls.append(("dismount", init.exists())))
 
-  def fake_run(cmd, cwd=None):
-    calls.append(("run", init.exists()))
-    return "a\nb\n"
-  run = mocker.patch.object(updated, "run", side_effect=fake_run)
+  result = {"rc": 0, "out": "a\nb\n", "err": ""}
+
+  def fake_chown(uid):
+    calls.append(("chown", init.exists()))
+    return subprocess.CompletedProcess([], result["rc"], result["out"], result["err"])
+  run = mocker.patch.object(updated, "_chown_foreign", side_effect=fake_chown)
+  run.result = result
   event = mocker.patch.object(updated.cloudlog, "event")
   return base, init, calls, run, event
 
@@ -61,11 +64,9 @@ def test_foreign_paths_are_repaired_with_sudo_and_logged(tree, mocker):
   mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
   updated.repair_ownership()
   # order: overlay down (init still there), then init gone before the chown runs
-  assert calls == [("dismount", True), ("run", False)]
+  assert calls == [("dismount", True), ("chown", False)]
   assert not init.exists()  # init_overlay() makes the staging area again
-  uid, gid = UID, os.getgid()
-  assert run.call_args.args[0] == ["sudo", "-n", "find", str(base), "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid),
-                                   "-print", "-exec", "chown", "-h", f"{uid}:{gid}", "{}", "+"]
+  run.assert_called_once_with(UID)
   event.assert_called_once_with("updated: repaired file ownership", count=2, paths=["a", "b"],
                                 staged_update_dropped=False, consecutive_passes=1)
 
@@ -77,7 +78,7 @@ def test_a_failed_repair_withdraws_the_staged_update_first(tree, mocker, tmp_pat
   (tmp_path / "finalized").mkdir()
   (tmp_path / "finalized" / ".overlay_consistent").touch()
   Params().put_bool("UpdateAvailable", True)
-  run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="sudo: a password is required")
+  run.result.update(rc=1, out="", err="sudo: a password is required")
   mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
   with pytest.raises(RuntimeError):
     updated.repair_ownership()
@@ -94,29 +95,46 @@ def test_dropping_a_staged_update_is_logged(tree, mocker, tmp_path):
   assert event.call_args.kwargs["staged_update_dropped"] is True
 
 
+def test_chown_command_runs_as_root_and_keeps_stderr_apart(mocker):
+  mocker.patch.object(updated, "BASEDIR", "/data/openpilot")
+  sp = mocker.patch.object(updated.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", ""))
+  updated._chown_foreign(UID)
+  assert sp.call_args.args[0] == ["sudo", "-n", "find", "/data/openpilot", "-ignore_readdir_race", "-xdev", "!", "-uid",
+                                  str(UID), "-print", "-exec", "chown", "-h", f"{UID}:{os.getgid()}", "{}", "+"]
+  assert sp.call_args.kwargs["capture_output"] is True  # stderr is not merged into the path list
+
+
 def test_a_failed_repair_command_is_logged_and_the_recheck_decides(tree, mocker):
   base, _, _, run, event = tree
   error = mocker.patch.object(updated.cloudlog, "error")
-  run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="x\nfind: 'gone.pyc.123': No such file")
-  # the paths really were repaired (a file vanished under chown): the pass goes on
+  # a file vanished under chown: find exits 1, but the paths really were repaired, so the pass goes on
+  run.result.update(rc=1, out="a\n", err="find: 'gone.pyc.123': No such file")
   mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
   updated.repair_ownership()
   assert "returncode=1" in error.call_args.args[0]
-  assert event.call_args.kwargs["count"] == 2
-  # sudo refused: the recheck still finds the path, the pass fails
-  run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="sudo: a password is required")
+  assert event.call_args.kwargs["count"] == 1  # the stderr line is not a repaired path
+
+
+def test_a_refused_repair_is_never_reported_as_repaired_nor_as_a_streak(tree, mocker):
+  base, _, _, run, event = tree
+  error = mocker.patch.object(updated.cloudlog, "error")
+  run.result.update(rc=1, out="", err="sudo: a password is required")
   mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
-  with pytest.raises(RuntimeError, match="owned by another user"):
-    updated.repair_ownership()
+  for _ in range(updated.REPAIR_ALERT_PASSES):
+    with pytest.raises(RuntimeError, match="password is required"):
+      updated.repair_ownership()
+  event.assert_not_called()
+  assert updated._repair_streak == 0
+  assert not any("passes in a row" in c.args[0] for c in error.call_args_list)
 
 
 def test_a_path_still_foreign_after_repair_fails_the_pass_with_a_bounded_message(tree, mocker):
   base, _, _, run, _ = tree
-  run.side_effect = lambda cmd, cwd=None: "\n".join(f"/p/{i}" for i in range(100_000))
+  run.result.update(rc=1, out="", err="\n".join(f"chown: /p/{i}: Operation not permitted" for i in range(100_000)))
   mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
   with pytest.raises(RuntimeError, match="owned by another user") as e:
     updated.repair_ownership()
-  assert "100000 lines" in str(e.value) and len(str(e.value)) < 2000
+  assert "Operation not permitted" in str(e.value) and len(str(e.value)) < 2000
 
 
 def test_repairs_on_consecutive_passes_raise_an_error_at_three(tree, mocker):
@@ -230,6 +248,23 @@ def test_both_invalidations_in_main_use_invalidate_overlay(mocker, tmp_path, err
   invalidate = mocker.patch.object(updated, "invalidate_overlay")
   _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
   assert invalidate.call_count == 5  # once per failed pass
+
+
+def test_update_is_not_offered_without_overlay_init(mocker, tmp_path):
+  finalized = tmp_path / "finalized"
+  finalized.mkdir()
+  (finalized / ".overlay_consistent").touch()
+  mocker.patch.object(updated, "FINALIZED", str(finalized))
+  mocker.patch.object(updated, "OVERLAY_INIT", tmp_path / ".overlay_init")
+  u = updated.Updater()
+  mocker.patch.object(updated.Updater, "target_branch", new_callable=mocker.PropertyMock, return_value="3devpnw")
+  mocker.patch.object(u, "get_branch", return_value="3devpnw")
+  mocker.patch.object(u, "get_commit_hash", return_value="a" * 40)
+  u.branches["3devpnw"] = "b" * 40
+  (tmp_path / ".overlay_init").touch()
+  assert u.update_ready
+  (tmp_path / ".overlay_init").unlink()
+  assert not u.update_ready  # launch_chffrplus.sh would not install it
 
 
 def test_invalidate_overlay_withdraws_the_staged_update(mocker, tmp_path):

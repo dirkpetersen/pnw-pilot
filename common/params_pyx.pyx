@@ -10,6 +10,18 @@ from libcpp.optional cimport optional
 
 from openpilot.common.swaglog import cloudlog
 
+def _log_nonblocking_fallback(key, int r):
+  """paramsrace2pnw (review): the writer thread could not start (r=1: written synchronously, r=-1: the write failed).
+  C++ already printed it to stderr. Also send it to cloudlog, but only through a log socket this process already
+  has: the first cloudlog call in a process starts a zmq thread, and libzmq aborts the process when no thread can
+  start (measured), which would turn a working fallback into a crash (e.g. selfdrived while driving)."""
+  import os
+  from openpilot.common.swaglog import UnixDomainSocketHandler
+  if any(isinstance(h, UnixDomainSocketHandler) and h.pid == os.getpid() for h in cloudlog.handlers):
+    msg = "written synchronously" if r == 1 else "synchronous write FAILED, the value is lost"
+    cloudlog.error(f"params: put_nonblocking({key}): writer thread did not start, {msg}")
+
+
 cdef extern from "common/params.h":
   cpdef enum ParamKeyFlag:
     PERSISTENT
@@ -35,8 +47,8 @@ cdef extern from "common/params.h":
     bool getBool(string, bool) nogil
     int remove(string) nogil
     int put(string, string) nogil
-    void putNonBlocking(string, string) nogil
-    void putBoolNonBlocking(string, bool) nogil
+    int putNonBlocking(string, string) nogil
+    int putBoolNonBlocking(string, bool) nogil
     int putBool(string, bool) nogil
     bool checkKey(string) nogil
     ParamKeyType getKeyType(string) nogil
@@ -161,13 +173,19 @@ cdef class Params:
   def put_nonblocking(self, key, dat):
     cdef string k = self.check_key(key)
     cdef string dat_bytes = self._put_cast(key, dat)
+    cdef int r
     with nogil:
-      self.p.putNonBlocking(k, dat_bytes)
+      r = self.p.putNonBlocking(k, dat_bytes)
+    if r != 0:
+      _log_nonblocking_fallback(key, r)
 
   def put_bool_nonblocking(self, key, bool val):
     cdef string k = self.check_key(key)
+    cdef int r
     with nogil:
-      self.p.putBoolNonBlocking(k, val)
+      r = self.p.putBoolNonBlocking(k, val)
+    if r != 0:
+      _log_nonblocking_fallback(key, r)
 
   def remove(self, key):
     cdef string k = self.check_key(key)

@@ -169,6 +169,12 @@ def _foreign_owned(uid: int) -> list[str]:
   return found
 
 
+def _chown_foreign(uid: int) -> subprocess.CompletedProcess:
+  """As root, give every path in BASEDIR that another user owns to uid (links themselves, not their targets)."""
+  return subprocess.run(["sudo", "-n", "find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print",
+                         "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"], capture_output=True, encoding='utf8')
+
+
 def repair_ownership() -> None:
   """ownerfix2pnw: ported from bluepilot eeb123012e (#599). The updater runs as comma and `git clean -xdff` in the
   overlay cannot empty a folder that root owns in BASEDIR (e.g. __pycache__ written by a `sudo python3`), so every
@@ -183,7 +189,6 @@ def repair_ownership() -> None:
   if not first:
     _repair_streak = 0
     return
-  _repair_streak += 1
   staged_dropped = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
   cloudlog.warning(f"updated: files in {BASEDIR} owned by another user, first {first[0]}; repairing ownership")
   # overlayfs: the lower layer (BASEDIR) must not change under a mounted overlay. Take it down; the rest of
@@ -194,23 +199,22 @@ def repair_ownership() -> None:
   set_consistent_flag(False)
   dismount_overlay()
   OVERLAY_INIT.unlink(missing_ok=True)
-  cmd = ["sudo", "-n", "find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print",
-         "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"]
-  try:
-    fixed = run(cmd).splitlines()
-  except subprocess.CalledProcessError as e:
+  r = _chown_foreign(uid)
+  fixed = r.stdout.splitlines()  # stdout only: an error line is never counted as a repaired path
+  if r.returncode != 0:
     # find's exit code alone does not decide (a path can vanish under chown); the check below does
-    fixed = (e.output or "").splitlines()
-    cloudlog.error(f"updated: ownership repair command failed, returncode={e.returncode}, output={(e.output or '')[-2000:]!r}")
+    cloudlog.error(f"updated: ownership repair command failed, returncode={r.returncode}, stderr={r.stderr[-2000:]!r}")
+  left = _foreign_owned(uid)
+  if left:
+    raise RuntimeError(f"ownership repair left {left[0]} owned by another user (returncode {r.returncode}, "
+                       + f"stderr {r.stderr[-500:]!r}); git clean will fail")
+  # only a repair that worked counts toward the streak: a failing one is already a failed pass
+  _repair_streak += 1
   cloudlog.event("updated: repaired file ownership", count=len(fixed), paths=fixed[:20],
                  staged_update_dropped=staged_dropped, consecutive_passes=_repair_streak)
   if _repair_streak >= REPAIR_ALERT_PASSES:
     cloudlog.error(f"updated: ownership repair needed {_repair_streak} passes in a row; something keeps writing to "
                    + f"{BASEDIR} as root, and every repair drops the staged update")
-  left = _foreign_owned(uid)
-  if left:
-    raise RuntimeError(f"ownership repair left {left[0]} owned by another user ({len(fixed)} lines from the repair, "
-                       + f"first {fixed[:20]}); git clean will fail")
 
 
 def init_overlay() -> None:
@@ -444,7 +448,8 @@ class Updater:
   @property
   def update_ready(self) -> bool:
     consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
-    if consistent_file.is_file():
+    # ownerfix2pnw (review): launch_chffrplus.sh installs only with OVERLAY_INIT present, so never offer it without
+    if consistent_file.is_file() and OVERLAY_INIT.is_file():
       hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
       branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
       on_target_branch = self.get_branch(FINALIZED) == self.target_branch
