@@ -23,8 +23,13 @@ laneLines[2].y +1.55 m). desired_lateral_accel is POSITIVE TO THE RIGHT, and so 
 y is positive to the right. A right turn (accel > 0) runs wide LEFT, so its outer line is laneLines[1]; a left turn's
 is laneLines[2]. BluePilot's source takes accel > 0 as a left turn and so checks the INNER line; this port does not.
 
-Inputs must be finite: a non-finite one raises ValueError before any state changes, and selfdrived logs it (Rule 2),
-instead of it reading as "no shortfall" or "far from the line".
+A curve is one turn direction: when the asked turn changes side (an S-bend can step from +2 to -1.2 m/s^2 in one 20 Hz
+model update) or drops below TURNING, the curve state starts over (Carbon dc7a7caa #1).
+
+Inputs must be finite (Carbon dc7a7caa #2). A non-finite PRIMARY input (desired_lateral_accel, speed) raises
+ValueError; that frame still counts as seen, so the next good frame continues the curve. A non-finite SECONDARY input
+(the yaw rate, a lane line) only turns its own rule off for that frame and is named in `degraded`, which selfdrived
+logs (Rule 2), so the other rule stays live.
 
 Not ported: BluePilot's optional quiet "Steering at Limit" note (off by default there).
 Numbers are BluePilot's, from five steering modules (Super Duty, F-150, Escape, Mach-E); HALF_WIDTH is a full-size
@@ -86,9 +91,14 @@ class SteerLimitPnw:
     self._last_frame = -1
     self._reset()
     self.reason = ""          # why it fired: "shortfall" or "laneLine" (for the log)
+    self.degraded = ""        # the secondary inputs dropped this frame as non-finite ("" = none)
 
   def _reset(self) -> None:
     self._requests.clear()
+    self._new_curve(0)
+
+  def _new_curve(self, side: int) -> None:
+    self._side = side         # +1 right, -1 left, 0 not turning
     self._short_frames = 0
     self._near_frames = 0
     self._flag_seen = False   # the module's flag, in this curve
@@ -102,21 +112,32 @@ class SteerLimitPnw:
     openpilot's own check fires; a missed frame means the gate closed, and the alert starts over.
     yaw_rate: the calibrated IMU's, rad/s, + right like desired_lateral_accel (None: no trusted pose). at_limit_flag:
     the PSCM reports LimitReached this frame. model: modelV2 for its lane lines (None: no trusted model).
-    Raises ValueError on a non-finite input, before any state changes."""
-    _finite("desired_lateral_accel", desired_lateral_accel)
-    _finite("speed", speed)
-    if yaw_rate is not None:
-      _finite("yaw_rate", yaw_rate)
+    Raises ValueError on a non-finite desired_lateral_accel or speed; non-finite secondary inputs: see `degraded`."""
+    try:
+      _finite("desired_lateral_accel", desired_lateral_accel)
+      _finite("speed", speed)
+    except ValueError:
+      self._last_frame = frame   # a bad frame is no gate gap: the next good frame continues this curve
+      raise
+    dropped = []
+    if yaw_rate is not None and not math.isfinite(yaw_rate):
+      dropped.append(f"yaw_rate is not finite ({yaw_rate})")
+      yaw_rate = None
     turning = abs(desired_lateral_accel) > TURNING
-    clearance = outer_clearance(model, desired_lateral_accel) if turning else None   # may raise: before any state change
+    clearance = None
+    if turning:
+      try:
+        clearance = outer_clearance(model, desired_lateral_accel)
+      except ValueError as e:
+        dropped.append(str(e))
+    self.degraded = "; ".join(dropped)
 
     if frame != self._last_frame + 1:
       self._reset()
     self._last_frame = frame
-
-    if not turning:
-      self._armed = True
-      self._flag_seen = False
+    side = (1 if desired_lateral_accel > 0 else -1) if turning else 0
+    if side != self._side:
+      self._new_curve(side)
 
     # the smallest request over the response lag, with the sign it has now (none if the turn changed sides in it)
     self._requests.append(desired_lateral_accel)
@@ -145,7 +166,7 @@ class SteerLimitPnw:
       self.reason = "shortfall" if shortfall else "laneLine"
       return True
     if self._firing:
-      # held while the truck still runs wide in this curve; ends after RELEASE of neither, or when the curve ends
+      # held while the truck still runs wide in this curve; ends after RELEASE of neither (the curve's end: _new_curve)
       self._quiet = 0 if (short_now or near_now) else self._quiet + 1
-      self._firing = turning and self._quiet < RELEASE_FRAMES
+      self._firing = self._quiet < RELEASE_FRAMES
     return self._firing

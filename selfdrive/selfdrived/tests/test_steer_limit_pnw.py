@@ -162,23 +162,62 @@ def test_pre_lane_change_still_counts():
   assert run(SteerLimitPnw(), 100, yaw="made", mdl=m)
 
 
-# ---------------------------------------------------------------- non-finite inputs (Rule 2)
+# ---------------------------------------------------------------- S-bends (Carbon dc7a7caa #1)
 
-@pytest.mark.parametrize("kw", [{"ask": float("nan")}, {"yaw": float("inf")}, {"speed": float("nan")},
-                                {"line": float("nan")}, {"prob": float("nan")}])
-def test_non_finite_input_raises_and_changes_no_state(kw):
-  """Carbon 0149c694 #5: a NaN must not read as "no shortfall" nor poison the lag window."""
+def test_s_bend_second_half_still_alerts():
+  """Fired in the right half; the model steps straight to the left half (no frame under TURNING): it re-arms."""
+  sl = SteerLimitPnw()
+  assert run(sl, 100, RIGHT)
+  fired = run(sl, 300, LEFT, ask=2.5, start=100)
+  assert fired and sl.reason == "shortfall"
+
+
+def test_s_bend_flag_from_the_first_half_does_not_count_in_the_second():
+  sl = SteerLimitPnw()
+  run(sl, 20, RIGHT, ask=1.5, yaw="made", mdl=model())       # flag seen in the right half only
+  assert run(sl, 100, LEFT, ask=1.5, yaw="made", flag=False, mdl=wide(LEFT), start=20) == []
+
+
+# ---------------------------------------------------------------- non-finite inputs (Rule 2, Carbon dc7a7caa #2)
+
+@pytest.mark.parametrize("kw", [{"ask": float("nan")}, {"speed": float("nan")}, {"speed": float("inf")}])
+def test_non_finite_primary_raises_and_the_next_frame_continues(kw):
   sl = SteerLimitPnw()
   run(sl, HOLD_FRAMES - 1)                                     # one frame short of firing
-  m = wide(RIGHT)
-  if "line" in kw:
-    m.laneLines[1].y = [kw["line"]]
-  if "prob" in kw:
-    m.laneLineProbs[1] = kw["prob"]
   with pytest.raises(ValueError):
-    sl.saturated(HOLD_FRAMES - 1, kw.get("ask", ASK), kw.get("speed", V), kw.get("yaw", short(RIGHT)), True, m)
-  # unchanged: the hold resumes where it was (a raise is not a frame; the next frame is one later)
-  assert sl.saturated(HOLD_FRAMES - 1, ASK, V, short(RIGHT), True, None)
+    sl.saturated(HOLD_FRAMES - 1, kw.get("ask", ASK), kw.get("speed", V), short(RIGHT), True, None)
+  # the bad frame is not a gate gap and changed no curve state: the next frame (as selfdrived counts) fires
+  assert sl.saturated(HOLD_FRAMES, ASK, V, short(RIGHT), True, None)
+
+
+def test_non_finite_secondary_input_keeps_a_firing_alert():
+  sl = SteerLimitPnw()
+  assert run(sl, 80)
+  m = wide(RIGHT)
+  m.laneLines[1].y = [float("nan")]
+  assert sl.saturated(80, ASK, V, short(RIGHT), True, m)       # lane line dropped, shortfall still live
+  assert "laneLines[1]" in sl.degraded
+  assert sl.saturated(81, ASK, V, float("nan"), False, wide(RIGHT))   # yaw dropped: still held (near the line)
+  assert "yaw_rate" in sl.degraded
+  assert sl.saturated(82, ASK, V, short(RIGHT), True, None) and sl.degraded == ""
+
+
+def test_non_finite_yaw_leaves_the_lane_line_rule():
+  sl = SteerLimitPnw()
+  run(sl, 20, yaw=float("nan"), mdl=model())
+  assert run(sl, 100, yaw=float("nan"), flag=False, mdl=wide(RIGHT), start=20)
+  assert sl.reason == "laneLine"
+
+
+@pytest.mark.parametrize("field", ["y", "prob"])
+def test_non_finite_lane_line_leaves_the_shortfall_rule(field):
+  m = wide(RIGHT)
+  if field == "y":
+    m.laneLines[1].y = [float("nan")]
+  else:
+    m.laneLineProbs[1] = float("nan")
+  sl = SteerLimitPnw()
+  assert run(sl, 100, mdl=m) and sl.reason == "shortfall"
 
 
 # ---------------------------------------------------------------- selfdrived
@@ -280,14 +319,42 @@ def test_selfdrived_tesla_has_no_pscm_rule():
     assert drive(sd, 120) == []
 
 
-def test_selfdrived_non_finite_input_is_logged_not_silent(monkeypatch):
+def test_selfdrived_non_finite_primary_is_logged_not_silent(monkeypatch):
   seen = []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.exception", lambda m, *a: seen.append(m))
   with OpenpilotPrefix():
     sd = lightning()
     feed(sd)
-    assert drive(sd, 10, yaw=float("nan")) == []
+    sd.calibrated_pose = SimpleNamespace(angular_velocity=SimpleNamespace(yaw=short(RIGHT)))
+    for f in range(1, 11):
+      sd.sm.frame = f
+      sd.events = Events()
+      sd._steer_sat_step(SimpleNamespace(vEgo=float("nan")), ASK, ASK, _Lac())
+      assert EventName.steerSaturated not in sd.events.names
   assert len(seen) == 1 and "NOT deciding" in seen[0]          # throttled: once, not per frame
+
+
+def test_selfdrived_non_finite_secondary_is_logged(monkeypatch):
+  errors = []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd)
+    assert drive(sd, 10, yaw=float("nan")) == []
+  assert sum("yaw_rate is not finite" in e for e in errors) == 1
+
+
+def test_selfdrived_mid_drive_dropout_logged_at_once(monkeypatch):
+  """Carbon dc7a7caa #3: the 1 s grace is only before the feed was first live."""
+  errors = []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd)
+    drive(sd, 5)
+    feed(sd, valid=False)
+    drive(sd, 1)
+  assert sum("carStatePnw alive=True valid=False" in e for e in errors) == 1
 
 
 # ---------------------------------------------------------------- card

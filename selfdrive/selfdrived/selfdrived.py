@@ -246,7 +246,8 @@ class SelfdriveD:
     # pscmtakecontrol2pnw: None = the car's PSCM reports no lateral limit (the Tesla), so only openpilot's own check runs.
     self.steer_limit = None
     self.steer_limit_why = ""      # last logged reason the inputs are not trusted ("" = all live)
-    self.steer_limit_dead_n = 0    # consecutive gate frames the carStatePnw feed was dead
+    self.steer_limit_dead_n = 0    # gate frames the carStatePnw feed was dead before it was first live
+    self.steer_limit_live_once = False
     self.steer_limit_err = 0
     # handsready2pnw: None = this car does not have the capability (the Tesla), so the alert never runs.
     self.sharp_turn = None
@@ -1233,16 +1234,16 @@ class SelfdriveD:
 
   def _pscm_inputs(self) -> tuple[bool, str]:
     """pscmtakecontrol2pnw: (the PSCM reports LimitReached now, why the inputs are not trusted ("" = all trusted)).
-    The flag feed counts as dead only after STEER_LIMIT_DARK_FRAMES, so card's 1-frame publish order at start is no
-    false alarm (Carbon 0149c694 #7)."""
+    Before the feed was first live it counts as dead only after STEER_LIMIT_DARK_FRAMES, so card's 1-frame publish order
+    at start is no false alarm (Carbon 0149c694 #7); once it was live, a dropout is reported at once (Carbon dc7a7caa #3)."""
     cs = self.sm['carStatePnw']
     if self.sm.alive['carStatePnw'] and self.sm.valid['carStatePnw'] and cs.pscmLatCtlLimSeen:
-      self.steer_limit_dead_n = 0
+      self.steer_limit_live_once = True
       return cs.pscmLatCtlLim == LIMIT_REACHED, ""
     self.steer_limit_dead_n += 1
     why = (f"carStatePnw alive={self.sm.alive['carStatePnw']} valid={self.sm.valid['carStatePnw']} " +
            f"seen={cs.pscmLatCtlLimSeen}")
-    return False, why if self.steer_limit_dead_n >= STEER_LIMIT_DARK_FRAMES else ""
+    return False, why if self.steer_limit_live_once or self.steer_limit_dead_n >= STEER_LIMIT_DARK_FRAMES else ""
 
   def _trusted_yaw(self) -> tuple[float | None, str]:
     """pscmtakecontrol2pnw: the calibrated IMU yaw rate, or None with the reason (Carbon 0149c694 #2: a stale or
@@ -1259,25 +1260,25 @@ class SelfdriveD:
 
   def _steer_limit_step(self, CS, desired_lat: float) -> bool:
     """pscmtakecontrol2pnw: one step of steer_limit_pnw.SteerLimitPnw. False on a car without it. Every change of which
-    inputs are not trusted is logged; an untrusted model skips the step (the helper starts over), an untrusted pose
-    only turns the shortfall rule off. A failure (a non-finite input raises) is logged, throttled, and reads False:
-    openpilot's own check is unaffected."""
+    inputs are not trusted is logged, with the secondary inputs the helper dropped as non-finite; an untrusted model
+    skips the step (the helper starts over), an untrusted pose only turns the shortfall rule off. A failure (a
+    non-finite primary input raises) is logged, throttled, and reads False: openpilot's own check is unaffected."""
     if self.steer_limit is None:
       return False
     try:
       flag, why_flag = self._pscm_inputs()
       yaw, why_yaw = self._trusted_yaw()
       model_ok = self.sm.alive['modelV2'] and self.sm.valid['modelV2']
-      why = "; ".join(w for w in (why_flag, why_yaw, "" if model_ok else "modelV2 not alive/valid") if w)
+      fired = model_ok and self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, flag,
+                                                      self.sm['modelV2'])
+      dropped = self.steer_limit.degraded if model_ok else ""
+      why = "; ".join(w for w in (why_flag, why_yaw, "" if model_ok else "modelV2 not alive/valid", dropped) if w)
       if why != self.steer_limit_why:
         if why:
           cloudlog.error(f"pscmtakecontrol2pnw: {why} -- Take Control at the PSCM limit is degraded or DARK")
         elif self.steer_limit_why:   # not at start: the flag feed may still be in its grace period then
           cloudlog.warning("pscmtakecontrol2pnw: all inputs live -- Take Control at the PSCM limit is armed")
         self.steer_limit_why = why
-      if not model_ok:
-        return False
-      fired = self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, flag, self.sm['modelV2'])
     except Exception:
       self.steer_limit_err += 1
       if self.steer_limit_err == 1 or self.steer_limit_err % 1000 == 0:
