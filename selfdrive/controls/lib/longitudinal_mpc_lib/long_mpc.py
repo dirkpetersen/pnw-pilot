@@ -69,11 +69,13 @@ MIN_MODEL_LEAD_ACCEL = -4.0
 # lead2pnw (not upstream): the model lead must be the same car as the radar lead at t = 0 (else radar only)
 SAME_CAR_D = (0.25, 5.0)   # |dRel diff| < max(0.25 * dRel, 5 m), radard's match_vision_to_track rule
 SAME_CAR_Y = 2.0           # m, |yRel diff|
-SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * vLead, 2.5 m/s), both relative to ego so in one speed frame
+SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * max(vLead, |vRel|), 2.5 m/s), relative to ego so in one speed frame;
+                           # |vRel| because a model speed scale error grows with the closing speed
 # lead2pnw (not upstream): low-pass of the model lead accel per lead slot, so 20 Hz model jitter cannot be half-wave
 # rectified by the pessimistic min into a closer obstacle (Carbon review of 261ad0ce)
 MODEL_A_TAU = 0.3          # s
-# lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in dRel or vLead in one tick
+# lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in one tick in dRel,
+# yRel (> SAME_CAR_Y) or vRel. vRel, not vLead: on a vision lead vLead is radard's Kalman output, which lags a swap.
 LEAD_SWAP_D = 8.0          # m, as PnwVehicle._TIGHT_LEAD_JUMP_M
 LEAD_SWAP_V = 8.0          # m/s, as radard VisionLeadFilter._SWAP_JUMP_MS
 
@@ -243,7 +245,7 @@ class LongitudinalMpc:
   def reset(self):
     self.solver.reset()
     self.model_a_filt = [None, None]  # lead2pnw: low-passed model lead accel per slot (None = not following a model lead)
-    self.lead_prev = [None, None]     # lead2pnw: (radarTrackId, dRel, vLead) of the last tick per slot, for the swap check
+    self.lead_prev = [None, None]     # lead2pnw: (radarTrackId, dRel, yRel, vRel) of the last tick per slot, for the swap check
 
     self.x_sol = np.zeros((N+1, X_DIM))
     self.u_sol = np.zeros((N, 1))
@@ -336,7 +338,7 @@ class LongitudinalMpc:
     d_model, v_rel_model = ml.x[0] - RADAR_TO_CAMERA, ml.v[0] - model_v_ego
     ok = (abs(d_model - radar_lead.dRel) < max(SAME_CAR_D[0] * radar_lead.dRel, SAME_CAR_D[1]) and
           abs(-ml.y[0] - radar_lead.yRel) < SAME_CAR_Y and
-          abs(v_rel_model - radar_lead.vRel) < max(SAME_CAR_V[0] * radar_lead.vLead, SAME_CAR_V[1]))
+          abs(v_rel_model - radar_lead.vRel) < max(SAME_CAR_V[0] * max(radar_lead.vLead, abs(radar_lead.vRel)), SAME_CAR_V[1]))
     if not ok:
       self.other_car_cnt[i] += 1
       if self.other_car_cnt[i] % 100 == 1:
@@ -347,9 +349,9 @@ class LongitudinalMpc:
   def _model_lead_accel(self, model_v2, i, radar_lead):
     """lead2pnw: low-passed leadsV3[i].a when it is usable, confident (radard's held modelProb AND the head's own prob)
     and the same car as radar_lead; else None (radar only) and the slot filter restarts. A lead swap also restarts it."""
-    prev, self.lead_prev[i] = self.lead_prev[i], (radar_lead.radarTrackId, radar_lead.dRel, radar_lead.vLead)
+    prev, self.lead_prev[i] = self.lead_prev[i], (radar_lead.radarTrackId, radar_lead.dRel, radar_lead.yRel, radar_lead.vRel)
     if prev is not None and (prev[0] != radar_lead.radarTrackId or abs(prev[1] - radar_lead.dRel) > LEAD_SWAP_D or
-                             abs(prev[2] - radar_lead.vLead) > LEAD_SWAP_V):
+                             abs(prev[2] - radar_lead.yRel) > SAME_CAR_Y or abs(prev[3] - radar_lead.vRel) > LEAD_SWAP_V):
       self.model_a_filt[i] = None
     ml = self._usable_model_lead(model_v2, i)
     if ml is None or not radar_lead.status or radar_lead.modelProb <= 0.5 or ml.prob <= 0.5 or \

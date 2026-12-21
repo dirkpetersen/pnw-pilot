@@ -27,11 +27,11 @@ LEAD_T = np.asarray(ModelConstants.LEAD_T_IDXS)
 GAP_TOL = 0.5  # m: the fused min gap may be this much below radar-only (plant noise), never more
 
 
-def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True, y_rel=0., v_ego=20., track_id=-1):
-  """v_ego: the wheel speed radard used, so vRel = vLead - v_ego"""
+def radar_lead(d_rel=40., v_lead=20., a_lead=0., model_prob=1.0, status=True, y_rel=0., v_ego=20., track_id=-1, v_rel=None):
+  """v_ego: the wheel speed radard used, so vRel = vLead - v_ego. v_rel: a raw vRel that differs from the (filtered) vLead."""
   lead = log.RadarState.LeadData.new_message()
   lead.dRel, lead.vLead, lead.aLeadK, lead.aLeadTau, lead.yRel = d_rel, v_lead, a_lead, _LEAD_ACCEL_TAU, y_rel
-  lead.vRel, lead.radarTrackId = v_lead - v_ego, track_id
+  lead.vRel, lead.radarTrackId = v_lead - v_ego if v_rel is None else v_rel, track_id
   lead.modelProb, lead.status = model_prob, status
   return lead
 
@@ -137,6 +137,12 @@ class TestSameCar:
     lead = radar_lead(d_rel=40., v_lead=15.6, v_ego=30.)
     assert fused(mpc, (-4.,) * 6, lead, v=12.8, v_ego=27.8)[-1, 1] < mpc.process_lead(None, lead)[-1, 1] - 5.
 
+  def test_high_closing_speed_with_a_scale_error_still_fuses(self, mpc):
+    # Carbon (ea1837ca) finding 2: ego 34, model ego 31.28 (8 %), lead braking through 2.0 (model 1.84): vRel -32.0 vs -29.44.
+    # The scale error grows with |vRel|, so a tolerance of 0.15 * vLead (2.5 m/s floor here) dropped the fusion mid-brake.
+    lead = radar_lead(d_rel=40., v_lead=2., v_ego=34.)
+    assert fused(mpc, (-4.,) * 6, lead, v=1.84, v_ego=31.28)[-1, 1] < mpc.process_lead(None, lead)[-1, 1] - 1.
+
 
 class TestLeadSwap:
   """Carbon (fcbfe354) finding 4: a new lead car must not inherit the previous car's low-passed model accel."""
@@ -146,12 +152,16 @@ class TestLeadSwap:
     lead_a = radar_lead(d_rel=35., v_lead=22., track_id=10 if lead_b.radarTrackId >= 0 else -1)
     for _ in range(20):  # 1 s behind braking car A
       mpc._model_lead_accel(model_v2(a=(-4.,) * 6, d=35., v=22.), 0, lead_a)
-    return mpc._model_lead_accel(model_v2(a=(0.,) * 6, d=lead_b.dRel, v=lead_b.vLead, **model_kw), 0, lead_b)
+    # the model sees car B's raw speed (radard's vRel comes from it), model ego speed 20
+    return mpc._model_lead_accel(model_v2(a=(0.,) * 6, d=lead_b.dRel, v=20. + lead_b.vRel, **model_kw), 0, lead_b)
 
+  # Carbon (ea1837ca) finding 1: on a vision lead radard's VisionLeadFilter lags vLead (22.5 -> 24.0) while the raw vRel steps
+  # +8.4; and a lane change swaps the lead sideways (yRel +1.3 -> -1.3) with small d and v steps.
   @pytest.mark.parametrize("lead_b", [radar_lead(d_rel=38., v_lead=25., track_id=24), radar_lead(d_rel=47., v_lead=22.),
-                                      radar_lead(d_rel=35., v_lead=31.)], ids=["new track id", "vision d jump", "vision v jump"])
+                                      radar_lead(d_rel=39., v_lead=24., v_rel=10.4), radar_lead(d_rel=39., v_lead=24., y_rel=-2.1)],
+                           ids=["new track id", "vision d jump", "vision raw vRel jump, filtered vLead lags", "vision y jump"])
   def test_swap_restarts_the_filter(self, mpc, lead_b):
-    np.testing.assert_array_equal(self.accel_after_swap(mpc, lead_b), np.zeros(6))
+    np.testing.assert_array_equal(self.accel_after_swap(mpc, lead_b, y=lead_b.yRel), np.zeros(6))
 
   @pytest.mark.parametrize("track_id", [10, -1])
   def test_same_car_keeps_the_filter(self, mpc, track_id):
@@ -160,7 +170,7 @@ class TestLeadSwap:
   def test_reset_restarts_the_filter(self):
     m = LongitudinalMpc()
     m.model_a_filt[0] = np.full(6, -4.)
-    m.lead_prev[0] = (10, 35., 22.)
+    m.lead_prev[0] = (10, 35., 0., 2.)
     m.reset()
     assert m.model_a_filt[0] is None and m.lead_prev[0] is None
 
