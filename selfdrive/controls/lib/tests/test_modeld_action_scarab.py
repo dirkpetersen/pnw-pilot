@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from openpilot.cereal import log
-from openpilot.selfdrive.modeld.helpers import EPISODE_WINDOW, MAX_EPISODES, MAX_NONFINITE_FRAMES, SETTLE_FRAMES, NonFiniteGuard
+from openpilot.selfdrive.modeld.helpers import EPISODE_WINDOW, MAX_EPISODES, MAX_NONFINITE_FRAMES, MAX_TOTAL_NONFINITE, \
+  MAX_UNSETTLED_FRAMES, SETTLE_FRAMES, NonFiniteGuard
 from openpilot.selfdrive.modeld.modeld import ModelState, check_meta_slices, get_action_from_model, invalid_copies, publish_fresh
 
 
@@ -76,6 +77,38 @@ def test_guard_raises_on_too_many_episodes_in_a_drive():
   _episodes(g, MAX_EPISODES - 1, EPISODE_WINDOW // 2)  # 2 per minute, never 3
   with pytest.raises(RuntimeError, match=f"{MAX_EPISODES} this drive"):
     g.ok(BAD)
+
+
+@pytest.mark.parametrize("period", [6, 10, 20])
+def test_guard_raises_on_a_nan_every_few_frames(period):
+  # under the 20-in-100 rate, and one long episode: only "never settles" catches it
+  g = NonFiniteGuard('test')
+  with pytest.raises(RuntimeError, match="not settled for"):
+    for i in range(10 * MAX_UNSETTLED_FRAMES):
+      g.ok(BAD if i % period == 0 else GOOD)
+  assert g.frame == MAX_UNSETTLED_FRAMES and g.episodes == 1
+
+
+def test_one_in_ten_for_three_minutes_then_one_clean_second_has_raised():
+  g = NonFiniteGuard('test')
+  frames = [BAD if i % 10 == 0 else GOOD for i in range(3 * 60 * 20)] + [GOOD] * SETTLE_FRAMES
+  with pytest.raises(RuntimeError):
+    for f in frames:
+      g.ok(f)
+  assert g.frame < len(frames)  # raised long before the clean second could make it valid again
+
+
+def test_guard_caps_bad_frames_per_drive(monkeypatch):
+  import openpilot.selfdrive.modeld.helpers as helpers
+  monkeypatch.setattr(helpers, "MAX_EPISODES", 10 ** 6)  # only the total cap is left
+  monkeypatch.setattr(helpers, "MAX_EPISODES_IN_WINDOW", 10 ** 6)
+  g = NonFiniteGuard('test')
+  with pytest.raises(RuntimeError, match=f"{MAX_TOTAL_NONFINITE} frames this drive"):
+    for _ in range(MAX_TOTAL_NONFINITE // (MAX_NONFINITE_FRAMES - 1) + 1):  # bounded: a missing cap fails, not hangs
+      for _ in range(MAX_NONFINITE_FRAMES - 1):
+        g.ok(BAD)
+      for _ in range(EPISODE_WINDOW):
+        g.ok(GOOD)
 
 
 def test_bad_frames_before_settling_are_one_episode():
@@ -206,6 +239,9 @@ def test_dm_periodic_nan_keeps_the_output_invalid_not_flapping():
   good, bad = np.zeros(n, dtype=np.float32), np.full(n, np.nan, dtype=np.float32)
   valid = [model_packet(bad if i % 6 == 0 else good, slices, g, i, 0, 0.0, 0.0).valid for i in range(60)]
   assert not any(valid)  # 17 bad in 100: under the rate rule, but never valid in between (selfdrived soft-disables)
+  with pytest.raises(RuntimeError, match="not settled for"):  # and it raises after ~5 s
+    for i in range(60, 200):
+      model_packet(bad if i % 6 == 0 else good, slices, g, i, 0, 0.0, 0.0)
 
 
 def test_meta_slices_full_for_scarab_and_short_meta_raises():
