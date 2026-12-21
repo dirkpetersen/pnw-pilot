@@ -63,13 +63,26 @@ same GitHub LFS). The GitHub workflows use `git lfs pull` with `.lfsconfig`. Unt
 `git checkout`; the smudge filter passes the whole object through git's memory, and on the 3X that ran out
 of memory on the 60.9 MB lebowski model (LEBOWSKI2PNW.md). Now, as in openpilot 1.0, the updater checks out
 with the smudge filter off and then runs `git lfs pull`, which writes the objects to disk directly and reads
-the `.lfsconfig` of the new tree. NOT yet run on the device: the first update to this branch is the test
-(watch `UpdaterState`, `LastUpdateException` and the staged `driving_supercombo.onnx` size, 69699274).
+the `.lfsconfig` of the new tree. The device runs the updater that is INSTALLED, so these updater changes
+are their own commits (`updlfs2pnw:`, before the tinygrad bump) and ship FIRST, alone, on the lebowski
+models: the device installs and boots them, and one full pass is watched (`UpdaterState` back to idle,
+`LastUpdateException` empty, a count of "LFS check passed" lines in swaglog of at least 1). Only then is
+Scarab pushed, so the update that delivers Scarab already runs on the new path. Then watch the staged
+`driving_supercombo.onnx` size (69699274).
 
-Staged-tree check (`check_lfs_models`, in `finalize_update` before the update is marked consistent): every
-LFS file in `selfdrive/modeld/models` must have the size and sha256 of its LFS pointer in git. A pointer
-left by a skipped or failed smudge fails the update loudly ("smudge did not run?"), and the device stays on
-the installed version, instead of a build failure on the next boot.
+Staged-tree check (`check_lfs_files`, in `finalize_update` before the update is marked consistent): every
+`filter=lfs` file of the tree (models, `third_party` libraries, sounds, assets) must have the size and
+sha256 of its LFS pointer in git; a file committed as a plain blob must equal it, a symlink its target.
+Files that the staged tree's `lfs.fetchexclude` matches may stay pointers (the big lebowski model; without
+this, every update to a lebowski tree, a rollback included, would fail). No LFS file at all is an error.
+A pointer left by a skipped or failed download fails the update loudly, and the device stays on the
+installed version, instead of a build failure on the next boot. 253 files take 0.2 s on the laptop (2.4 s
+with the repo on the slow Windows drive); 1 to 3 s estimated on the 3X, not measured. `finalize_update` also
+resets with the smudge filter off and then runs `git lfs checkout` (local store, no download), and `git lfs
+pull`/`checkout` get the LFS filter with `-c`: without it in git's config they skip the files and exit 0.
+Tested end to end (`system/updated/tests/test_lfs_model_check_pnw.py`): three real updates on one toy
+device (lebowski with the excluded big model, to Scarab, git revert back), with the LFS filter installed,
+with a smudge that fails, and with no LFS filter.
 
 Verified 2026-12-20: a fresh clone of `scarab2pnw` under `~/mnt/d/TEMP/comma/model10/lfs-anon-test/`, with an
 empty `HOME`, no system git config, an empty credential helper and no prompts (`git lfs env` shows
@@ -138,11 +151,15 @@ publish empty `gasPressProbs` (the planner would then read the throttle as alway
 Non-finite model output (`NonFiniteGuard`, `selfdrive/modeld/helpers.py`), in modeld and dmonitoringmodeld:
 - One frame with a NaN/inf (modeld also checks its float recurrent state `state_desire_q`, `state_feat_q`):
   the frame is not parsed. modeld re-sends its last good `modelV2`, `drivingModelData` and
-  `cameraOdometry` with `valid=False` and zeros the recurrent state; dmonitoringmodeld sends an empty
+  `cameraOdometry` with `valid=False` and zeros the recurrent state (before its first good frame it sends
+  nothing: a default message has empty lists, which calibrationd would index and crash on). Its next 20
+  good frames (about 1 s, the model's history refills) are also sent with `valid=False`. calibrationd now
+  skips an invalid `cameraOdometry`; locationd already did; dmonitoringmodeld sends an empty
   `driverStateV2` with `valid=False` (dmonitoringd then skips it and its own output goes invalid).
   selfdrived raises `commIssue` (test: `selfdrive/selfdrived/tests/test_model_invalid_pnw.py`).
   swaglog gets "model output not finite ... N in a row" for each frame.
-- 20 frames in a row (about 1 s): the process raises `RuntimeError`. modeld and dmonitoringmodeld have
+- 20 bad frames within the last 100 (about 5 s; 20 in a row is about 1 s): the process raises
+  `RuntimeError`, so a NaN that comes and goes cannot keep the car on a degraded model. modeld and dmonitoringmodeld have
   no `restart_if_crash`, so they stay down for the rest of the drive (processNotRunning, no
   engagement); an ignition cycle or reboot recovers.
 - MADS lateral-only (openpilot not engaged): `commIssue` and `processNotRunning` carry only
@@ -171,8 +188,10 @@ old unused branch). Low-speed turns (parking lots, tight intersections) may feel
 Revert to lebowski: put the channel back on the commit before the scarab commits, or revert them
 newest first in ONE command. The command finds the commits by SUBJECT (not body lines), only after the
 parent of the newest tinygrad bump commit (so an earlier revert and re-apply is not picked up), skips merge
-commits (a merge cannot be reverted without `-m`) and `Revert "..."` commits, and keeps the `.lfsconfig`
-commit ("fetch LFS objects"). It reverts the doc commits too (the port commit adds this file). Every step is
+commits (a merge cannot be reverted without `-m`) and `Revert "..."` commits. The updater and `.lfsconfig`
+commits (`updlfs2pnw:`) come before the tinygrad bump, so they are never reverted, and the command checks
+that the revert did not change `system/updated` or `.lfsconfig` url lines. It reverts the doc commits too
+(the port commit adds this file). Every step is
 chained with `&&`: it stops at the first failure, and `ROLLBACK OK` prints only if the revert ran and
 `tinygrad_repo` is back at `e6fbede15`.
 
@@ -180,22 +199,26 @@ chained with `&&`: it stops at the first failure, and `ROLLBACK OK` prints only 
 base=$(git log --no-merges --format='%H%x09%s' | awk -F'\t' '$2 ~ /^scarab2pnw: bump tinygrad_repo e6fbede15/ {print $1; exit}') &&
 [ -n "$base" ] && base="$base^" &&
 shas=$(git log --no-merges --format='%h%x09%s' "$base..HEAD" |
-  awk -F'\t' '($2 ~ /^scarab2pnw: / || $2 ~ /^docs: SCARAB-PORT/) && $2 !~ /^scarab2pnw: fetch LFS objects /{print $1}') &&
+  awk -F'\t' '$2 ~ /^scarab2pnw: / || $2 ~ /^docs: SCARAB-PORT/ {print $1}') &&
 [ -n "$shas" ] && echo "reverting $(echo $shas | wc -w) commits: $shas" &&
-git revert --no-edit $shas &&
+head=$(git rev-parse HEAD) && git revert --no-edit $shas &&
+git diff --quiet "$head" HEAD -- system/updated &&
+[ "$(git config -f .lfsconfig lfs.url)" = https://github.com/dirkpetersen/pnw-pilot.git/info/lfs ] &&
 [ "$(git ls-tree HEAD tinygrad_repo | awk '{print $3}')" = e6fbede1576f0a201e0b2c112499552a61280abd ] &&
 echo "files still different from before scarab:" && git diff --name-only "$base" HEAD &&
 echo "ROLLBACK OK"
 ```
 
-The file list must show `.lfsconfig` and only files of other features' commits made after scarab.
+The file list must show only files of other features' commits made after scarab (none, if there are
+none).
 
 If it stops on a conflict: `git revert --abort` and reset the channel to the pre-scarab commit. Never
 push a half-done revert (old modeld with the new tinygrad pin does not build). A later commit from
 another feature that changes the same files (`modeld.py`, `SConscript`) can still conflict.
 Getting the rollback onto the device:
 - OTA (push the revert to the channel): the updater does the rest. It runs `git submodule update --init
-  --recursive` and `git lfs pull`, checks the LFS model files (`check_lfs_models`), and the build on boot
+  --recursive` and `git lfs pull`, checks every LFS file (`check_lfs_files`; the big model stays a pointer by
+  `lfs.fetchexclude`, which the revert restores), and the build on boot
   makes the lebowski pkls.
 - Manual over SSH (a `git checkout`/`git reset` on the device): the updater's `git lfs prune` may have
   removed the lebowski blob, so run `git submodule update --init tinygrad_repo && git lfs pull` and check
