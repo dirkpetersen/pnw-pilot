@@ -583,6 +583,7 @@ class Updater:
 
     self.params.put("UpdaterState", "downloading...")
     if find_git_lfs() is None:  # before anything is written: without it no LFS file can be downloaded or checked
+      self.local_failure = True  # no internet would fix it; never Offroad_ConnectivityNeeded
       raise RuntimeError(f"{GIT_LFS_MISSING} on PATH or at {VENV_GIT_LFS}; updates cannot install")
 
     # TODO: cleanly interrupt this and invalidate old update
@@ -680,7 +681,6 @@ def main() -> None:
       # ownerfix2pnw (review): a pass that fails before the count above (init_overlay, the ownership repair) was
       # recorded as a success: UpdateFailedCount=0, LastUpdateTime=now. Such a failure is local, not a network one.
       counted = False
-      updater.local_failure = False
       try:
         # TODO: reuse overlay from previous updated instance if it looks clean
         init_overlay()
@@ -695,6 +695,9 @@ def main() -> None:
 
         update_failed_count += 1
         counted = True
+        # ownerfix2pnw (Carbon review): cleared only here, after the pre-check set_params() above, so the last
+        # pass's local failure cannot reach the Offroad_ConnectivityNeeded branch there (it blocks onroad)
+        updater.local_failure = False
 
         # check for update
         params.put("UpdaterState", "checking...")

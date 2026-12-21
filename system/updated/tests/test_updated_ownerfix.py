@@ -175,14 +175,14 @@ class _StopLoop(BaseException):
   """Ends main()'s infinite loop; BaseException so main()'s `except Exception` cannot swallow it."""
 
 
-def _run_main(mocker, tmp_path, run):
+def _run_main(mocker, tmp_path, run, time_valid=True):
   mocker.patch.object(updated, "LOCK_FILE", str(tmp_path / "updated.lock"))
   mocker.patch.object(updated, "STAGING_ROOT", str(tmp_path / "staging"))
   mocker.patch.object(updated, "FINALIZED", str(tmp_path / "staging" / "finalized"))
   mocker.patch.object(updated, "OVERLAY_INIT", tmp_path / ".overlay_init")
   mocker.patch.object(updated.psutil, "Process")
   mocker.patch.object(updated, "set_consistent_flag")
-  mocker.patch.object(updated, "system_time_valid", return_value=True)
+  mocker.patch.object(updated, "system_time_valid", return_value=time_valid)
   mocker.patch.object(updated, "get_build_metadata", return_value=mocker.Mock(tested_channel=False))
   mocker.patch.object(updated, "run", side_effect=run)
   alert = mocker.patch.object(updated, "set_offroad_alert")
@@ -224,6 +224,50 @@ def test_a_local_failure_never_blocks_onroad_with_connectivity_needed(mocker, tm
   params.put("RouteCount", 200)
   mocker.patch.object(updated, "repair_ownership", side_effect=error)
   _, _, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
+  assert mocker.call("Offroad_ConnectivityNeeded", True) not in alert.call_args_list
+
+
+def test_the_pre_check_after_a_local_failure_never_sets_connectivity_needed(mocker, tmp_path):
+  """Carbon review: pass 1 fails locally, pass 2's init_overlay() works and its pre-check set_params() runs while the
+  clock is not valid yet (every pass then stops there). local_failure was cleared before that call."""
+  params = Params()
+  params.put("UptimeOnroad", 100 * 3600.0)
+  params.put("RouteCount", 200)
+  mocker.patch.object(updated, "repair_ownership")
+  mocker.patch.object(updated, "init_overlay", side_effect=[RuntimeError("init"), None, None, None, None, None])
+  _, seen, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "", time_valid=False)
+  assert [n for n, _ in seen] == [1, 1, 1, 1, 1]  # the pre-check passes ran, and saw the failed count
+  assert mocker.call("Offroad_ConnectivityNeeded", True) not in alert.call_args_list
+
+
+def test_a_network_failure_after_a_local_one_still_sets_connectivity_needed(mocker, tmp_path):
+  """The local flag of an earlier pass must not hide a later network failure."""
+  params = Params()
+  params.put("UptimeOnroad", 100 * 3600.0)
+  params.put("RouteCount", 200)
+
+  def run(cmd, cwd=None):
+    if cmd[:2] == ["git", "ls-remote"]:
+      raise subprocess.CalledProcessError(128, cmd, output="Could not resolve host")
+    return ""
+  mocker.patch.object(updated, "repair_ownership")
+  mocker.patch.object(updated, "init_overlay", side_effect=[RuntimeError("init"), None, None, None, None, None])
+  _, _, alert = _run_main(mocker, tmp_path, run)
+  assert mocker.call("Offroad_ConnectivityNeeded", True) in alert.call_args_list
+
+
+def test_git_lfs_missing_alerts_at_once_and_never_sets_connectivity_needed(mocker, tmp_path):
+  params = Params()
+  params.put("UptimeOnroad", 100 * 3600.0)
+  params.put("RouteCount", 200)
+  mocker.patch.object(updated, "repair_ownership")
+  mocker.patch.object(updated, "init_overlay")
+  mocker.patch.object(updated.Updater, "check_for_update")
+  mocker.patch.object(updated, "find_git_lfs", return_value=None)
+  _, seen, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
+  assert [n for n, _ in seen] == [0, 1, 2, 3, 4]  # the first_run wait, then 4 failed passes
+  lfs_alerts = [c for c in alert.call_args_list if c.args[:2] == ("Offroad_UpdateFailed", True)]
+  assert len(lfs_alerts) == 4 and all(updated.GIT_LFS_MISSING in c.kwargs["extra_text"] for c in lfs_alerts)
   assert mocker.call("Offroad_ConnectivityNeeded", True) not in alert.call_args_list
 
 
