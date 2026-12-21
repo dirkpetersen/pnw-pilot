@@ -102,6 +102,9 @@ function launch {
         fi
       fi
     fi
+  elif [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ]; then
+    # ownerfix2pnw (review): this case used to boot the old version with no message
+    echo "!! a finalized update is staged but ${DIR}/.overlay_init is missing; NOT installing it, booting the current version"
   fi
 
   # handle pythonpath

@@ -7,8 +7,11 @@ on assert(queue.empty()). An abort kills the process, so the loop runs in child 
 The params live on tmpfs so a write takes about as long as on the device (well under 1 ms); on a laptop disk fsync
 takes ~20 ms and the race window is almost never hit.
 """
+import os
 import subprocess
 import sys
+
+import pytest
 
 from openpilot.common.basedir import BASEDIR
 
@@ -44,3 +47,27 @@ def test_two_nonblocking_writes_then_free():
       child.kill()
   for child, stderr in zip(children, errors, strict=True):
     assert child.returncode == 0, stderr[-2000:]
+
+
+NO_THREADS = """
+import os, resource, shutil, tempfile
+from openpilot.common.params import Params
+
+d = tempfile.mkdtemp(dir="/dev/shm")
+try:
+  p = Params(d)
+  resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))  # every new thread fails with EAGAIN: std::async throws
+  p.put_bool_nonblocking("IsMetric", True)
+  del p
+  if not Params(d).get_bool("IsMetric"):
+    raise SystemExit("the write was lost when the writer thread could not start")
+finally:
+  shutil.rmtree(d)
+"""
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="RLIMIT_NPROC does not apply to root")
+def test_a_writer_thread_that_cannot_start_writes_synchronously():
+  r = subprocess.run([sys.executable, "-c", NO_THREADS], cwd=BASEDIR, capture_output=True, text=True, timeout=60)
+  assert r.returncode == 0, r.stderr[-2000:]
+  assert "writer thread did not start" in r.stderr  # the fallback says so (Rule 2)

@@ -5,7 +5,10 @@ import subprocess
 
 import pytest
 
+from openpilot.common.params import Params
 import openpilot.system.updated.updated as updated
+
+UID = 4242  # the updater's uid in these tests: never 0, so the tests also run (and mean something) as root
 
 
 @pytest.fixture
@@ -17,28 +20,38 @@ def tree(mocker, tmp_path):
   init.touch()
   mocker.patch.object(updated, "BASEDIR", str(base))
   mocker.patch.object(updated, "OVERLAY_INIT", init)
+  mocker.patch.object(updated, "FINALIZED", str(tmp_path / "finalized"))
+  mocker.patch.object(updated, "_repair_streak", 0)
+  mocker.patch.object(updated.os, "getuid", return_value=UID)
   calls = []
-  mocker.patch.object(updated, "dismount_overlay", side_effect=lambda: calls.append("dismount"))
-  run = mocker.patch.object(updated, "run", return_value="a\nb\n")
+  mocker.patch.object(updated, "dismount_overlay", side_effect=lambda: calls.append(("dismount", init.exists())))
+
+  def fake_run(cmd, cwd=None):
+    calls.append(("run", init.exists()))
+    return "a\nb\n"
+  run = mocker.patch.object(updated, "run", side_effect=fake_run)
   event = mocker.patch.object(updated.cloudlog, "event")
   return base, init, calls, run, event
 
 
 def test_finds_only_other_users_paths(tree):
   base = tree[0]
-  assert updated._foreign_owned(os.getuid()) == []
-  assert updated._foreign_owned(os.getuid() + 1) == [str(base)]  # -quit: the first one only
+  owner = base.stat().st_uid
+  assert updated._foreign_owned(owner) == []
+  assert updated._foreign_owned(owner + 1) == [str(base)]  # -quit: the first one only
 
 
 def test_find_error_is_not_nothing_found(tree, mocker):
   mocker.patch.object(updated, "BASEDIR", str(tree[0] / "missing"))
   with pytest.raises(subprocess.CalledProcessError):
-    updated._foreign_owned(os.getuid())
+    updated._foreign_owned(UID)
 
 
-def test_own_tree_is_left_alone(tree):
+def test_own_tree_is_left_alone(tree, mocker):
   _, init, calls, run, _ = tree
+  probe = mocker.patch.object(updated, "_foreign_owned", return_value=[])
   updated.repair_ownership()
+  probe.assert_called_once_with(UID)
   assert calls == [] and init.exists()
   run.assert_not_called()
 
@@ -47,27 +60,79 @@ def test_foreign_paths_are_repaired_with_sudo_and_logged(tree, mocker):
   base, init, calls, run, event = tree
   mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
   updated.repair_ownership()
-  assert calls == ["dismount"]
+  # order: overlay down (init still there), then init gone before the chown runs
+  assert calls == [("dismount", True), ("run", False)]
   assert not init.exists()  # init_overlay() makes the staging area again
-  uid, gid = os.getuid(), os.getgid()
-  assert run.call_args.args[0] == ["sudo", "-n", "find", str(base), "-xdev", "!", "-uid", str(uid), "-print",
-                                   "-exec", "chown", "-h", f"{uid}:{gid}", "{}", "+"]
-  event.assert_called_once_with("updated: repaired file ownership", count=2, paths=["a", "b"])
+  uid, gid = UID, os.getgid()
+  assert run.call_args.args[0] == ["sudo", "-n", "find", str(base), "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid),
+                                   "-print", "-exec", "chown", "-h", f"{uid}:{gid}", "{}", "+"]
+  event.assert_called_once_with("updated: repaired file ownership", count=2, paths=["a", "b"],
+                                staged_update_dropped=False, consecutive_passes=1)
 
 
-def test_a_sudo_failure_fails_the_pass(tree, mocker):
+def test_a_failed_repair_withdraws_the_staged_update_first(tree, mocker, tmp_path):
+  """With .overlay_init gone, launch_chffrplus.sh will not install the staged update, so the UI must not offer it,
+  even when the repair then fails (Carbon review)."""
   base, _, _, run, _ = tree
-  mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
+  (tmp_path / "finalized").mkdir()
+  (tmp_path / "finalized" / ".overlay_consistent").touch()
+  Params().put_bool("UpdateAvailable", True)
   run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="sudo: a password is required")
-  with pytest.raises(subprocess.CalledProcessError):
+  mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
+  with pytest.raises(RuntimeError):
     updated.repair_ownership()
+  assert not Params().get_bool("UpdateAvailable")
+  assert not (tmp_path / "finalized" / ".overlay_consistent").exists()
 
 
-def test_a_path_still_foreign_after_repair_fails_the_pass(tree, mocker):
-  base = tree[0]
+def test_dropping_a_staged_update_is_logged(tree, mocker, tmp_path):
+  base, _, _, _, event = tree
+  (tmp_path / "finalized").mkdir()
+  (tmp_path / "finalized" / ".overlay_consistent").touch()
+  mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
+  updated.repair_ownership()
+  assert event.call_args.kwargs["staged_update_dropped"] is True
+
+
+def test_a_failed_repair_command_is_logged_and_the_recheck_decides(tree, mocker):
+  base, _, _, run, event = tree
+  error = mocker.patch.object(updated.cloudlog, "error")
+  run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="x\nfind: 'gone.pyc.123': No such file")
+  # the paths really were repaired (a file vanished under chown): the pass goes on
+  mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
+  updated.repair_ownership()
+  assert "returncode=1" in error.call_args.args[0]
+  assert event.call_args.kwargs["count"] == 2
+  # sudo refused: the recheck still finds the path, the pass fails
+  run.side_effect = subprocess.CalledProcessError(1, ["sudo"], output="sudo: a password is required")
   mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
   with pytest.raises(RuntimeError, match="owned by another user"):
     updated.repair_ownership()
+
+
+def test_a_path_still_foreign_after_repair_fails_the_pass_with_a_bounded_message(tree, mocker):
+  base, _, _, run, _ = tree
+  run.side_effect = lambda cmd, cwd=None: "\n".join(f"/p/{i}" for i in range(100_000))
+  mocker.patch.object(updated, "_foreign_owned", return_value=[str(base / "pkg")])
+  with pytest.raises(RuntimeError, match="owned by another user") as e:
+    updated.repair_ownership()
+  assert "100000 lines" in str(e.value) and len(str(e.value)) < 2000
+
+
+def test_repairs_on_consecutive_passes_raise_an_error_at_three(tree, mocker):
+  base = tree[0]
+  error = mocker.patch.object(updated.cloudlog, "error")
+  for _ in range(2):
+    mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
+    updated.repair_ownership()
+  error.assert_not_called()
+  mocker.patch.object(updated, "_foreign_owned", side_effect=[[str(base / "pkg")], []])
+  updated.repair_ownership()
+  assert "3 passes in a row" in error.call_args.args[0]
+  # a clean pass resets the count
+  mocker.patch.object(updated, "_foreign_owned", return_value=[])
+  updated.repair_ownership()
+  assert updated._repair_streak == 0
 
 
 def test_root_never_chowns(tree, mocker):
@@ -86,3 +151,59 @@ def test_init_overlay_repairs_first(mocker):
   with pytest.raises(RuntimeError, match="repair"):
     updated.init_overlay()
   params.assert_not_called()  # nothing of the stock path ran before the repair
+
+
+class _StopLoop(BaseException):
+  """Ends main()'s infinite loop; BaseException so main()'s `except Exception` cannot swallow it."""
+
+
+def _run_main(mocker, tmp_path, run):
+  mocker.patch.object(updated, "LOCK_FILE", str(tmp_path / "updated.lock"))
+  mocker.patch.object(updated, "STAGING_ROOT", str(tmp_path / "staging"))
+  mocker.patch.object(updated, "FINALIZED", str(tmp_path / "staging" / "finalized"))
+  mocker.patch.object(updated, "OVERLAY_INIT", tmp_path / ".overlay_init")
+  mocker.patch.object(updated.psutil, "Process")
+  mocker.patch.object(updated, "set_consistent_flag")
+  mocker.patch.object(updated, "system_time_valid", return_value=True)
+  mocker.patch.object(updated, "get_build_metadata", return_value=mocker.Mock(tested_channel=False))
+  mocker.patch.object(updated, "run", side_effect=run)
+  alert = mocker.patch.object(updated, "set_offroad_alert")
+  params = Params()
+  seen = []
+
+  def fake_sleep(helper, t):
+    seen.append((params.get("UpdateFailedCount"), t))
+    if len(seen) == 5:
+      raise _StopLoop
+  mocker.patch.object(updated.WaitTimeHelper, "sleep", autospec=True, side_effect=fake_sleep)
+  with pytest.raises(_StopLoop):
+    updated.main()
+
+  return params, seen, alert
+
+
+@pytest.mark.parametrize("error", [RuntimeError("ownership repair left /x owned by another user"),
+                                   subprocess.CalledProcessError(1, ["find"], output="find: error")])
+def test_main_counts_a_failed_repair_as_a_failed_pass_and_alerts(mocker, tmp_path, error):
+  """The real main() loop and Updater.set_params(): a repair that raises in init_overlay(), before the stock
+  `update_failed_count += 1`, was recorded as a success (UpdateFailedCount=0, LastUpdateTime=now)."""
+  mocker.patch.object(updated, "repair_ownership", side_effect=error)
+  params, seen, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
+  assert seen == [(n, 300) for n in range(1, 6)]  # counted every pass, and the 5 min retry, not 1.5 h
+  assert params.get("LastUpdateTime") is None
+  # the connectivity clock is not reset by a failed pass
+  assert params.get("LastUpdateUptimeOnroad") is None and params.get("LastUpdateRouteCount") is None
+  assert params.get("LastUpdateException")
+  assert mocker.call("Offroad_UpdateFailed", True, extra_text=mocker.ANY) in alert.call_args_list
+
+
+def test_a_pass_that_fails_after_the_count_is_counted_once(mocker, tmp_path):
+  def run(cmd, cwd=None):
+    if cmd[:2] == ["git", "ls-remote"]:
+      raise subprocess.CalledProcessError(128, cmd, output="Could not resolve host")
+    return ""
+  mocker.patch.object(updated, "repair_ownership")
+  mocker.patch.object(updated, "init_overlay")
+  params, seen, _ = _run_main(mocker, tmp_path, run)
+  # pass 1 is the first_run wait (no check); then one failure per pass
+  assert [n for n, _ in seen] == [0, 1, 2, 3, 4]

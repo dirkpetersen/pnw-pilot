@@ -145,14 +145,19 @@ def dismount_overlay() -> None:
     run(["sudo", "umount", "-l", OVERLAY_MERGED])
 
 
+REPAIR_ALERT_PASSES = 3  # ownerfix2pnw: this many passes in a row that needed a repair means something keeps writing as root
+_repair_streak = 0
+
+
 def _foreign_owned(uid: int) -> list[str]:
   """Paths in BASEDIR that another user owns (stops at the first). A folder this user cannot read is still printed,
-  as itself. An error with nothing printed is an error, not "nothing found"."""
-  cmd = ["find", BASEDIR, "-xdev", "!", "-uid", str(uid), "-print", "-quit"]
+  as itself. An error with nothing printed is an error, not "nothing found". -ignore_readdir_race: a .pyc temp file
+  that Python renames away during the walk is not an error."""
+  cmd = ["find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print", "-quit"]
   r = subprocess.run(cmd, capture_output=True, encoding='utf8')
   found = r.stdout.splitlines()
   if not found and r.returncode != 0:
-    raise subprocess.CalledProcessError(r.returncode, cmd, output=r.stdout + r.stderr)
+    raise subprocess.CalledProcessError(r.returncode, cmd, output=(r.stdout + r.stderr)[-2000:])
   return found
 
 
@@ -160,25 +165,44 @@ def repair_ownership() -> None:
   """ownerfix2pnw: ported from bluepilot eeb123012e (#599). The updater runs as comma and `git clean -xdff` in the
   overlay cannot empty a folder that root owns in BASEDIR (e.g. __pycache__ written by a `sudo python3`), so every
   update failed until someone fixed it by hand (2026-12-20). Give those paths back, using the same sudo the updater
-  already uses for the overlay mount. A repair that fails, or leaves a foreign path, raises: the pass fails loudly
-  (LastUpdateException) instead of failing later at `git clean`."""
+  already uses for the overlay mount. A repair that leaves a foreign path raises, and main() counts the pass as a
+  failure (UpdateFailedCount, and the Offroad_UpdateFailed alert after 5)."""
+  global _repair_streak
   uid = os.getuid()
   if uid == 0:
     return  # root can clean anything; and `! -uid 0` would hand every comma file to root
   first = _foreign_owned(uid)
   if not first:
+    _repair_streak = 0
     return
+  _repair_streak += 1
+  staged_dropped = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
   cloudlog.warning(f"updated: files in {BASEDIR} owned by another user, first {first[0]}; repairing ownership")
   # overlayfs: the lower layer (BASEDIR) must not change under a mounted overlay. Take it down; the rest of
-  # init_overlay() then makes it again because OVERLAY_INIT is gone.
+  # init_overlay() then makes it again because OVERLAY_INIT is gone. That also deletes a staged update, so withdraw
+  # it first (before anything here can raise): with OVERLAY_INIT gone launch_chffrplus.sh will not install it, and
+  # the UI must not offer it.
+  Params().put_bool("UpdateAvailable", False)
+  set_consistent_flag(False)
   dismount_overlay()
   OVERLAY_INIT.unlink(missing_ok=True)
-  fixed = run(["sudo", "-n", "find", BASEDIR, "-xdev", "!", "-uid", str(uid), "-print",
-               "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"]).splitlines()
-  cloudlog.event("updated: repaired file ownership", count=len(fixed), paths=fixed[:20])
+  cmd = ["sudo", "-n", "find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print",
+         "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"]
+  try:
+    fixed = run(cmd).splitlines()
+  except subprocess.CalledProcessError as e:
+    # find's exit code alone does not decide (a path can vanish under chown); the check below does
+    fixed = (e.output or "").splitlines()
+    cloudlog.error(f"updated: ownership repair command failed, returncode={e.returncode}, output={(e.output or '')[-2000:]!r}")
+  cloudlog.event("updated: repaired file ownership", count=len(fixed), paths=fixed[:20],
+                 staged_update_dropped=staged_dropped, consecutive_passes=_repair_streak)
+  if _repair_streak >= REPAIR_ALERT_PASSES:
+    cloudlog.error(f"updated: ownership repair needed {_repair_streak} passes in a row; something keeps writing to "
+                   + f"{BASEDIR} as root, and every repair drops the staged update")
   left = _foreign_owned(uid)
   if left:
-    raise RuntimeError(f"ownership repair left {left[0]} owned by another user; git clean will fail")
+    raise RuntimeError(f"ownership repair left {left[0]} owned by another user ({len(fixed)} lines from the repair, "
+                       + f"first {fixed[:20]}); git clean will fail")
 
 
 def init_overlay() -> None:
@@ -393,6 +417,7 @@ class Updater:
     self.params = Params()
     self.branches = defaultdict(str)
     self._has_internet: bool = False
+    self.local_failure = False  # ownerfix2pnw: the pass failed before any network step; alert without has_internet
 
   @property
   def has_internet(self) -> bool:
@@ -493,7 +518,9 @@ class Updater:
     # retry was 75 min. Under the fetch backoff the 16th failure comes ~17.6 h later, so a device that never
     # stays up that long would never show the alert (Rule 2). The 5th failure lands at 5+10+20+40 = 75 min.
     # updlfs2pnw: a missing git-lfs fails every pass the same way, so show it at once
-    if exception is not None and ((failed_count > 4 and self.has_internet) or exception.startswith(GIT_LFS_MISSING)):
+    # ownerfix2pnw: a local failure (before any network step) alerts after 5 without has_internet
+    if exception is not None and ((failed_count > 4 and (self.has_internet or self.local_failure))
+                                  or exception.startswith(GIT_LFS_MISSING)):
       if build_metadata.tested_channel:
         extra_text = "Ensure the software is correctly installed. Uninstall and re-install if this error persists."
       else:
@@ -635,6 +662,10 @@ def main() -> None:
       # Attempt an update
       exception = None
       fetch_started = False
+      # ownerfix2pnw (review): a pass that fails before the count above (init_overlay, the ownership repair) was
+      # recorded as a success: UpdateFailedCount=0, LastUpdateTime=now. Such a failure is local, not a network one.
+      counted = False
+      updater.local_failure = False
       try:
         # TODO: reuse overlay from previous updated instance if it looks clean
         init_overlay()
@@ -648,6 +679,7 @@ def main() -> None:
           continue
 
         update_failed_count += 1
+        counted = True
 
         # check for update
         params.put("UpdaterState", "checking...")
@@ -678,6 +710,9 @@ def main() -> None:
           returncode=e.returncode
         )
         exception = f"command failed: {e.cmd}\n{e.output}"
+        if not counted:
+          update_failed_count += 1
+          updater.local_failure = True
         # keepstaged2pnw: stock unlinked OVERLAY_INIT on EVERY failure, so the next pass's init_overlay() ran
         # `rm -rf STAGING_ROOT`, deleting a finalized update that was waiting for the next reboot, and the device
         # downloaded the git pack, the LFS objects and any AGNOS image again. `git ls-remote` fails when the link
@@ -695,6 +730,9 @@ def main() -> None:
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
+        if not counted:
+          update_failed_count += 1
+          updater.local_failure = True
         cloudlog.event("updated: invalidated overlay after update failure", cmd=None, fetch_started=fetch_started)
         OVERLAY_INIT.unlink(missing_ok=True)
 
