@@ -1234,8 +1234,9 @@ class SelfdriveD:
     elif verdict == "suppressed":
       self._steer_sat_sup_touch(CS, desired_lat, ang_err, escaped=False)
 
-  def _pscm_inputs(self) -> tuple[bool, str]:
-    """pscmtakecontrol2pnw: (the PSCM reports LimitReached now, why the inputs are not trusted ("" = all trusted)).
+  def _pscm_inputs(self) -> tuple[bool | None, str]:
+    """pscmtakecontrol2pnw: (the PSCM reports LimitReached now, or None when the feed is not trusted; the reason to log).
+    The feed is never trusted while dead; only the LOG of it waits, at start.
     Before the feed was first live it counts as dead only after STEER_LIMIT_DARK_FRAMES, so card's 1-frame publish order
     at start is no false alarm (Carbon 0149c694 #7); once it was live, a dropout is reported at once (Carbon dc7a7caa #3)."""
     cs = self.sm['carStatePnw']
@@ -1245,7 +1246,7 @@ class SelfdriveD:
     self.steer_limit_dead_n += 1
     why = (f"carStatePnw alive={self.sm.alive['carStatePnw']} valid={self.sm.valid['carStatePnw']} " +
            f"seen={cs.pscmLatCtlLimSeen}")
-    return False, why if self.steer_limit_live_once or self.steer_limit_dead_n >= STEER_LIMIT_DARK_FRAMES else ""
+    return None, why if self.steer_limit_live_once or self.steer_limit_dead_n >= STEER_LIMIT_DARK_FRAMES else ""
 
   def _trusted_yaw(self) -> tuple[float | None, str]:
     """pscmtakecontrol2pnw: the calibrated IMU yaw rate, or None with the reason (Carbon 0149c694 #2: a stale or
@@ -1271,8 +1272,9 @@ class SelfdriveD:
     flag, why_flag = self._pscm_inputs()
     self.steer_limit_feed_log.update(self.sm.frame, why_flag)
     yaw, why_yaw = self._trusted_yaw()
-    why = [why_yaw, "" if self.sm.alive['modelV2'] and self.sm.valid['modelV2'] else "modelV2 not alive/valid"]
-    if not any(why):
+    why = [why_yaw, "" if self.sm.alive['modelV2'] and self.sm.valid['modelV2'] else "modelV2 not alive/valid",
+           "" if math.isfinite(CS.vEgo) else f"vEgo not finite ({CS.vEgo})"]   # before the clamp hides -inf
+    if flag is not None and not any(why):
       try:
         fired = self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, flag, self.sm['modelV2'])
         why.append(self.steer_limit.bad)

@@ -237,46 +237,33 @@ def _logs(monkeypatch):
   return out
 
 
-def test_reason_log_throttles_a_flicker(monkeypatch):
+def test_reason_log_flicker_logs_errors_only(monkeypatch):
+  """Carbon 768733b2 #1: a fault on every other frame kills the alert; every line must say so, as an error."""
   out = _logs(monkeypatch)
   rl = ReasonLog("inputs")
-  for f in range(1000):
+  for f in range(2000):
     rl.update(f, "x bad" if f % 2 else "")
-  assert len(out) == 1000 // LOG_EVERY_FRAMES                       # one line per 5 s, not 500
-  assert all("x bad" in m for _, m in out)
+  assert len(out) == 4                                            # one line per 5 s, not 1000
+  assert all(kind == "E" and "x bad" in m for kind, m in out)
 
 
 def test_reason_log_never_loses_a_short_fault(monkeypatch):
   out = _logs(monkeypatch)
   rl = ReasonLog("inputs")
   rl.update(0, "a bad")
-  rl.update(10, "")
-  rl.update(20, "b bad")                                          # short, inside the throttle
+  rl.update(20, "b bad")                                          # inside the throttle, over at once
   for f in range(21, LOG_EVERY_FRAMES + 1):
     rl.update(f, "")
-  assert out[0] == ("E", out[0][1]) and "a bad" in out[0][1]
-  assert len(out) == 2 and out[1][0] == "W" and "b bad" in out[1][1]   # live, and names the fault it missed
+  assert [k for k, _ in out] == ["E", "E"] and "a bad" in out[0][1] and "b bad" in out[1][1]
   for f in range(LOG_EVERY_FRAMES + 1, 3 * LOG_EVERY_FRAMES):
     rl.update(f, "")
-  assert len(out) == 2                                            # quiet when nothing changes
-  at = 3 * LOG_EVERY_FRAMES
-  rl.update(at, "c bad")                                          # logged at once: the throttle is open
-  rl.update(at + 1, "")
-  rl.update(at + 2, "d bad")                                      # over before the throttle allows a line
-  for f in range(at + 3, at + LOG_EVERY_FRAMES + 1):
-    rl.update(f, "")
-  assert len(out) == 4 and out[3][0] == "W" and "d bad" in out[3][1]
-  at += LOG_EVERY_FRAMES                                          # the last line said "live" here
-  rl.update(at + 1, "e bad")                                      # a fault inside the throttle, over at once:
-  for f in range(at + 2, at + LOG_EVERY_FRAMES + 1):              # the reason is back to the last line's
-    rl.update(f, "")
-  assert len(out) == 5 and "e bad" in out[4][1]
+  assert len(out) == 2                                            # quiet once nothing is wrong
 
 
-def test_reason_log_silent_at_start_when_live(monkeypatch):
+def test_reason_log_silent_when_live(monkeypatch):
   out = _logs(monkeypatch)
   rl = ReasonLog("inputs")
-  for f in range(10):
+  for f in range(3 * LOG_EVERY_FRAMES):
     rl.update(f, "")
   assert out == []
 
@@ -362,6 +349,7 @@ def test_selfdrived_feed_dropout_logged_after_start_grace(monkeypatch):
   errors, warns = [], []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.warning", lambda m, *a: warns.append(m))
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.exception", lambda m, *a: errors.append(m))
   with OpenpilotPrefix():
     sd = lightning()
     feed(sd, alive=False)
@@ -370,8 +358,33 @@ def test_selfdrived_feed_dropout_logged_after_start_grace(monkeypatch):
     drive(sd, 50)
     assert sum("carStatePnw alive=False" in e for e in errors) == 1
     feed(sd)
-    drive(sd, LOG_EVERY_FRAMES)
-    assert sum("carStatePnw: live" in w for w in warns) == 1
+    drive(sd, 2 * LOG_EVERY_FRAMES)
+    # 2: the dead frames after the first line are named once more, then quiet; never a "live" line
+    assert sum("carStatePnw" in e for e in errors) == 2 and not any("pscmtakecontrol2pnw" in w and "live" in w for w in warns)
+
+
+def test_selfdrived_dead_feed_skips_the_step():
+  """Carbon 768733b2 #2: a flag seen before the feed died must not fire later, nor shortfall frames counted while it
+  was dead fire the moment it is back."""
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd)
+    drive(sd, 10, yaw=made(RIGHT))                         # flag seen, the truck makes the turn
+    feed(sd, valid=False)
+    sd.sm.data['modelV2'] = wide(RIGHT)                    # then wide while the feed is dead
+    assert drive(sd, 100) == []
+    feed(sd)                                               # back: needs a fresh hold
+    first = sd.sm.frame + 1
+    fired = drive(sd, 100)
+    assert fired and fired[0] - first == HOLD_FRAMES - 1
+
+
+def test_selfdrived_feed_dead_at_start_skips_the_step_but_logs_later():
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd, alive=False)
+    drive(sd, 10)
+    assert sd.steer_limit._last_frame == -1                # never stepped
 
 
 def test_selfdrived_tesla_has_no_pscm_rule():
@@ -382,7 +395,7 @@ def test_selfdrived_tesla_has_no_pscm_rule():
     assert drive(sd, 120) == []
 
 
-@pytest.mark.parametrize("kw", [{"v": float("nan")}, {"yaw": float("nan")}])
+@pytest.mark.parametrize("kw", [{"v": float("nan")}, {"v": float("-inf")}, {"v": float("inf")}, {"yaw": float("nan")}])
 def test_selfdrived_non_finite_input_is_logged_throttled(monkeypatch, kw):
   errors = []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
@@ -390,7 +403,7 @@ def test_selfdrived_non_finite_input_is_logged_throttled(monkeypatch, kw):
     sd = lightning()
     feed(sd)
     assert drive(sd, 2 * LOG_EVERY_FRAMES, **kw) == []
-  assert sum("not finite" in e for e in errors) == 1
+  assert sum("not finite" in e for e in errors) == 2             # one per 5 s
 
 
 def test_selfdrived_step_failure_logged_per_episode(monkeypatch):

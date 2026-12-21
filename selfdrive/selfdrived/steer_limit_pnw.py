@@ -74,27 +74,22 @@ def non_finite(desired_lateral_accel: float, speed: float, yaw_rate: float, mode
 
 
 class ReasonLog:
-  """One throttled log line for why Take Control at the PSCM limit cannot decide: at most one per LOG_EVERY_FRAMES,
-  naming the current reasons and every other one seen since the last line, so a short fault is never lost and a
-  flickering one never floods the 100 Hz loop. selfdrived keeps one per cause, so neither silences the other."""
+  """One throttled error line for why Take Control at the PSCM limit cannot decide: at most one per LOG_EVERY_FRAMES,
+  naming every reason seen since the last line, so a short fault is never lost and a flickering one never floods the
+  100 Hz loop. Reasons only: no "live again" line, which a flickering fault could make the only line logged.
+  selfdrived keeps one per cause, so neither silences the other."""
   def __init__(self, name: str):
     self.name = name
-    self._logged = ""         # the reasons the last line named ("" = live)
     self._seen: set[str] = set()
     self._at: int | None = None
 
   def update(self, frame: int, why: str) -> None:
     if why:
       self._seen.add(why)
-    others = sorted(self._seen - {why})
-    if (why == self._logged and not others) or (self._at is not None and frame - self._at < LOG_EVERY_FRAMES):
+    if not self._seen or (self._at is not None and frame - self._at < LOG_EVERY_FRAMES):
       return
-    extra = f" (also since the last line: {' | '.join(others)})" if others else ""
-    if why:
-      cloudlog.error(f"pscmtakecontrol2pnw {self.name}: {why}{extra} -- Take Control at the PSCM limit is DARK")
-    else:
-      cloudlog.warning(f"pscmtakecontrol2pnw {self.name}: live{extra} -- Take Control at the PSCM limit is armed")
-    self._logged, self._seen, self._at = why, set(), frame
+    cloudlog.error(f"pscmtakecontrol2pnw {self.name}: {' | '.join(sorted(self._seen))} -- Take Control at the PSCM limit is DARK")
+    self._seen, self._at = set(), frame
 
 
 def outer_clearance(model, desired_lateral_accel: float) -> float | None:
