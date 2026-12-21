@@ -510,6 +510,7 @@ CONFIGS = [
     ignore=["logMonoTime"],
     should_recv_callback=MessageBasedRcvCallback("cameraOdometry"),
     tolerance=NUMPY_TOLERANCE,
+    processing_time=0.01,  # locodo2pnw: commaai 1c1437579
   ),
   ProcessConfig(
     proc_name="paramsd",

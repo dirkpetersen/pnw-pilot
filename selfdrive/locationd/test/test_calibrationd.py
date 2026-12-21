@@ -46,7 +46,7 @@ class TestCalibrationd:
 
   def test_calibration_basics(self):
     c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_WANTED)
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_WANTED + 1))
     assert c.valid_blocks == INPUTS_WANTED
     np.testing.assert_allclose(c.rpy, np.zeros(3))
     np.testing.assert_allclose(c.height, HEIGHT_INIT)
@@ -86,7 +86,7 @@ class TestCalibrationd:
 
   def test_calibration_auto_reset(self):
     c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
     assert c.valid_blocks == INPUTS_NEEDED
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=1e-3)
     process_messages(c, [0.0, MAX_ALLOWED_PITCH_SPREAD*0.9, MAX_ALLOWED_YAW_SPREAD*0.9], BLOCK_SIZE + 10)
@@ -94,19 +94,40 @@ class TestCalibrationd:
     assert c.cal_status == log.LiveCalibrationData.Status.calibrated
 
     c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
     assert c.valid_blocks == INPUTS_NEEDED
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0])
     process_messages(c, [0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0], BLOCK_SIZE + 10)
-    assert c.valid_blocks == 1
+    assert c.valid_blocks == 0
     assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
     np.testing.assert_allclose(c.rpy, [0.0, MAX_ALLOWED_PITCH_SPREAD*1.1, 0.0], atol=1e-2)
 
     c = Calibrator(param_put=False)
-    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
     assert c.valid_blocks == INPUTS_NEEDED
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0])
     process_messages(c, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], BLOCK_SIZE + 10)
-    assert c.valid_blocks == 1
+    assert c.valid_blocks == 0
     assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], atol=1e-2)
+
+  def test_bad_first_block_no_false_remount(self):
+    # calseed2pnw: after a wipe (calswap2pnw car swap) the first block is measured through the default
+    # warp and can be far off. It must only move the warp, not be saved, so the spread check does not
+    # raise recalibrating ("Device Remount Detected") when the device did not move.
+    c = Calibrator(param_put=False)
+    true_rpy = np.array([0.0, 0.08, 0.0])
+    bad_first_pitch = true_rpy[1] - 1.5 * MAX_ALLOWED_PITCH_SPREAD
+    process_messages(c, [0.0, bad_first_pitch, 0.0], BLOCK_SIZE)
+    assert c.valid_blocks == 0
+    assert c.seeded
+    np.testing.assert_allclose(c.rpy[1], bad_first_pitch, atol=1e-3)
+    statuses = set()
+    for _ in range(BLOCK_SIZE * (INPUTS_NEEDED + 2)):
+      # camera odometry sees the true mount through the current warp
+      process_messages(c, true_rpy - c.get_smooth_rpy(), 1)
+      statuses.add(c.cal_status)
+    assert c.valid_blocks >= INPUTS_NEEDED
+    assert log.LiveCalibrationData.Status.recalibrating not in statuses
+    assert c.cal_status == log.LiveCalibrationData.Status.calibrated
+    np.testing.assert_allclose(c.rpy, true_rpy, atol=np.radians(0.5))

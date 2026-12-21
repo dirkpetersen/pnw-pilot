@@ -1,8 +1,9 @@
 import random
 import numpy as np
 
-from cereal import messaging
-from openpilot.selfdrive.locationd.paramsd import retrieve_initial_vehicle_params, migrate_cached_vehicle_params_if_needed
+from cereal import messaging, car
+from openpilot.selfdrive.locationd.paramsd import retrieve_initial_vehicle_params, migrate_cached_vehicle_params_if_needed, \
+                                                 VehicleParamsLearner
 from openpilot.selfdrive.locationd.models.car_kf import CarKalman
 from openpilot.selfdrive.locationd.test.test_locationd_scenarios import TEST_ROUTE
 from openpilot.selfdrive.test.process_replay.migration import migrate, migrate_carParams
@@ -65,3 +66,16 @@ class TestParamsd:
     migrate_cached_vehicle_params_if_needed(params)
     assert params.get("LiveParameters") is None
     assert params.get("LiveParametersV2") is None
+
+  def test_no_learning_in_reverse(self):
+    # locodo2pnw: commaai 612d97cfd. Parking moves in reverse must not teach steer ratio / angle offset.
+    CP = car.CarParams(mass=2000., rotationalInertia=3000., wheelbase=3.0, centerToFront=1.5,
+                       tireStiffnessFront=200000., tireStiffnessRear=200000., steerRatio=15.)
+    learner = VehicleParamsLearner(CP, 15., 1., 0.)
+    for gear, expected in ((car.CarState.GearShifter.drive, True), (car.CarState.GearShifter.reverse, False)):
+      cs = messaging.new_message('carState')
+      cs.carState.vEgo = 3.0
+      cs.carState.steeringAngleDeg = 5.0
+      cs.carState.gearShifter = gear
+      learner.handle_log(1.0, 'carState', cs.carState)
+      assert learner.active == expected, gear
