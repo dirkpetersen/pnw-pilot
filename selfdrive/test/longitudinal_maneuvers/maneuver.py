@@ -1,9 +1,11 @@
 import numpy as np
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
 
 # stophold2pnw: the planner holds a released stop for one 0.05 s frame. A literal on purpose: a longer hold in
 # stop_hold.py must fail this harness so a person decides, not pass because the harness follows the constant.
 MAX_NOT_STARTING_FRAMES = 1
-from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
 
 
 class Maneuver:
@@ -19,6 +21,10 @@ class Maneuver:
     self.prob_throttle_values = kwargs.get("prob_throttle_values", [1.0 for i in range(len(self.breakpoints))])
     self.cruise_values = kwargs.get("cruise_values", [50.0 for i in range(len(self.breakpoints))])
     self.pitch_values = kwargs.get("pitch_values", [0.0 for i in range(len(self.breakpoints))])
+    # lead2pnw: the model's lead speed profile; default = the real lead (a correct model). A different profile
+    # simulates a wrong model (commaai 783741475 adversarial maneuvers).
+    self.model_breakpoints = kwargs.get("model_breakpoints", self.breakpoints)
+    self.model_speed_lead_values = kwargs.get("model_speed_lead_values", self.speed_lead_values)
 
     self.only_lead2 = kwargs.get("only_lead2", False)
     self.only_radar = kwargs.get("only_radar", False)
@@ -28,6 +34,7 @@ class Maneuver:
     self.e2e = kwargs.get("e2e", False)
     self.personality = kwargs.get("personality", 0)
     self.force_decel = kwargs.get("force_decel", False)
+    self.radar_track = kwargs.get("radar_track", False)  # lead2pnw
 
     self.duration = duration
     self.title = title
@@ -43,6 +50,7 @@ class Maneuver:
       e2e=self.e2e,
       personality=self.personality,
       force_decel=self.force_decel,
+      radar_track=self.radar_track,
     )
 
     valid = True
@@ -54,7 +62,10 @@ class Maneuver:
       cruise = np.interp(plant.current_time, self.breakpoints, self.cruise_values)
       pitch = np.interp(plant.current_time, self.breakpoints, self.pitch_values)
       prob_throttle = np.interp(plant.current_time, self.breakpoints, self.prob_throttle_values)
-      log = plant.step(speed_lead, prob_lead, cruise, pitch, prob_throttle)
+      t_future = plant.current_time + np.asarray(ModelConstants.LEAD_T_IDXS)
+      model_v = np.interp(t_future, self.model_breakpoints, self.model_speed_lead_values)
+      model_a = (model_v - np.interp(t_future - DT_MDL, self.model_breakpoints, self.model_speed_lead_values)) / DT_MDL
+      log = plant.step(speed_lead, prob_lead, cruise, pitch, prob_throttle, model_lead=(model_v, model_a))
 
       d_rel = log['distance_lead'] - log['distance'] if self.lead_relevancy else 200.
       v_rel = speed_lead - log['speed'] if self.lead_relevancy else 0.

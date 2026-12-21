@@ -9,7 +9,7 @@ from openpilot.common.realtime import Ratekeeper, DT_MDL
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU
+from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU, KalmanParams, RADAR_TO_CAMERA, Track
 
 
 class _PlantSubMaster(dict):
@@ -47,7 +47,7 @@ class Plant:
   messaging_initialized = False
 
   def __init__(self, lead_relevancy=False, speed=0.0, distance_lead=2.0,
-               enabled=True, only_lead2=False, only_radar=False, e2e=False, personality=0, force_decel=False):
+               enabled=True, only_lead2=False, only_radar=False, e2e=False, personality=0, force_decel=False, radar_track=False):
     self.rate = 1. / DT_MDL
 
     if not Plant.messaging_initialized:
@@ -59,6 +59,10 @@ class Plant:
       Plant.messaging_initialized = True
 
     self.v_lead_prev = 0.0
+    # lead2pnw: radar_track=True filters the lead with radard's Track (aLeadK, learned aLeadTau), as commaai 783741475's
+    # harness. Opt-in: its Kalman lag delays a resume by ~0.3 s, which the strict ensure_start check of the old maneuvers rejects.
+    self.radar_track = radar_track
+    self.track = None
 
     self.distance = 0.
     self.speed = speed
@@ -89,7 +93,7 @@ class Plant:
   def current_time(self):
     return float(self.rk.frame) / self.rate
 
-  def step(self, v_lead=0.0, prob_lead=1.0, v_cruise=50., pitch=0.0, prob_throttle=1.0):
+  def step(self, v_lead=0.0, prob_lead=1.0, v_cruise=50., pitch=0.0, prob_throttle=1.0, model_lead=None):
     # ******** publish a fake model going straight and fake calibration ********
     # note that this is worst case for MPC, since model will delay long mpc by one time step
     radar = messaging.new_message('radarState')
@@ -123,12 +127,20 @@ class Plant:
     lead.vRel = float(v_rel)
     lead.aRel = float(a_lead - self.acceleration)
     lead.vLead = float(v_lead)
-    lead.vLeadK = float(v_lead)
-    lead.aLeadK = float(a_lead)
-    # TODO use real radard logic for this
-    lead.aLeadTau = float(_LEAD_ACCEL_TAU)
+    if self.radar_track:
+      if self.track is None:
+        self.track = Track(0, float(v_lead), KalmanParams(DT_MDL))
+      self.track.update(float(d_rel), 0.0, float(v_rel), float(v_lead), 1.0)
+      lead.vLeadK = self.track.vLeadK
+      lead.aLeadK = self.track.aLeadK
+      lead.aLeadTau = float(self.track.aLeadTau.x)
+    else:
+      lead.vLeadK = float(v_lead)
+      lead.aLeadK = float(a_lead)
+      # TODO use real radard logic for this
+      lead.aLeadTau = float(_LEAD_ACCEL_TAU)
     lead.status = status
-    lead.modelProb = float(prob_lead)
+    lead.modelProb = 0.0 if self.only_radar else float(prob_lead)  # lead2pnw: a radar-only lead has no model prob
     if not self.only_lead2:
       radar.radarState.leadOne = lead
     radar.radarState.leadTwo = lead
@@ -148,6 +160,19 @@ class Plant:
     acceleration.x = [float(x) for x in np.zeros_like(ModelConstants.T_IDXS)]
     model.modelV2.acceleration = acceleration
     model.modelV2.meta.disengagePredictions.gasPressProbs = [float(prob_throttle) for _ in range(6)]
+
+    # lead2pnw: the model's lead trajectory, (v, a) at ModelConstants.LEAD_T_IDXS, as commaai 783741475 does in its harness.
+    # None publishes no leadsV3 (the old harness). The model never sees a radar-only lead (only_radar).
+    if model_lead is not None:
+      model_v, model_a = model_lead
+      model_x = d_rel + RADAR_TO_CAMERA + np.cumsum(np.diff(ModelConstants.LEAD_T_IDXS, prepend=0.) * np.asarray(model_v))
+      for j, ml in enumerate(model.modelV2.init('leadsV3', len(ModelConstants.LEAD_T_OFFSETS))):
+        ml.prob = 0.0 if self.only_radar or (self.only_lead2 and j != 1) else float(prob_lead)
+        ml.probTime = ModelConstants.LEAD_T_OFFSETS[j]
+        ml.t = ModelConstants.LEAD_T_IDXS
+        ml.x = [float(x) for x in model_x]
+        ml.v = [float(v) for v in model_v]
+        ml.a = [float(a) for a in model_a]
 
     control.controlsState.longControlState = LongCtrlState.pid if self.enabled else LongCtrlState.off
     ss.selfdriveState.experimentalMode = self.e2e

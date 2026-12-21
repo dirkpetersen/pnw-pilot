@@ -300,8 +300,10 @@ class LongitudinalPlanner:
       baseline=get_T_FOLLOW(personality),
       dt=self.dt,
     )
+    # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475)
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                     t_follow_override=t_follow_override)
+                     t_follow_override=t_follow_override,
+                     model_v2=sm['modelV2'] if self.CP.openpilotLongitudinalControl else None)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
