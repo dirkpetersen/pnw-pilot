@@ -26,10 +26,10 @@ is laneLines[2]. BluePilot's source takes accel > 0 as a left turn and so checks
 A curve is one turn direction: when the asked turn changes side (an S-bend can step from +2 to -1.2 m/s^2 in one 20 Hz
 model update) or drops below TURNING, the curve state starts over (Carbon dc7a7caa #1).
 
-Inputs must be finite (Carbon dc7a7caa #2). A non-finite PRIMARY input (desired_lateral_accel, speed) raises
-ValueError; that frame still counts as seen, so the next good frame continues the curve. A non-finite SECONDARY input
-(the yaw rate, a lane line) only turns its own rule off for that frame and is named in `degraded`, which selfdrived
-logs (Rule 2), so the other rule stays live.
+Bad inputs, kept simple on purpose (Carbon bf0898b0): selfdrived calls this only when every input is trusted (else it
+skips the frame, and the gap starts the curve over). A non-finite input (the yaw rate, the speed, the asked turn or
+either lane line, turning or not) starts the curve over too, returns False and is named in `bad`. So no state ever
+spans a bad frame; an active alert drops and re-arms. ReasonLog reports both (Rule 2), throttled.
 
 Not ported: BluePilot's optional quiet "Steering at Limit" note (off by default there).
 Numbers are BluePilot's, from five steering modules (Super Duty, F-150, Escape, Mach-E); HALF_WIDTH is a full-size
@@ -40,6 +40,7 @@ from collections import deque
 
 from cereal import log
 from openpilot.common.realtime import DT_CTRL
+from openpilot.common.swaglog import cloudlog
 
 LIMIT_REACHED = 2  # LatCtlLim_D_Stat: 0 LimitNotReached, 1 LimitClose, 2 LimitReached, 3 LimitWithDriverActive
 
@@ -58,19 +59,49 @@ HOLD_FRAMES = int(round(HOLD / DT_CTRL))
 LAG_FRAMES = int(round(LAG / DT_CTRL)) + 1
 NEAR_HOLD_FRAMES = int(round(NEAR_HOLD / DT_CTRL))
 RELEASE_FRAMES = int(round(RELEASE / DT_CTRL))
+LOG_EVERY_FRAMES = int(round(5.0 / DT_CTRL))   # ReasonLog: at most one line per 5 s
 
 
-def _finite(name: str, x: float) -> float:
-  if not math.isfinite(x):
-    raise ValueError(f"{name} is not finite ({x})")
-  return x
+def non_finite(desired_lateral_accel: float, speed: float, yaw_rate: float, model) -> str:
+  """The inputs that are not finite, by name ("" = none). Both lane lines, so a bad one is seen on a straight too."""
+  vals = [("desired_lateral_accel", desired_lateral_accel), ("speed", speed), ("yaw_rate", yaw_rate)]
+  if len(model.laneLines) >= 3 and len(model.laneLineProbs) >= 3:
+    for i in (1, 2):
+      vals.append((f"laneLineProbs[{i}]", model.laneLineProbs[i]))
+      if len(model.laneLines[i].y):
+        vals.append((f"laneLines[{i}].y[0]", model.laneLines[i].y[0]))
+  return "; ".join(f"{n} not finite ({x})" for n, x in vals if not math.isfinite(x))
+
+
+class ReasonLog:
+  """One throttled log line for why Take Control at the PSCM limit cannot decide: at most one per LOG_EVERY_FRAMES,
+  naming the current reasons and every other one seen since the last line, so a short fault is never lost and a
+  flickering one never floods the 100 Hz loop. selfdrived keeps one per cause, so neither silences the other."""
+  def __init__(self, name: str):
+    self.name = name
+    self._logged = ""         # the reasons the last line named ("" = live)
+    self._seen: set[str] = set()
+    self._at: int | None = None
+
+  def update(self, frame: int, why: str) -> None:
+    if why:
+      self._seen.add(why)
+    others = sorted(self._seen - {why})
+    if (why == self._logged and not others) or (self._at is not None and frame - self._at < LOG_EVERY_FRAMES):
+      return
+    extra = f" (also since the last line: {' | '.join(others)})" if others else ""
+    if why:
+      cloudlog.error(f"pscmtakecontrol2pnw {self.name}: {why}{extra} -- Take Control at the PSCM limit is DARK")
+    else:
+      cloudlog.warning(f"pscmtakecontrol2pnw {self.name}: live{extra} -- Take Control at the PSCM limit is armed")
+    self._logged, self._seen, self._at = why, set(), frame
 
 
 def outer_clearance(model, desired_lateral_accel: float) -> float | None:
   """From the truck's side to the lane line outside the turn, m (negative: over it). None without a line the model is
   sure of, or during a lane change. y is positive to the right; a RIGHT turn (accel > 0) runs wide LEFT, so its outer
   line is laneLines[1] (y < 0); a left turn's is laneLines[2] (y > 0)."""
-  if model is None or len(model.laneLines) < 3 or len(model.laneLineProbs) < 3:
+  if len(model.laneLines) < 3 or len(model.laneLineProbs) < 3:
     return None
   if model.meta.laneChangeState in LANE_CHANGING:
     return None
@@ -79,10 +110,9 @@ def outer_clearance(model, desired_lateral_accel: float) -> float | None:
   points = model.laneLines[i].y
   if len(points) == 0:
     return None
-  if _finite(f"laneLineProbs[{i}]", model.laneLineProbs[i]) < LINE_PROB:
+  if model.laneLineProbs[i] < LINE_PROB:
     return None
-  y = _finite(f"laneLines[{i}].y[0]", points[0])
-  return (-y if right else y) - HALF_WIDTH
+  return (-points[0] if right else points[0]) - HALF_WIDTH
 
 
 class SteerLimitPnw:
@@ -91,7 +121,7 @@ class SteerLimitPnw:
     self._last_frame = -1
     self._reset()
     self.reason = ""          # why it fired: "shortfall" or "laneLine" (for the log)
-    self.degraded = ""        # the secondary inputs dropped this frame as non-finite ("" = none)
+    self.bad = ""             # the non-finite inputs this frame ("" = none)
 
   def _reset(self) -> None:
     self._requests.clear()
@@ -106,35 +136,20 @@ class SteerLimitPnw:
     self._firing = False
     self._quiet = 0           # while firing: frames neither short nor near the line
 
-  def saturated(self, frame: int, desired_lateral_accel: float, speed: float, yaw_rate: float | None,
-                at_limit_flag: bool, model=None) -> bool:
-    """Whether steerSaturated is raised this frame. Call on EVERY frame inside selfdrived's gate, whether or not
-    openpilot's own check fires; a missed frame means the gate closed, and the alert starts over.
-    yaw_rate: the calibrated IMU's, rad/s, + right like desired_lateral_accel (None: no trusted pose). at_limit_flag:
-    the PSCM reports LimitReached this frame. model: modelV2 for its lane lines (None: no trusted model).
-    Raises ValueError on a non-finite desired_lateral_accel or speed; non-finite secondary inputs: see `degraded`."""
-    try:
-      _finite("desired_lateral_accel", desired_lateral_accel)
-      _finite("speed", speed)
-    except ValueError:
-      self._last_frame = frame   # a bad frame is no gate gap: the next good frame continues this curve
-      raise
-    dropped = []
-    if yaw_rate is not None and not math.isfinite(yaw_rate):
-      dropped.append(f"yaw_rate is not finite ({yaw_rate})")
-      yaw_rate = None
-    turning = abs(desired_lateral_accel) > TURNING
-    clearance = None
-    if turning:
-      try:
-        clearance = outer_clearance(model, desired_lateral_accel)
-      except ValueError as e:
-        dropped.append(str(e))
-    self.degraded = "; ".join(dropped)
-
-    if frame != self._last_frame + 1:
+  def saturated(self, frame: int, desired_lateral_accel: float, speed: float, yaw_rate: float, at_limit_flag: bool,
+                model) -> bool:
+    """Whether steerSaturated is raised this frame. Call on EVERY frame inside selfdrived's gate with trusted inputs,
+    whether or not openpilot's own check fires; a missed frame means the gate closed or an input was not trusted, and
+    the alert starts over. yaw_rate: the calibrated IMU's, rad/s, + right like desired_lateral_accel. at_limit_flag:
+    the PSCM reports LimitReached this frame. model: modelV2, for its lane lines. A non-finite input: see `bad`."""
+    self.bad = non_finite(desired_lateral_accel, speed, yaw_rate, model)
+    if self.bad or frame != self._last_frame + 1:
       self._reset()
     self._last_frame = frame
+    if self.bad:
+      return False
+    turning = abs(desired_lateral_accel) > TURNING
+    clearance = outer_clearance(model, desired_lateral_accel) if turning else None
     side = (1 if desired_lateral_accel > 0 else -1) if turning else 0
     if side != self._side:
       self._new_curve(side)
@@ -145,7 +160,7 @@ class SteerLimitPnw:
     request = min(abs(a) for a in self._requests) if same_side else 0.
 
     short_now = False
-    if yaw_rate is None or request <= TURNING:
+    if request <= TURNING:
       self._short_frames = 0
     else:
       delivered = yaw_rate * speed * (1. if desired_lateral_accel > 0 else -1.)  # along the turn asked for (both + right)

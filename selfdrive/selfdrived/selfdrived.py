@@ -29,7 +29,7 @@ from openpilot.selfdrive.selfdrived.mads_pnw import (MadsPnw, has_blocking_event
 from openpilot.selfdrive.selfdrived.madsquiet_pnw import ChimeDecision, MadsQuiet, apply_chime_decision
 from openpilot.selfdrive.selfdrived.sharp_turn_pnw import SharpTurnHands, ego_lane_prob, plan_curvature  # handsready2pnw
 from openpilot.selfdrive.selfdrived.wheel_weight_pnw import LEFT, RIGHT, WheelWeight  # wheelweight2pnw
-from openpilot.selfdrive.selfdrived.steer_limit_pnw import LIMIT_REACHED, SteerLimitPnw  # pscmtakecontrol2pnw
+from openpilot.selfdrive.selfdrived.steer_limit_pnw import LIMIT_REACHED, LOG_EVERY_FRAMES, ReasonLog, SteerLimitPnw  # pscmtakecontrol2pnw
 from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
@@ -245,7 +245,9 @@ class SelfdriveD:
     self.steer_sat_sup_seen = False         # the open episode had >= 1 genuinely suppressed frame (so it gets Suppressed records)
     # pscmtakecontrol2pnw: None = the car's PSCM reports no lateral limit (the Tesla), so only openpilot's own check runs.
     self.steer_limit = None
-    self.steer_limit_why = ""      # last logged reason the inputs are not trusted ("" = all live)
+    self.steer_limit_feed_log = ReasonLog("carStatePnw")   # its own throttle, so the other log never silences it
+    self.steer_limit_input_log = ReasonLog("inputs")
+    self.steer_limit_err_at = None   # frame of the last logged step failure
     self.steer_limit_dead_n = 0    # gate frames the carStatePnw feed was dead before it was first live
     self.steer_limit_live_once = False
     self.steer_limit_err = 0
@@ -1259,31 +1261,28 @@ class SelfdriveD:
     return float(self.calibrated_pose.angular_velocity.yaw), ""
 
   def _steer_limit_step(self, CS, desired_lat: float) -> bool:
-    """pscmtakecontrol2pnw: one step of steer_limit_pnw.SteerLimitPnw. False on a car without it. Every change of which
-    inputs are not trusted is logged, with the secondary inputs the helper dropped as non-finite; an untrusted model
-    skips the step (the helper starts over), an untrusted pose only turns the shortfall rule off. A failure (a
-    non-finite primary input raises) is logged, throttled, and reads False: openpilot's own check is unaffected."""
+    """pscmtakecontrol2pnw: one step of steer_limit_pnw.SteerLimitPnw. False on a car without it. Any untrusted input
+    skips the step (the frame gap starts the helper's curve over); the helper does the same for a non-finite one. The
+    reasons go to two throttled logs (the carStatePnw feed, the rest). A failure is logged, at most once per 5 s, and
+    reads False: openpilot's own check is unaffected."""
     if self.steer_limit is None:
       return False
-    try:
-      flag, why_flag = self._pscm_inputs()
-      yaw, why_yaw = self._trusted_yaw()
-      model_ok = self.sm.alive['modelV2'] and self.sm.valid['modelV2']
-      fired = model_ok and self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, flag,
-                                                      self.sm['modelV2'])
-      dropped = self.steer_limit.degraded if model_ok else ""
-      why = "; ".join(w for w in (why_flag, why_yaw, "" if model_ok else "modelV2 not alive/valid", dropped) if w)
-      if why != self.steer_limit_why:
-        if why:
-          cloudlog.error(f"pscmtakecontrol2pnw: {why} -- Take Control at the PSCM limit is degraded or DARK")
-        elif self.steer_limit_why:   # not at start: the flag feed may still be in its grace period then
-          cloudlog.warning("pscmtakecontrol2pnw: all inputs live -- Take Control at the PSCM limit is armed")
-        self.steer_limit_why = why
-    except Exception:
-      self.steer_limit_err += 1
-      if self.steer_limit_err == 1 or self.steer_limit_err % 1000 == 0:
-        cloudlog.exception(f"pscmtakecontrol2pnw: step FAILED ({self.steer_limit_err} frames) -- Take Control at the PSCM limit NOT deciding")
-      return False
+    fired = False
+    flag, why_flag = self._pscm_inputs()
+    self.steer_limit_feed_log.update(self.sm.frame, why_flag)
+    yaw, why_yaw = self._trusted_yaw()
+    why = [why_yaw, "" if self.sm.alive['modelV2'] and self.sm.valid['modelV2'] else "modelV2 not alive/valid"]
+    if not any(why):
+      try:
+        fired = self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, flag, self.sm['modelV2'])
+        why.append(self.steer_limit.bad)
+      except Exception:
+        self.steer_limit_err += 1
+        why.append("step FAILED")
+        if self.steer_limit_err_at is None or self.sm.frame - self.steer_limit_err_at >= LOG_EVERY_FRAMES:
+          self.steer_limit_err_at = self.sm.frame
+          cloudlog.exception(f"pscmtakecontrol2pnw: step FAILED ({self.steer_limit_err} frames so far) -- Take Control at the PSCM limit NOT deciding")
+    self.steer_limit_input_log.update(self.sm.frame, "; ".join(w for w in why if w))
     if fired and self.last_steer_saturated_frame != self.sm.frame - 1:
       # once per rising edge: the alert itself is logged by the takecontrol2pnw recorder in step()
       cloudlog.warning("pscmtakecontrol2pnw: Take Control at the PSCM limit (%s) v=%.1f desiredLat=%.2f",

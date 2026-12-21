@@ -14,7 +14,8 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived import steer_limit_pnw as slp
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.selfdrive.selfdrived.selfdrived import STEER_LIMIT_DARK_FRAMES, SelfdriveD
-from openpilot.selfdrive.selfdrived.steer_limit_pnw import HOLD_FRAMES, NEAR_HOLD_FRAMES, RELEASE_FRAMES, SteerLimitPnw
+from openpilot.selfdrive.selfdrived.steer_limit_pnw import (HOLD_FRAMES, LOG_EVERY_FRAMES, NEAR_HOLD_FRAMES, RELEASE_FRAMES,
+                                                            ReasonLog, SteerLimitPnw)
 
 EventName = log.OnroadEvent.EventName
 LCS = log.LaneChangeState
@@ -48,10 +49,11 @@ def hug(side):
   return model(left_y=-2.8, right_y=1.05) if side == RIGHT else model(left_y=-1.05, right_y=2.8)
 
 
-def run(sl, frames, side=RIGHT, ask=ASK, yaw="short", flag=True, mdl=None, start=0):
-  """Returns the frames (offset from start) that fired."""
+def run(sl, frames, side=RIGHT, ask=ASK, yaw="short", flag=True, mdl=None, start=0, speed=V):
+  """Returns the frames (offset from start) that fired. mdl None: centred in the lane."""
   y = short(side) if yaw == "short" else made(side) if yaw == "made" else yaw
-  return [i for i in range(frames) if sl.saturated(start + i, side * ask, V, y, flag, mdl)]
+  mdl = model() if mdl is None else mdl
+  return [i for i in range(frames) if sl.saturated(start + i, side * ask, speed, y, flag, mdl)]
 
 
 # ---------------------------------------------------------------- the rule
@@ -69,7 +71,6 @@ def test_shortfall_at_the_limit_fires_after_hold(side):
 def test_no_alert_without_the_flag_or_while_making_the_turn_or_without_a_pose(side):
   assert run(SteerLimitPnw(), 300, side, flag=False) == []
   assert run(SteerLimitPnw(), 300, side, yaw="made") == []
-  assert run(SteerLimitPnw(), 300, side, yaw=None) == []
 
 
 def test_not_turning_no_alert():
@@ -178,46 +179,106 @@ def test_s_bend_flag_from_the_first_half_does_not_count_in_the_second():
   assert run(sl, 100, LEFT, ask=1.5, yaw="made", flag=False, mdl=wide(LEFT), start=20) == []
 
 
-# ---------------------------------------------------------------- non-finite inputs (Rule 2, Carbon dc7a7caa #2)
+# ---------------------------------------------------------------- bad inputs (Rule 2, Carbon bf0898b0)
 
-@pytest.mark.parametrize("kw", [{"ask": float("nan")}, {"speed": float("nan")}, {"speed": float("inf")}])
-def test_non_finite_primary_raises_and_the_next_frame_continues(kw):
-  sl = SteerLimitPnw()
-  run(sl, HOLD_FRAMES - 1)                                     # one frame short of firing
-  with pytest.raises(ValueError):
-    sl.saturated(HOLD_FRAMES - 1, kw.get("ask", ASK), kw.get("speed", V), short(RIGHT), True, None)
-  # the bad frame is not a gate gap and changed no curve state: the next frame (as selfdrived counts) fires
-  assert sl.saturated(HOLD_FRAMES, ASK, V, short(RIGHT), True, None)
-
-
-def test_non_finite_secondary_input_keeps_a_firing_alert():
-  sl = SteerLimitPnw()
-  assert run(sl, 80)
-  m = wide(RIGHT)
-  m.laneLines[1].y = [float("nan")]
-  assert sl.saturated(80, ASK, V, short(RIGHT), True, m)       # lane line dropped, shortfall still live
-  assert "laneLines[1]" in sl.degraded
-  assert sl.saturated(81, ASK, V, float("nan"), False, wide(RIGHT))   # yaw dropped: still held (near the line)
-  assert "yaw_rate" in sl.degraded
-  assert sl.saturated(82, ASK, V, short(RIGHT), True, None) and sl.degraded == ""
-
-
-def test_non_finite_yaw_leaves_the_lane_line_rule():
-  sl = SteerLimitPnw()
-  run(sl, 20, yaw=float("nan"), mdl=model())
-  assert run(sl, 100, yaw=float("nan"), flag=False, mdl=wide(RIGHT), start=20)
-  assert sl.reason == "laneLine"
-
-
-@pytest.mark.parametrize("field", ["y", "prob"])
-def test_non_finite_lane_line_leaves_the_shortfall_rule(field):
-  m = wide(RIGHT)
-  if field == "y":
-    m.laneLines[1].y = [float("nan")]
+def _bad(what):
+  """(kwargs for run, the name `bad` must give) for one non-finite input."""
+  nan = float("nan")
+  if what in ("ask", "speed", "yaw"):
+    return {what: nan}, {"ask": "desired_lateral_accel", "speed": "speed", "yaw": "yaw_rate"}[what]
+  m = model()
+  if what == "line1":
+    m.laneLines[1].y = [nan]
+  elif what == "line2":
+    m.laneLines[2].y = [float("inf")]
   else:
-    m.laneLineProbs[1] = float("nan")
+    m.laneLineProbs[1] = nan
+  return {"mdl": m}, {"line1": "laneLines[1].y[0]", "line2": "laneLines[2].y[0]", "prob1": "laneLineProbs[1]"}[what]
+
+
+BAD = ["ask", "speed", "yaw", "line1", "line2", "prob1"]
+
+
+@pytest.mark.parametrize("what", BAD)
+def test_a_non_finite_input_drops_the_alert_and_starts_the_curve_over(what):
   sl = SteerLimitPnw()
-  assert run(sl, 100, mdl=m) and sl.reason == "shortfall"
+  assert run(sl, 100) == list(range(HOLD_FRAMES - 1, 100))      # firing
+  kw, name = _bad(what)
+  assert run(sl, 1, start=100, **kw) == []                       # dropped, never raised
+  assert name in sl.bad
+  fired = run(sl, 100, start=101)                                 # re-armed: a fresh hold, no stale state
+  assert fired and fired[0] == HOLD_FRAMES - 1
+  assert sl.bad == ""
+
+
+@pytest.mark.parametrize("what", ["line1", "line2", "prob1"])
+def test_a_non_finite_lane_line_is_seen_on_a_straight(what):
+  sl = SteerLimitPnw()
+  kw, name = _bad(what)
+  run(sl, 1, ask=0.2, yaw=0.0, **kw)
+  assert name in sl.bad
+
+
+def test_a_gate_gap_after_an_alert_re_arms():
+  """Carbon bf0898b0 #1: no state spans a gap, whatever came before it."""
+  sl = SteerLimitPnw()
+  assert run(sl, 100)
+  run(sl, 1, start=100, ask=float("nan"))
+  fired = run(sl, 100, start=900)
+  assert fired and fired[0] == HOLD_FRAMES - 1
+
+
+# ---------------------------------------------------------------- ReasonLog
+
+def _logs(monkeypatch):
+  out = []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.steer_limit_pnw.cloudlog.error", lambda m, *a: out.append(("E", m)))
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.steer_limit_pnw.cloudlog.warning", lambda m, *a: out.append(("W", m)))
+  return out
+
+
+def test_reason_log_throttles_a_flicker(monkeypatch):
+  out = _logs(monkeypatch)
+  rl = ReasonLog("inputs")
+  for f in range(1000):
+    rl.update(f, "x bad" if f % 2 else "")
+  assert len(out) == 1000 // LOG_EVERY_FRAMES                       # one line per 5 s, not 500
+  assert all("x bad" in m for _, m in out)
+
+
+def test_reason_log_never_loses_a_short_fault(monkeypatch):
+  out = _logs(monkeypatch)
+  rl = ReasonLog("inputs")
+  rl.update(0, "a bad")
+  rl.update(10, "")
+  rl.update(20, "b bad")                                          # short, inside the throttle
+  for f in range(21, LOG_EVERY_FRAMES + 1):
+    rl.update(f, "")
+  assert out[0] == ("E", out[0][1]) and "a bad" in out[0][1]
+  assert len(out) == 2 and out[1][0] == "W" and "b bad" in out[1][1]   # live, and names the fault it missed
+  for f in range(LOG_EVERY_FRAMES + 1, 3 * LOG_EVERY_FRAMES):
+    rl.update(f, "")
+  assert len(out) == 2                                            # quiet when nothing changes
+  at = 3 * LOG_EVERY_FRAMES
+  rl.update(at, "c bad")                                          # logged at once: the throttle is open
+  rl.update(at + 1, "")
+  rl.update(at + 2, "d bad")                                      # over before the throttle allows a line
+  for f in range(at + 3, at + LOG_EVERY_FRAMES + 1):
+    rl.update(f, "")
+  assert len(out) == 4 and out[3][0] == "W" and "d bad" in out[3][1]
+  at += LOG_EVERY_FRAMES                                          # the last line said "live" here
+  rl.update(at + 1, "e bad")                                      # a fault inside the throttle, over at once:
+  for f in range(at + 2, at + LOG_EVERY_FRAMES + 1):              # the reason is back to the last line's
+    rl.update(f, "")
+  assert len(out) == 5 and "e bad" in out[4][1]
+
+
+def test_reason_log_silent_at_start_when_live(monkeypatch):
+  out = _logs(monkeypatch)
+  rl = ReasonLog("inputs")
+  for f in range(10):
+    rl.update(f, "")
+  assert out == []
 
 
 # ---------------------------------------------------------------- selfdrived
@@ -250,15 +311,16 @@ def feed(sd, lim=2, seen=True, alive=True, valid=True, pose_ok=True, model_ok=Tr
   sd.sm.alive['modelV2'] = sd.sm.valid['modelV2'] = model_ok
 
 
-def drive(sd, frames, yaw=None):
+def drive(sd, frames, yaw=None, v=V):
+  """Steps selfdrived's frames on from where the last drive() ended (sd.sm.frame keeps counting, as on the car)."""
   sd.calibrated_pose = SimpleNamespace(angular_velocity=SimpleNamespace(yaw=short(RIGHT) if yaw is None else yaw))
   fired = []
-  for f in range(1, frames + 1):
-    sd.sm.frame = f
+  for _ in range(frames):
+    sd.sm.frame += 1
     sd.events = Events()
-    sd._steer_sat_step(SimpleNamespace(vEgo=V), ASK, ASK, _Lac())
+    sd._steer_sat_step(SimpleNamespace(vEgo=v), ASK, ASK, _Lac())
     if EventName.steerSaturated in sd.events.names:
-      fired.append(f)
+      fired.append(sd.sm.frame)
   return fired
 
 
@@ -271,8 +333,9 @@ def test_selfdrived_lightning_raises_take_control():
     sd = lightning()
     assert sd.steer_limit is not None
     feed(sd)
+    first = sd.sm.frame + 1
     fired = drive(sd, 120)
-    assert fired and fired[0] >= HOLD_FRAMES
+    assert fired and fired[0] - first == HOLD_FRAMES - 1
     assert sd.last_steer_saturated_frame == fired[-1]     # the takecontrol2pnw recorder sees it
 
 
@@ -295,7 +358,7 @@ def test_selfdrived_stale_pose_is_not_used():
     assert drive(sd, 120, yaw=0.0) == []
 
 
-def test_selfdrived_degraded_inputs_logged_once_per_change(monkeypatch):
+def test_selfdrived_feed_dropout_logged_after_start_grace(monkeypatch):
   errors, warns = [], []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.warning", lambda m, *a: warns.append(m))
@@ -303,12 +366,12 @@ def test_selfdrived_degraded_inputs_logged_once_per_change(monkeypatch):
     sd = lightning()
     feed(sd, alive=False)
     drive(sd, STEER_LIMIT_DARK_FRAMES - 2)
-    assert not any("carStatePnw" in e for e in errors)        # under 1 s dead: no false DARK (card publish order)
-    drive(sd, 50)   # restarts frames at 1 (a gate gap) but the dead counter keeps counting
+    assert not any("carStatePnw" in e for e in errors)        # under 1 s dead at start: no false DARK
+    drive(sd, 50)
     assert sum("carStatePnw alive=False" in e for e in errors) == 1
     feed(sd)
-    drive(sd, 5)
-    assert sum("all inputs live" in w for w in warns) == 1
+    drive(sd, LOG_EVERY_FRAMES)
+    assert sum("carStatePnw: live" in w for w in warns) == 1
 
 
 def test_selfdrived_tesla_has_no_pscm_rule():
@@ -319,41 +382,42 @@ def test_selfdrived_tesla_has_no_pscm_rule():
     assert drive(sd, 120) == []
 
 
-def test_selfdrived_non_finite_primary_is_logged_not_silent(monkeypatch):
-  seen = []
-  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.exception", lambda m, *a: seen.append(m))
-  with OpenpilotPrefix():
-    sd = lightning()
-    feed(sd)
-    sd.calibrated_pose = SimpleNamespace(angular_velocity=SimpleNamespace(yaw=short(RIGHT)))
-    for f in range(1, 11):
-      sd.sm.frame = f
-      sd.events = Events()
-      sd._steer_sat_step(SimpleNamespace(vEgo=float("nan")), ASK, ASK, _Lac())
-      assert EventName.steerSaturated not in sd.events.names
-  assert len(seen) == 1 and "NOT deciding" in seen[0]          # throttled: once, not per frame
-
-
-def test_selfdrived_non_finite_secondary_is_logged(monkeypatch):
+@pytest.mark.parametrize("kw", [{"v": float("nan")}, {"yaw": float("nan")}])
+def test_selfdrived_non_finite_input_is_logged_throttled(monkeypatch, kw):
   errors = []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
   with OpenpilotPrefix():
     sd = lightning()
     feed(sd)
-    assert drive(sd, 10, yaw=float("nan")) == []
-  assert sum("yaw_rate is not finite" in e for e in errors) == 1
+    assert drive(sd, 2 * LOG_EVERY_FRAMES, **kw) == []
+  assert sum("not finite" in e for e in errors) == 1
 
 
-def test_selfdrived_mid_drive_dropout_logged_at_once(monkeypatch):
-  """Carbon dc7a7caa #3: the 1 s grace is only before the feed was first live."""
+def test_selfdrived_step_failure_logged_per_episode(monkeypatch):
+  """Carbon bf0898b0 #3: a later failure is logged too (throttled by time, not by a count that never resets)."""
+  seen = []
+  monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.exception", lambda m, *a: seen.append(m))
+  with OpenpilotPrefix():
+    sd = lightning()
+    feed(sd)
+    monkeypatch.setattr(sd.steer_limit, "saturated", lambda *a: 1 / 0)
+    assert drive(sd, 10) == []
+    assert len(seen) == 1 and "NOT deciding" in seen[0]
+    drive(sd, LOG_EVERY_FRAMES)
+    assert len(seen) == 2
+
+
+def test_selfdrived_feed_dropout_not_silenced_by_the_input_log(monkeypatch):
+  """Carbon bf0898b0 #3: two throttles, so a fresh input-log line never hides the feed going dark (or the reverse)."""
   errors = []
   monkeypatch.setattr("openpilot.selfdrive.selfdrived.selfdrived.cloudlog.error", lambda m, *a: errors.append(m))
   with OpenpilotPrefix():
     sd = lightning()
     feed(sd)
     drive(sd, 5)
+    drive(sd, 1, yaw=float("nan"))                         # the input log fires
     feed(sd, valid=False)
-    drive(sd, 1)
+    drive(sd, 1, v=float("nan"))                           # mid-drive dropout, at once, with a bad input too
   assert sum("carStatePnw alive=True valid=False" in e for e in errors) == 1
 
 
