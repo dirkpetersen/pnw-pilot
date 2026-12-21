@@ -2677,7 +2677,7 @@ struct Event {
     onroadEventsPnw @137 :Custom.OnroadEventsPnw;  # capnpfork2pnw: renamed from CustomReserved11 (same @137 slot) -- the fork's onroad events
     pandaStatesPnw @138 :Custom.PandaStatesPnw;    # capnpfork2pnw: renamed from CustomReserved12 (same @138 slot) -- fork-only per-panda fields
     radarStatePnw @139 :Custom.RadarStatePnw;      # radarvision2pnw: renamed from CustomReserved13 (same @139 slot) -- debounced vision-only state
-    customReserved14 @140 :Custom.CustomReserved14;
+    carStatePnw @140 :Custom.CarStatePnw;          # pscmtakecontrol2pnw: renamed from CustomReserved14 (same @140 slot) -- PSCM limit report
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;
     mapdExtendedOut @143 :Custom.MapdExtendedOut;  # mapd2pnw: official mapd (renamed from CustomReserved17, same @143 slot)

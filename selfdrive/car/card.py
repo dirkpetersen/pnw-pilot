@@ -112,7 +112,7 @@ class Car:
     # capnpfork2pnw: onroadEventsPnw is read ONLY by the accdrop logger (the fork's own event names, which
     # used to ride in onroadEvents). card's gates are scoped to carControl, so it adds no check.
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'onroadEventsPnw'])
-    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'liveTracks'])
+    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'liveTracks', 'carStatePnw'])  # pscmtakecontrol2pnw
 
     self.can_rcv_cum_timeout_counter = 0
 
@@ -586,6 +586,7 @@ class Car:
     # pscmlimlog2pnw: also after sendcan. None on every car PnwVehicle names no message for (the Tesla).
     if self._pscmlim is not None:
       self._log_pscm_limit(CS)
+      self._send_car_state_pnw(CS)
 
     # teslastalk2pnw: after sendcan, like the loggers above. None on every car but the Raven.
     if self._epsref is not None:
@@ -609,6 +610,21 @@ class Car:
     except Exception:
       cloudlog.exception("pscmlimlog2pnw: logger construction FAILED -- PSCM lateral-limit reports on this drive will NOT be logged")
       return None
+
+  def _send_car_state_pnw(self, CS) -> None:
+    """pscmtakecontrol2pnw: publish the PSCM's lateral-limit report for selfdrived's Take Control check, every tick on a
+    car with the logger (the Lightning). valid follows carState, so a stale bus is not read as "no limit"."""
+    try:
+      msg = messaging.new_message('carStatePnw', valid=CS.canValid)
+      val = self._pscmlim.value
+      msg.carStatePnw.pscmLatCtlLimSeen = val is not None
+      msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
+      self.pm.send('carStatePnw', msg)
+    except Exception:
+      # never into card; selfdrived logs the dead service too (its Take Control check goes dark)
+      self._pscmlim_err += 1
+      if self._pscmlim_err == 1 or self._pscmlim_err % 6000 == 0:
+        cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._pscmlim_err} ticks) -- PSCM-limit Take Control is DARK")
 
   def _log_pscm_limit(self, CS) -> None:
     """pscmlimlog2pnw: one logger tick. An exception is logged (first, then every 6000 ticks) and never escapes into card."""

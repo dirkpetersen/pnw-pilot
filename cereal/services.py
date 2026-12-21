@@ -109,6 +109,7 @@ _services: dict[str, tuple] = {
   # accompanies, so a qlog holds them wherever it holds onroadEvents / pandaStates.
   "onroadEventsPnw": (True, 1., 1),
   "pandaStatesPnw": (True, 10., 1),
+  "carStatePnw": (True, 100., 10),  # pscmtakecontrol2pnw: card, beside carState (Lightning only)
   "radarStatePnw": (True, 20., 5),  # radarvision2pnw: radard's debounced vision-only state, beside radarState
   # mapd2pnw: official pfeiferj mapd v2.0.6 services. Queue size MUST be MEDIUM (2MB) to match the
   # binary's settings/const.go (QUEUE_SIZE_MEDIUM). mapdOut @ 20 Hz (primary driving output),

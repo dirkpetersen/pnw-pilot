@@ -29,6 +29,7 @@ from openpilot.selfdrive.selfdrived.mads_pnw import (MadsPnw, has_blocking_event
 from openpilot.selfdrive.selfdrived.madsquiet_pnw import ChimeDecision, MadsQuiet, apply_chime_decision
 from openpilot.selfdrive.selfdrived.sharp_turn_pnw import SharpTurnHands, ego_lane_prob, plan_curvature  # handsready2pnw
 from openpilot.selfdrive.selfdrived.wheel_weight_pnw import LEFT, RIGHT, WheelWeight  # wheelweight2pnw
+from openpilot.selfdrive.selfdrived.steer_limit_pnw import LIMIT_REACHED, SteerLimitPnw  # pscmtakecontrol2pnw
 from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
@@ -157,7 +158,8 @@ class SelfdriveD:
     self.car_state_sock = messaging.sub_sock('carState', timeout=20)
 
     # radarvision2pnw: radarStatePnw is display/alert state only; vision_only_state() falls back (logged) when it is dead
-    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'radarStatePnw']
+    # pscmtakecontrol2pnw: carStatePnw is published only on the Lightning; _pscm_limit_flag() logs when it is dead there
+    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'radarStatePnw', 'carStatePnw']
     if SIMULATION:
       ignore += ['driverCameraState', 'managerState']
     if REPLAY:
@@ -166,7 +168,8 @@ class SelfdriveD:
     self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'livePose', 'liveDelay',
                                    'managerState', 'liveParameters', 'radarState', 'liveTorqueParameters',
-                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark', 'audioFeedback', 'radarStatePnw'] + \
+                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark', 'audioFeedback', 'radarStatePnw',
+                                   'carStatePnw'] + \
                                    self.camera_packets + self.sensor_packets + self.gps_packets,
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
@@ -238,6 +241,10 @@ class SelfdriveD:
     self.steer_sat_sup_peak_err = 0.0
     self.steer_sat_sup_escaped = False
     self.steer_sat_sup_seen = False         # the open episode had >= 1 genuinely suppressed frame (so it gets Suppressed records)
+    # pscmtakecontrol2pnw: None = the car's PSCM reports no lateral limit (the Tesla), so only openpilot's own check runs.
+    self.steer_limit = None
+    self.steer_limit_dark = None   # last logged state of the carStatePnw feed (None = not logged yet)
+    self.steer_limit_err = 0
     # handsready2pnw: None = this car does not have the capability (the Tesla), so the alert never runs.
     self.sharp_turn = None
     self.sharp_turn_err_n = 0
@@ -265,6 +272,8 @@ class SelfdriveD:
       self.steer_sat_floor = float(veh.steer_sat_demand_floor)  # steersatfloor2pnw
       if veh.sharp_turn_hands_alert:
         self.sharp_turn = SharpTurnHands()
+      if veh.pscm_limit_report:   # pscmtakecontrol2pnw: the car whose PSCM reports its lateral limit (card publishes it)
+        self.steer_limit = SteerLimitPnw()
       if veh.wheel_weight_detect:
         self.wheel_weight = WheelWeight()
       if veh.nudgeless:
@@ -1200,6 +1209,8 @@ class SelfdriveD:
     open_ep = self.steer_sat_sup_start is not None and (f - self.steer_sat_sup_last) * DT_CTRL < STEER_SATURATED_HOLDOFF_S
     sup_s = (f - self.steer_sat_sup_start) * DT_CTRL if open_ep else 0.0
     verdict = steer_sat_verdict(desired_lat, actual_lat, bool(lac.saturated), self.steer_sat_floor_now, ang_err, sup_s)
+    # pscmtakecontrol2pnw: stepped on EVERY frame in the gate, whether or not openpilot's own check fires
+    pscm_wide = self._steer_limit_step(CS, desired_lat)
     if verdict in ("fire", "escape"):
       self.events.add(EventName.steerSaturated)
       # takecontrol2pnw: PURE OBSERVATION bookkeeping only — records which frame the decision
@@ -1208,8 +1219,47 @@ class SelfdriveD:
       self.last_steer_saturated_frame = f
       if verdict == "escape":
         self._steer_sat_sup_touch(CS, desired_lat, ang_err, escaped=True)
+    elif pscm_wide:
+      # the PSCM is at its limit and the truck runs wide: alert even where the angle floor would suppress it
+      self.events.add(EventName.steerSaturated)
+      self.last_steer_saturated_frame = f
+      if verdict == "suppressed":
+        self._steer_sat_sup_touch(CS, desired_lat, ang_err, escaped=True)
     elif verdict == "suppressed":
       self._steer_sat_sup_touch(CS, desired_lat, ang_err, escaped=False)
+
+  def _pscm_limit_flag(self) -> bool:
+    """pscmtakecontrol2pnw: the PSCM reports LimitReached now. A dead or invalid feed reads False and is LOGGED on every
+    change (Rule 2: on this car the PSCM-limit Take Control is then dark; openpilot's own check still runs)."""
+    ok = self.sm.alive['carStatePnw'] and self.sm.valid['carStatePnw'] and self.sm['carStatePnw'].pscmLatCtlLimSeen
+    if ok != self.steer_limit_dark:
+      self.steer_limit_dark = ok
+      if ok:
+        cloudlog.warning("pscmtakecontrol2pnw: PSCM limit report live -- Take Control at the PSCM limit is armed")
+      else:
+        cloudlog.error(f"pscmtakecontrol2pnw: carStatePnw alive={self.sm.alive['carStatePnw']} valid={self.sm.valid['carStatePnw']} " +
+                       f"seen={self.sm['carStatePnw'].pscmLatCtlLimSeen} -- Take Control at the PSCM limit is DARK")
+    return bool(ok) and self.sm['carStatePnw'].pscmLatCtlLim == LIMIT_REACHED
+
+  def _steer_limit_step(self, CS, desired_lat: float) -> bool:
+    """pscmtakecontrol2pnw: one step of steer_limit_pnw.SteerLimitPnw. False on a car without it. A failure is logged
+    (throttled) and reads False: openpilot's own check is unaffected."""
+    if self.steer_limit is None:
+      return False
+    try:
+      yaw = self.calibrated_pose.angular_velocity.yaw if self.calibrated_pose is not None else None
+      fired = self.steer_limit.saturated(self.sm.frame, desired_lat, max(float(CS.vEgo), 0.3), yaw, self._pscm_limit_flag(),
+                                         self.sm['modelV2'])
+    except Exception:
+      self.steer_limit_err += 1
+      if self.steer_limit_err == 1 or self.steer_limit_err % 1000 == 0:
+        cloudlog.exception(f"pscmtakecontrol2pnw: step FAILED ({self.steer_limit_err} frames) -- Take Control at the PSCM limit NOT deciding")
+      return False
+    if fired and self.last_steer_saturated_frame != self.sm.frame - 1:
+      # once per rising edge: the alert itself is logged by the takecontrol2pnw recorder in step()
+      cloudlog.warning("pscmtakecontrol2pnw: Take Control at the PSCM limit (%s) v=%.1f desiredLat=%.2f",
+                       self.steer_limit.reason, CS.vEgo, desired_lat)
+    return fired
 
   def _steer_sat_sup_record(self, CS, phase: str, desired_lat: float, ang_err: float, **extra) -> None:
     """One ces_events record under the DISTINCT name steerSaturatedSuppressed (never counted as an alert)."""

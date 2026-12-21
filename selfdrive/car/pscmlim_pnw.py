@@ -16,6 +16,10 @@ WHAT. One {"ev":"pscmLim"} record per change of LatCtlLim_D_Stat, appended to /d
 Also, once per card session: a record at the FIRST frame (from null + fromWhy), so a drive without a limit can be told
 apart from a logger that never ran; or, if no frame arrived within UNSEEN_S, a record with to null + why.
 
+ALERT INPUT (pscmtakecontrol2pnw, owner 2026-12-20): card publishes `value` in carStatePnw, and selfdrived raises
+"Take Control" when the PSCM reports LimitReached and the truck runs wide (selfdrived/steer_limit_pnw.py). An alert only:
+it changes no actuator command.
+
 NOT A CONTROL INPUT, AND IT MUST NOT BECOME ONE BY ACCIDENT. opendbc's lateral_angle_pnw.py reads
 getattr(CS, 'lat_ctl_lim_stat', 0) and nothing sets that name, so its PSCM clamp branches are dead code. Feeding them
 this signal would have frozen the 09-08 command below what the truck was still delivering (report s5, option H1). This
@@ -78,6 +82,11 @@ class PscmLimitLogger:
     self._recent: deque = deque()
     self._suppressed = 0
     self._write_fail = 0
+
+  @property
+  def value(self) -> int | None:
+    """pscmtakecontrol2pnw: the latest LatCtlLim_D_Stat seen this card session; None before the first frame."""
+    return None if self._val is None else int(self._val)
 
   def _resolve(self) -> None:
     p = self._parsers.get(self._bus)

@@ -89,6 +89,7 @@ ALLOWED_RENAMES = {
   ("log.capnp:Event", "137"): ("customReserved11", "onroadEventsPnw"),
   ("log.capnp:Event", "138"): ("customReserved12", "pandaStatesPnw"),
   ("log.capnp:Event", "139"): ("customReserved13", "radarStatePnw"),
+  ("log.capnp:Event", "140"): ("customReserved14", "carStatePnw"),
   ("log.capnp:Event", "143"): ("customReserved17", "mapdExtendedOut"),
   ("log.capnp:Event", "144"): ("customReserved18", "mapdIn"),
   ("log.capnp:Event", "145"): ("customReserved19", "mapdOut"),

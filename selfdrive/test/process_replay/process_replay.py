@@ -436,6 +436,7 @@ CONFIGS = [
       "accelerometer", "gyroscope", "carOutput", "gpsLocationExternal", "gpsLocation", "controlsState",
       "carControl", "driverAssistance", "alertDebug", "audioFeedback",
       "radarStatePnw",  # radarvision2pnw: radard's debounced vision-only state
+      "carStatePnw",  # pscmtakecontrol2pnw: card's PSCM limit report (Lightning)
     ],
     subs=["selfdriveState", "onroadEvents", "onroadEventsPnw"],  # onroadEventsPnw: capnpfork2pnw
     ignore=["logMonoTime"],
@@ -459,7 +460,7 @@ CONFIGS = [
   ProcessConfig(
     proc_name="card",
     pubs=["pandaStates", "carControl", "onroadEvents", "onroadEventsPnw", "can"],  # onroadEventsPnw: capnpfork2pnw
-    subs=["sendcan", "carState", "carParams", "carOutput", "liveTracks"],
+    subs=["sendcan", "carState", "carParams", "carOutput", "liveTracks", "carStatePnw"],  # carStatePnw: pscmtakecontrol2pnw
     ignore=["logMonoTime", "carState.cumLagMs"],
     init_callback=card_fingerprint_callback,
     should_recv_callback=card_rcv_callback,

@@ -132,6 +132,7 @@ class _StubCar:
 
   _pscm_limit_logger = Car._pscm_limit_logger
   _log_pscm_limit = Car._log_pscm_limit
+  _send_car_state_pnw = Car._send_car_state_pnw   # pscmtakecontrol2pnw
 
 
 class _Untouchable:
@@ -187,6 +188,8 @@ class _StepCar(_StubCar):
     self._epsref = None   # teslastalk2pnw: card.step now also ticks the Raven-only EPS-refusal logger
     self._pscmlim = pscmlim
     self.calls: list = []
+    self.sent: list = []
+    self.pm = SimpleNamespace(send=lambda name, msg: self.sent.append(name))   # pscmtakecontrol2pnw: carStatePnw
 
   def state_update(self):
     return self._cs, None
@@ -196,14 +199,16 @@ class _StepCar(_StubCar):
 
 
 def test_card_step_ticks_the_logger_with_this_ticks_carstate_and_skips_it_when_absent():
-  lg = SimpleNamespace(calls=[])
+  lg = SimpleNamespace(calls=[], value=None)
   lg.update = lambda cs, cc, now: lg.calls.append((cs, cc, now))
   car = _StepCar(lg)
   car.step()
   assert len(lg.calls) == 1 and lg.calls[0][0] is car._cs and lg.calls[0][1] is car.sm["carControl"]
+  assert car.sent == ["carStatePnw"] and car._pscmlim_err == 0   # pscmtakecontrol2pnw: published beside it
   car = _StepCar(None)                                      # the Tesla: no logger, and step never calls into one
   car._log_pscm_limit = lambda CS: (_ for _ in ()).throw(AssertionError("called with no logger"))
   car.step()
+  assert car.sent == []                                     # and publishes no carStatePnw
 
 
 # ---------------------------------------------------------------- decode + edges

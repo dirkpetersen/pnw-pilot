@@ -160,7 +160,14 @@ struct RadarStatePnw @0xcd96dafb67a082d0 {
   reasons @1 :List(Text);
 }
 
-struct CustomReserved14 @0xb057204d7deadf3f {
+# pscmtakecontrol2pnw: car facts card publishes beside carState that upstream's CarState has no field for. Published
+# only on a car whose PnwVehicle names the message (the Lightning); selfdrived reads it alive-ignored.
+# Reuses the CustomReserved14 wire ID.
+struct CarStatePnw @0xb057204d7deadf3f {
+  # Lane_Assist_Data3_FD1.LatCtlLim_D_Stat, the steering module's own lateral-limit report:
+  # 0 LimitNotReached, 1 LimitClose, 2 LimitReached, 3 LimitWithDriverActive. Read only if pscmLatCtlLimSeen.
+  pscmLatCtlLim @0 :UInt8;
+  pscmLatCtlLimSeen @1 :Bool;   # false until the first Lane_Assist_Data3_FD1 frame of this card session
 }
 
 struct CustomReserved15 @0xbd443b539493bc68 {
