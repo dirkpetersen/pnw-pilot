@@ -33,6 +33,7 @@ OPERABLE_ON = {
   "NudgeForLaneChange": {"lightning", "tesla"},
   "DisengageOnBrake": {"lightning", "tesla"},
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
@@ -114,7 +115,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback"):
+                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -207,6 +208,25 @@ def test_model_lead_row_follows_openpilot_longitudinal(op_long):
   """lead2pnw: operable exactly when the car has openpilot longitudinal (Tesla; Lightning only with AlphaLong)."""
   ok, reason = T.car_gate(PnwVehicle(CARS["tesla"], live_op_long=op_long), "DisableModelLeadPrediction")
   assert ok is op_long and (reason is None) is op_long
+
+
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, True), ("tesla", False, False), ("lightning", True, False), ("lightning", False, False)])
+def test_gas_hold_row_is_tesla_with_openpilot_longitudinal_only(car, op_long, want):
+  """gashold2pnw: off (greyed, with a reason) on the Lightning, also with Alpha Long."""
+  ok, reason = T.car_gate(PnwVehicle(CARS[car], live_op_long=op_long), "DisableGasSpeedHold")
+  assert ok is want and (reason is None) is want
+
+
+def test_gas_hold_row_exists_defaults_off_and_is_registered():
+  """gashold2pnw: opt-out row, default 0, no restart."""
+  import inspect
+  from openpilot.common.params import Params
+  assert Params().get("DisableGasSpeedHold", return_default=True) is False
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS["DisableGasSpeedHold"]
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"DisableGasSpeedHold": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert "Disable Gas Speed Hold" in block and block.rstrip().rstrip(",").endswith("False")
 
 
 def test_model_lead_row_exists_defaults_off_and_is_registered():

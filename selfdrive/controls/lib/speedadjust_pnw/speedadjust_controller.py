@@ -134,6 +134,7 @@ import math
 import time
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle                        # gashold2pnw: capability only
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.sign_limit import SignLimitSelector, canada_override   # fordtsr2pnw
 from openpilot.system.mapd.coverage import region_and_key_for_gps                          # fordtsr2pnw: US states only
 
@@ -274,6 +275,11 @@ LA_GONE_GRACE_S = SL_HOLD_S  # ...and an announcement that VANISHED this long (F
                          # the "passed" margin, so at the boundary -- where mapd zeroes next at d = 0 -- "passed" decides.
 LA_INPUT_STALE_S = 2.0   # a NextMapSpeedLimit older than this reads as "no announcement" (dead mapd bridge)
 LA_SAME_ANN_M = 100.0    # an announced boundary that moves by more than this is a different road, not the same drop
+
+# gashold2pnw (owner 2026-12-24): gas during a posted-limit slowdown, released above its target, holds the release speed. One
+# speed for ONE posted limit: any other limit ends it and the driver's own percentage (from the set) applies again.
+GAS_HOLD_MIN_PRESS_S = 0.3           # s; a shorter press is a brush of the pedal
+GAS_HOLD_MARGIN = 1.0 * MPH_TO_MS    # released less than this above the target: nothing to hold
 
 
 def la_start_distance(v_ego: float, v_tgt: float) -> float:
@@ -434,6 +440,17 @@ class SpeedAdjustController:
     self._sign_cs_err_n = 0
     self._sign_pos_err_t = None
     self._sign_pos_err_n = 0
+
+    # gashold2pnw: _gh_cap False (every car without the capability) -> none of this is used
+    self._gh_cap = self._long_ok and PnwVehicle(CP).gas_speed_hold
+    self._gh_on = True           # NOT DisableGasSpeedHold, read at READ_S
+    self._gh_err_t = None
+    self._gh_err_n = 0
+    self._gh_cs_err_t = None     # carState read failures, logged like the police input
+    self._gh_cs_err_n = 0
+    self._gh = None              # (held speed, the posted limit it is for), m/s
+    self._gh_why = None          # telemetry: why the last hold ended
+    self._gas = False            # None = pedal up; (time, vEgo, limit) at the start of a press; False = this press cannot count
 
   # ---- input reads (params only; ~1 Hz) -------------------------------------
   def _read_speed_limit(self) -> float:
@@ -633,6 +650,25 @@ class SpeedAdjustController:
     self._police = self._read_police()
     self._la_mode = self._read_la_mode()
     self._update_announcement()
+    if self._gh_cap:
+      self._gh_on = self._read_gas_hold_on()
+
+  def _read_gas_hold_on(self) -> bool:
+    """gashold2pnw: NOT DisableGasSpeedHold. Unreadable -> the last value read (before any: the default, on), logged."""
+    try:
+      v = self.params.get("DisableGasSpeedHold", return_default=True)
+      if v is None:
+        raise ValueError("no value and no registered default")
+      return not bool(v)
+    except Exception as e:
+      self._gh_err_n += 1
+      now = time.monotonic()
+      if self._gh_err_t is None or now - self._gh_err_t >= POLICE_READ_ERR_LOG_S:
+        cloudlog.exception(f"speedadjust: DisableGasSpeedHold unreadable ({type(e).__name__}) -- gas hold stays " +
+                           f"{'ON' if self._gh_on else 'OFF'} ({self._gh_err_n} failed read(s) since the last log)")
+        self._gh_err_t = now
+        self._gh_err_n = 0
+      return self._gh_on
 
   # ---- limitahead2pnw: inputs ------------------------------------------------
   def _read_la_mode(self) -> int:
@@ -863,6 +899,58 @@ class SpeedAdjustController:
     # below, and a set already at/below the new limit is untouched because the cap is reduce-only.
     return max(sl, sl * self._ratio)         # over the limit: same % over the new limit; at/under: exactly the limit
 
+  # ---- gashold2pnw ------------------------------------------------------------
+  def _gh_end(self, why: str) -> None:
+    self._gas = False                        # a press under way belongs to the slowdown that just ended
+    if self._gh is not None:
+      cloudlog.event("speedadjust_gas_hold", action="end", reason=why, held=round(float(self._gh[0]), 2), limit=round(float(self._gh[1]), 2))
+      self._gh, self._gh_why = None, why
+
+  def _gas_hold(self, now, sm, engaged, v_ego, v_cruise_set, v_cruise, pc, lc, la_tgt):
+    """(lc, la_tgt) with the held speed in place of the target of the posted limit IN FORCE; everything else as given."""
+    # Just after the sign the look-ahead still stands in for the limit that is now in force (LA_PROMOTE_HOLD_S).
+    la_now = la_tgt is not None and abs(self._sl - self._la["n"]) <= SL_DROP_EPS
+    own = la_tgt if la_now else lc
+    if not engaged or not self._gh_on or self._mode < 2 or self._ovr == "applied":
+      self._gh_end("cruiseOff" if not engaged else "toggleOff" if not self._gh_on else "modeOff" if self._mode < 2 else "setChanged")
+      return lc, la_tgt
+    if own is None or (self._gh is not None and abs(self._sl - self._gh[1]) > SL_DROP_EPS):
+      self._gh_end("limitUnknown" if self._sl <= 0.0 else "limitChanged")
+      return lc, la_tgt
+    try:
+      gas = bool(sm['carState'].gasPressed)
+    except Exception as e:
+      # Rule 2: no pedal reading -> no hold, logged. Caught broadly: plannerd is restart_if_crash=False.
+      self._gh_end("carStateUnreadable")
+      self._gh_cs_err_n += 1
+      if self._gh_cs_err_t is None or now - self._gh_cs_err_t >= POLICE_READ_ERR_LOG_S:
+        cloudlog.exception(f"speedadjust: gas pedal unreadable from carState ({type(e).__name__}) -- NO gas hold while this " +
+                           f"lasts ({self._gh_cs_err_n} failed read(s) since the last log)")
+        self._gh_cs_err_t = now
+        self._gh_cs_err_n = 0
+      return lc, la_tgt
+    if self._gas and abs(self._gas[2] - self._sl) > SL_DROP_EPS:
+      self._gas = False                      # the press crossed another limit: it does not count, also if the limit comes back
+    press, target = self._gas, own if self._gh is None else self._gh[0]
+    if gas:
+      if press is None:
+        self._gas = (now, v_ego, self._sl)
+    else:
+      self._gas = None
+      held = min(v_ego, v_cruise_set)
+      # never above another cap (curve, police, a lower announced limit): then that one is the reason for the slowdown
+      top = min(c for c in (v_cruise, pc, None if la_now else la_tgt) if c is not None)
+      if (press and now - press[0] >= GAS_HOLD_MIN_PRESS_S and v_ego >= press[1]
+          and target + GAS_HOLD_MARGIN < held <= top):
+        self._gh = (held, self._sl)
+        if self._cap_out is not None:
+          self._cap_out = held               # the ramp may be above it (still on its way down from the set) or below it
+        cloudlog.event("speedadjust_gas_hold", action="start", held=round(float(held), 2), limit=round(float(self._sl), 2),
+                       declined=round(float(target), 2), set=round(float(v_cruise_set), 2), press_s=round(now - press[0], 2))
+    if self._gh is None:
+      return lc, la_tgt
+    return (lc, self._gh[0]) if la_now else (self._gh[0], la_tgt)
+
   # ---- limitahead2pnw: the look-ahead episode --------------------------------
   def _la_log(self, ep, action: str, **kw) -> None:
     """Rule 2: every look-ahead decision is a cloudlog event (and bumps laEvN, forwarded into ces_events)."""
@@ -1081,6 +1169,8 @@ class SpeedAdjustController:
       "slMap": _r(self._sign.map_sl) if self._sign else None,
       "slSrc": self._sign.src if self._sign else None,
       "slWhy": self._sign.why if self._sign else None,
+      "gasHold": _r(self._gh[0]) if self._gh else None,         # gashold2pnw: held speed (m/s) for the limit in "sl"
+      "gasHoldWhy": self._gh_why,                               # ...and why the last hold ended
     })
 
   # ---- speedadjust-exec2pnw: stock-ACC button-management publish (mem-param side effect only) ----
@@ -1430,6 +1520,7 @@ class SpeedAdjustController:
       self._icbm_hold = False
       if self._la is not None:               # limitahead2pnw: no set to slow from
         self._la_end(now, "cruiseUnset")
+      self._gh_end("cruiseUnset")            # gashold2pnw
       self._la_hold = False
       self._publish_target(None)
       return v_cruise
@@ -1558,6 +1649,7 @@ class SpeedAdjustController:
       self._zone_elapsed = 0.0
       if self._la is not None:               # limitahead2pnw
         self._la_end(now, "modeOff")
+      self._gh_end("modeOff")                # gashold2pnw
       self._la_hold = False
       self._publish_target(None)
       return v_cruise
@@ -1623,8 +1715,10 @@ class SpeedAdjustController:
       # as a real zone and makes the episode non-restorable. capwind2pnw: so does a LOWER limit in force than the announced one.
       if lc is not None and self._la is not None and self._la["live"] and abs(self._sl - self._la["n"]) <= SL_DROP_EPS:
         lc = None
-      if lc is not None:
-        caps.append(lc)
+    if self._gh_cap:
+      lc, la_tgt = self._gas_hold(now, sm, engaged, v_ego, v_cruise_set, v_cruise, pc, lc, la_tgt)
+    if lc is not None:
+      caps.append(lc)
     if la_tgt is not None:
       caps.append(la_tgt)
 

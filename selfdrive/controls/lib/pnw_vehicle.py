@@ -790,6 +790,11 @@ class PnwVehicle:
     # alphaLongitudinalAvailable.
     self.op_long_native: bool = brand == "tesla"
 
+    # gashold2pnw (owner 2026-12-24): pressing the gas during a speed-limit slowdown and releasing above it holds that speed
+    # (speedadjust). Needs openpilot longitudinal. The Lightning with Alpha Long is OFF for now: to switch it on after an
+    # on-road test there, drop `and self.op_long_native`. Never for stock ACC, where the slowdown is button taps.
+    self.gas_speed_hold: bool = self.op_long and self.op_long_native
+
     # stock-ACC set-speed steering via SET +/- button taps on the SCCM stream (ICBM executor lives
     # in the ford carcontroller; 0x083 is TX-allowlisted). Today: the 2025 F-150 Lightning.
     self.stock_acc_buttons: bool = fp == "FORD_F_150_LIGHTNING_MK1"
