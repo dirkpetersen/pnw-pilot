@@ -265,6 +265,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // NOT registered any more and NOT migrated (it only ever held the default or a deliberate OFF; nothing reads it). With NO usable
     // map limit the camera is used regardless of this toggle. Read at ~1 Hz, no restart.
     {"DisableFordSignSpeedLimit", {PERSISTENT, BOOL, "0"}},
+    {"DisableGasSpeedHold", {PERSISTENT, BOOL, "0"}},  // gashold2pnw: opt-OUT. Default: gas during a speed-limit slowdown (AutoSpeedReduce=2), released above it, holds that speed until the limit changes. PnwVehicle.gas_speed_hold cars only. Read at ~1 Hz, no restart.
     {"HideCESDebug", {PERSISTENT, BOOL, "0"}},  // ces2pnw (driver req 2026-07-10): hide the onroad CES debug overlay; default OFF = overlay shows
     {"RainMode", {PERSISTENT, INT, "0"}},  // rain2pnw (driver req 2026-07-12): 3-way wet-weather curve-slowdown selector. 0=None, 1=Light (3 mph slower in curves by default), 2=Heavy (5 mph). Applies to BOTH cars, same reduction. Magnitudes tunable in /data/pnw/rain.json. Default None.
     {"CESCurves", {PERSISTENT, BOOL, "1"}},   // ces2xnor: per-condition enable

@@ -126,6 +126,13 @@ DESCRIPTIONS = {
     "map-only; where there is no map limit the sign number is still used). " +
     "F-150 Lightning only."
   ),
+  # gashold2pnw: the gas pedal declines a speed-limit slowdown (speedadjust). Runs by default; this is the opt-OUT toggle.
+  "DisableGasSpeedHold": tr_noop(
+    "By default, when Auto speed reduce slows down for a lower speed limit and you press the gas, the car holds the speed " +
+    "at which you release it, up to your set speed, until the speed limit changes. It also ends when you change the set " +
+    "speed or when cruise goes off. Slowdowns for police, curves and the next lower limit still apply. Turn this ON to " +
+    "disable it: the car then slows down again after you release the gas."
+  ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
     "switch to Experimental Mode only for tight curves, low-speed/city driving, stop lights, and when closing " +
@@ -301,6 +308,7 @@ CAR_GATED = {
   "TeslaCommaOverridesFsd": (lambda v: v.fsd_guard, tr_noop("Tesla Model S HW3 only")),
   "NoFordAngleSteering": (lambda v: v.stock_acc_buttons, tr_noop("Ford F-150 Lightning only")),
   "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
+  "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -551,6 +559,13 @@ class TogglesLayout(Widget):
       "DisableFordSignSpeedLimit": (
         lambda: tr("Disable Ford Camera Speed Limit"),
         DESCRIPTIONS["DisableFordSignSpeedLimit"],
+        "speed_limit.png",
+        False,
+      ),
+      # gashold2pnw: opt-OUT (default OFF = the gas hold runs); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableGasSpeedHold": (
+        lambda: tr("Disable Gas Speed Hold"),
+        DESCRIPTIONS["DisableGasSpeedHold"],
         "speed_limit.png",
         False,
       ),
@@ -924,7 +939,8 @@ class TogglesLayout(Widget):
     for param in CAR_GATED:
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
-                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback"):
+                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback",
+                  "DisableGasSpeedHold"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

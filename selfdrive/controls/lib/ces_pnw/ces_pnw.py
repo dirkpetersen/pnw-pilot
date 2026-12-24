@@ -2829,7 +2829,9 @@ SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise",
                 "laMode", "laNext", "laNextD", "laLive", "laN", "laTgt", "laPre", "laDs", "laD", "laMat", "laWhy", "laEvN",
                 # fordtsr2pnw: the camera speed limit vs the map (null on the Tesla) -- see speedadjust _publish_status;
                 # slWhy includes "region" (not a US state / position unknown: camera off), "holdExpired", "lookAhead"
-                "slCam", "slCamSt", "slMap", "slSrc", "slWhy")
+                "slCam", "slCamSt", "slMap", "slSrc", "slWhy",
+                # gashold2pnw: held speed, why the last hold ended -- see speedadjust _publish_status
+                "gasHold", "gasHoldWhy")
 
 
 def icbm_note_speedadjust(ep, sa_tele, limit_now) -> None:
