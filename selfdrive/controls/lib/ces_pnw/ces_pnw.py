@@ -2821,7 +2821,7 @@ ICBM_RATCHET_CONFIRM_S = 0.6                             # s; ~2-3 ticks at 4 Hz
 # the REAL published dict -- a key published to /dev/shm but missing here silently evaporates.
 # stopgo2pnw: the StopGoStatus mem-param fields (plannerd) that reach ces_events verbatim. ADD A KEY IN longitudinal_planner._stopgo_publish ->
 # ADD IT HERE, or it evaporates in /dev/shm (test_stopgo_telemetry pins both directions).
-STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy")
+STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa")
 SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise", "lastSet",
                 "ovr", "eng", "polLatch", "polSupp", "polKey", "polAhead", "polTgt", "epLim", "noRst", "zoneTgt", "zoneN", "zoneLast",
                 "icbmHold", "inst",
