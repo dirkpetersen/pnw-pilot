@@ -10,6 +10,7 @@ from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
 from openpilot.selfdrive.ui.lib.api_helpers import get_token
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 
 
 class PrimeType(IntEnum):
@@ -70,6 +71,7 @@ class PrimeState:
         cloudlog.info(f"Prime type updated to {prime_type}")
 
   def _worker_thread(self) -> None:
+    use_helper_cores()
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while self._running:

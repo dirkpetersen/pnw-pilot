@@ -11,6 +11,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 from openpilot.system.hardware import HARDWARE, PC
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
@@ -277,6 +278,11 @@ class Device:
       brightness = BACKLIGHT_OFFROAD
     self._offroad_brightness = min(max(brightness, 0), 100)
 
+  @staticmethod
+  def _set_brightness(brightness: int):
+    use_helper_cores()
+    HARDWARE.set_screen_brightness(brightness)
+
   def _update_brightness(self):
     clipped_brightness = self._offroad_brightness
 
@@ -297,7 +303,7 @@ class Device:
 
     if brightness != self._last_brightness:
       if self._brightness_thread is None or not self._brightness_thread.is_alive():
-        self._brightness_thread = threading.Thread(target=HARDWARE.set_screen_brightness, args=(brightness,))
+        self._brightness_thread = threading.Thread(target=self._set_brightness, args=(brightness,))
         self._brightness_thread.start()
         self._last_brightness = brightness
 
