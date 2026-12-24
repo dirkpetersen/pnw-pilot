@@ -26,7 +26,7 @@ from openpilot.system.ui.lib.networkmanager import (NM, NM_WIRELESS_IFACE, NM_80
                                                     NM_PATH, NM_IFACE, NM_ACCESS_POINT_IFACE, NM_SETTINGS_PATH,
                                                     NM_SETTINGS_IFACE, NM_CONNECTION_IFACE, NM_DEVICE_IFACE,
                                                     NM_DEVICE_TYPE_WIFI, NM_ACTIVE_CONNECTION_IFACE,
-                                                    NM_IP4_CONFIG_IFACE, NM_PROPERTIES_IFACE, NMDeviceState, NMDeviceStateReason)
+                                                    NM_IP4_CONFIG_IFACE, NMDeviceState, NMDeviceStateReason)
 
 try:
   from openpilot.common.params import Params
@@ -45,6 +45,11 @@ _dbus_call_idx = 0
 
 def normalize_ssid(ssid: str) -> str:
   return ssid.replace("’", "'")  # for iPhone hotspots
+
+
+def _start_helper(worker: Callable[[], None]):
+  # for threads that the ui renderer starts, see use_helper_cores
+  threading.Thread(target=lambda: (use_helper_cores(), worker()), daemon=True).start()
 
 
 def _wrap_router(router):
@@ -214,7 +219,7 @@ class WifiManager:
 
     self._scan_lock = threading.Lock()
     self._scan_thread = threading.Thread(target=self._network_scanner, daemon=True)
-    self._state_thread = threading.Thread(target=self._monitor_state, daemon=True)
+    self._state_thread = threading.Thread(target=self._monitor_thread, daemon=True)
     self._initialize()
     atexit.register(self.stop)
 
@@ -270,7 +275,7 @@ class WifiManager:
     if block:
       worker()
     else:
-      threading.Thread(target=worker, daemon=True).start()
+      _start_helper(worker)
 
   def add_callbacks(self, need_auth: Callable[[str], None] | None = None,
                     activated: Callable[[], None] | None = None,
@@ -342,8 +347,16 @@ class WifiManager:
       self._init_wifi_state(block=False)
       self._update_networks(block=False)
 
+  def _monitor_thread(self):
+    try:
+      self._monitor_state()
+    except Exception:
+      cloudlog.exception("WiFi state monitor died, the ui no longer follows connection changes")
+
   def _monitor_state(self):
     # Filter for signals
+    # uiprio3pnw: not the device's PropertiesChanged. A scan sends one with the whole access point list for each change, and
+    # jeepney parses every message it receives, holding the GIL against the renderer. _network_scanner reads the list instead
     rules = (
       MatchRule(
         type="signal",
@@ -363,26 +376,23 @@ class WifiManager:
         member="ConnectionRemoved",
         path=NM_SETTINGS_PATH,
       ),
-      MatchRule(
-        type="signal",
-        interface=NM_PROPERTIES_IFACE,
-        member="PropertiesChanged",
-        path=self._wifi_device,
-      ),
     )
 
     for rule in rules:
-      self._conn_monitor.send_and_get_reply(message_bus.AddMatch(rule))
+      reply = self._conn_monitor.send_and_get_reply(message_bus.AddMatch(rule))
+      if reply.header.message_type == MessageType.error:
+        cloudlog.error(f"Failed to subscribe to {rule.serialise()}: {reply}")
 
     with (self._conn_monitor.filter(rules[0], bufsize=SIGNAL_QUEUE_SIZE) as state_q,
           self._conn_monitor.filter(rules[1], bufsize=SIGNAL_QUEUE_SIZE) as new_conn_q,
-          self._conn_monitor.filter(rules[2], bufsize=SIGNAL_QUEUE_SIZE) as removed_conn_q,
-          self._conn_monitor.filter(rules[3], bufsize=SIGNAL_QUEUE_SIZE) as props_q):
+          self._conn_monitor.filter(rules[2], bufsize=SIGNAL_QUEUE_SIZE) as removed_conn_q):
       while not self._exit:
-        try:
-          self._conn_monitor.recv_messages(timeout=1)
-        except TimeoutError:
-          continue
+        # signals that arrive during a D-Bus call of a handler wait in the queues already
+        if not (removed_conn_q or new_conn_q or state_q):
+          try:
+            self._conn_monitor.recv_messages(timeout=1)
+          except TimeoutError:
+            continue
 
         # Connection added/removed
         while len(removed_conn_q):
@@ -392,14 +402,8 @@ class WifiManager:
           conn_path = new_conn_q.popleft().body[0]
           self._new_connection(conn_path)
 
-        # PropertiesChanged on wifi device (LastScan = scan complete)
-        while len(props_q):
-          iface, changed, _ = props_q.popleft().body
-          if iface == NM_WIRELESS_IFACE and 'LastScan' in changed:
-            self._update_networks()
-
-        # Device state changes
-        while len(state_q):
+        # Device state changes, one per pass: the handler needs the connections above up to date
+        if len(state_q):
           new_state, previous_state, change_reason = state_q.popleft().body
 
           self._handle_state_change(new_state, previous_state, change_reason)
@@ -511,10 +515,20 @@ class WifiManager:
         self._set_connecting(None)
 
   def _network_scanner(self):
+    read_first = True  # for setup screens, active from the start. Otherwise set_active() reads when the panel opens
     while not self._exit:
-      if self._active:
-        if time.monotonic() - self._last_network_scan > SCAN_PERIOD_SECONDS:
-          self._request_scan()
+      if not self._active:
+        read_first = False
+      elif time.monotonic() - self._last_network_scan > SCAN_PERIOD_SECONDS:
+        try:
+          if read_first:
+            self._update_networks()  # what the previous scan found, a scan takes about 4 s
+          read_first = True
+          if self._active:  # the panel can close during the read
+            self._request_scan()
+        except Exception:
+          cloudlog.exception("WiFi scan failed")
+        finally:
           self._last_network_scan = time.monotonic()
       time.sleep(1 / 2.)
 
@@ -719,7 +733,7 @@ class WifiManager:
         # TODO: expose a failed connection state in the UI
         self._init_wifi_state()
 
-    threading.Thread(target=worker, daemon=True).start()
+    _start_helper(worker)
 
   def forget_connection(self, ssid: str, block: bool = False):
     def worker():
@@ -735,7 +749,7 @@ class WifiManager:
     if block:
       worker()
     else:
-      threading.Thread(target=worker, daemon=True).start()
+      _start_helper(worker)
 
   def activate_connection(self, ssid: str, block: bool = False):
     self._record_manual_pick(ssid)
@@ -760,7 +774,7 @@ class WifiManager:
     if block:
       worker()
     else:
-      threading.Thread(target=worker, daemon=True).start()
+      _start_helper(worker)
 
   def _deactivate_connection(self, ssid: str):
     for active_conn in self._get_active_connections():
@@ -814,7 +828,7 @@ class WifiManager:
       if self.is_tethering_active():
         self.activate_connection(self._tethering_ssid, block=True)
 
-    threading.Thread(target=worker, daemon=True).start()
+    _start_helper(worker)
 
   def _get_tethering_password(self) -> str:
     conn_path = self._connections.get(self._tethering_ssid, None)
@@ -906,7 +920,7 @@ class WifiManager:
         self._set_tethering_nat(False)       # tear down forwarding + NAT
         self._set_others_autoconnect(True)   # let home wifi auto-reconnect again
 
-    threading.Thread(target=worker, daemon=True).start()
+    _start_helper(worker)
 
   def set_current_network_metered(self, metered: MeteredType):
     def worker():
@@ -931,7 +945,7 @@ class WifiManager:
       if reply.header.message_type == MessageType.error:
         cloudlog.warning(f'Failed to update metered settings: {reply}')
 
-    threading.Thread(target=worker, daemon=True).start()
+    _start_helper(worker)
 
   def _request_scan(self):
     if self._wifi_device is None:
@@ -950,6 +964,9 @@ class WifiManager:
 
     def worker():
       with self._scan_lock:
+        if not self._active:  # closed while we waited for the lock
+          return
+
         if self._wifi_device is None:
           cloudlog.warning("No WiFi device found")
           return
@@ -994,7 +1011,7 @@ class WifiManager:
     if block:
       worker()
     else:
-      threading.Thread(target=lambda: (use_helper_cores(), worker()), daemon=True).start()
+      _start_helper(worker)
 
   def _update_active_connection_info(self):
     ipv4_address = ""
