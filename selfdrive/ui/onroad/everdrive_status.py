@@ -11,29 +11,29 @@ actually holds the constraint now is that the box is RIGHT-anchored and every te
 
 Driver-approved formats. MOVING (producer `moving`, i.e. >= 10 mph; everdriveinstant2pnw, owner
 2026-11-01). ALWAYS these shapes, never another while driving; no "@" and no "m/h" anywhere:
-    charger off:         132m(55.35kwh),1mi:128m
+    charger off:         132m(59.97kwh),1mi:128m
     charger on:          10.8kw,343m,1mi:343m      (2026-11-02: dash 177.6 mi, 22.3 kW load, 10.75 kW in)
     window not filled:   10.8kw,?282m,1mi:?282m      ("?" = the speed estimate, 320 Wh/km at 54 mph)
     charge >= load:      10.8kw,>999m,1mi:>999m      (measured; "?>999m" from the estimate)
     generator idle:      GEN 0kw!,?282m,1mi:?282m    (running, not supplying; no (kwh), for width)
 GENERATOR (everdrivegen2pnw, owner 2026-11-02): the kW term is YELLOW while the producer's genState is
 "on" (from the first frame with voltage, so it may start at ~0.3 kW and ramp); "GEN 0kw!" is ORANGE-RED
-and also replaces the kW term in the stopped form ("GEN 0kw!,112m(63.49kwh)"). A 5 s banner above the
+and also replaces the kW term in the stopped form ("GEN 0kw!,112m(68.79kwh)"). A 5 s banner above the
 box marks each change: "Generator ON 0.3 kW" (live kW), "Generator OFF", "Generator: NO POWER". No
 state, colour or banner without acSeen or from a stale payload. See _GEN_STATES.
 TWO LINES WHILE THE GENERATOR CHARGES (everdrivetwoline2pnw, owner 2026-11-02): moving, genState "on" and
 acKw above _AC_ZERO_KW. Every other case keeps the one-line forms above and below.
-    10.8kw 27kw 59kwh              generator kW (yellow), truck load P ("?" when estimated), pack kWh
+    10.8kw 27kw 65kwh              generator kW (yellow), truck load P ("?" when estimated), pack kWh
     227m 1mi:227m d:187m           SoC instant energyKwh / (P - acKw) x mph, SoC mile energyKwh /
                                    mileNetKwh, dash x P / (P - acKw) from the current load
 Any of the three over 999 or with a net load <= 0 is a plain ">999m", never "?>999m" (owner: "if any of
 them reaches >999 just use that number"). Before the first full mile "1mi:" repeats the instant range.
 STOPPED, PARKED or below 10 mph (2026-09-20 revision, unchanged):
-    charging, crawling:  1.4kw,100m(55.35kwh)->104m
-    charging, stopped:   1.4kw,100m(55.35kwh),+2.7m/h
-    not charging:        --,100m(55.35kwh)
-    effOk False:         1.4kw,100m(55.35kwh)
-    no capKwh/socPct:    the (kwh) parenthetical is OMITTED, never shown as 0.000
+    charging, crawling:  1.4kw,100m(59.97kwh)->104m
+    charging, stopped:   1.4kw,100m(59.97kwh),+2.7m/h
+    not charging:        --,100m(59.97kwh)
+    effOk False:         1.4kw,100m(59.97kwh)
+    no socPct:           the (kwh) parenthetical is OMITTED, never shown as 0.000
 
 THE MOVING TERMS (everdrivesoc2pnw, owner 2026-11-02). P is the measured load grossKw: the pack SoC
 drop over the producer's 25-180 s window plus the AC input (see everdrive_pnw.py). Until that window
@@ -63,8 +63,9 @@ little at highway cruise, so that figure was not the pack load; it is gone.)
 The change of FORM is the signal, the same idiom the box already uses for "--" (no charger). There is
 deliberately no legend and no second line.
 
-The kWh is socPct x capKwh, where capKwh is DERIVED by the producer from the truck's own
-RngPerChrgAvg x VehElEffAvg -- no capacity is hardcoded anywhere. See everdrive_pnw.py.
+The kWh SHOWN is _shown_kwh: 131 kWh at a full charge, falling in line with socPct (owner 2026-12-24).
+It is display only. Every range and load still uses the producer's energyKwh = socPct x capKwh (truck
+signals, about 120 kWh when full), so the shown kWh is about 9 % above the energy behind the ranges.
 
 `->` is ASCII on purpose. The device font atlas is built by selfdrive/assets/fonts/process.py from
 `chr(32..126)` plus a short EXTRA_CHARS list that does NOT contain U+2192 "→" — a unicode arrow would
@@ -142,6 +143,7 @@ _STALE_S = 5.0            # s: same dead-man value/idiom as ces_status.py — an
 #     --,444m(444.44kwh)                 514.2              562.2           1527.8      +447.8
 #
 # WORST CASE 947.4 px, +62.6 px clear of the driving path, under the 1000 px _MAX_BOX_W tripwire.
+# Since 2026-12-24 the kWh term is at most 131.00 (_shown_kwh), so the (444.44kwh) rows are upper bounds.
 # (At 49 the same worst case was 895.5 px. 53 would still fit, 964.7 px / +45.3; the largest _FS
 # under the tripwire is 55, 999.3 px; the tripwire binds before screen centre does.)
 #
@@ -161,6 +163,8 @@ _BOX_H = _LINE_H + _PAD * 2   # one line; the two-line generator form adds one _
 # is 1.609344 — a 2.5 ppm difference, invisible at the 3 significant digits this box prints).
 _KM_PER_MI = 1.60934
 _MS_TO_MPH = 2.23694
+_FULL_KWH = 131.0         # shown at a full charge: this truck's usable battery at 100 % health, stated by the owner 2026-12-24
+_FULL_SOC_PCT = 95.2      # socPct (0x24C) at a full charge: measured, it stops at 95.0 to 95.4 % and never reaches 100
 _AC_ZERO_KW = 0.05        # at/below this the charger is unplugged: a REAL measured zero -> "not charging"
 _GAIN_MAX_MI_H = 100.0    # the stopped form's mi/h term may use at most TWO integer digits, because
                           #   that is what the fixed-width exemplar reserves. At or above this the term
@@ -215,7 +219,7 @@ _MAX_BOX_W = 1000.0       # Rule 2 tripwire, NOT a clamp. The driver's hard cons
                           #   never enters the green driving path down screen centre: content right
                           #   edge 2130 - _MARGIN 40 - 1000 = 1090, i.e. 10 px clear of centre (1080).
                           #   The producer's bands make it unreachable (kW <= 27.7, range <= 499 mi,
-                          #   capacity <= 474.7 kWh, rate <= 99.9), so tripping it means an input is
+                          #   shown energy <= 131 kWh, rate <= 99.9), so tripping it means an input is
                           #   out of band -- which must be SAID, not silently drawn over the road.
                           #   Clamping instead would hide exactly the fault worth knowing about.
 _CORNER_R = 12.0          # corner radius in PIXELS. raylib's `roundness` is a fraction of the SHORTER
@@ -330,6 +334,13 @@ def _finite(v) -> float | None:
   return x if x is not None and math.isfinite(x) else None
 
 
+def _shown_kwh(st: dict) -> float | None:
+  """The pack energy as SHOWN, or None without a socPct in 0..100. Display only: ranges use energyKwh. It does
+  not read capKwh, so it cannot jump when the producer changes between its derived and constant one."""
+  soc = _num(st.get("socPct"))
+  return _FULL_KWH * min(1.0, soc / _FULL_SOC_PCT) + 0.0 if soc is not None and 0.0 <= soc <= 100.0 else None
+
+
 def _soc_range(e: float | None, net: float, est: bool, scale: float) -> str:
   """everdrivetwoline2pnw: e / net x scale as printed. Net <= 0 or over 999: a plain ">999m", never with
   "?" (owner 2026-11-02: "if any of them reaches >999 just use that number"). "--m" without energy."""
@@ -353,7 +364,8 @@ def _two_lines(st: dict, ac_kw: float, p: float | None, est: bool, mph: float, m
   e = _finite(st.get("energyKwh"))
   load = "--kw" if p is None or not math.isfinite(p) else _q(f"{round(p)}kw", est)
   # Owner 2026-11-02: spaces between the terms in the two-line form only.
-  line1 = f"{ac_kw:.1f}kw {load}" + (f" {round(e)}kwh" if e is not None else "")
+  shown = _shown_kwh(st)
+  line1 = f"{ac_kw:.1f}kw {load}" + (f" {round(shown)}kwh" if shown is not None else "")
   if p is None or not math.isfinite(p):
     inst = "--m"
   else:
@@ -514,20 +526,16 @@ class EverDriveStatusRenderer(Widget):
     rng = truck_txt if truck_txt is not None else "--"   # never "0 m" from a dead signal
 
     # everdrive2pnw (driver req 2026-09-20): the pack's energy in kWh, beside the range it buys.
-    # capKwh is DERIVED by the producer from the truck's own RngPerChrgAvg x VehElEffAvg, so there is
-    # no hardcoded capacity here. Both inputs must be real: if either is missing the parenthetical is
-    # OMITTED rather than shown as 0.000 -- Rule 2, the same discipline as every other term.
+    # See _shown_kwh. Without a real socPct the parenthetical is OMITTED rather than shown as 0.00 --
+    # Rule 2, the same discipline as every other term.
     #
     # 2 decimals, and that is exactly the resolution the signal carries: SoC is 0.01 %/bit, so one
-    # LSB is ~0.013 kWh -- the second decimal is the last digit that means anything. This shipped
+    # LSB is ~0.014 kWh -- the second decimal is the last digit that means anything. This shipped
     # briefly at 3 decimals (driver's initial format, 2026-09-20) with a note that the third digit
     # was quantisation rather than precision; the driver then asked for 2, which removes the false
     # precision instead of merely documenting it. Do not add digits back.
-    cap_kwh = st.get("capKwh")
-    soc_pct = st.get("socPct")
-    pack = ""
-    if _num(cap_kwh) is not None and _num(soc_pct) is not None:
-      pack = f"({_f(soc_pct) / 100.0 * _f(cap_kwh):.2f}kwh)"
+    shown = _shown_kwh(st)
+    pack = "" if shown is None else f"({shown:.2f}kwh)"
 
     # acSeen False == the EverDrive CAN message has not been received, so acKw is a pre-filled 0.0 and
     # NOT a measurement. acKw <= _AC_ZERO_KW is the opposite case: a real measured zero (unplugged).

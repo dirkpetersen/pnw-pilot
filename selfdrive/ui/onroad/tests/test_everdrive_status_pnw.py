@@ -147,8 +147,8 @@ with _stubbed():
 #   effWhKm 320.0 is VehElEffAvg_No_Dsply, raw 42, constant for the whole 13-minute drive
 BASE = {"ts": 0.0, "acKw": 1.4, "acSeen": True, "rangeKm": 180.2, "effWhKm": 320.0,
         "effOk": True, "socPct": 49.99, "vMs": 0.0, "capKwh": 127.0}
-# everdrive2pnw 2026-09-20: 49.99 % of the derived 127.0 kWh -> the "(63.49kwh)" every form carries.
-PACK = "(63.49kwh)"
+# 131 kWh x 49.99 / 95.2 (owner 2026-12-24) -> the "(68.79kwh)" every form carries.
+PACK = "(68.79kwh)"
 MPH = 1.0 / 2.23694
 
 
@@ -193,16 +193,16 @@ class TestTheFiveDocumentedOutputs:
   space after the colon, comma separators, ASCII `->`."""
 
   def test_charging_and_moving_projects_the_range(self, widget, now):
-    assert widget._build_text(st(now, vMs=62 * MPH)) == "1.4kw,112m(63.49kwh)->117m"
+    assert widget._build_text(st(now, vMs=62 * MPH)) == "1.4kw,112m(68.79kwh)->117m"
 
   def test_charging_and_stopped_shows_the_gain_rate(self, widget, now):
-    assert widget._build_text(st(now, vMs=0.0)) == "1.4kw,112m(63.49kwh),+2.7m/h"
+    assert widget._build_text(st(now, vMs=0.0)) == "1.4kw,112m(68.79kwh),+2.7m/h"
 
   def test_acSeen_false_is_not_charging_and_never_a_manufactured_zero(self, widget, now):
     """acSeen False means the EverDrive message has NOT been received, so acKw is a CANParser
     pre-fill. "0.0 kW" would be a fabricated reading presented as a measurement."""
     out = widget._build_text(st(now, acSeen=False, acKw=0.0, vMs=62 * MPH))
-    assert out == "--,112m(63.49kwh)"
+    assert out == "--,112m(68.79kwh)"
     # Assert the POWER FIELD specifically, not a bare substring: since 2026-09-20 the line carries a
     # "(NN.NNkwh)" energy term, so "kw" appears in every form and is no longer a proxy for "a power
     # reading was printed". What must never appear is a fabricated 0.0 kW power term.
@@ -210,26 +210,26 @@ class TestTheFiveDocumentedOutputs:
     assert "0.0kw" not in out and "kw," not in out, out
     # and the guard is on acSeen ALONE, not on the value: a payload claiming power while saying the
     # message was never received is not trustworthy at any magnitude
-    assert widget._build_text(st(now, acSeen=False, acKw=1.4, vMs=62 * MPH)) == "--,112m(63.49kwh)"
-    assert widget._build_text(st(now, acSeen=False, acKw=1.4, vMs=0.0)) == "--,112m(63.49kwh)"
+    assert widget._build_text(st(now, acSeen=False, acKw=1.4, vMs=62 * MPH)) == "--,112m(68.79kwh)"
+    assert widget._build_text(st(now, acSeen=False, acKw=1.4, vMs=0.0)) == "--,112m(68.79kwh)"
 
   def test_a_real_measured_zero_reads_the_same_way_to_the_driver(self, widget, now):
     """Charger unplugged, meter live: a genuine 0 kW. Same form -- "not charging" is the truth in
     both cases -- but it must come from the acKw <= _AC_ZERO_KW branch, not from acSeen."""
-    assert widget._build_text(st(now, acSeen=True, acKw=0.0, vMs=62 * MPH)) == "--,112m(63.49kwh)"
-    assert widget._build_text(st(now, acSeen=True, acKw=ed._AC_ZERO_KW, vMs=62 * MPH)) == "--,112m(63.49kwh)"
+    assert widget._build_text(st(now, acSeen=True, acKw=0.0, vMs=62 * MPH)) == "--,112m(68.79kwh)"
+    assert widget._build_text(st(now, acSeen=True, acKw=ed._AC_ZERO_KW, vMs=62 * MPH)) == "--,112m(68.79kwh)"
     assert widget._build_text(st(now, acSeen=True, acKw=0.06, vMs=0.0)).startswith("0.1kw,")
 
   def test_effOk_false_drops_the_projection_and_substitutes_nothing(self, widget, now):
     """effWhKm at its -100 Wh/km encoding floor is "not available". A default efficiency would
     manufacture a confident projection out of a signal we do not have."""
     out = widget._build_text(st(now, effOk=False, effWhKm=-100.0, vMs=62 * MPH))
-    assert out == "1.4kw,112m(63.49kwh)"
+    assert out == "1.4kw,112m(68.79kwh)"
     assert "->" not in out and "mi/h" not in out
     # and the guard is on effOk ALONE: a payload that says "not usable" while carrying a
     # usable-looking number must still be believed about the flag, not about the number
-    assert widget._build_text(st(now, effOk=False, effWhKm=320.0, vMs=62 * MPH)) == "1.4kw,112m(63.49kwh)"
-    assert widget._build_text(st(now, effOk=False, effWhKm=320.0, vMs=0.0)) == "1.4kw,112m(63.49kwh)"
+    assert widget._build_text(st(now, effOk=False, effWhKm=320.0, vMs=62 * MPH)) == "1.4kw,112m(68.79kwh)"
+    assert widget._build_text(st(now, effOk=False, effWhKm=320.0, vMs=0.0)) == "1.4kw,112m(68.79kwh)"
 
   def test_a_stale_ts_hides_the_box(self, widget, now):
     assert widget._build_text(st(now, ts=now[0] - 12.0, vMs=62 * MPH)) is None
@@ -280,7 +280,7 @@ class TestTheFiveDocumentedOutputs:
     Showing LESS is honest; a clipped number silently corrupts the whole line, not just its last
     term (Rule 2). The change of form is the visible signal, exactly as it is for the projection."""
     out = widget._build_text(st(now, acKw=99.9, vMs=0.0))
-    assert out == "99.9kw,112m(63.49kwh)", "the un-showable gain term must be dropped, not clipped"
+    assert out == "99.9kw,112m(68.79kwh)", "the un-showable gain term must be dropped, not clipped"
     assert len(out) <= 35, "must stay within the longest shape the formatter can emit"
 
 
@@ -345,7 +345,7 @@ class TestGuards:
     for mph in (0.0, 0.5, 1.0, 2.0, 3.0):
       out = widget._build_text(st(now, vMs=mph * MPH))
       assert "->" not in out, f"{mph} mph projected: {out}"
-      assert out == "1.4kw,112m(63.49kwh),+2.7m/h"
+      assert out == "1.4kw,112m(68.79kwh),+2.7m/h"
 
   def test_the_projection_switches_on_only_once_it_is_credible(self, widget, now):
     """Positive control for the test above: above the cutoff the projection DOES appear, and it
@@ -378,7 +378,7 @@ class TestGuards:
     out = widget._build_text(st(now, effWhKm=3.0, vMs=60 * MPH))
     assert "->" not in out, "an absurd projection must not print"
     assert not out.endswith("mi/h"), "a gain derived from an absurd efficiency must not print either"
-    assert out == "1.4kw,112m(63.49kwh)"
+    assert out == "1.4kw,112m(68.79kwh)"
 
   def test_the_disable_toggle_hides_the_box_and_backs_the_poll_off(self, widget, now):
     assert poll(widget, st(now, vMs=62 * MPH), disabled=True) is None
@@ -471,33 +471,37 @@ class TestGuards:
 class TestThePackEnergyTerm:
   """everdrive2pnw (driver req 2026-09-20): "(NN.NNkwh)" beside the range it buys.
 
-  The value is socPct x capKwh, and capKwh is DERIVED by the producer from the truck's own
-  RngPerChrgAvg x VehElEffAvg -- nothing is hardcoded here. Both inputs must be real."""
+  Owner 2026-12-24: 131 kWh at a full charge, where socPct stops at about 95.2 %, and in line with
+  socPct below that. The producer's capKwh plays no part."""
 
-  def test_the_term_is_socPct_times_capKwh(self, widget, now):
-    out = widget._build_text(st(now, socPct=49.99, capKwh=127.0, vMs=62 * MPH))
-    assert "(63.49kwh)" in out, out
+  @pytest.mark.parametrize("soc, want", [
+    (100.0, "131.00"), (95.4, "131.00"), (95.2, "131.00"), (95.19, "130.99"),
+    (85.24, "117.29"), (49.99, "68.79"), (47.12, "64.84"), (0.0, "0.00")])
+  def test_131_at_a_full_charge_and_in_line_with_socPct(self, widget, now, soc, want):
+    assert widget._build_text(st(now, socPct=soc, vMs=62 * MPH)) == f"1.4kw,112m({want}kwh)->117m"
+    two = widget._build_text(st(now, **{**TestTwoLinesWhileCharging.ON, "socPct": soc}))
+    assert two.split("\n")[0] == f"10.8kw 27kw {round(float(want))}kwh", two
 
-  def test_it_tracks_both_inputs(self, widget, now):
-    """A positive control: if it were a constant, these would not move."""
-    assert "(25.40kwh)" in widget._build_text(st(now, socPct=20.0, capKwh=127.0, vMs=62 * MPH))
-    assert "(65.50kwh)" in widget._build_text(st(now, socPct=50.0, capKwh=131.0, vMs=62 * MPH))
+  @pytest.mark.parametrize("cap", [121.3, 125.96, 130.3, None, float("nan")])
+  def test_a_change_of_the_producers_capacity_does_not_move_it(self, widget, now, cap):
+    assert widget._build_text(st(now, capKwh=cap, vMs=62 * MPH)) == "1.4kw,112m(68.79kwh)->117m"
+    two = widget._build_text(st(now, **{**TestTwoLinesWhileCharging.ON, "capKwh": cap}))
+    assert two.startswith("10.8kw 27kw 69kwh\n"), two
 
-  @pytest.mark.parametrize("missing", ["capKwh", "socPct"])
-  def test_the_term_is_OMITTED_when_an_input_is_missing_never_zero(self, widget, now, missing):
+  def test_the_term_is_OMITTED_when_socPct_is_missing_never_zero(self, widget, now):
     """Rule 2. "(0.00kwh)" would read as an empty pack to a driver -- the most alarming possible
     lie this box could tell, and it would be pure fabrication from a missing signal."""
-    out = widget._build_text(st(now, **{missing: None}, vMs=62 * MPH))
+    out = widget._build_text(st(now, socPct=None, vMs=62 * MPH))
     assert "kwh" not in out, out
     assert "0.00" not in out, out
     assert out == "1.4kw,112m->117m", out      # the rest of the line is unaffected
 
   def test_the_term_appears_in_every_form_that_shows_a_range(self, widget, now):
     """Consistency: the driver should not have to wonder why it vanished at a stoplight."""
-    assert "(63.49kwh)" in widget._build_text(st(now, vMs=62 * MPH))          # moving
-    assert "(63.49kwh)" in widget._build_text(st(now, vMs=0.0))               # stopped
-    assert "(63.49kwh)" in widget._build_text(st(now, acSeen=False))          # not charging
-    assert "(63.49kwh)" in widget._build_text(st(now, effOk=False))           # no efficiency
+    assert "(68.79kwh)" in widget._build_text(st(now, vMs=62 * MPH))          # moving
+    assert "(68.79kwh)" in widget._build_text(st(now, vMs=0.0))               # stopped
+    assert "(68.79kwh)" in widget._build_text(st(now, acSeen=False))          # not charging
+    assert "(68.79kwh)" in widget._build_text(st(now, effOk=False))           # no efficiency
 
   def test_miles_are_abbreviated_m_not_mi(self, widget, now):
     """Driver req 2026-09-20 -- "mi" -> "m" is what bought the width for the kWh term at _FS 48."""
@@ -523,7 +527,7 @@ class TestTheComputedRangeAtCurrentSpeed:
   ])
   def test_every_unusable_input_falls_back_to_the_trucks_own_range(self, widget, now, over):
     out = widget._build_text(st(now, **{**self.MEAS, **over}))
-    assert out == "1.4kw,112m(63.49kwh)->117m", out
+    assert out == "1.4kw,112m(68.79kwh)->117m", out
     assert "@" not in out, "a fallback must not be dressed up as a measurement"
 
   def test_a_stationary_truck_never_prints_a_computed_zero(self, widget, now):
@@ -533,13 +537,13 @@ class TestTheComputedRangeAtCurrentSpeed:
     acKw arrives over a mem-param from an aftermarket module and the whole payload is untrusted."""
     out = widget._build_text(st(now, energyKwh=59.35, grossKw=20.0, vMs=0.0))
     assert "@" not in out and "@0" not in out, out
-    assert out == "1.4kw,112m(63.49kwh),+2.7m/h", out
+    assert out == "1.4kw,112m(68.79kwh),+2.7m/h", out
 
   def test_a_missing_grossKw_key_entirely_is_the_fallback_not_a_crash(self, widget, now):
     """An older producer, or the very first payload of a session, simply has no such key."""
     s = st(now, vMs=62 * MPH)
     assert "grossKw" not in s and "energyKwh" not in s
-    assert widget._build_text(s) == "1.4kw,112m(63.49kwh)->117m"
+    assert widget._build_text(s) == "1.4kw,112m(68.79kwh)->117m"
 
   def test_the_widest_line_this_can_emit_stays_inside_the_ceiling(self, widget, now):
     """Character-count guard (the stub measurement is not the device font; the real px worst case is
@@ -574,18 +578,18 @@ class TestTheMovingForm:
 
   def test_the_first_moving_payload_shows_the_current_load_range_at_once(self, widget, now):
     """THE owner requirement: no wait. No grossKw, no mile yet -- the number is there anyway."""
-    assert widget._build_text(st(now, **self.MOV)) == "184m(63.49kwh),1mi:184m"
+    assert widget._build_text(st(now, **self.MOV)) == "184m(68.79kwh),1mi:184m"
 
   def test_before_the_first_mile_the_last_mile_term_repeats_the_instant_one(self, widget, now):
     """Owner 2026-11-01: the shape never changes while driving."""
-    assert widget._build_text(st(now, **self.MOV, mileLoadKw=None, mileAcKw=None)) == "184m(63.49kwh),1mi:184m"
+    assert widget._build_text(st(now, **self.MOV, mileLoadKw=None, mileAcKw=None)) == "184m(68.79kwh),1mi:184m"
     # after it: term 1's formula on the mile mean load, 59.35 / 31 x 62 = 118.7
-    assert widget._build_text(st(now, **self.MOV, mileLoadKw=31.0, mileAcKw=0.0)) == "184m(63.49kwh),1mi:119m"
+    assert widget._build_text(st(now, **self.MOV, mileLoadKw=31.0, mileAcKw=0.0)) == "184m(68.79kwh),1mi:119m"
 
   def test_the_terms_track_their_inputs(self, widget, now):
     """Positive control: constants would not move."""
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": 40.0, "vMs": 31 * MPH}, mileLoadKw=31.0, mileAcKw=0.0))
-    assert out == "46m(63.49kwh),1mi:59m", out
+    assert out == "46m(68.79kwh),1mi:59m", out
 
   def test_generator_on_puts_the_kw_first_nets_the_charge_and_drops_the_kwh(self, widget, now):
     out = widget._build_text(st(now, **{**self.MOV, "acKw": 1.4, "grossKw": 21.4}, mileLoadKw=20.0, mileAcKw=1.0))
@@ -593,7 +597,7 @@ class TestTheMovingForm:
     assert "kwh" not in out, "the pack kWh is never shown while charging and moving"
 
   def test_acSeen_false_is_generator_off_whatever_acKw_says(self, widget, now):
-    assert widget._build_text(st(now, **{**self.MOV, "acKw": 1.4}, acSeen=False)) == "184m(63.49kwh),1mi:184m"
+    assert widget._build_text(st(now, **{**self.MOV, "acKw": 1.4}, acSeen=False)) == "184m(68.79kwh),1mi:184m"
 
   @pytest.mark.parametrize("over", [
     {"grossKw": 1.0},                     # coasting: 3680 mi, over the ceiling
@@ -604,10 +608,10 @@ class TestTheMovingForm:
     no energy: nothing to divide, so the dash range. Both "?"."""
     want = "?112m" if "energyKwh" in over else "?111m"
     out = widget._build_text(st(now, **{**self.MOV, **over}))
-    assert out == f"{want}(63.49kwh),1mi:{want}", out
+    assert out == f"{want}(68.79kwh),1mi:{want}", out
     out = widget._build_text(st(now, **{**self.MOV, **over}, mileLoadKw=31.0, mileAcKw=0.0))
     # with no pack energy the last mile has nothing to divide either
-    assert out == (f"{want}(63.49kwh),1mi:--" if "energyKwh" in over else f"{want}(63.49kwh),1mi:119m"), out
+    assert out == (f"{want}(68.79kwh),1mi:--" if "energyKwh" in over else f"{want}(68.79kwh),1mi:119m"), out
 
   def test_net_charging_while_moving_has_no_finite_range(self, widget, now):
     """9.6 kW in, 5 kW load: the pack is gaining. No "m/h" while moving (owner 2026-11-01)."""
@@ -617,24 +621,24 @@ class TestTheMovingForm:
   def test_an_unusable_last_mile_is_shown_as_dashes_not_a_number(self, widget, now, mile):
     """A mile mean load of regen, zero, or 1840 mi over the ceiling: '1mi:--', never a bent number."""
     out = widget._build_text(st(now, **self.MOV, mileLoadKw=mile, mileAcKw=0.0))
-    assert out == "184m(63.49kwh),1mi:--", out
+    assert out == "184m(68.79kwh),1mi:--", out
 
   def test_no_truck_range_falls_back_to_dashes_never_zero(self, widget, now):
     # No measured load and no efficiency: no estimate either, and "?" is never put on "--m".
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": None}, rangeKm=None, effOk=False))
-    assert out == "--m(63.49kwh),1mi:--m", out
+    assert out == "--m(68.79kwh),1mi:--m", out
 
   def test_stopped_or_parked_is_exactly_the_old_form_and_ignores_the_instant_terms(self, widget, now):
     """moving False (or absent): the kWh is shown and the instant terms play no part."""
     for moving in (False, None):
       s = st(now, **{**self.MOV, "moving": moving, "acKw": 1.4, "vMs": 0.0}, mileLoadKw=31.0, mileAcKw=0.0)
-      assert widget._build_text(s) == "1.4kw,112m(63.49kwh),+2.7m/h"
+      assert widget._build_text(s) == "1.4kw,112m(68.79kwh),+2.7m/h"
       s = st(now, **{**self.MOV, "moving": moving, "vMs": 0.0})
-      assert widget._build_text(s) == "--,112m(63.49kwh)"
+      assert widget._build_text(s) == "--,112m(68.79kwh)"
 
   def test_the_stopped_form_ignores_grossKw(self, widget, now):
     """The measured '@' path was removed from the stopped form; grossKw is only used while moving."""
-    assert widget._build_text(st(now, energyKwh=59.35, grossKw=20.0, vMs=62 * MPH)) == "1.4kw,112m(63.49kwh)->117m"
+    assert widget._build_text(st(now, energyKwh=59.35, grossKw=20.0, vMs=62 * MPH)) == "1.4kw,112m(68.79kwh)->117m"
 
   def test_moving_forms_stay_inside_the_stopped_worst_case(self, widget, now):
     """All-max moving payloads. The real-font table at _FS has the px numbers; this is the char guard."""
@@ -701,7 +705,7 @@ class TestRoundThenBound:
     assert "0m" not in out.split("(")[0] and out.startswith("?1m("), out     # estimate 0.94 mi
     assert widget._build_text(st(now, rangeKm=0.5 * 1.60934, vMs=0.0, acSeen=False)).startswith("--,--m")
 
-  @pytest.mark.parametrize("field", ["grossKw", "energyKwh", "acKw", "mileLoadKw", "mileAcKw", "rangeKm", "vMs"])
+  @pytest.mark.parametrize("field", ["grossKw", "energyKwh", "acKw", "mileLoadKw", "mileAcKw", "rangeKm", "vMs", "socPct"])
   def test_an_infinite_or_nan_field_never_crashes(self, widget, now, field):
     for bad in (float("inf"), float("-inf"), float("nan")):
       out = widget._build_text(st(now, **{**self.MOV, "acKw": 1.4, "mileLoadKw": 31.0, "mileAcKw": 0.0, field: bad}))
@@ -710,7 +714,7 @@ class TestRoundThenBound:
   def test_a_computed_overflow_never_crashes(self, widget, now):
     """Finite inputs can still overflow: 59 kWh / 1e-320 kW is inf, and round(inf) raises."""
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": 1e-320, "mileLoadKw": 1e-320, "mileAcKw": 0.0}))
-    assert out == "?111m(63.49kwh),1mi:--", out
+    assert out == "?111m(68.79kwh),1mi:--", out
 
 
 class TestPresenceIsAReading:
@@ -718,11 +722,15 @@ class TestPresenceIsAReading:
 
   MOV = TestTheMovingForm.MOV
 
-  @pytest.mark.parametrize("bad", [float("nan"), float("inf"), "bad"])
-  def test_a_bad_capacity_or_soc_omits_the_kwh_never_zero(self, widget, now, bad):
-    for field in ("capKwh", "socPct"):
-      out = widget._build_text(st(now, vMs=0.0, **{field: bad}))
-      assert "kwh" not in out and "0.00" not in out, out
+  @pytest.mark.parametrize("bad", [None, float("nan"), float("inf"), float("-inf"), "bad", -5.0, -1.5e308, 100.1, 163.83])
+  def test_a_bad_soc_omits_the_kwh_never_zero(self, widget, now, bad):
+    assert widget._build_text(st(now, vMs=0.0, socPct=bad)) == "1.4kw,112m,+2.7m/h"
+    assert widget._build_text(st(now, **{**self.MOV, "socPct": bad})) == "184m,1mi:184m"
+    two = widget._build_text(st(now, **{**TestTwoLinesWhileCharging.ON, "socPct": bad}))
+    assert two == "10.8kw 27kw\n227m 1mi:227m d:187m", two
+
+  def test_a_negative_zero_soc_has_no_minus_sign(self, widget, now):
+    assert "(0.00kwh)" in widget._build_text(st(now, vMs=0.0, socPct=-0.0))
 
   @pytest.mark.parametrize("bad", [float("nan"), float("inf"), "bad"])
   def test_a_bad_grossKw_is_no_measured_load_not_zero_load(self, widget, now, bad):
@@ -733,7 +741,7 @@ class TestPresenceIsAReading:
   @pytest.mark.parametrize("bad", [float("nan"), float("inf"), "bad"])
   def test_a_bad_mileLoadKw_is_no_mile_yet(self, widget, now, bad):
     out = widget._build_text(st(now, **self.MOV, mileLoadKw=bad, mileAcKw=0.0))
-    assert out == "184m(63.49kwh),1mi:184m", out          # no mile yet: the instant term
+    assert out == "184m(68.79kwh),1mi:184m", out          # no mile yet: the instant term
 
 
 class TestGeneratorOnAlwaysThreeTerms:
@@ -808,14 +816,14 @@ class TestGeneratorOnAlwaysThreeTerms:
   def test_generator_off_a_mile_with_charge_in_it_is_still_the_load_figure(self, widget, now):
     """The charge was on for part of the mile and is off now: R2 is the load figure, no ">999m"."""
     out = widget._build_text(st(now, **self.MOV, mileLoadKw=31.0, mileAcKw=10.8))
-    assert out == "184m(63.49kwh),1mi:119m", out
+    assert out == "184m(68.79kwh),1mi:119m", out
 
   def test_the_widest_form_stays_inside_the_char_bound(self, widget, now):
     out = self._on(widget, now, acKw=27.7, grossKw=27.7, mileLoadKw=27.7, mileAcKw=27.7)
     assert out == "27.7kw,>999m,1mi:>999m" and len(out) <= 31, out
 
   def test_stopped_forms_keep_their_gain(self, widget, now):
-    assert widget._build_text(st(now, acKw=1.4, vMs=0.0)) == "1.4kw,112m(63.49kwh),+2.7m/h"
+    assert widget._build_text(st(now, acKw=1.4, vMs=0.0)) == "1.4kw,112m(68.79kwh),+2.7m/h"
 
 
 class TestEstimateMarker:
@@ -830,13 +838,13 @@ class TestEstimateMarker:
 
   def test_no_grossKw_is_the_speed_estimate_with_a_question_mark(self, widget, now):
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": None}))
-    assert out == f"?{round(59.35 / self.P_EST * 62)}m(63.49kwh),1mi:?111m", out
+    assert out == f"?{round(59.35 / self.P_EST * 62)}m(68.79kwh),1mi:?111m", out
     assert self.P_EST == pytest.approx(33.13, abs=0.01)
     assert widget._build_text(st(now, **{**self.MOV, "acKw": 10.8, "grossKw": None})) == \
       f"10.8kw,?{round(112 * self.P_EST / (self.P_EST - 10.8))}m,1mi:?166m"
 
   def test_the_question_mark_drops_as_soon_as_grossKw_is_published(self, widget, now):
-    assert widget._build_text(st(now, **self.MOV)) == "184m(63.49kwh),1mi:184m"
+    assert widget._build_text(st(now, **self.MOV)) == "184m(68.79kwh),1mi:184m"
     assert widget._build_text(st(now, **{**self.MOV, "acKw": 10.8, "grossKw": 30.0})) == "10.8kw,175m,1mi:175m"
 
   def test_over_999_without_a_question_mark_only_from_a_measured_load(self, widget, now):
@@ -862,7 +870,7 @@ class TestEstimateMarker:
                                 mileLoadKw=25.0, mileAcKw=10.8))
     assert out == "10.8kw,175m,1mi:?197m", out
     out = widget._build_text(st(now, **{**self.MOV, "mileEst": True}, mileLoadKw=31.0, mileAcKw=0.0))
-    assert out == "184m(63.49kwh),1mi:?119m", out
+    assert out == "184m(68.79kwh),1mi:?119m", out
     out = widget._build_text(st(now, **{**self.MOV, "acKw": 10.8, "grossKw": 30.0, "mileEst": True},
                                 mileLoadKw=10.0, mileAcKw=10.8))
     assert out == "10.8kw,175m,1mi:?>999m", out
@@ -870,11 +878,11 @@ class TestEstimateMarker:
   @pytest.mark.parametrize("p_now", [-5.0, 0.0])
   def test_generator_off_regen_or_coasting_is_the_speed_estimate_not_the_bare_dash_range(self, widget, now, p_now):
     """Coordinator 2026-11-01: the bare dash range would look like a measured range."""
-    assert widget._build_text(st(now, **{**self.MOV, "grossKw": p_now})) == "?111m(63.49kwh),1mi:?111m"
+    assert widget._build_text(st(now, **{**self.MOV, "grossKw": p_now})) == "?111m(68.79kwh),1mi:?111m"
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": p_now}, mileLoadKw=31.0, mileAcKw=0.0))
-    assert out == "?111m(63.49kwh),1mi:119m", out           # the mile itself was measured
+    assert out == "?111m(68.79kwh),1mi:119m", out           # the mile itself was measured
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": p_now}, effOk=False))
-    assert out == "?112m(63.49kwh),1mi:?112m", out          # no estimate either: the dash range, still "?"
+    assert out == "?112m(68.79kwh),1mi:?112m", out          # no estimate either: the dash range, still "?"
 
   def test_sweep_a_bare_generator_off_range_is_always_a_live_plausible_measurement(self, widget, now):
     """Coordinator 2026-11-01: bare (no "?") first term only when grossKw is published and the measured range
@@ -902,11 +910,11 @@ class TestEstimateMarker:
   def test_a_mile_from_an_older_producer_without_mileEst_is_not_called_measured(self, widget, now):
     mov = {k: v for k, v in self.MOV.items() if k != "mileEst"}
     out = widget._build_text(st(now, **mov, mileLoadKw=31.0, mileAcKw=0.0))
-    assert out == "184m(63.49kwh),1mi:?119m", out
+    assert out == "184m(68.79kwh),1mi:?119m", out
 
   def test_before_the_first_mile_the_term_carries_the_instant_question_mark(self, widget, now):
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": None, "mileEst": None}))
-    assert out == "?111m(63.49kwh),1mi:?111m", out
+    assert out == "?111m(68.79kwh),1mi:?111m", out
 
   def test_no_at_sign_and_no_m_per_h_in_any_moving_form(self, widget, now):
     n = 0
@@ -1020,7 +1028,7 @@ class TestTheSocLoad:
 
   def test_generator_off_a_negative_measured_load_is_regen_and_uses_the_estimate(self, widget, now):
     out = widget._build_text(st(now, **{**self.MOV, "grossKw": -15.0}))
-    assert out == "?111m(63.49kwh),1mi:?111m", out
+    assert out == "?111m(68.79kwh),1mi:?111m", out
 
   def test_a_steady_load_gives_the_same_figure_on_both_terms(self, widget, now):
     """everdrivemile2pnw: R2 is the mean of R1 over the mile, so a steady load gives R2 == R1."""
@@ -1029,7 +1037,7 @@ class TestTheSocLoad:
     out = widget._build_text(st(now, **{**self.TODAY, "mileEst": True}, **mile))
     assert out == "10.8kw,343m,1mi:?343m", out
     off = st(now, **self.MOV, mileLoadKw=20.0, mileAcKw=0.0)
-    assert widget._build_text(off) == "184m(63.49kwh),1mi:184m"
+    assert widget._build_text(off) == "184m(68.79kwh),1mi:184m"
 
   def test_r1_swinging_220_to_240_gives_r2_about_230(self, widget, now):
     """Owner 2026-11-02: if the first number moved between 220 and 240, the mile figure is about 230."""
@@ -1068,9 +1076,9 @@ class TestGeneratorState:
     assert out == "GEN 0kw!,?111m,1mi:?111m", out
 
   def test_idle_replaces_the_kw_term_stopped(self, widget, now):
-    assert widget._build_text(st(now, **self.IDLE, vMs=0.0)) == "GEN 0kw!,112m(63.49kwh)"
+    assert widget._build_text(st(now, **self.IDLE, vMs=0.0)) == "GEN 0kw!,112m(68.79kwh)"
     # a trickle under 0.5 kW while idle is not a supply: no projection, no gain rate
-    assert widget._build_text(st(now, **{**self.IDLE, "acKw": 0.3}, vMs=0.0)) == "GEN 0kw!,112m(63.49kwh)"
+    assert widget._build_text(st(now, **{**self.IDLE, "acKw": 0.3}, vMs=0.0)) == "GEN 0kw!,112m(68.79kwh)"
 
   def test_colours_of_the_first_term(self, widget, now):
     poll(widget, st(now, **{**self.MOV, **self.ON}))
@@ -1219,7 +1227,7 @@ class TestTwoLinesWhileCharging:
 
   def test_two_lines_in_order(self, widget, now):
     l1, l2 = self._lines(widget, now)
-    assert l1 == "10.8kw 27kw 59kwh", l1
+    assert l1 == "10.8kw 27kw 69kwh", l1
     inst = round(59.35 / (27.0 - 10.8) * 62.0)              # 227
     d = round(180.2 / 1.60934 * 27.0 / (27.0 - 10.8))        # dash x P / (P - A), current P
     assert l2 == f"{inst}m 1mi:{inst}m d:{d}m", l2
@@ -1263,7 +1271,7 @@ class TestTwoLinesWhileCharging:
   def test_an_estimated_load_marks_the_load_and_both_soc_ranges(self, widget, now):
     l1, l2 = self._lines(widget, now, grossKw=None, mileNetKwh=0.2, mileEst=True)
     p_est = 320.0 / 1000.0 * (62.0 / 2.23694 * 3.6) + 1.2
-    assert l1 == f"10.8kw ?{round(p_est)}kw 59kwh", l1
+    assert l1 == f"10.8kw ?{round(p_est)}kw 69kwh", l1
     inst, mile, d1 = l2.split(" ")
     assert inst == f"?{round(59.35 / (p_est - 10.8) * 62.0)}m" and mile == f"1mi:?{round(59.35 / 0.2)}m", l2
     assert d1.startswith("d:?"), l2
@@ -1283,10 +1291,10 @@ class TestTwoLinesWhileCharging:
     assert l2 == ">999m 1mi:>999m d:>999m", l2              # over 999 by size, not by sign
 
   def test_no_energy_drops_the_kwh_and_the_soc_ranges_show_dashes(self, widget, now):
-    l1, l2 = self._lines(widget, now, energyKwh=None, mileNetKwh=0.2)
+    l1, l2 = self._lines(widget, now, socPct=None, energyKwh=None, mileNetKwh=0.2)
     assert l1 == "10.8kw 27kw" and l2.startswith("--m 1mi:--m d:"), (l1, l2)
 
-  @pytest.mark.parametrize("field", ["grossKw", "energyKwh", "mileNetKwh", "acKw", "vMs"])
+  @pytest.mark.parametrize("field", ["grossKw", "energyKwh", "mileNetKwh", "acKw", "vMs", "socPct"])
   def test_non_finite_inputs_never_crash_or_print_inf(self, widget, now, field):
     for bad in (float("inf"), float("-inf"), float("nan"), "bad", None):
       out = widget._build_text(st(now, **{**self.ON, "mileNetKwh": 0.2, field: bad}))
@@ -1296,10 +1304,10 @@ class TestTwoLinesWhileCharging:
     """Regression: generator off, idle, on at 0.0 kW (start moment), stopped and parked are one line,
     exactly as before, with commas."""
     assert widget._build_text(st(now, **{**self.ON, "acKw": 0.0})) == "0.0kw,112m,1mi:112m"
-    assert widget._build_text(st(now, **{**self.ON, "genState": "off", "acKw": 0.0})) == "136m(63.49kwh),1mi:136m"
+    assert widget._build_text(st(now, **{**self.ON, "genState": "off", "acKw": 0.0})) == "136m(68.79kwh),1mi:136m"
     assert widget._build_text(st(now, **{**self.ON, "genState": "idle", "acKw": 0.0})) == "GEN 0kw!,136m,1mi:136m"
-    assert widget._build_text(st(now, **{**self.ON, "moving": False, "vMs": 0.0})) == "10.8kw,112m(63.49kwh),+21.0m/h"
-    assert widget._build_text(st(now, **{**self.ON, "acSeen": False})) == "136m(63.49kwh),1mi:136m"
+    assert widget._build_text(st(now, **{**self.ON, "moving": False, "vMs": 0.0})) == "10.8kw,112m(68.79kwh),+21.0m/h"
+    assert widget._build_text(st(now, **{**self.ON, "acSeen": False})) == "136m(68.79kwh),1mi:136m"
 
   def test_both_lines_stay_inside_the_width_bound(self, widget, now):
     """Char guard; the real px are in the table at _GEN_IDLE_TERM (worst line 2: 879 px box)."""

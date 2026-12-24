@@ -23,7 +23,7 @@ the screen centre (the green driving path). `->` and all text are ASCII (the fon
 
 ```
 generator on:     10.8kw,220m,1mi:215m
-generator off:    132m(55.35kwh),1mi:128m
+generator off:    132m(59.97kwh),1mi:128m
 generator idle:   GEN 0kw!,?282m,1mi:?282m        (running, not supplying; no kwh term, for width)
 ```
 
@@ -49,12 +49,12 @@ moving, `genState` is `on` and `acKw` is above 0.05 kW (current flowing). Voltag
 idle, stopped and parked keep the one-line forms.
 
 ```
-10.8kw 27kw 59kwh            generator kW (yellow), truck load P, pack energy (white)
+10.8kw 27kw 65kwh            generator kW (yellow), truck load P, pack energy (white)
 227m 1mi:227m d:187m         instant (SoC), last mile (SoC), dash x current load
 ```
 
 - Load P: `grossKw`, else the speed estimate with "?". Rounded to whole kW; the kWh to whole kWh, and
-  omitted when `energyKwh` is missing.
+  omitted when `socPct` is missing.
 - Instant: `energyKwh / (P - acKw) x mph`.
 - `1mi:`: `energyKwh / mileNetKwh`. `mileNetKwh` is the net energy per mile over the last mile driven, the
   time integral of (term-1 load - acKw), so at a steady speed and load it equals the instant range. "?"
@@ -73,13 +73,20 @@ idle, stopped and parked keep the one-line forms.
 **Stopped, parked or below 10 mph.**
 
 ```
-charging, crawling:  1.4kw,100m(55.35kwh)->104m
-charging, stopped:   1.4kw,112m(63.49kwh),+2.7m/h
-not charging:        --,112m(63.49kwh)
-generator idle:      GEN 0kw!,112m(63.49kwh)
+charging, crawling:  1.4kw,100m(59.97kwh)->104m
+charging, stopped:   1.4kw,112m(68.79kwh),+2.7m/h
+not charging:        --,112m(68.79kwh)
+generator idle:      GEN 0kw!,112m(68.79kwh)
 ```
 
-The kWh term is omitted (never shown as 0) when capacity or SoC is missing.
+**The kWh shown (owner 2026-12-24), all forms:** `131 x min(1, socPct / 95.2)`. 131 kWh is the usable battery
+of this truck at 100 % state of health, stated by the owner. 95.2 is measured: `socPct` stops at 95.0 to 95.4 %
+at a full charge. Examples: 95.2 % or more gives 131.00, 85.24 % gives 117.29, 47.12 % gives 64.84. It does not
+use `capKwh`, so it does not jump when the producer changes its capacity source. Display only: every range and
+load still uses `energyKwh` (section 3), about 8.5 % below the kWh shown. So on the two-line form, the shown
+kWh / (P - acKw) x mph gives about 9 % more than the instant range beside it. Example: `socPct` 47.12,
+`energyKwh` 59.35, 27 kW load, 10.8 kW in, 62 mph shows `65kwh` and `227m`; 64.84 kWh would give 248 mi.
+The term is omitted (never shown as 0) when `socPct` is missing or outside 0 to 100.
 
 **Generator state (colour and banner).** Yellow kW (255, 220, 0) while the generator is on, from the first
 frame with voltage, so the figure can start at about 0.3 kW and ramp. Orange-red `GEN 0kw!` (255, 110, 40)
@@ -164,7 +171,7 @@ because the truck's own authorization chain says it is **not**:
 All display in miles. `v_mph = vMs x 2.23694`.
 
 ```
-energyKwh = socPct x capKwh / 100                 # remaining pack energy; capKwh measured 125.96 kWh
+energyKwh = socPct x capKwh / 100                 # energy for ranges and load, NOT the kWh shown (section 1); capKwh measured 125.96 kWh
 netKw     = -(d energyKwh / dt) over a rolling window    # + = discharging
 grossKw   = netKw + acKw                          # the truck load with the generator input added back
 ```
