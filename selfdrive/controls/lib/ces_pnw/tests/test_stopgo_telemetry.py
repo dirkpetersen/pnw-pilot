@@ -11,7 +11,8 @@ from collections import deque
 from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw as m
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields import _record
 
-BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": False, "stopHand": True, "stopHandWhy": "handoff", "junk": 1}
+BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": False, "stopHand": True, "stopHandWhy": "handoff", "junk": 1,
+        "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}}}   # ssashadow2pnw: nested, must arrive whole
 
 
 class _Mem:
@@ -41,6 +42,7 @@ def _read_map(blob):
 def test_read_map_ingests_exactly_the_listed_keys():
   g = _read_map(json.dumps(BLOB))
   assert set(g._stopgo_tele) == set(m.STOPGO_TELE_KEYS)
+  assert g._stopgo_tele["ssa"] == BLOB["ssa"]
   assert g._stopgo_tele["mpcA"] == 0.55 and g._stopgo_tele["stopHand"] is True and g._stopgo_tele["stopHandWhy"] == "handoff"
 
 

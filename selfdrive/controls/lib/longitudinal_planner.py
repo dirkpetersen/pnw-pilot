@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # standstil
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw (shadow)
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
@@ -107,6 +108,7 @@ class LongitudinalPlanner:
     self._leadloss_err_t = None   # leadlossr2pnw: monotonic time of the last logged detector failure (None = never)
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
+    self.ssa = SetSpeedShadow(self.dt)   # ssashadow2pnw: SHADOW-only Set Speed Assist (logs, never actuates)
     self._stopgo_err_t = None       # monotonic time of the last logged stopgo failure (None = never)
     self._stopgo_pub_t = -1e9
     try:
@@ -202,7 +204,8 @@ class LongitudinalPlanner:
     try:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
-        "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why})
+        "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
+        "ssa": self.ssa.status()})   # ssashadow2pnw: the previous tick's, its step runs at the end of update()
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -389,6 +392,11 @@ class LongitudinalPlanner:
     # the ceiling is always >= launch_accel (0.6) so braking is never touched; Tesla path returns +inf.
     self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego))
     self.prev_accel_clip = accel_clip
+
+    # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back
+    long_active = self.CP.openpilotLongitudinalControl and not reset_state
+    self.ssa.step(sm, active=long_active and experimental and not handoff, long_active=long_active, v_target=v_cruise,
+                  a_model=output_a_target_e2e, a_mpc=output_a_target_mpc, a_out=self.output_a_target, a_max=accel_clip[1])
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
