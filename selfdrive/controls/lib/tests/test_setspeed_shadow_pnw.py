@@ -617,17 +617,28 @@ def test_confidence_is_the_value_and_the_colour_of_the_ball_on_the_screen(monkey
   assert f"self._filter.x > {c.CONF_GREEN}:" in inspect.getsource(ball.ConfidenceBallRenderer._render)
 
 
-def test_not_green_ends_the_lift_at_the_fall_rate_and_at_once_when_the_model_brakes():
+def test_not_green_alone_eases_the_lift_off_and_green_again_rises_from_there():
   s = green()
   top = drive(s, 200, build_sm())[-1]
   s.conf.x = 0.4
-  got = drive(s, 3, build_sm(conf=0.4))
-  assert got == pytest.approx(top - c.LIFT_FALL * DT * np.arange(1, 4)) and s.status()["why"] == "confidence" and s.status()["conf"] == 0.4
+  got = drive(s, 10, build_sm(conf=0.4))
+  assert got == pytest.approx(top - c.FADE_JERK * DT * np.arange(1, 11)) and s.status()["why"] == "confidence" and s.status()["conf"] == 0.4
   s.conf.x = 1.
-  assert np.diff(drive(s, 60, build_sm())).max() <= c.RISE_JERK * DT + 1e-9
-  drive(s, 200, build_sm())
+  back = drive(s, 5, build_sm())
+  assert back == pytest.approx(got[-1] + c.RISE_JERK * DT * np.arange(1, 6))
   s.conf.x = 0.4
-  assert drive(s, 1, build_sm(conf=0.4), a_model=-0.3)[0] == 0.
+  low = drive(s, 200, build_sm(conf=0.4))
+  assert low.min() == low[-1] == 0. and np.diff(low).min() >= -c.FADE_JERK * DT - 1e-9
+
+
+@pytest.mark.parametrize("sm_kw, kw, step", [
+  ({}, {"a_model": -0.3}, 1.), ({"plan_v": 15.}, {}, 1.), ({"lead": (20., -6.)}, {}, 1.), ({"should_stop": True}, {}, 1.),
+  ({"lane_change": True}, {}, c.LIFT_FALL * DT), ({}, {"a_mpc": 0.}, c.LIFT_FALL * DT), ({}, {"on": False}, c.LIFT_FALL * DT)])
+def test_every_other_reason_keeps_its_fast_end_without_green(sm_kw, kw, step):
+  s = green()
+  top = drive(s, 200, build_sm())[-1]
+  s.conf.x = 0.4
+  assert drive(s, 1, build_sm(conf=0.4, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
 
 
 @pytest.mark.parametrize("probs", [[], [math.nan] * 5, [1.] * 5])

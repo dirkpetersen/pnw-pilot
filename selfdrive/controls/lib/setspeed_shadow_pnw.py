@@ -100,7 +100,7 @@ class SetSpeedShadow:
     self.n = 0
     # like SteerEvent's evId: a counter alone would repeat after a plannerd restart
     self.salt = format(int(time.monotonic() * 1000) & 0xFFFFFF, "x")
-    self.model_stop = False
+    self.model_stop = self.stale = False
     self.lift_t = self.closed_t = -math.inf
     self._reset("off")
 
@@ -132,9 +132,10 @@ class SetSpeedShadow:
       self.on = on
       cs = sm['carState']
       self.model_stop = bool(sm['modelV2'].action.shouldStop)
+      self.stale = not (sm.alive['modelV2'] and sm.valid['modelV2'])
       if not sm['selfdriveState'].enabled:
         self.conf.update(CONF_OFF)
-      elif sm.alive['modelV2'] and sm.valid['modelV2']:
+      elif not self.stale:
         self.conf.update(model_confidence(sm['modelV2'].meta.disengagePredictions))
       else:
         self.conf.x = 0.   # stale: not green now, not half a second later
@@ -216,11 +217,14 @@ class SetSpeedShadow:
 
     lane_change = md.meta.laneChangeState != log.LaneChangeState.off
     green = self.conf.x > CONF_GREEN
-    target = 0. if lane_change or not green else self.gain * self.fade * gap
+    target = 0. if lane_change or self.stale else self.gain * self.fade * gap
     rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
+    lift = max(min(target, rise), self.lift - fall)
+    if not green:   # the ball flickers: alone it only eases the lift off, every other reason keeps its fast end
+      lift = max(0., min(lift, self.lift - FADE_JERK * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
-    self.lift = 0. if self.model_stop else max(min(target, rise), self.lift - fall)
+    self.lift = 0. if self.model_stop else lift
     self.e2e = a_model + self.lift
 
     # what holds the lift back most, "" = nothing
