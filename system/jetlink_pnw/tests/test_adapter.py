@@ -64,12 +64,13 @@ def world(monkeypatch, tmp_path):
   monkeypatch.setattr(J, "DRAW_CUT", tmp_path / "draw_cut")
   monkeypatch.setattr(J, "ROOT_RETRY_S", 0.)
   monkeypatch.setattr(port, "USB_PSY", tmp_path)
-  now, done = SimpleNamespace(role="none", fails=set()), []
+  now, done, ever = SimpleNamespace(role="none", fails=set()), [], []
   (tmp_path / "present").write_text("0\n")
 
   def root_run(*args, timeout=None):
     command = " ".join(args)
     done.append(command)
+    ever.append(command)
     if command in now.fails:
       return False
     if command == "gadget":
@@ -100,6 +101,7 @@ def world(monkeypatch, tmp_path):
   o = make()
   yield o, now, done, make
   o.lender.stop()
+  assert not {"port off", "draw on"} & set(ever), "with a computer in, the comma can draw from it or come out as the end that gives power"
 
 
 def test_the_current_is_cut_before_a_computer_can_see_the_comma(world):
@@ -151,6 +153,59 @@ def test_a_restart_with_the_computer_in_goes_on_because_the_current_is_still_cut
   new.step()
   assert new.why is None and "draw off" not in done
   new.lender.stop()
+
+
+@pytest.mark.parametrize("role", ["none", None])
+def test_a_held_port_role_stays(world, monkeypatch, role):
+  """A cable pulled out, or a port that cannot be read. The fixture looks for `port off`."""
+  from jetlink.comma import port
+  o, now, done, _ = world
+  o.step()
+  now.role = "source"
+  o.port.held, o.port.settled = True, False
+  o.step()
+  now.role = role
+  o.step()
+  clock = time.monotonic() + port.RELEASE_AFTER + 1
+  monkeypatch.setattr(port, "time", SimpleNamespace(monotonic=lambda: clock))
+  o.step()
+  assert o.port.held and o.port.role == role
+
+
+def test_a_second_jetlinkd_waits_and_says_so(world):
+  """An orphan of a killed manager has the lock. Without the error manager would start this one twice a second."""
+  first, _, done, make = world
+  assert first.take_lock()
+  second = make()
+  try:
+    with pytest.raises(RuntimeError, match="another jetlinkd"):
+      second.run()
+  finally:
+    os.close(first.lock_fd)
+  assert done == []
+
+
+def test_a_failed_udc_apply_is_in_the_drive_log(world, monkeypatch):
+  from jetlink.comma import root
+  o, now, done, _ = world
+  now.fails.add("udc apply")
+  lines, timeouts, run = [], [], root.run
+  monkeypatch.setattr(J, "_log", lambda: SimpleNamespace(warning=lambda *a: None, error=lambda *a: lines.append(a[0])))
+  monkeypatch.setattr(root, "run", lambda *a, timeout=root.TIMEOUT: timeouts.append(timeout) or run(*a, timeout=timeout))
+  o.step()
+  o.step()
+  assert len(lines) == 1 and "udc apply" in lines[0] and done.count("udc apply") == 1 and o.transport is not None
+  assert timeouts[done.index("udc apply")] == root.PORT_TIMEOUT, "a stop has 5 s"
+
+
+def test_a_mark_that_cannot_be_written_is_said_and_there_is_no_link(world, monkeypatch, tmp_path):
+  o, _, done, _ = world
+  monkeypatch.setattr(J, "DRAW_CUT", tmp_path / "missing" / "draw_cut")
+  monkeypatch.setattr(J, "ROOT_RETRY_S", 60.)
+  for _ in range(3):
+    o.step()
+    assert "cannot be written" in o.status_record()["error"]
+  assert done == ["draw off"] and o.transport is None
 
 
 @pytest.mark.parametrize("computer_in", [True, False])

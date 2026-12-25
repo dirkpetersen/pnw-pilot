@@ -265,6 +265,11 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert text() == "failed - no jetson attached"
   J.beat("the big model runs, 31 ms")
   assert text() == "shadow, the small model drives: the big model runs, 31 ms"
+  J.READY.unlink()
+  with monkeypatch.context() as m:
+    m.setattr(J, "link_is_up", lambda: True)   # it went down between the two looks
+    assert text() == "failed - no jetson attached"
+  J.beat("the big model runs, 31 ms")
   monkeypatch.setattr(J, "BEAT_S", 0)
   assert text() == "failed - no jetson attached", "a dead jetlink_shadowd is not shown as running"
   status.reason = "unplug it"

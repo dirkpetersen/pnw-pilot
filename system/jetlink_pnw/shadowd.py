@@ -31,6 +31,7 @@ class Shadow:
     self.prev_desire = np.zeros(face.desire_len, np.float32)
     self.prev_action = log.ModelDataV2.Action()
     self.last_id: int | None = None
+    self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
     self.longest = 0.0   # round trip in ms, since the last message that was logged
 
@@ -38,9 +39,9 @@ class Shadow:
     """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
     from jetlink.protocol import NotFinite
     msg = messaging.new_message("customReserved15", valid=True)
+    self.seen = {"frameId": f.frameId, "modeldSkipped": f.skipped, "smallCurvature": f.smallCurvature, "smallAcceleration": f.smallAcceleration}
+    msg.customReserved15 = self.seen
     out = msg.customReserved15
-    out.frameId, out.modeldSkipped = f.frameId, f.skipped
-    out.smallCurvature, out.smallAcceleration = f.smallCurvature, f.smallAcceleration
     gap = max(0, f.frameId - self.last_id - 1) if self.last_id is not None else 0
     restarted = self.last_id is not None and f.frameId <= self.last_id   # camerad counts from 0 again
     self.last_id = f.frameId
@@ -54,31 +55,39 @@ class Shadow:
     self.prev_desire[:] = desire
     self.inputs["traffic_convention"][:] = list(f.trafficConvention)
     self.inputs["action_t"][:] = list(f.actionT)
-    start = time.perf_counter()
+    if self.history == 0:
+      self.prev_action = log.ModelDataV2.Action()
+    raw, start = None, time.perf_counter()
     try:
       raw = self.client.infer(f.frame, self.packed, f.frameId, reset=self.history == 0)
-      if not np.isfinite(raw.sum()):
-        raise NotFinite("the output is not finite")
     except NotFinite:
-      out.dropReason = "not finite"
-      self.history = 0
-      self.bad += 1
-      return msg
+      pass   # counted below
     finally:
       out.roundTripMs = (time.perf_counter() - start) * 1e3
       out.serverMs = self.client.last_timings[2] / 1e3
       self.late += out.roundTripMs > FRAME_MS
       self.longest = max(self.longest, out.roundTripMs)
-      out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
-    self.history += 1
+    if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
+      self.history += 1
+    else:
+      out.dropReason = "not finite"
+      self.history = 0
+      self.bad += 1
     out.history = self.history
+    out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
+    return msg
+
+  def read(self, out, raw, f) -> bool:
+    """The model's answer into `out`, or False when it is not finite."""
     outputs = self.parser.parse_outputs({k: raw[np.newaxis, v] for k, v in self.spec.output_slices.items()})
     action = self.face.get_action_from_model(outputs, self.prev_action, f.actionT[0], f.actionT[1], f.vEgo)
-    self.prev_action = action
+    path = outputs["plan"][0][:, [0, 1, 3]]
+    if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, path.sum()]).all():
+      return False
+    self.prev_action = action   # smoothed over: one that is not finite would stay for good
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
-    plan = outputs["plan"][0]
-    out.bigX, out.bigY, out.bigV = plan[:, 0].tolist(), plan[:, 1].tolist(), plan[:, 3].tolist()
-    return msg
+    out.bigX, out.bigY, out.bigV = path.T.tolist()
+    return True
 
 
 def keep_the_reader_down() -> None:
@@ -90,8 +99,19 @@ def keep_the_reader_down() -> None:
 
 
 def serve(shadow: Shadow, sock, pm) -> None:
-  """Until the link is done, which raises."""
+  """Until the link is done, which is logged and raises."""
   from jetlink.transport.base import LinkError
+  try:
+    answer(shadow, sock, pm)
+  except LinkError as e:
+    lost = messaging.new_message("customReserved15", valid=True)
+    lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
+                             "bad": shadow.bad, "maxRoundTripMs": shadow.longest}
+    pm.send("customReserved15", lost)
+    raise
+
+
+def answer(shadow: Shadow, sock, pm) -> None:
   answers, said, silent = 0, None, False
   while True:
     dat = sock.receive()
@@ -104,16 +124,8 @@ def serve(shadow: Shadow, sock, pm) -> None:
       shadow.client.ping(timeout=2.0)
       continue
     with log.Event.from_bytes(dat) as event:
-      f = event.customReserved16
-      silent = False
-      try:
-        msg = shadow.run(f)
-      except LinkError as e:
-        lost = messaging.new_message("customReserved15", valid=True)
-        lost.customReserved15 = {"frameId": f.frameId, "dropReason": f"link lost: {e}"[:80], "modeldSkipped": f.skipped,
-                                 "smallCurvature": f.smallCurvature, "smallAcceleration": f.smallAcceleration}
-        pm.send("customReserved15", lost)
-        raise
+      msg = shadow.run(event.customReserved16)
+    silent = False
     r = msg.customReserved15
     if answers % LOG_EVERY == 0 or r.dropReason != said:
       pm.send("customReserved15", msg)
@@ -136,7 +148,7 @@ def run() -> None:
   sock = messaging.sub_sock("customReserved16", conflate=True, timeout=FRAME_TIMEOUT_MS)
   pm = messaging.PubMaster(["customReserved15"])
   parts.progress.clear()
-  delay, said = RETRY_MIN_S, None
+  delay, said, told = RETRY_MIN_S, None, False
   try:
     while True:
       up = None
@@ -144,7 +156,9 @@ def run() -> None:
         client, spec = open_link(parts, link)
         shadow = Shadow(client, spec, face)
         messaging.drain_sock_raw(sock)   # a frame from before the link came up: modeld sends none until the beat below
-        if said is None:
+        parts.progress.clear()   # the reason of the last failure
+        if not told:
+          told = True
           cloudlog.warning("jetlink: the shadow model runs, the small model drives")
         J.beat("the big model is ready, no frame yet")
         up = time.monotonic()
@@ -156,7 +170,7 @@ def run() -> None:
           link.loan.close()
           link.loan = None
         if up is not None and time.monotonic() - up > RETRY_MAX_S:   # it worked: not the same trouble again
-          delay, said = RETRY_MIN_S, None
+          delay, said, told = RETRY_MIN_S, None, False
         if said != str(e):   # each reason once: this can go on for the whole drive
           said = str(e)
           cloudlog.warning(f"jetlink: no shadow model ({type(e).__name__}: {e}), trying again every {RETRY_MIN_S:.0f} to {RETRY_MAX_S:.0f} s")
@@ -164,8 +178,10 @@ def run() -> None:
         time.sleep(max(delay, getattr(e, "retry_after", 0)))
         delay = min(delay * 2, RETRY_MAX_S)
   finally:
-    J.READY.unlink(missing_ok=True)
     link.close()
+    if link.loan is not None:
+      link.loan.close()   # link.close() keeps it, and this process may wait a minute before it ends
+    J.READY.unlink(missing_ok=True)
 
 
 def main() -> None:

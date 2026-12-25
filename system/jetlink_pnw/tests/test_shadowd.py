@@ -52,7 +52,9 @@ def test_a_lost_link_is_logged_and_comes_back(monkeypatch, tmp_path, what):
   server = Server(fault=lambda frame_id, s: what if s.connections == 1 and s.frames > 20 else None)
   shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 60)
   lost = [m for m in shadow.messages if m.dropReason]
-  assert len(lost) == 1 and lost[0].dropReason.startswith("link lost") and lost[0].bigCurvature == 0
+  assert len(lost) == 1 and lost[0].dropReason.startswith("link lost") and lost[0].bigAcceleration == 0 and lost[0].smallAcceleration > 0
+  before = shadow.messages[shadow.messages.index(lost[0]) - 1]
+  assert lost[0].missed >= before.missed and lost[0].maxRoundTripMs > 0
   assert server.resets == 2 and [m.history for m in shadow.good()].count(1) == 2, "its history starts over"
 
 
@@ -160,6 +162,45 @@ def test_a_dead_loan_is_not_used_again(monkeypatch, tmp_path):
   assert loans[0] is loans[1] is loans[2] and loans[0].closed and loans[3] is None
 
 
+def test_plugged_in_last_the_old_failure_goes_and_the_start_is_logged(monkeypatch, tmp_path):
+  from jetlink.openpilot import link
+  server = Server()
+  shadow = ShadowProcess(monkeypatch, server, tmp_path)
+  lines, connect = [], link.open_link
+  monkeypatch.setattr(shadowd, "cloudlog", type("Log", (), {"warning": staticmethod(lines.append)}))
+
+  def late(parts, link_):
+    if not shadow.waits:
+      raise TimeoutError("no jetson attached")
+    return connect(parts, link_)
+  monkeypatch.setattr(link, "open_link", late)
+  with shadow:
+    assert Params().get("JetlinkProgress") is None
+  assert sum("the shadow model runs" in line for line in lines) == 1 and "no jetson attached" in lines[0]
+
+
+def test_an_error_that_ends_it_gives_the_loan_back(monkeypatch, tmp_path):
+  """retry_slowly() then waits a minute, and jetlinkd takes the gadget for lent as long."""
+  import socket
+  from jetlink.comma.lending import Loan
+  from jetlink.openpilot import link
+  server = Server()
+  ShadowProcess(monkeypatch, server, tmp_path)
+  ours, theirs = socket.socketpair()
+  loan = Loan(ours, bytearray(), "mount", "udc")
+
+  def no_link(parts, link_):
+    link_.loan = loan
+    raise TimeoutError("no answer")
+  monkeypatch.setattr(link, "open_link", no_link)
+  monkeypatch.setattr(shadowd, "cloudlog", None)   # an error in the handling of the error
+  with pytest.raises(AttributeError):
+    shadowd.run()
+  assert loan.closed
+  theirs.close()
+  server.close()
+
+
 def test_an_old_frame_is_not_the_first_one_of_a_new_link(monkeypatch, tmp_path):
   server = Server()
   shadow = ShadowProcess(monkeypatch, server, tmp_path)
@@ -233,6 +274,43 @@ def test_the_log_is_rate_limited_also_with_a_computer_that_answers_only_nonsense
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
   assert [m.dropReason for m in sent].count("not finite") <= 10 and sent[-1].bad > 30
   assert "not finite" in J.READY.read_text()
+
+
+@pytest.mark.parametrize("while_silent", [False, True])
+def test_the_counts_survive_a_lost_link(monkeypatch, tmp_path, while_silent):
+  """Also a loss that only the ping finds, while modeld sends no frames."""
+  from jetlink.transport.base import LinkError
+  client = Client()
+
+  def dead(*args, **kw):
+    raise LinkError("pulled")
+  good = client.infer
+  client.ping = dead
+  client.infer = lambda *a, **kw: dead() if len(client.sent) == 2 else good(*a, **kw)
+  monkeypatch.setattr(J, "READY", tmp_path / "ready")
+  shadow, bus = shadowd.Shadow(client, SPEC, J.adapter().model_face()), Bus([message(1), message(9), None if while_silent else message(10)])
+  shadow.late, shadow.bad, shadow.longest = 5, 2, 180.
+  with pytest.raises(LinkError):
+    shadowd.serve(shadow, bus, bus)
+  last = bus.sent[-1]
+  assert last.dropReason == "link lost: pulled" and last.frameId == (9 if while_silent else 10)
+  assert (last.missed, last.bad) == (7, 2) and last.late >= 5 and last.maxRoundTripMs > 0
+
+
+def test_an_answer_that_is_not_finite_after_all_does_not_stay(monkeypatch):
+  """The raw output is finite, what is made of it is not: smoothed over, it would spoil every answer after it."""
+  import dataclasses as dc
+  face = J.adapter().model_face()
+  real, answers = face.get_action_from_model, []
+
+  def action(outputs, prev, *args):
+    answers.append(prev.desiredAcceleration)
+    return messaging.log.ModelDataV2.Action(desiredAcceleration=float("nan")) if len(answers) == 2 else real(outputs, prev, *args)
+  shadow = shadowd.Shadow(Client(), SPEC, dc.replace(face, get_action_from_model=action))
+  got = [shadow.run(frame(i)).customReserved15 for i in range(1, 5)]
+  assert [m.dropReason for m in got] == ["", "not finite", "", ""] and [m.history for m in got] == [1, 0, 1, 2] and got[-1].bad == 1
+  assert answers[0] == answers[2] == 0 and answers[3] > 0, "it starts over with the history"
+  assert np.isfinite([m.bigAcceleration for m in got]).all() and not len(got[1].bigX)
 
 
 def test_no_frames_from_modeld_is_said_and_not_shown_as_running(monkeypatch, tmp_path):

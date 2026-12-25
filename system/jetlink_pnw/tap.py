@@ -66,7 +66,7 @@ class FrameTap:
         msg = log.Event.new_message()
         msg.valid, msg.logMonoTime = True, time.monotonic_ns()
         s = msg.init(SERVICE)
-        s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, memoryview(self.frame)
+        s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, bytes(self.frame)   # 2.1.0 takes no memoryview
         s.desire, s.trafficConvention, s.actionT = (inputs[k].tolist() for k in ("desire_pulse", "traffic_convention", "action_t"))
         s.smallCurvature, s.smallAcceleration = action.desiredCurvature, action.desiredAcceleration
         dat = msg.to_bytes()
@@ -84,11 +84,13 @@ class FrameTap:
 
   def copy(self, frame: memoryview, start: float) -> bool:
     """The frame into self.frame, or False when it took too long."""
+    if 3 * (len(frame) + 1024) > SERVICE_LIST[SERVICE].queue_size:   # as in send(), before any work
+      raise ValueError(f"a frame of {len(frame)} bytes does not fit the queue")
     if len(self.frame) != len(frame):
       self.frame = bytearray(len(frame))
     for at in range(0, len(frame), CHUNK):
+      self.frame[at:at + CHUNK] = frame[at:at + CHUNK]
       if time.monotonic() - start > COPY_S:
         self.skipped += 1
         return False
-      self.frame[at:at + CHUNK] = frame[at:at + CHUNK]
     return True

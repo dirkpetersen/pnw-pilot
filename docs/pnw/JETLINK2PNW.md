@@ -50,7 +50,8 @@ has to move to another file: not done, it changes modeld's own code for about 0.
 
 modeld runs with Python's garbage collector off. `messaging.new_message()` leaves about 29 KB of reference cycles a time with pycapnp
 2.2.2 (laptop), and none with 2.1.0, which AGNOS has. The comma does not leak: in the logs of long drives modeld stays at 270 to 278 MB.
-The tap still builds its message field by field, so it does not depend on that version.
+The tap still builds its message field by field, so it does not depend on that version. The other way round: 2.1.0 takes no `memoryview` for
+`Data`, so the tap gives it `bytes`. The tests of this directory were run with both versions (2026-12-25).
 
 `warp.make_coherent` of Jetlink would make the copy about 0.2 ms, but it changes the memory the small model reads, so it is not used.
 
@@ -63,7 +64,7 @@ compression, and at 1 Hz in the qlog.
 |-------|---------|
 | `frameId` | `modelV2.frameId` of the same frame |
 | `roundTripMs`, `serverMs`, `maxRoundTripMs` | time on the link, the computer's part of it, the longest since the message before |
-| `dropReason` | empty is good; `not finite`, or `link lost: ...` (one message per loss, then none until it is back) |
+| `dropReason` | empty is good; `not finite`, or `link lost: ...` (one message per loss with the last counts, then none until it is back) |
 | `missed`, `late`, `bad` | counts since the link came up: frames that never got here, answers after more than 50 ms, answers not finite |
 | `modeldSkipped` | count since modeld started: frames it did not copy, because it was late or the copy was slow |
 | `history` | frames since the big model's history was reset (10 missed in a row reset it, and a camera that starts again). Compare from about 100 on |
@@ -115,13 +116,14 @@ has its own supply from the harness, and it loses that supply when it moves to t
 
 What this leaves wrong until **the comma restarts**, also after toggle OFF: it draws nothing from this port, also not from a charger, and a
 USB panda or any other device on the port may not work. The row and the log say "Restart the comma before you use this USB-C port ...".
-Jetlink itself still lets go of a held port role while the link is ON and the port was empty for 5 s; the limit is not touched by that.
+Jetlink's own `port off` (at each start, on an empty port, on a port it cannot read) is switched off in `PnwOwner`.
 
 ## Stops and errors
 
 - manager never waits for the two processes in a drive (`JetlinkProcess`): a signal, and SIGKILL after 20 s. At a shutdown it waits up to
   5 s for each, as for every process.
 - `jetlinkd` stops: the link first, then the gadget. Under 4 s.
+- A second `jetlinkd` (an orphan of a killed manager has the port) waits 60 s and logs it, like a process that failed.
 - `jetlinkd` was killed: `jetlink_shadowd` borrows the link from the new one.
 - A process that fails waits 60 s before it ends, so manager does not restart it twice a second.
 - No computer: `jetlink_shadowd` asks again after 5, 10, 20, 40, then every 60 s, and logs each reason once.

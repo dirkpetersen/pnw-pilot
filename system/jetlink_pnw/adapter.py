@@ -8,6 +8,7 @@ The top level imports the standard library only: manager imports it on every car
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import signal
@@ -240,6 +241,16 @@ def _owner_class():
       self.why: str | None = None   # why there is no link, for the settings row
       self.said: str | None = "nothing yet"
       self.next_cut = 0.0
+      self.cut_error = ""
+      # no `port off`, which Jetlink runs at each start, on an empty port and when it cannot read the port: with a computer in, the
+      # comma can come out as the end that gives power
+      self.port.cleared = True
+      self.port._release = self.port.off = lambda: None
+
+    def take_lock(self) -> bool:
+      if not super().take_lock():
+        raise RuntimeError("another jetlinkd holds the USB port")   # Jetlink ends at once then, and manager starts it twice a second
+      return True
 
     def step(self) -> None:
       self.why = self.cut_draw()
@@ -249,7 +260,8 @@ def _owner_class():
       if self.why is not None:
         return
       if self.tuned is None:
-        root.run("udc", "apply")   # logs a failure itself; without it a link comes up more slowly, or not at all
+        if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT):
+          _log().error("jetlink: `udc apply` failed, the link can come up late or not at all; the reason is in Jetlink's own log")
         # Jetlink does this and `vm apply` at the end of its step. Not `vm`: it moves openpilot's memory use nearer to its alert
         self.tuned = "usb"
       super().step()
@@ -267,10 +279,14 @@ def _owner_class():
         return f"the comma gets power at its USB input with the port empty (present: {present or 'not readable'})"
       if time.monotonic() >= self.next_cut:
         self.next_cut = time.monotonic() + ROOT_RETRY_S
+        self.cut_error = "the current limit of the USB-C port could not be set: do not plug in a computer"
         if root.run("draw", "off", timeout=root.PORT_TIMEOUT):
-          DRAW_CUT.touch()
-          return None
-      return "the current limit of the USB-C port could not be set: do not plug in a computer"
+          try:
+            DRAW_CUT.touch()
+            return None
+          except OSError as e:   # a later jetlinkd would not know of the limit
+            self.cut_error = f"{DRAW_CUT} cannot be written ({e}): do not plug in a computer"
+      return self.cut_error
 
     def steer_draw(self, want: bool) -> None:
       pass   # cut_draw() did it, for good
@@ -369,7 +385,8 @@ def ui_text(started: bool, params) -> str:
   if (why := _why_not(started, params)) is not None:
     return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
   if link_is_up():
-    return f"shadow, the small model drives: {READY.read_text()}"
+    with contextlib.suppress(FileNotFoundError):   # the link went down since
+      return f"shadow, the small model drives: {READY.read_text()}"
   s = hooks().status() or SimpleNamespace(phase="error, no status", reason=None, progress=None, active_model=None, model=None, port=None)
   if s.reason:
     return f"no link: {s.reason}"

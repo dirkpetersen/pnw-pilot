@@ -199,18 +199,42 @@ def test_all_of_the_send_counts_against_the_limit(frame_tap, monkeypatch, where)
   assert t.sock is None and len(lines) == 1 and len(sent) == (tap.SLOW_MAX if where == "the socket" else 0)
 
 
+def test_a_copy_that_ends_too_late_is_not_sent(frame_tap):
+  """The last piece took it over the limit: the message is more work, for a frame that is already too slow."""
+  t, sent, send, _, clock = frame_tap
+  size = int(np.prod(FRAME))
+
+  class Slow(bytearray):
+    def __setitem__(self, at, piece):
+      clock.now += tap.COPY_S / (-(-size // tap.CHUNK) - .5)   # only the last piece goes over it
+      super().__setitem__(at, piece)
+  t.frame = Slow(size)
+  send()
+  assert sent == [] and t.skipped == 1 and t.slow == 1
+
+
+def test_the_frame_is_bytes_which_the_comma_needs(frame_tap, monkeypatch):
+  """pycapnp 2.1.0 of AGNOS takes no memoryview for Data; the laptop's 2.2.2 does."""
+  _, _, send, _, _ = frame_tap
+  body = SimpleNamespace()
+  monkeypatch.setattr(tap.log.Event, "new_message", lambda: SimpleNamespace(init=lambda service: body, to_bytes=lambda: b""))
+  send()
+  assert type(body.frame) is bytes and len(body.frame) == np.prod(FRAME)
+
+
 def test_a_frame_too_large_for_the_queue_ends_the_tap_and_not_modeld(frame_tap, monkeypatch):
   """msgq asserts 3 messages to a queue: an abort that no except catches. The real socket is not asked."""
-  t, sent, send, model, _ = frame_tap
+  t, sent, send, model, clock = frame_tap
   lines = []
   monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(exception=lines.append))
-  largest = SERVICE_LIST[tap.SERVICE].queue_size // 3
-  model.input_queues = {"new_img": Tensor(np.zeros(largest - 1000, np.uint8), device="CPU").realize()}
-  send()
-  assert len(sent) == 1
+  largest = SERVICE_LIST[tap.SERVICE].queue_size // 3 - 1024
   model.input_queues = {"new_img": Tensor(np.zeros(largest, np.uint8), device="CPU").realize()}
   send()
-  assert len(sent) == 1 and t.sock is None and len(lines) == 1
+  assert len(sent) == 1
+  model.input_queues = {"new_img": Tensor(np.zeros(largest + 1, np.uint8), device="CPU").realize()}
+  clock.step = .01   # the comma would be too slow for it: the reason must still be the size
+  send()
+  assert len(sent) == 1 and t.sock is None and len(lines) == 1 and len(t.frame) == largest, "no memory taken, no copy"
 
 
 def test_the_largest_frame_we_allow_is_one_msgq_takes(monkeypatch, tmp_path):
@@ -219,7 +243,7 @@ def test_the_largest_frame_we_allow_is_one_msgq_takes(monkeypatch, tmp_path):
   J.beat("test")
   t = tap.FrameTap(LIGHTNING.as_reader())
   sock = messaging.sub_sock(tap.SERVICE, conflate=True, timeout=1000)
-  model = SimpleNamespace(input_queues={"new_img": Tensor(np.zeros(SERVICE_LIST[tap.SERVICE].queue_size // 3 - 1000, np.uint8), device="CPU").realize()})
+  model = SimpleNamespace(input_queues={"new_img": Tensor(np.zeros(SERVICE_LIST[tap.SERVICE].queue_size // 3 - 1024, np.uint8), device="CPU").realize()})
   t.arrived(time.monotonic_ns())
   t.send(model, {"desire_pulse": np.zeros(8), "traffic_convention": np.zeros(2), "action_t": np.zeros(2)}, 7, 0.,
          SimpleNamespace(desiredCurvature=0., desiredAcceleration=0.))
