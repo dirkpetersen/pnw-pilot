@@ -178,10 +178,12 @@ def run() -> None:
         time.sleep(max(delay, getattr(e, "retry_after", 0)))
         delay = min(delay * 2, RETRY_MAX_S)
   finally:
-    link.close()
-    if link.loan is not None:
-      link.loan.close()   # link.close() keeps it, and this process may wait a minute before it ends
-    J.READY.unlink(missing_ok=True)
+    try:
+      J.READY.unlink(missing_ok=True)   # first: the close can take seconds, and modeld would go on copying
+      link.close()
+    finally:
+      if link.loan is not None:
+        link.loan.close()   # link.close() keeps it, and this process may wait a minute before it ends
 
 
 def main() -> None:

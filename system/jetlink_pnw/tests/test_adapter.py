@@ -169,7 +169,7 @@ def test_a_held_port_role_stays(world, monkeypatch, role):
   clock = time.monotonic() + port.RELEASE_AFTER + 1
   monkeypatch.setattr(port, "time", SimpleNamespace(monotonic=lambda: clock))
   o.step()
-  assert o.port.held and o.port.role == role
+  assert not o.port.held and o.port.role == role, "Jetlink's own note only: with it, the next plug would never be looked at"
 
 
 def test_a_second_jetlinkd_waits_and_says_so(world):
@@ -253,13 +253,13 @@ class Broken:
 J._adapter_class = lambda: Broken
 J._owner_class = lambda: object
 class Log:
-  def exception(self, *a): print("failed", flush=True)
+  def exception(self, *a): print("failed", signal.getsignal(signal.SIGINT) is signal.default_int_handler, flush=True)
 J._log = Log
 J.main()
 """
   p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                        env=dict(os.environ, PYTHONPATH=":".join(x for x in sys.path if x)))
-  assert p.stdout.readline() == "failed\n"
+  assert p.stdout.readline() == "failed True\n", "a stop during the log line counts too"
   with pytest.raises(subprocess.TimeoutExpired):
     p.wait(1.5)
   p.send_signal(sig)

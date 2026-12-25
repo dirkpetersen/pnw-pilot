@@ -89,8 +89,10 @@ class FrameTap:
     if len(self.frame) != len(frame):
       self.frame = bytearray(len(frame))
     for at in range(0, len(frame), CHUNK):
-      self.frame[at:at + CHUNK] = frame[at:at + CHUNK]
       if time.monotonic() - start > COPY_S:
-        self.skipped += 1
-        return False
-    return True
+        break
+      self.frame[at:at + CHUNK] = frame[at:at + CHUNK]
+    if time.monotonic() - start <= COPY_S:
+      return True
+    self.skipped += 1
+    return False

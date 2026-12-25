@@ -245,7 +245,8 @@ def _owner_class():
       # no `port off`, which Jetlink runs at each start, on an empty port and when it cannot read the port: with a computer in, the
       # comma can come out as the end that gives power
       self.port.cleared = True
-      self.port._release = self.port.off = lambda: None
+      self.port.off = lambda: None
+      self.port._release = lambda: setattr(self.port, "held", False)   # so that Jetlink looks at the next plug again
 
     def take_lock(self) -> bool:
       if not super().take_lock():
@@ -318,9 +319,9 @@ def retry_slowly(run, name: str) -> None:
   try:
     run()
   except Exception:
-    _log().exception("jetlink: %s failed, starting again in %.0f s", name, RETRY_S)
     signal.signal(signal.SIGINT, signal.default_int_handler)   # Jetlink's own handlers do not end a sleep, and manager waits 5 s
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    _log().exception("jetlink: %s failed, starting again in %.0f s", name, RETRY_S)   # after them: its import can take a second
     time.sleep(RETRY_S)
 
 

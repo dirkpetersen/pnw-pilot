@@ -197,6 +197,7 @@ def test_all_of_the_send_counts_against_the_limit(frame_tap, monkeypatch, where)
   for _ in range(20):
     send()
   assert t.sock is None and len(lines) == 1 and len(sent) == (tap.SLOW_MAX if where == "the socket" else 0)
+  assert where == "the socket" or not any(t.frame), "no piece is read when the time is over before the first"
 
 
 def test_a_copy_that_ends_too_late_is_not_sent(frame_tap):

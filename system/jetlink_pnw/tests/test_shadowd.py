@@ -201,6 +201,28 @@ def test_an_error_that_ends_it_gives_the_loan_back(monkeypatch, tmp_path):
   server.close()
 
 
+def test_the_mark_goes_before_a_slow_close_and_the_loan_after_a_failed_one(monkeypatch, tmp_path):
+  from jetlink.openpilot import link
+  server = Server()
+  shadow = ShadowProcess(monkeypatch, server, tmp_path)
+  done = []
+
+  def close(self):
+    self.loan = type("Loan", (), {"close": lambda _: done.append("loan closed")})()
+    done.append(shadow.ready.exists())
+    raise KeyboardInterrupt   # a second SIGINT
+  monkeypatch.setattr(link.Link, "close", close)
+
+  def stopped(*args):
+    assert shadow.ready.exists()
+    raise KeyboardInterrupt
+  monkeypatch.setattr(shadowd, "serve", stopped)
+  with pytest.raises(KeyboardInterrupt):
+    shadowd.run()
+  assert done == [False, "loan closed"]
+  server.close()
+
+
 def test_an_old_frame_is_not_the_first_one_of_a_new_link(monkeypatch, tmp_path):
   server = Server()
   shadow = ShadowProcess(monkeypatch, server, tmp_path)
