@@ -43,6 +43,7 @@ class JetlinkMarkRenderer(Widget):
     try:
       state = jetlink.ui_mark(ui_state.params)
       self._color = None if state is None else COLORS[state]
+      self._logged = ""   # the same error later is a new one
     except Exception as e:   # any error of the read: it must not take the UI down, and it must not look like "no link"
       self._color = COLORS["dropped"]
       if repr(e) != self._logged:

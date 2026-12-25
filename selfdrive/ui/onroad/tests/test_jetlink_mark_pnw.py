@@ -80,6 +80,37 @@ def test_an_error_is_orange_and_logged_once(world):
   J.READY.mkdir()   # cannot be read, and that is not "no link"
   assert [color(world) for _ in range(3)] == [ORANGE] * 3
   assert len(world.lines) == 1
+  J.READY.rmdir()
+  J.beat(RUNS)
+  assert color(world) is GREEN
+  J.READY.unlink()
+  J.READY.mkdir()
+  assert [color(world) for _ in range(3)] == [ORANGE] * 3
+  assert len(world.lines) == 2, "the same error after a good read is logged again"
+
+
+def test_old_text_never_gets_the_time_of_a_new_heartbeat(world, monkeypatch):
+  old = J.time.monotonic_ns() - int(J.BEAT_S * 1e9)
+  os.utime(J.READY, ns=(old, old))   # an old "runs"
+  clock = J.time.monotonic_ns
+
+  def replaced_after_the_read():
+    monkeypatch.setattr(J, "time", SimpleNamespace(monotonic_ns=clock))
+    J.beat("not finite, 24 ms")
+    return clock()
+  monkeypatch.setattr(J, "time", SimpleNamespace(monotonic_ns=replaced_after_the_read))
+  assert J.ui_mark(world.params) == "no link"
+  assert J.ui_mark(world.params) == "dropped", "the new heartbeat was there"
+
+
+def test_a_stat_error_is_orange_and_logged(world, monkeypatch):
+  def broken(fd):
+    raise OSError(5, "Input/output error")
+  with monkeypatch.context() as m:
+    m.setattr(J.os, "fstat", broken)
+    with pytest.raises(OSError, match="Input/output"):
+      J.ui_mark(world.params)
+    assert color(world) is ORANGE and len(world.lines) == 1
 
 
 def test_the_state_is_read_once_a_second(world, monkeypatch):

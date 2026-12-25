@@ -391,10 +391,11 @@ def ui_mark(params) -> str | None:
   if not cp_bytes or _car_block(cp_bytes) is not None:
     return None
   try:
-    text = READY.read_text()   # before link_is_up(), to which every error is "no link"
+    with READY.open() as f:   # one open file: beat() replaces it, and old text must not get the new time
+      text, age = f.read(), time.monotonic_ns() - os.fstat(f.fileno()).st_mtime_ns
   except FileNotFoundError:
     return "no link"
-  if not link_is_up():
+  if not 0 <= age < BEAT_S * 1e9:   # as link_is_up(), to which every error is "no link"
     return "no link"
   return "runs" if text.startswith(RUNS) else "dropped"
 
