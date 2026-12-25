@@ -72,7 +72,7 @@ would switch on openpilot longitudinal without Alpha Long.
   about it. The output is the calmer radar plan while the camera-only plan asks for less than 0.1 m/s2 of braking, and never above
   the camera-only plan from 0.4 m/s2 on (`CAMERA_WINS`). So the truck radar takes out the small brake dips; it cannot make firm
   braking later or weaker, and it cannot remove a false firm brake of the camera. Stop decision and FCW stay with the camera plan.
-- A missing message (0.2 s) sets `RadarData.leadObjectLost`, not a radar error: no alert, no disengage, one log line.
+- A missing message (0.2 s) is one `liveTracks` point with `measured = False` (radard drops it), not a radar error: no alert, no disengage, one log line.
 - `radarStatePnw.truckRadar` says what happens: `used`, `noObject`, `notCamera`, `lost`, `off`. The toggle row shows it and
   `ces_events.jsonl` has it as `tRad`.
 

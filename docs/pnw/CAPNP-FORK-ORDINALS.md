@@ -80,7 +80,8 @@ disjoint key space (below), and only the wire changes.
   - `PandaStatesPnw` (reuses **CustomReserved12**, Event **@138**) = `pandas :List(PandaStatePnw)`, one per
     panda in `pandaStates` order; `PandaStatePnw.madsDisengageReason :UInt8`.
   - `RadarStatePnw` (reuses **CustomReserved13**, Event **@139**; radarvision2pnw, 2026-12-20) = `visionOnly :Bool`,
-    `reasons :List(Text)`: radard's debounced vision-only state, published beside `radarState`
+    `reasons :List(Text)`: radard's debounced vision-only state, published beside `radarState`; `truckRadar :Text`,
+    `truckLeads :List(TruckLead)` (truckradar2pnw): state and leads of Ford's 0x3D7 object for plannerd
     (`services.py`: `radarStatePnw (True, 20., 5)`). See `RADAR-VISION-FALLBACK.md`.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).

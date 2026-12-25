@@ -412,7 +412,7 @@ class RadarD:
     if reasons or (self.vision_only and rr.errors.canError):
       ar_pts = {}
     else:
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points if pt.measured or not self.truck_radar}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
@@ -471,7 +471,7 @@ class RadarD:
       cameras = (self.radar_state.leadOne, self.radar_state.leadTwo)
       self.truck_leads = [slot.update(camera, tracks, leads_v3[i], self.v_ego, model_v_ego) if len(leads_v3) > 1 else camera.to_dict()
                           for i, (slot, camera) in enumerate(zip(self._truck_slots, cameras, strict=True))]
-      self.truck_radar_state = "off" if self._truck_radar_off else "lost" if rr.leadObjectLost else \
+      self.truck_radar_state = "off" if self._truck_radar_off else "lost" if any(not pt.measured for pt in rr.points) else \
                                "used" if self.truck_leads[0]["radar"] else "notCamera" if self.tracks else "noObject"
 
   def publish(self, pm: messaging.PubMaster):

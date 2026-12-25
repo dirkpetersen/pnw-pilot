@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls import radard
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA, RadarD
 
@@ -32,8 +33,9 @@ class Drive:
       cs = messaging.new_message('carState', valid=True)
       cs.carState.vEgo = v_ego
       lt = messaging.new_message('liveTracks', valid=True)   # card: no error flag -> valid, also when the message is lost
-      lt.liveTracks.leadObjectLost = lost
-      if points and not lost:
+      if lost:
+        lt.liveTracks.init('points', 1)[0].measured = False   # what opendbc's LeadObjectRadar sends, all other fields 0
+      elif points:
         pt = lt.liveTracks.init('points', 1)[0]
         pt.trackId, pt.dRel, pt.yRel, pt.vRel, pt.measured = 3, d, y, v - v_ego, True
       self.sm.update_msgs(self.t, [model.as_reader(), cs.as_reader(), lt.as_reader()])
@@ -152,6 +154,12 @@ def test_distance_noise_of_the_camera_does_not_switch_the_lead():
   assert dr.tick(d=CAMERA_D + 3.5).radar
 
 
+def test_the_lost_marker_is_never_a_track():
+  dr = Drive()
+  lead = dr.tick(5, lost=True, camera_d=1.0, v_ego=2.0, camera_v=2.0)   # the marker has distance 0: it must not pass for a near car
+  assert not dr.rd.tracks and not lead.radar and dr.rd.truck_radar_state == "lost"
+
+
 def test_an_object_at_a_lead_the_camera_is_not_sure_of_makes_no_lead():
   lead = Drive().tick(20, prob=0.1)
   assert not lead.status and not lead.radar
@@ -262,6 +270,27 @@ class TestTwoPlans:
     a, _ = self.drive(45.0, 24.0, 20.0, 15.0, **kw)
     assert (a[:, 0] == a[:, 1]).all()
     assert len([m for m in logged if "radarStatePnw" in m]) == (0 if "state" in kw else 1)
+
+  @pytest.mark.parametrize("failure", ["solver", "nan"])
+  def test_a_failed_second_solve_gives_exactly_todays_plan_is_logged_and_recovers(self, failure, monkeypatch):
+    logged, real, n = [], LongitudinalMpc.run, [0]
+    monkeypatch.setattr(lp.cloudlog, "error", lambda m, *a, **k: logged.append(m))
+    def run(mpc):
+      real(mpc)
+      if getattr(mpc, "second", False):
+        n[0] += 1
+        if n[0] <= 40:
+          if failure == "solver":
+            mpc.reset()   # what run() does when solution_status is not 0
+          else:
+            mpc.a_solution[:] = np.nan
+    monkeypatch.setattr(LongitudinalMpc, "run", run)
+    init = lp.TruckRadarPlan.__init__
+    monkeypatch.setattr(lp.TruckRadarPlan, "__init__", lambda plan, *a: (init(plan, *a), setattr(plan.mpc, "second", True))[0])
+    a, _ = self.drive(60.0, 24.0, 40.0, 19.0)
+    assert (a[:40, 0] == a[:40, 1]).all()
+    assert len([m for m in logged if "second plan failed" in m]) == 1
+    assert np.isfinite(a).all() and a[60:, 1].min() < a[60:, 0].min() - 0.3   # the radar plan works again
 
   def test_stock_acc_has_no_second_plan(self):
     assert self.drive(45.0, 24.0, 20.0, 15.0, n=1, op_long=False)[1].truck_radar is None

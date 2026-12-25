@@ -93,6 +93,7 @@ class TruckRadarPlan:
     self.mpc = LongitudinalMpc(dt=dt)
     self.v = FirstOrderFilter(init_v, 2.0, dt)
     self.a = init_a
+    self.log_t = -1e9
 
   def update(self, leads, a_camera, action_t, v_ego, reset_a, prev_accel_constraint, v_cruise, personality, **mpc_kw) -> float:
     """leads: (leadOne, leadTwo). reset_a: the start acceleration while openpilot does not control the speed, else None."""
@@ -107,6 +108,14 @@ class TruckRadarPlan:
     a_prev, self.a = self.a, float(np.interp(self.dt, CONTROL_N_T_IDX, accels))
     self.v.x += self.dt * (self.a + a_prev) / 2.0
     a_radar, _ = get_accel_from_plan(speeds, accels, CONTROL_N_T_IDX, action_t=action_t)
+    # a failed solve resets the MPC: plan all 0, solve_time 0
+    if self.mpc.solve_time == 0.0 or not np.isfinite([a_radar, self.a, self.v.x]).all():
+      if time.monotonic() - self.log_t > 5.0:
+        self.log_t = time.monotonic()
+        cloudlog.error("truckradar2pnw: second plan failed (solver or not finite), camera-only plan")
+      self.mpc.reset()
+      self.v.x, self.a = v_ego, a_camera
+      return a_camera
     camera_wins = np.interp(a_camera, CAMERA_WINS[::-1], [1.0, 0.0])
     return float((1.0 - camera_wins) * a_radar + camera_wins * min(a_camera, a_radar))
 
@@ -437,7 +446,7 @@ class LongitudinalPlanner:
     output_a_target_mpc, output_should_stop_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                                                         action_t=action_t, vEgoStopping=self.CP.vEgoStopping)
     if self.truck_radar is not None:
-      # always solved, so that it is warm when the radar comes back: 0.6 ms on the comma
+      # always solved, so that it is warm when the radar comes back
       leads = self._truck_leads(sm)
       a_smooth = self.truck_radar.update(leads or (sm['radarState'].leadOne, sm['radarState'].leadTwo), output_a_target_mpc, action_t, v_ego,
                                          reset_a, prev_accel_constraint, v_cruise, personality, t_follow_override=t_follow_override, model_v2=model_v2)
