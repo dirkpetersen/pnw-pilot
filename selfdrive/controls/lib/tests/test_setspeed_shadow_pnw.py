@@ -25,7 +25,7 @@ SETTLE = round(2. / (c.RISE_JERK * DT)) + 10
 
 
 class SM(dict):
-  alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False}
+  alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False, "radarStatePnw": False}
   valid = dict(alive)
   freq_ok = dict(alive)
 
@@ -59,7 +59,8 @@ def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_chan
   cc = messaging.new_message('carControl').carControl
   cc.orientationNED, cc.longActive = [0., 0., 0.], True
   return SM({'carState': cs, 'modelV2': md, 'radarState': rs, 'controlsState': ctl, 'selfdriveState': sds, 'carControl': cc,
-             'liveParameters': messaging.new_message('liveParameters').liveParameters})
+             'liveParameters': messaging.new_message('liveParameters').liveParameters,
+             'radarStatePnw': messaging.new_message('radarStatePnw').radarStatePnw})
 
 
 def green(cls=SetSpeedShadow):

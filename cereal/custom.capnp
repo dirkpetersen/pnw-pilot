@@ -161,6 +161,22 @@ struct RadarStatePnw @0xcd96dafb67a082d0 {
   # truckradar2pnw: what Ford's lead object does for the lead now: "used", "noObject", "notCamera" (the camera does not see
   # that car as its lead), "lost" (no message), "off" (toggle). Empty on a car without it.
   truckRadar @2 :Text;
+  # The two leads of radarState with Ford's object instead of the camera lead where it is the same car. Only for plannerd's
+  # second plan; same fields as RadarState.LeadData. Empty on a car without it.
+  truckLeads @3 :List(TruckLead);
+
+  struct TruckLead {
+    dRel @0 :Float32;
+    yRel @1 :Float32;
+    vRel @2 :Float32;
+    vLead @3 :Float32;
+    aLeadK @4 :Float32;
+    aLeadTau @5 :Float32;
+    modelProb @6 :Float32;
+    status @7 :Bool;
+    radar @8 :Bool;
+    radarTrackId @9 :Int32 = -1;
+  }
 }
 
 # pscmtakecontrol2pnw: car facts card publishes beside carState that upstream's CarState has no field for. Published

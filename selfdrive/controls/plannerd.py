@@ -20,7 +20,8 @@ def main():
   longitudinal_planner = LongitudinalPlanner(CP)
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState', 'modelV2', 'selfdriveState',
-                            'mapdOut'],  # mapd2pnw: official mapd suggested speed (speed-limit + curve control)
+                            'mapdOut',  # mapd2pnw: official mapd suggested speed (speed-limit + curve control)
+                            'radarStatePnw'],  # truckradar2pnw: leads for the second plan
                            poll='modelV2')
 
   while True:

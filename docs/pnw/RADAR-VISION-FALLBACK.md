@@ -61,10 +61,17 @@ Ford's camera sends one lead object at 20 Hz (`Steer_Assist_Data`, 0x3D7), made 
 `opendbc/car/ford/lead_object_pnw.py` gives it to radard as one `liveTracks` point. `CP.radarUnavailable` stays True: False
 would switch on openpilot longitudinal without Alpha Long.
 
+- `radarState` stays camera only, exactly as without this feature. radard puts the two leads with Ford's object in
+  `radarStatePnw.truckLeads`; only plannerd reads them.
 - The object is used only for a lead that the camera also sees (`is_camera_lead()` in radard: same place, not the car beyond
-  it, not a standing thing for a moving lead). It never makes a lead alone, also not under 4 m/s.
-- In every other case the camera lead is used in the same tick. Its filter runs all the time, so it is exactly the lead that a
-  camera-only drive has.
+  it, not a standing thing for a moving lead). It never makes a lead alone. In every other case the camera lead is used in the
+  same tick.
+- `TruckLead` adds a slow offset (1 s): a new object starts at the camera lead, then only the part "camera reads nearer or
+  slower" stays. The camera reads the lead slower on average; without this the truck would follow closer than today.
+- The planner solves a second plan on these leads (`TruckRadarPlan`). The camera-only plan is solved first and does not know
+  about it. The output is the calmer radar plan while the camera-only plan asks for less than 0.1 m/s2 of braking, and never above
+  the camera-only plan from 0.4 m/s2 on (`CAMERA_WINS`). So the truck radar takes out the small brake dips; it cannot make firm
+  braking later or weaker, and it cannot remove a false firm brake of the camera. Stop decision and FCW stay with the camera plan.
 - A missing message (0.2 s) sets `RadarData.leadObjectLost`, not a radar error: no alert, no disengage, one log line.
 - `radarStatePnw.truckRadar` says what happens: `used`, `noObject`, `notCamera`, `lost`, `off`. The toggle row shows it and
   `ces_events.jsonl` has it as `tRad`.

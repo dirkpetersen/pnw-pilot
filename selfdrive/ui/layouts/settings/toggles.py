@@ -298,7 +298,8 @@ DESCRIPTIONS = {
   # truckradar2pnw: opt-OUT.
   "DisableTruckRadar": tr_noop(
     "When openpilot controls the speed (Alpha Long), it takes the distance and the speed of the car ahead from the truck's " +
-    "front radar, for a car that the comma's camera sees too. Without a radar object it uses the camera alone. " +
+    "front radar, for a car that the comma's camera sees too. This makes light braking calmer; the camera still decides on " +
+    "firm braking. Without a radar object it uses the camera alone. " +
     "Turn this ON to disable it, then openpilot uses only the comma's camera. Takes effect within about a second. " +
     "It does nothing with Ford's own cruise control. F-150 Lightning only."
   ),

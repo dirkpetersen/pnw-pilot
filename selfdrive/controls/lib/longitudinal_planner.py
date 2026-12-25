@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import math
 import time
+from types import SimpleNamespace
 import numpy as np
 
 import cereal.messaging as messaging
@@ -56,6 +57,10 @@ LEADLOSS_ERR_LOG_S = 60.0
 STOPGO_ERR_LOG_S = 60.0
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
 
+# truckradar2pnw: camera-only plan (m/s2) from which it takes over from the calmer truck radar plan, and where it has taken over
+# fully: from there the output is never above the plan without the truck radar.
+CAMERA_WINS = (-0.1, -0.4)
+
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
 _A_TOTAL_MAX_BP = [20., 40.]
@@ -78,6 +83,32 @@ def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
   a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
 
   return [a_target[0], min(a_target[1], a_x_allowed)]
+
+
+class TruckRadarPlan:
+  """truckradar2pnw: a second MPC on radarStatePnw.truckLeads, beside the camera-only plan that stays exactly as it is.
+  The camera's noise stays out of the light braking; firm braking is the harder of the two plans."""
+  def __init__(self, dt, init_v, init_a):
+    self.dt = dt
+    self.mpc = LongitudinalMpc(dt=dt)
+    self.v = FirstOrderFilter(init_v, 2.0, dt)
+    self.a = init_a
+
+  def update(self, leads, a_camera, action_t, v_ego, reset_a, prev_accel_constraint, v_cruise, personality, **mpc_kw) -> float:
+    """leads: (leadOne, leadTwo). reset_a: the start acceleration while openpilot does not control the speed, else None."""
+    if reset_a is not None:
+      self.v.x, self.a = v_ego, reset_a
+    self.v.x = max(0.0, self.v.update(v_ego))
+    self.mpc.set_weights(prev_accel_constraint, personality=personality)
+    self.mpc.set_cur_state(self.v.x, self.a)
+    self.mpc.update(SimpleNamespace(leadOne=leads[0], leadTwo=leads[1]), v_cruise, personality=personality, **mpc_kw)
+    speeds = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
+    accels = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
+    a_prev, self.a = self.a, float(np.interp(self.dt, CONTROL_N_T_IDX, accels))
+    self.v.x += self.dt * (self.a + a_prev) / 2.0
+    a_radar, _ = get_accel_from_plan(speeds, accels, CONTROL_N_T_IDX, action_t=action_t)
+    camera_wins = np.interp(a_camera, CAMERA_WINS[::-1], [1.0, 0.0])
+    return float((1.0 - camera_wins) * a_radar + camera_wins * min(a_camera, a_radar))
 
 
 class LongitudinalPlanner:
@@ -123,6 +154,8 @@ class LongitudinalPlanner:
 
     self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
+    self.truck_radar = TruckRadarPlan(dt, init_v, init_a) if self.veh.truck_radar else None   # truckradar2pnw
+    self.truck_radar_ok = True   # last state of the radarStatePnw alive/valid gate, to log its transitions
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
     self.output_should_stop = False
@@ -251,6 +284,17 @@ class LongitudinalPlanner:
           cloudlog.exception("ssaactive2pnw: DisableSetSpeedAssist unreadable, Set Speed Assist is off until it can be read")
     return bool(self.ssa_on)
 
+  def _truck_leads(self, sm):
+    """truckradar2pnw: the leads for the second plan, or None = use the camera-only plan (off, or radard's message is dead)."""
+    ok = bool(sm.alive['radarStatePnw'] and sm.valid['radarStatePnw'] and len(sm['radarStatePnw'].truckLeads) == 2)
+    if ok != self.truck_radar_ok:
+      if ok:
+        cloudlog.warning("truckradar2pnw: radarStatePnw usable again")
+      else:
+        cloudlog.error("truckradar2pnw: radarStatePnw dead, invalid or without leads, camera-only plan")
+      self.truck_radar_ok = ok
+    return sm['radarStatePnw'].truckLeads if ok and sm['radarStatePnw'].truckRadar != "off" else None
+
   def update(self, sm):
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
@@ -313,6 +357,8 @@ class LongitudinalPlanner:
       self.v_desired_filter.x = v_ego
       # Clip aEgo to cruise limits to prevent large accelerations when becoming active
       self.a_desired = np.clip(sm['carState'].aEgo, accel_clip[0], accel_clip[1])
+
+    reset_a = self.a_desired if reset_state else None   # truckradar2pnw
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -390,6 +436,13 @@ class LongitudinalPlanner:
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc, output_should_stop_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                                                         action_t=action_t, vEgoStopping=self.CP.vEgoStopping)
+    if self.truck_radar is not None:
+      # always solved, so that it is warm when the radar comes back: 0.6 ms on the comma
+      leads = self._truck_leads(sm)
+      a_smooth = self.truck_radar.update(leads or (sm['radarState'].leadOne, sm['radarState'].leadTwo), output_a_target_mpc, action_t, v_ego,
+                                         reset_a, prev_accel_constraint, v_cruise, personality, t_follow_override=t_follow_override, model_v2=model_v2)
+      if leads is not None:
+        output_a_target_mpc = a_smooth
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 

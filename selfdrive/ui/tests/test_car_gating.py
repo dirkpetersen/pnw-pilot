@@ -503,7 +503,7 @@ def test_every_state_radard_can_publish_has_a_text():
   import re
   from openpilot.selfdrive.controls import radard
   states = inspect.getsource(radard.RadarD.update).split("self.truck_radar_state = ")[1]
-  assert set(re.findall(r'"(\w+)"', states)) == set(T.TRUCK_RADAR_STATUS)
+  assert set(re.findall(r'(?<!\[)"(\w+)"', states)) == set(T.TRUCK_RADAR_STATUS)
 
 
 def test_truck_radar_row_is_an_opt_out_without_restart(monkeypatch):
