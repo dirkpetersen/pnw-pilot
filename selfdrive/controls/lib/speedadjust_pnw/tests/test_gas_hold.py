@@ -234,6 +234,17 @@ def test_release_at_or_below_the_cap_changes_nothing(monkeypatch, v):
   assert s.c._gh is None and s.run(10)[-1] == pytest.approx(56.25)
 
 
+def test_a_limit_below_the_lowest_cap_starts_no_hold_under_it(monkeypatch):
+  """A 5 mph way: the cap stops at MIN_CAP (10 mph), so a release at 7.5 mph is not above it. A release above it still holds."""
+  s = Sim(monkeypatch, limit=25, set_=25)
+  s.limit, s.v = 5, 7.0
+  outs = s.run(12)
+  assert s.out == pytest.approx(10)
+  outs += [s.press(7.5, s=0.4)] + s.run(5)
+  assert min(outs) >= 10 - 1e-6 and s.c._gh is None and _rows(s) == []
+  assert s.press(12) == pytest.approx(12) and _rows(s) == [("start", None)]
+
+
 def test_gas_with_no_slowdown_active_does_nothing(monkeypatch):
   s = Sim(monkeypatch)
   s.press(70)

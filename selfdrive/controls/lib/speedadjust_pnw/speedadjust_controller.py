@@ -931,7 +931,7 @@ class SpeedAdjustController:
       return lc, la_tgt
     if self._gas and abs(self._gas[2] - self._sl) > SL_DROP_EPS:
       self._gas = False                      # the press crossed another limit: it does not count, also if the limit comes back
-    press, target = self._gas, own if self._gh is None else self._gh[0]
+    press, target = self._gas, max(MIN_CAP, own) if self._gh is None else self._gh[0]
     if gas:
       if press is None:
         self._gas = (now, v_ego, self._sl)
