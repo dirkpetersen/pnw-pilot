@@ -302,6 +302,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Lane_Assist_Data1 so Ford's own lane keeping and lane-departure vibration work. Becomes Ford safety-param bit 0x2000
     // (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
     {"AllowFordLkaFallback", {PERSISTENT, BOOL, "0"}},
+    // lanechgui2pnw: opt-OUT. Default 0 = openpilot shows its lane change on the cluster's own lane-change display (0x4D6). Becomes
+    // Ford safety-param bit 0x4000 (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
+    {"DisableFordLaneChangeDisplay", {PERSISTENT, BOOL, "0"}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control
     // (today: the Pro Power Onboard re-arm, opendbc ford carcontroller via lightning_extra_pnw.ConvenienceGate). Default 0 = the
     // features run as before. Read by opendbc at ~1 Hz, no restart. Any future convenience TX (chime, tailgate, body comfort) MUST honour it.

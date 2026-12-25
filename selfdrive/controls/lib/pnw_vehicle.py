@@ -998,6 +998,8 @@ class PnwVehicle:
     # lkafwd2pnw: a CAN FD Ford, where the panda can forward the camera's Lane_Assist_Data1 (safety-param bit LKA_FALLBACK,
     # toggle AllowFordLkaFallback). Mirrors opendbc/car/ford/interface.py, which sets the bit only on CAN FD.
     self.ford_lka_fallback: bool = brand == "ford" and bool(int(getattr(CP, 'flags', 0) or 0) & FordFlags.CANFD)
+    # lanechgui2pnw: the cluster has a lane-change display openpilot can write (CAN FD, 0x4D6; toggle DisableFordLaneChangeDisplay)
+    self.ford_lane_change_display: bool = self.ford_lka_fallback
 
     # chargelog2pnw: the car's carstate publishes BattStatus (opendbc battstatus_pnw.py). Mirrors opendbc/car/pnw_vehicle.py's
     # battery_status; without it the ces_events batt records say "unsupported" instead of "absent".

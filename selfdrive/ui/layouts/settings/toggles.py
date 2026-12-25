@@ -286,6 +286,12 @@ DESCRIPTIONS = {
     "full ignition-off. Parked and charging, the truck stays on, so shifting into Drive does not apply it. " +
     "The row shows whether the running drive has it."
   ),
+  # lanechgui2pnw: opt-OUT, display only.
+  "DisableFordLaneChangeDisplay": tr_noop(
+    "By default the truck's own cluster shows openpilot's lane changes: ready, waiting for the lane change, and changing lanes, " +
+    "left or right. Turn this ON to disable it, then the cluster gets only what Ford's camera sends. Display only, it never " +
+    "affects steering. CAN FD Fords (F-150 Lightning) only. Takes effect after a reboot of the comma or a full ignition-off."
+  ),
   # toggles2pnw: troubleshooting switch for everything the comma WRITES to the Ford over CAN that is not driving control.
   "DisableFordConvenience": tr_noop(
     "For troubleshooting. Stops the comma from re-arming Pro Power Onboard (the only non-driving CAN write it makes on the " +
@@ -319,6 +325,7 @@ CAR_GATED = {
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
+  "DisableFordLaneChangeDisplay": (lambda v: v.ford_lane_change_display, tr_noop("CAN FD Ford (F-150 Lightning) only")),
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
@@ -634,6 +641,14 @@ class TogglesLayout(Widget):
       "AllowFordLkaFallback": (
         lambda: tr("Allow Ford lane keeping as fallback") + self._lka_fallback_title_suffix(),
         DESCRIPTIONS["AllowFordLkaFallback"],
+        "chffr_wheel.png",
+        False,
+      ),
+      # lanechgui2pnw: opt-OUT; greyed (CAR_GATED, PnwVehicle.ford_lane_change_display) off a CAN FD Ford. Read once at car init (a
+      # panda safety-param bit), so it applies at the next drive start; needs_restart stays False like AllowFordLkaFallback.
+      "DisableFordLaneChangeDisplay": (
+        lambda: tr("Disable Lane Change Display"),
+        DESCRIPTIONS["DisableFordLaneChangeDisplay"],
         "chffr_wheel.png",
         False,
       ),
@@ -953,7 +968,7 @@ class TogglesLayout(Widget):
     for param in CAR_GATED:
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
-                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback",
+                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])

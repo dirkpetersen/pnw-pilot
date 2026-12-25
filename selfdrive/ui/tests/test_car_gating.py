@@ -36,6 +36,7 @@ OPERABLE_ON = {
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
+  "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: same cars
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
 SETTABLE_EVERYWHERE = "DisableFordConvenience"
@@ -117,7 +118,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist"):
+                 "DisableSetSpeedAssist", "DisableFordLaneChangeDisplay"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -302,6 +303,20 @@ def test_lka_fallback_row_exists_defaults_off_and_is_registered():
   block = init[i:init.index("\n      ),", i)]
   assert "Allow Ford lane keeping as fallback" in block and block.rstrip().rstrip(",").endswith("False")
 
+
+def test_lane_change_display_row_is_an_opt_out_and_says_when_it_applies():
+  """lanechgui2pnw: registered with default "0", the row exists, and it is not an onroad-cycle toggle."""
+  import inspect
+  import re
+  from pathlib import Path
+  p = "DisableFordLaneChangeDisplay"
+  hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
+  assert re.search(r'\{"' + p + r'", \{PERSISTENT, BOOL, "0"\}\}', hdr)
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS[p] and "reboot of the comma or a full ignition-off" in T.DESCRIPTIONS[p]
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index(f'"{p}": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert '"Disable Lane Change Display"' in block and block.rstrip().rstrip(",").endswith("False")
 
 
 def _panda(model, param):

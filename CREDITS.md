@@ -69,6 +69,12 @@ wherever available.
   only fire on straights and never while `path_angle` indicates an active curve. Ported as
   `blipguard2pnw` (2026-09-05).
 
+### Cluster lane-change display (`lanechgui2pnw`)
+- **John Christman** (BluePilot) — decoded the CAN FD cluster's lane-change display (0x4D6) and wrote
+  `opendbc/sunnypilot/car/ford/bluepilot/lane_change_ui.py` (BluePilotDev/opendbc PR #72), ported as
+  `opendbc/car/ford/lane_change_ui_pnw.py`. Its folder carries sunnypilot's custom licence: "This project uses software from
+  Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use."
+
 ### Ford longitudinal follow control (`longitudinal_ext`)
 - **[@alan-polk](https://github.com/alan-polk)** (BluePilot) — author of `longitudinal_ext.py`
   (lead classification gaining/pacing/trailing, per-state gas/accel shaping, split
