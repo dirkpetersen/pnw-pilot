@@ -629,6 +629,8 @@ AT_ONCE = {
   "model plans to slow down": (_set("modelV2", velocity__x=[V_EGO] * 10 + [V_EGO - 4.] * 23), None),
   "lead close and closing": (_set("radarState", leadOne={"status": True, "dRel": 20., "vRel": -6.}), None),
   "not enabled": (_set("selfdriveState", enabled=False), "off"), "not active": (_set("selfdriveState", active=False), "off"),
+  "driver steers": (_set("selfdriveState", state=SOFT.overriding), "off"), "hard steering": (_set("carState", steeringDisengage=True), "off"),
+  "stock AEB": (_set("carState", stockAeb=True), "off"), "stock FCW": (_set("carState", stockFcw=True), "off"),
   "soft disabling": (_set("selfdriveState", state=SOFT.softDisabling), "off"), "forced slowdown": (_set("controlsState", forceDecel=True), "off"),
   "brake": (_set("carState", brakePressed=True), "off"), "regen": (_set("carState", regenBraking=True), "off"),
   "gas": (_set("carState", gasPressed=True), "off"),

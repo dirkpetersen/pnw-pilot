@@ -146,8 +146,10 @@ class SetSpeedShadow:
         self._reset("invalid")
       else:
         self.conf.update(conf if ss.enabled else CONF_OFF)
-        if (active and ss.enabled and ss.active and ss.state != log.SelfdriveState.OpenpilotState.softDisabling and
-            not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel or md.meta.hardBrakePredicted)):
+        # state enabled: not soft disabling, and not overriding (the driver steers against openpilot, the ball is white)
+        if (active and ss.enabled and ss.active and ss.state == log.SelfdriveState.OpenpilotState.enabled and
+            not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel or md.meta.hardBrakePredicted or
+                 cs.stockAeb or cs.stockFcw or cs.steeringDisengage)):
           self.update(sm, cs, sm['radarState'].leadOne, float(v_target), float(a_model), float(a_mpc))
         else:
           self._reset("off")
