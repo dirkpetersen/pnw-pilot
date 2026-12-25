@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-20
+updated: 2026-12-24
 status: current
 ---
 
@@ -53,6 +53,21 @@ event non-disengaging without also dropping the tracks would have followed a mis
 - `CP.radarUnavailable` is never changed at runtime.
 - Panda safety: untouched.
 - A dead `radarState` is still `commIssue` (selfdrived), never read as a healthy radar.
+
+## The truck's own lead object (truckradar2pnw, 2026-12-24)
+
+F-150 Lightning with openpilot longitudinal only (`PnwVehicle.truck_radar`); opt-out toggle `DisableTruckRadar`, read at 1 Hz.
+Ford's camera sends one lead object at 20 Hz (`Steer_Assist_Data`, 0x3D7), made with the front radar.
+`opendbc/car/ford/lead_object_pnw.py` gives it to radard as one `liveTracks` point. `CP.radarUnavailable` stays True: False
+would switch on openpilot longitudinal without Alpha Long.
+
+- The object is used only for a lead that the camera also sees (`is_camera_lead()` in radard: same place, not the car beyond
+  it, not a standing thing for a moving lead). It never makes a lead alone, also not under 4 m/s.
+- In every other case the camera lead is used in the same tick. Its filter runs all the time, so it is exactly the lead that a
+  camera-only drive has.
+- A missing message (0.2 s) sets `RadarData.leadObjectLost`, not a radar error: no alert, no disengage, one log line.
+- `radarStatePnw.truckRadar` says what happens: `used`, `noObject`, `notCamera`, `lost`, `off`. The toggle row shows it and
+  `ces_events.jsonl` has it as `tRad`.
 
 ## Logging (Rule 2)
 

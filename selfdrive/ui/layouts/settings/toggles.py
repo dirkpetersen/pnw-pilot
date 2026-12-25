@@ -295,6 +295,13 @@ DESCRIPTIONS = {
     "full ignition-off. Parked and charging, the truck stays on, so shifting into Drive does not apply it. " +
     "The row shows whether the running drive has it."
   ),
+  # truckradar2pnw: opt-OUT.
+  "DisableTruckRadar": tr_noop(
+    "When openpilot controls the speed (Alpha Long), it takes the distance and the speed of the car ahead from the truck's " +
+    "front radar, for a car that the comma's camera sees too. Without a radar object it uses the camera alone. " +
+    "Turn this ON to disable it, then openpilot uses only the comma's camera. Takes effect within about a second. " +
+    "It does nothing with Ford's own cruise control. F-150 Lightning only."
+  ),
   # toggles2pnw: troubleshooting switch for everything the comma WRITES to the Ford over CAN that is not driving control.
   "DisableFordConvenience": tr_noop(
     "For troubleshooting. Stops the comma from re-arming Pro Power Onboard (the only non-driving CAN write it makes on the " +
@@ -325,6 +332,7 @@ CAR_GATED = {
   "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
+  "DisableTruckRadar": (lambda v: v.truck_radar, tr_noop("F-150 Lightning with openpilot longitudinal only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -334,6 +342,27 @@ CAR_GATED = {
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
   "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
+
+
+# truckradar2pnw: radarStatePnw.truckRadar -> (word next to the title, text)
+TRUCK_RADAR_STATUS = {
+  "used": ("radar in use", "in use, the radar measures the car ahead"),
+  "noObject": ("radar: no car", "on, the radar reports no car ahead"),
+  "notCamera": ("camera", "camera only, the radar reports another object than the camera"),
+  "lost": ("no signal", "no signal from the truck, camera only"),
+  "off": ("radar off", "off, camera only"),
+}
+
+
+def truck_radar_status(started: bool, alive: bool, raw: str) -> tuple[str, str]:
+  """truckradar2pnw: (title word, text) of the live state from radard."""
+  if not started:
+    return "", "the car is off"
+  if not alive:
+    return "error", "error no live state from radard"
+  if not raw:
+    return "", "not in use, openpilot does not control the speed on this drive"
+  return TRUCK_RADAR_STATUS.get(raw, ("error", f"error unknown state {raw}"))
 
 
 def sleep_status_text(disabled: bool, raw) -> str:
@@ -594,6 +623,14 @@ class TogglesLayout(Widget):
         "speed_limit.png",
         False,
       ),
+      # truckradar2pnw: opt-OUT (default OFF = Ford's lead object backs the camera lead); greyed without the capability. No
+      # restart: radard reads it at ~1 Hz.
+      "DisableTruckRadar": (
+        lambda: tr("Disable Truck Radar") + self._truck_radar_title_suffix(),
+        DESCRIPTIONS["DisableTruckRadar"],
+        "speed_limit.png",
+        False,
+      ),
       # mapdstate2pnw: "Refresh this location map" — deletes the current region's downloaded tiles so
       # mapd_configd's automatic uncovered-state download re-fetches it. Greyed out when there is no
       # map here to refresh (no fix, or the current spot isn't covered yet); enabled when covered.
@@ -817,6 +854,10 @@ class TogglesLayout(Widget):
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: display " + self._lane_change_display_status()[1]
                                + self._grey_suffix("DisableFordLaneChangeDisplay"))
 
+      if param == "DisableTruckRadar":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._truck_radar_status()[1]
+                               + self._grey_suffix("DisableTruckRadar"))
+
       if param == "DisableCurveDbAutoInstall":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableCurveDbAutoInstall"]) + "\n\nStatus: " + self._curvedb_text())
 
@@ -924,6 +965,14 @@ class TogglesLayout(Widget):
       return ""
     return f" - display {'on' if word == 'active' else word}"  # "No ... - active" would read as disabled
 
+  def _truck_radar_status(self) -> tuple[str, str]:
+    sm = ui_state.sm
+    return truck_radar_status(ui_state.started, sm.alive["radarStatePnw"], sm["radarStatePnw"].truckRadar)
+
+  def _truck_radar_title_suffix(self) -> str:
+    word = self._truck_radar_status()[0]
+    return f" - {word}" if word else ""
+
   def _tailscale_title_suffix(self) -> str:
     word = ts_status.title_word(self._tailscale_text())
     return f" - {word}" if word else ""
@@ -994,7 +1043,7 @@ class TogglesLayout(Widget):
     self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
-                  "DisableGasSpeedHold", "DisableSetSpeedAssist"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableTruckRadar"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

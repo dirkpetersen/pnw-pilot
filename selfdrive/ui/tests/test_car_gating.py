@@ -35,6 +35,7 @@ OPERABLE_ON = {
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableTruckRadar": set(),  # truckradar2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
   "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: Lightning only, not every CAN FD Ford
 }
@@ -120,7 +121,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableFordLaneChangeDisplay"):
+                 "DisableSetSpeedAssist", "DisableFordLaneChangeDisplay", "DisableTruckRadar"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -466,6 +467,59 @@ def test_lka_fallback_title_fits_next_to_the_switch():
     for title in ("Allow Ford lane keeping as fallback" + (f" - {w}" if w else ""),
                   "No Lane Change Display" + (f" - display {w}" if w else "")):
       assert font.getlength(title) <= room, title
+  for w in [w for w, _ in T.TRUCK_RADAR_STATUS.values()] + ["error"]:  # truckradar2pnw
+    assert font.getlength(f"Disable Truck Radar - {w}") <= room, w
+
+
+@pytest.mark.parametrize("started, alive, raw, title, text", [
+  (True, True, "used", " - radar in use", "in use"),
+  (True, True, "noObject", " - radar: no car", "no car ahead"),
+  (True, True, "notCamera", " - camera", "camera only"),
+  (True, True, "lost", " - no signal", "no signal from the truck, camera only"),
+  (True, True, "off", " - radar off", "off, camera only"),
+  (True, True, "", "", "openpilot does not control the speed"),   # stock ACC
+  (True, True, "bogus", " - error", "error unknown state bogus"),
+  (True, False, "used", " - error", "error no live state"),
+  (False, True, "used", "", "the car is off"),
+])
+def test_truck_radar_row_shows_the_live_state(monkeypatch, started, alive, raw, title, text):
+  """truckradar2pnw: from radard's real message, never from the switch."""
+  from cereal import messaging
+
+  class FakeSM(dict):
+    pass
+  msg = messaging.new_message('radarStatePnw')
+  msg.radarStatePnw.truckRadar = raw
+  sm = FakeSM(radarStatePnw=msg.radarStatePnw)
+  sm.alive = {"radarStatePnw": alive}
+  monkeypatch.setattr(T, "ui_state", SimpleNamespace(started=started, sm=sm))
+  me = T.TogglesLayout.__new__(T.TogglesLayout)
+  assert me._truck_radar_title_suffix() == title
+  assert text in me._truck_radar_status()[1]
+
+
+def test_every_state_radard_can_publish_has_a_text():
+  import inspect
+  import re
+  from openpilot.selfdrive.controls import radard
+  states = inspect.getsource(radard.RadarD.update).split("self.truck_radar_state = ")[1]
+  assert set(re.findall(r'"(\w+)"', states)) == set(T.TRUCK_RADAR_STATUS)
+
+
+def test_truck_radar_row_is_an_opt_out_without_restart(monkeypatch):
+  """truckradar2pnw: compiled default "0", the row follows a switched Alpha Long, and it is greyed on the Tesla."""
+  import inspect
+  from openpilot.common.params import Params
+  p = "DisableTruckRadar"
+  assert Params().get_default_value(p) is False
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS[p] and "within about a second" in T.DESCRIPTIONS[p]
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index(f'"{p}": (')
+  assert init[i:init.index("\n      ),", i)].rstrip().rstrip(",").endswith("False")
+  for car, op_long, ok in (("lightning", False, False), ("lightning", True, True), ("tesla", True, False), ("can_ford", True, False)):
+    me, params = run_update(monkeypatch, car, op_long=op_long)
+    assert me._toggles[p].enabled is ok and params.writes == []
+    assert me._grey_reason[p] == (None if ok else "F-150 Lightning with openpilot longitudinal only")
 
 
 def test_set_speed_assist_row_follows_a_switched_alpha_long(monkeypatch):

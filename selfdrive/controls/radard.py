@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import time
 import numpy as np
 from collections import deque
 from typing import Any
@@ -11,6 +12,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL, Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.simple_kalman import KF1D
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -28,6 +30,16 @@ RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 # radarvision2pnw: a radar that says it is faulted (blocked by snow, temporarily unavailable, wrong config) makes radard
 # drop its tracks for lead selection and use the vision-only path, until the radar is healthy this long (no flapping).
 RADAR_RECOVER_S = 2.0
+
+
+# truckradar2pnw: Ford's lead object is one car that Ford picked. It must be the car the camera follows, on top of the
+# distance check in match_vision_to_track. Found in the replay of 61 drives of the truck.
+SAME_LEAD_SIDE = 2.0       # m
+NEXT_CAR = (0.1, 3.0)      # an object farther than the camera lead by max(10 %, 3 m) can be the next car: it would hide a
+                           # car that cuts in between (2026-09-24 18:52: Ford kept the old car for 2 s)
+NEXT_CAR_IN_USE = (0.15, 4.5)  # limit for the track that is the lead now: camera distance noise must not switch the lead
+STANDING_SPEED = 1.0       # m/s, over ground; a standing object never stands in for a camera lead faster than
+MOVING_LEAD_SPEED = 4.0    # m/s
 
 
 def radar_fallback_reasons(errors) -> list[str]:
@@ -213,6 +225,18 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
     return None
 
 
+def is_camera_lead(track: Track, lead: capnp._DynamicStructReader, v_ego: float, model_v_ego: float, last_id: int) -> bool:
+  """truckradar2pnw: not beside the camera lead, not a standing thing for a moving lead, not the car beyond it."""
+  v_camera = lead.v[0] - model_v_ego + v_ego
+  v_track = track.vRel + v_ego
+  beside = abs(track.yRel + lead.y[0]) >= SAME_LEAD_SIDE
+  standing = v_track < STANDING_SPEED and v_camera > MOVING_LEAD_SPEED
+  d_camera = lead.x[0] - RADAR_TO_CAMERA
+  part, least = NEXT_CAR_IN_USE if track.identifier == last_id else NEXT_CAR
+  next_car = track.dRel > d_camera + max(part * d_camera, least)
+  return not (beside or standing or next_car)
+
+
 def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float,
                                 lead_prob: float, vision_filter: "VisionLeadFilter | None" = None):
   lead_v_rel_pred = lead_msg.v[0] - model_v_ego
@@ -239,20 +263,24 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, low_speed_override: bool = True,
-             vision_filter: "VisionLeadFilter | None" = None) -> dict[str, Any]:
+             vision_filter: "VisionLeadFilter | None" = None, truck_radar: bool = False,
+             last_id: int = -1) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
     track = match_vision_to_track(v_ego, lead_msg, tracks)
+    if truck_radar and track is not None and not is_camera_lead(track, lead_msg, v_ego, model_v_ego, last_id):
+      track = None
   else:
     track = None
 
   lead_dict = {'status': False}
   vision_lead_active = False
-  if track is not None:
-    lead_dict = track.get_RadarState(lead_prob)
-  elif (track is None) and ready and (lead_prob > .5):
+  # truckradar2pnw: there the camera lead is filtered all the time, so a takeover gives exactly the camera-only lead
+  if (track is None or truck_radar) and ready and (lead_prob > .5):
     lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob, vision_filter)
     vision_lead_active = True
+  if track is not None:
+    lead_dict = track.get_RadarState(lead_prob)
   if vision_filter is not None and not vision_lead_active:
     # radarless2pnw: this slot isn't being supplied by the vision-only path this tick (radar took
     # over, or there's no lead at all) -- reset so stale filter state can't leak into a future lead.
@@ -271,7 +299,7 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
 
 
 class RadarD:
-  def __init__(self, delay: float = 0.0):
+  def __init__(self, delay: float = 0.0, truck_radar: bool = False):
     self.current_time = 0.0
 
     self.tracks: dict[int, Track] = {}
@@ -294,6 +322,32 @@ class RadarD:
     self.vision_reasons: list[str] = []   # every fault flag seen in this vision-only episode
     self._radar_ok_n = 0
     self._vision_only_n = 0
+
+    # truckradar2pnw: the only track is Ford's lead object (0x3D7). Used for a camera lead only, never alone.
+    self.truck_radar = truck_radar
+    self.truck_radar_state = ""
+    self._truck_radar_off = False
+    self._truck_radar_read_t = -1e9
+    self._truck_radar_err_t = -1e9
+    self._params = Params() if truck_radar else None
+
+  def _truck_radar_disabled(self) -> bool:
+    """Toggle DisableTruckRadar at 1 Hz. Unreadable = the last value (first: the default, radar on), logged every 60 s."""
+    now = time.monotonic()
+    if now - self._truck_radar_read_t >= 1.0:
+      self._truck_radar_read_t = now
+      try:
+        off = self._params.get("DisableTruckRadar")   # not get_bool: that reads an unreadable file as False
+        if off is None:
+          raise OSError("empty or unreadable")   # manager writes the default at every start
+        if off != self._truck_radar_off:
+          cloudlog.warning(f"truckradar2pnw: Disable Truck Radar = {off}")
+        self._truck_radar_off = off
+      except Exception:
+        if now - self._truck_radar_err_t >= 60.:
+          self._truck_radar_err_t = now
+          cloudlog.exception(f"truckradar2pnw: DisableTruckRadar unreadable, keeping {self._truck_radar_off}")
+    return self._truck_radar_off
 
   def _update_vision_only(self, errors) -> list[str]:
     """Returns this tick's raw fault reasons. canError during an episode is not "healthy": it holds vision-only."""
@@ -358,11 +412,13 @@ class RadarD:
     others = [s for s in sm.services if s != 'liveTracks']
     self.radar_state_valid = sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
                              (sm.valid['liveTracks'] or bool(reasons))
+    last = self.radar_state
+    last_ids = (last.leadOne.radarTrackId, last.leadTwo.radarTrackId) if last is not None else (-1, -1)   # -1 = camera lead
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
     # radarvision2pnw: through the recovery hold too, the leads are vision-only (lead.radar=False); radarStatePnw says so
-    lead_tracks = {} if self.vision_only else self.tracks
+    lead_tracks = {} if self.vision_only or (self.truck_radar and self._truck_radar_disabled()) else self.tracks
     self.radar_state.carStateMonoTime = sm.logMonoTime['carState']
 
     if len(sm['modelV2'].velocity.x):
@@ -380,11 +436,16 @@ class RadarD:
           self.lead_prob_filters[i].update(lead_prob)
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[0], model_v_ego,
-                                           self.lead_prob_filters[0].x, low_speed_override=True,
-                                           vision_filter=self.vision_lead_filters[0])
+                                           self.lead_prob_filters[0].x, low_speed_override=not self.truck_radar,
+                                           vision_filter=self.vision_lead_filters[0], truck_radar=self.truck_radar, last_id=last_ids[0])
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[1], model_v_ego,
                                            self.lead_prob_filters[1].x, low_speed_override=False,
-                                           vision_filter=self.vision_lead_filters[1])
+                                           vision_filter=self.vision_lead_filters[1], truck_radar=self.truck_radar, last_id=last_ids[1])
+
+    if self.truck_radar:
+      lead = self.radar_state.leadOne
+      self.truck_radar_state = "off" if self._truck_radar_off else "lost" if rr.leadObjectLost else \
+                               "used" if lead.status and lead.radar else "notCamera" if self.tracks else "noObject"
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -398,6 +459,7 @@ class RadarD:
     pnw_msg.valid = self.radar_state_valid
     pnw_msg.radarStatePnw.visionOnly = self.vision_only
     pnw_msg.radarStatePnw.reasons = self.vision_reasons if self.vision_only else []
+    pnw_msg.radarStatePnw.truckRadar = self.truck_radar_state
     pm.send("radarStatePnw", pnw_msg)
 
 
@@ -414,7 +476,7 @@ def main() -> None:
   sm = messaging.SubMaster(['modelV2', 'carState', 'liveTracks'], poll='modelV2')
   pm = messaging.PubMaster(['radarState', 'radarStatePnw'])  # radarvision2pnw
 
-  RD = RadarD(CP.radarDelay)
+  RD = RadarD(CP.radarDelay, PnwVehicle(CP).truck_radar)
 
   while 1:
     sm.update()

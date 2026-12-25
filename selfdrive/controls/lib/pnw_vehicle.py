@@ -790,6 +790,10 @@ class PnwVehicle:
     # alphaLongitudinalAvailable.
     self.op_long_native: bool = brand == "tesla"
 
+    # truckradar2pnw (owner 2026-12-24): Ford's own lead object (0x3D7, made with the truck's front radar) backs the camera
+    # lead (toggle DisableTruckRadar). Only with openpilot longitudinal. Mirrors opendbc/car/pnw_vehicle.py.
+    self.truck_radar: bool = self.op_long and fp == "FORD_F_150_LIGHTNING_MK1"
+
     # gashold2pnw (owner 2026-12-24): pressing the gas during a speed-limit slowdown and releasing above it holds that speed
     # (speedadjust). Needs openpilot longitudinal. The Lightning with Alpha Long is OFF for now: to switch it on after an
     # on-road test there, drop `and self.op_long_native`. Never for stock ACC, where the slowdown is button taps.

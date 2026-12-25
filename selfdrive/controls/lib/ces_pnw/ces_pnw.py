@@ -4467,6 +4467,17 @@ def _toggles_from_params(params) -> dict:
           "turns": gb("CESTurns", default=False)}
 
 
+def _truck_radar_tele(veh, sm) -> str | None:
+  """truckradar2pnw: LOG ONLY (tRad). radard's word on Ford's lead object: "used" = the lead comes from it, else why not.
+  None = a car without it, "dead" = radard is silent, "error" = unreadable."""
+  if veh is None or not veh.truck_radar:
+    return None
+  try:
+    return str(sm['radarStatePnw'].truckRadar) if sm.alive['radarStatePnw'] else "dead"
+  except Exception:
+    return "error"
+
+
 def _signals_from(car_state, lead, model, toggles: dict, map_target_v: float, map_target_dist: float,
                   spd_lim: float = 0.0) -> dict:
   """Build the decision primitives from STOCK messages (carState, radarState.leadOne, modelV2)
@@ -4749,6 +4760,7 @@ class CESController:
     #   _shadow  -> CES runs shadow with ICBM as the actuator (stock-ACC buttons, no op-long)
     veh = PnwVehicle(CP)
     self._veh = veh                        # curveslow-lightning: per-car curve-speed penalty (ICBM apex)
+    self._truck_radar = None               # truckradar2pnw: radarStatePnw.truckRadar, None on a car without it
     # curvedblive2pnw: the learned curve database, LIVE on ICBM's curve target (curvedb_live.py). Loads in its
     # own thread; OFF (and saying why in every record) on any car without the capability or with the kill switch.
     # ovrcar2pnw: the per-curve A limits (curve_brain.Overrides), for the platform the capability names; a car without it never
@@ -5314,6 +5326,7 @@ class CESController:
     self._curve_peak_step(car_state, sm)
     # greenlight2pnw: always-on (independent of CESMode/_enabled — display/sound only)
     self._green_light_step(car_state, sm)
+    self._truck_radar = _truck_radar_tele(getattr(self, "_veh", None), sm)
     # cessteerlog2pnw: unconditional steer/lane-centering breadcrumb — no-ops once _enabled is True
     # (the normal tick/adopt path below already logs the same fields), so this only ever adds the
     # CES-off records that were previously missing from the log entirely.
@@ -5729,6 +5742,7 @@ class CESController:
         # dRel/vLead null (not 0.0) when there is no lead -- 0.0 would be indistinguishable from a
         # genuine lead sitting right at the bumper.
         "hasLead": has_lead, "dRel": d_rel, "vLead": v_lead,
+        "tRad": getattr(self, "_truck_radar", None),   # truckradar2pnw
         **_ww_tele(self),   # wheelweight2pnw
       }
       if clock_bad(now_wall):
@@ -6977,6 +6991,7 @@ class CESController:
       # s["has_lead"] via decision_telemetry's tele dict) -- added under this name so tick/adopt and
       # the CES-off "steer" record (_steer_log_step) share one field name for the same fact.
       "lead": tele.get("lead"), "hasLead": tele.get("lead"), "gapS": tele.get("gapS"), "dV": tele.get("dV"),
+      "tRad": getattr(self, "_truck_radar", None),   # truckradar2pnw
       "gps": tele.get("gps"), "lat": self._cur_lat, "lon": self._cur_lon, "bearing": self._cur_bearing,
       "spdLim": round(self._speed_limit, 1), "hwy": bool(hwy),
       "car_gps": self._car_gps,           # cargps2pnw: Ford only; None on the Tesla

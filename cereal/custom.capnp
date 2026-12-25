@@ -158,6 +158,9 @@ struct PandaStatePnw @0x897372de8fe0decd {
 struct RadarStatePnw @0xcd96dafb67a082d0 {
   visionOnly @0 :Bool;
   reasons @1 :List(Text);
+  # truckradar2pnw: what Ford's lead object does for the lead now: "used", "noObject", "notCamera" (the camera does not see
+  # that car as its lead), "lost" (no message), "off" (toggle). Empty on a car without it.
+  truckRadar @2 :Text;
 }
 
 # pscmtakecontrol2pnw: car facts card publishes beside carState that upstream's CarState has no field for. Published
