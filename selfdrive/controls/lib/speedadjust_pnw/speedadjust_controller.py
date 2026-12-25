@@ -1620,8 +1620,8 @@ class SpeedAdjustController:
       lc = self._limit_drop_cap()
       # limitahead2pnw: while a LIVE look-ahead owns the drop it announced, it stands in for the limit-drop cap -- the
       # same target, but restorable until LA_PROMOTE_HOLD_S. A different, higher drop (not the announced one) still caps
-      # as a real zone and makes the episode non-restorable.
-      if lc is not None and self._la is not None and self._la["live"] and self._sl <= self._la["n"] + SL_DROP_EPS:
+      # as a real zone and makes the episode non-restorable. capwind2pnw: so does a LOWER limit in force than the announced one.
+      if lc is not None and self._la is not None and self._la["live"] and abs(self._sl - self._la["n"]) <= SL_DROP_EPS:
         lc = None
       if lc is not None:
         caps.append(lc)
@@ -1785,7 +1785,11 @@ class SpeedAdjustController:
       self._zone_target = None
       self._zone_elapsed = 0.0
     if target < self._cap_out:
-      self._cap_out = max(target, self._cap_out - CAP_SLEW * dt)
+      # capwind2pnw: a target above the set (a police cap, a re-engage at a lower set) leaves the ramp above it, and slowing
+      # then did nothing until it was back at the set. Start from the set. Only on the way down: a bad set reading can
+      # then never pull the cap below its target.
+      start = min(self._cap_out, v_cruise_set) if engaged else self._cap_out
+      self._cap_out = max(target, start - CAP_SLEW * dt)
     else:
       self._cap_out = min(target, self._cap_out + CAP_SLEW * dt)
     out = max(0.0, min(v_cruise, self._cap_out))   # reduce-only — never raise above the driver's set
