@@ -170,10 +170,39 @@ struct CarStatePnw @0xb057204d7deadf3f {
   pscmLatCtlLimSeen @1 :Bool;   # false until the first Lane_Assist_Data3_FD1 frame of this card session
 }
 
+# jetlink2pnw, shadow only: what the big model would have done with a frame, beside what the small model did. Every 4th answer (5 Hz),
+# and at once when dropReason changes. The counts run since the link came up. Nothing on the comma reads it. The structs and services keep the reserved names, so log.capnp (upstream's file) is not touched.
 struct CustomReserved15 @0xbd443b539493bc68 {
+  frameId @0 :UInt32;             # modelV2.frameId of the same camera frame
+  roundTripMs @1 :Float32;        # request sent to answer read, on the comma
+  serverMs @2 :Float32;           # the part of it the computer says it needed
+  dropReason @3 :Text;            # empty = a good answer; else why this frame has none, and the big* fields are 0
+  missed @4 :UInt32;              # count: camera frames that never got here (link busy, modeld late, or modeld dropped them)
+  modeldSkipped @5 :UInt32;       # count since modeld started: frames it did not copy because it was late
+  history @6 :UInt32;             # frames the big model has seen since its history was reset; compare from about 100 on
+  smallCurvature @7 :Float32;     # modelV2.action of the small model, which drives
+  smallAcceleration @8 :Float32;
+  bigCurvature @9 :Float32;
+  bigAcceleration @10 :Float32;
+  bigX @11 :List(Float32);        # the big model's path at ModelConstants.T_IDXS; the small one's is modelV2.position and velocity
+  bigY @12 :List(Float32);
+  bigV @13 :List(Float32);        # its speed plan
+  late @14 :UInt32;               # count: answers after more than one camera frame (50 ms); a car could not have used them
+  bad @15 :UInt32;                # count: answers that were not finite
+  maxRoundTripMs @16 :Float32;    # the longest since the message before
 }
 
+# jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on
 struct CustomReserved16 @0xfc6241ed8877b611 {
+  frameId @0 :UInt32;
+  frame @1 :Data;                 # the warped (2, 6, 128, 256) uint8 model input
+  desire @2 :List(Float32);
+  trafficConvention @3 :List(Float32);
+  actionT @4 :List(Float32);
+  vEgo @5 :Float32;
+  skipped @6 :UInt32;
+  smallCurvature @7 :Float32;
+  smallAcceleration @8 :Float32;
 }
 
 # mapd2pnw: official pfeiferj mapd v2.0.6 cereal types, copied VERBATIM (same @IDs) from

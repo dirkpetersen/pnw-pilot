@@ -1,0 +1,243 @@
+---
+updated: 2026-12-25
+status: current
+---
+
+# jetlink2pnw: the big driving model on a computer, shadow only
+
+Branch `jetlink2pnw`. **Not shipped. It has never run on a comma or in a car**: everything below is tested on a laptop only. The eight
+findings that blocked it are corrected (see below); a new review and the parked test come first.
+
+[Jetlink](https://github.com/dirkpetersen/jetlink) (MIT, submodule `jetlink_repo`, tag v0.11.2) runs a large driving model on a
+computer on the comma's USB-C port. In this stage the big model is a **shadow**: it gets the frames, and its answer is only logged.
+The small model on the comma drives, always. Nothing on the comma reads the answer.
+
+## How it works
+
+1. modeld runs the small model and publishes, as before. Then `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
+   frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work, no wait.
+2. `jetlink_shadowd` (`shadowd.py`), its own process on cores 0 to 3 without real-time priority, takes the newest frame, sends it over
+   the link, waits at most 0.2 s, and logs `customReserved15`.
+3. `jetlinkd` (`adapter.py`) holds the USB port and its current limit. Only `adapter.py`, `shadowd.py` and the tests import Jetlink.
+
+Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used: they run one model per frame, not two. Nothing in
+`jetlink_repo` is changed; what differs here is an override in `adapter.py`.
+
+### Why the link cannot hold modeld back
+
+- modeld never reads from the link. msgq has no back pressure: a reader that hangs loses frames.
+- The copy comes after the three messages of the frame. It is skipped when the frame arrived more than 35 ms ago (`LATE_S`), and when
+  there is no live `jetlink_shadowd` (its heartbeat file is older than 3 s).
+- "Arrived" is the camera's time plus the shortest delay seen, so a frame that waited for modeld is already late.
+- The copy goes in pieces of 32 KB, into memory that is used again, and is given up after 5 ms (`COPY_S`). What follows it (the message,
+  about 0.5 ms on the laptop) cannot be stopped halfway. The whole `send()` is timed: five frames over 5 ms, or one error, end the copies
+  until modeld starts again, with one line in the log. 35 + 5 = 40 of the 50 ms of a camera frame.
+- A frame that does not fit the queue ends the copies too. msgq would abort modeld.
+- The queue's 2 MB in `/dev/shm` are taken at the start. If they are not there, there is no tap, and the log says so.
+
+### Cost
+
+| What | Laptop (i7-1360P), 2026-12-25 | Comma |
+|------|-------------------------------|-------|
+| `tap.send()` in modeld, no link | 2 to 4 us | to measure |
+| `tap.send()` in modeld, one frame | median 0.1 to 1 ms, 99 % under 2 ms | **estimate 3 to 4 ms** on core 7: 2.9 ms is Jetlink's own measurement of reading this frame from the GPU's uncached memory on this chip |
+| `jetlink_shadowd` | 3 to 5 % of one core, 77 MB (over TCP, not USB) | to measure |
+| `jetlinkd` | 47 MB after its imports | to measure |
+| `/dev/shm` | 2.3 MB (frame queue 2 MB, log queue 0.25 MB) | the same |
+
+Of `jetlink_shadowd`'s memory, 22 MB is tinygrad, which comes with `get_action_from_model` of `modeld.py`. To leave it out, that function
+has to move to another file: not done, it changes modeld's own code for about 0.5 % of the comma's memory.
+
+modeld runs with Python's garbage collector off. `messaging.new_message()` leaves about 29 KB of reference cycles a time with pycapnp
+2.2.2 (laptop), and none with 2.1.0, which AGNOS has. The comma does not leak: in the logs of long drives modeld stays at 270 to 278 MB.
+The tap still builds its message field by field, so it does not depend on that version.
+
+`warp.make_coherent` of Jetlink would make the copy about 0.2 ms, but it changes the memory the small model reads, so it is not used.
+
+## The log
+
+`customReserved15`: every 4th answer (5 Hz) while a link is up, and at once when `dropReason` changes. About **10 MB per hour** before
+compression, and at 1 Hz in the qlog.
+
+| Field | Meaning |
+|-------|---------|
+| `frameId` | `modelV2.frameId` of the same frame |
+| `roundTripMs`, `serverMs`, `maxRoundTripMs` | time on the link, the computer's part of it, the longest since the message before |
+| `dropReason` | empty is good; `not finite`, or `link lost: ...` (one message per loss, then none until it is back) |
+| `missed`, `late`, `bad` | counts since the link came up: frames that never got here, answers after more than 50 ms, answers not finite |
+| `modeldSkipped` | count since modeld started: frames it did not copy, because it was late or the copy was slow |
+| `history` | frames since the big model's history was reset (10 missed in a row reset it, and a camera that starts again). Compare from about 100 on |
+| `smallCurvature`, `smallAcceleration`, `bigCurvature`, `bigAcceleration` | `modelV2.action` of each |
+| `bigX`, `bigY`, `bigV` | the big model's path and speed plan. The small one's is in `modelV2` |
+
+A step in `missed` is a gap in the big model's history, so do not compare the frames just after one. The big model's acceleration
+is smoothed over its own last value, the same as the small one's.
+
+## Toggle OFF (default)
+
+No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change. modeld reads one param at its start and imports nothing.
+
+The toggle restarts openpilot. Onroad it can be switched only in Park, at standstill, with openpilot and MADS off; the test is made again
+at the tap, and an unknown state is a no.
+
+## The start lock
+
+The toggle is stored across cars, so it is not enough. `start_block()` also needs all of these, asked twice a second by manager for
+both processes. If one is false or unknown, Jetlink does not run and the reason is in the log and under the toggle.
+
+1. The car is started and `CarParams` of this start is there. Offroad, the stored car can be the one before.
+2. `PnwVehicle.jetlink` is true (Lightning).
+3. ADB is off (it uses the same port).
+4. No panda is on the USB bus, in any mode. A bus that cannot be read counts as a panda; a device that has just left does not.
+
+So a Tesla never starts it, also with the toggle stored ON. Jetlink prepares nothing while the comma is offroad, and there is no root
+script at boot. An error in the lock, of any kind, is a reason not to run, logged once. It never gets out into manager, which asks this on
+every car, also with the toggle OFF.
+
+## The current limit, or: plug in last
+
+A 3X can lose its power when it draws current from a computer (Jetlink's author). So `jetlinkd` sets the port's input current to 0
+(`draw off`) **before** it makes the USB device that a computer could talk to, and only when the port is empty and the comma does not get
+its own power there. If that fails, there is no link, and the row says "do not plug in a computer". It is tried again every 10 s.
+
+| When | What happens |
+|------|--------------|
+| Normal | The row says "do not plug in the computer yet", then "ready: plug in the computer now" |
+| **The computer is in when the comma boots** | **Not protected**: from power-on until openpilot runs, nothing of ours can set the limit, and the comma can draw from the computer. jetlinkd then refuses: "something was in the USB-C port before the comma was ready for it: unplug it ...". Plug in last |
+| Plugged in before the row says ready | The same refusal, until the port was empty once |
+| openpilot restarts, a new drive, `jetlinkd` crashes | The limit is still set (mark: `/dev/shm/pnw_jetlink_draw_cut`), so the link goes on |
+| Reboot | Limit and mark are both gone: the same as at boot |
+| Toggle OFF, car off, USB panda or ADB | Link closed and gadget removed, so no computer can connect. The limit stays, computer in or not |
+
+**The limit, a held port role and the USB settings are never given back while the comma runs.** An empty port can not be told from one that
+is changing its role, and a limit given back at that moment makes the comma draw from the computer. They are in memory only, the comma
+has its own supply from the harness, and it loses that supply when it moves to the other car.
+
+What this leaves wrong until **the comma restarts**, also after toggle OFF: it draws nothing from this port, also not from a charger, and a
+USB panda or any other device on the port may not work. The row and the log say "Restart the comma before you use this USB-C port ...".
+Jetlink itself still lets go of a held port role while the link is ON and the port was empty for 5 s; the limit is not touched by that.
+
+## Stops and errors
+
+- manager never waits for the two processes in a drive (`JetlinkProcess`): a signal, and SIGKILL after 20 s. At a shutdown it waits up to
+  5 s for each, as for every process.
+- `jetlinkd` stops: the link first, then the gadget. Under 4 s.
+- `jetlinkd` was killed: `jetlink_shadowd` borrows the link from the new one.
+- A process that fails waits 60 s before it ends, so manager does not restart it twice a second.
+- No computer: `jetlink_shadowd` asks again after 5, 10, 20, 40, then every 60 s, and logs each reason once.
+  The row keeps the last reason, also when the computer answers and then fails at each frame.
+- No alert, ever. The state is under the toggle: the last round trip, frames missed, late and bad answers, or why there is no link.
+- Jetlink's memory settings for the whole system (`vm apply`) are not used: they move the memory use nearer to the low-memory alert.
+
+## Downloads
+
+**The comma downloads no model, on no network**, and it never asks the computer to download one: the computer can be on the comma's own
+hotspot. Put the model on the computer first. One small file may be fetched, the list of models: only when the default route's own
+NetworkManager profile says `metered=no` (the mobile Starlink says `unknown`, so no), asked right before each request.
+What the computer does on its own (its web page, its updates) is not in our hands: keep it off the comma's hotspot.
+
+## The submodule and the updater
+
+`jetlink_repo` comes from `github.com/dirkpetersen/jetlink`, public. The updater's two submodule commands were run against it on a
+laptop: the pinned commit arrives, without a login. If that repository is deleted, renamed, private or not reachable, the update that brings
+a new Jetlink pin **fails as a whole, on both cars, also with the toggle OFF**. The comma keeps its old version and tries again. Updates
+that do not change the pin do not need it once it is on the comma. Never delete or hide that fork while a channel pins it.
+
+## The eight findings of 2026-12-24
+
+The second Gemini review (of `aa3e945f7`) said **BLOCK**. All eight were valid. Each is corrected at its cause, and each test was seen to fail
+without the correction (tests in `system/jetlink_pnw/tests/`, number 2 in `selfdrive/ui/tests/test_car_gating.py`).
+
+| # | What was wrong | Now | Test |
+|---|----------------|-----|------|
+| 1 | The shadow's USB reader gave itself `SCHED_FIFO` 51 on all cores, above `dmonitoringmodeld` | `keep_the_reader_down()`: it stays on cores 0 to 3, normal priority | `test_the_usb_reader_keeps_its_cores...` (the real `FfsTransport`) |
+| 2 | The toggle read `started` from a message that may never have come | `deviceState` must be alive, and the car at standstill | `test_jetlink_restarts_openpilot_only_in_park...` |
+| 3 | A stop in a drive held manager for up to 10 s, and a USB device that left looked like a panda | `JetlinkProcess` never waits; a device that is gone is skipped | `test_manager_never_waits...`, `test_a_device_that_leaves...` |
+| 4 | 43 + 7 ms was the whole camera frame, counted from the wrong moment; a full `/dev/shm` was a SIGBUS | 35 + 5 ms from the arrival, the copy can stop halfway, the memory is taken at the start | `test_a_late_frame...`, `test_a_slow_copy...`, `test_the_queue_has_its_memory...` |
+| 5 | A metered link could carry the download | No model download at all; the list only with `metered=no`, asked before each request | `test_only_a_network_whose_profile...`, `test_the_computer_is_never_asked...` |
+| 6 | The current limit came late, and the gadget was never removed | See "plug in last". The limit stays on purpose | `test_the_current_is_cut_before...`, `test_no_link_unless...`, `test_a_stop_closes_the_link...` |
+| 7 | The ready mark of a killed process stayed | A heartbeat, 3 s | `test_no_copy_without_a_live_shadowd` |
+| 8 | manager built `PnwVehicle` four times a second | Once per `CarParams` | `test_the_car_is_looked_at_once...` |
+
+## The Neon review of 2026-12-25 (of `cdeb711e9`)
+
+**BLOCK**, two halves, twelve findings. All were valid.
+
+| Finding | Now |
+|---------|-----|
+| The current limit, the port role and the USB settings were given back at moments that are not safe, late, or never (4 findings) | Nothing is given back until the comma restarts; the code for it is deleted |
+| An error of the params store in the start condition stopped manager, **on every car, also with the toggle OFF** | Any error is a reason not to run |
+| The time limit of the tap did not cover the whole `send()` | It does, and the memory is used again |
+| A frame too large for the queue would abort modeld | Checked before the send |
+| A failure that comes back disappeared from the settings row | Reported each time |
+| `jetlink_shadowd` stayed on a dead loan after `jetlinkd` was killed | Borrows again |
+| An old frame, or a camera that starts again, spoiled the big model's history | The queue is emptied first; the history starts over |
+| The restart sentence stood twice on the row | Once |
+| `jetlink_shadowd` loads tinygrad, 22 MB | Measured, not changed: see "Cost" |
+
+## Before the big model may drive
+
+The first version could drive and was refused in review (2026-12-24). It is on the local branch `jetlink2pnw-drive`. All of these must be
+closed first:
+
+1. **MADS alone needs a warning time (finding 2).** When the link was lost while MADS steered without openpilot, steering stopped on
+   the same frame, with no warning before it. With openpilot engaged, the truck was steered for about 1.25 s on a frozen curvature.
+2. **The alert must not hide others (finding 3).** `jetlinkLost` was also a permanent alert of the highest priority for 4 s. It hid the
+   soft-disable alert, and it stayed after the driver cancelled or engaged again.
+3. **Held frames must not be published as valid (finding 4).** When the answer is late, Jetlink gives the last one again, up to five
+   times. They went out as valid with new times, into `locationd`, the collision warning and `radard`.
+4. **One hand-back must count once (finding 5).** A hand-back for lag counted twice and made the invalid time one frame longer.
+5. **No `commIssue` at each change (finding 8).** The 20 invalid frames after every change, in both directions, raised it.
+
+The preferred answer is a **warm small model**: it runs on every frame, also while the big one drives. Shadow mode does that already, so the
+small model has its full history and its output for a frame before the big answer is due. By design that solves:
+
+- 1 and 5: a loss can go to the small model on the same frame, with no invalid frames and no stop of steering;
+- 2 and 4: no such alert and no settling time are needed;
+- 3: a late answer is dropped and the small model's fresh one is used.
+
+Not solved by it, and to be shown first: the jump in the plan at a change (the shadow log can measure it), the time modeld may wait for the
+big answer in a frame, and the big model's own cold start before it may take over.
+
+## First parked test (Lightning)
+
+Before: a passed review; the link by itself tested with the link-test kit; no Tesla panda on the comma. The computer has its own power, the
+Jetlink v0.11.2 server runs, the model is on it. **Its cable is out.** Read a state with `scripts/device-probe.sh`, never by hand.
+
+1. Start the truck, stay in Park, openpilot and MADS off. Leave the toggle OFF for 10 minutes. This is the reference drive log.
+   Check: no `jetlinkd` and no `jetlink_shadowd` in `managerState`.
+2. Settings: `Jetlink` ON. openpilot restarts. Within a minute the row must say "ready: plug in the computer now". If it says something
+   else, **stop, do not plug in**, and write down the text.
+3. `ls /dev/shm/pnw_jetlink_draw_cut` must show the file, and `/sys/class/power_supply/usb/present` must read 0.
+4. Plug in. The comma must stay on. Within about a minute the row must say "shadow, the small model drives: the big model runs, .. ms".
+   Leave it for 10 minutes.
+5. Pull the cable: one `link lost` message, `modelV2` goes on without a gap. Plug in again: back within about a minute.
+6. Kill `jetlink_shadowd` once: `modeldSkipped` and `modelV2` do not change, the row stops saying "runs" within 3 s, and it comes back.
+7. Toggle OFF with the cable in: the row says off and "Restart the comma ...", both processes end, `/sys/kernel/config/usb_gadget/jetlink`
+   is gone, `/dev/shm/pnw_jetlink_draw_cut` is still there, no `commIssue`, and the comma stays on. Pull the cable.
+8. Only now, once, with the comma's data saved: cable in, reboot. The row must refuse until the cable was out. Note if the comma loses power.
+
+Compare the ON log with the reference log. **Pass** is all of these:
+
+| What | Limit |
+|------|-------|
+| `modelV2` gaps in `frameId`, `frameDropPerc` | not more than the reference |
+| `modelV2.modelExecutionTime`, 99 % | not more than 1 ms over the reference |
+| `driverStateV2` rate and execution time (it shares core 7 with the copy) | 20 Hz; execution time 99 % under 40 ms |
+| `modeldSkipped` | under 1 % of the frames; no "no shadow frames this drive" in the log |
+| `managerState` gaps, `commIssue`, any alert | none |
+| free memory of modeld, `jetlink_shadowd`, `jetlinkd` over the 10 minutes | flat |
+| `deviceState` CPU of each core, temperature, memory | temperature state not worse, memory not more than 3 points up |
+| `roundTripMs` median and 99 %, `missed`, `late` | write down. On USB 2 the frame alone takes about 11 ms |
+
+If `modeldSkipped` is high, the uncached copy is slower than Jetlink measured. Do not raise the limits: look at the times first.
+
+## First shadow drive
+
+Only after the parked test passed. The small model drives, so nothing about the truck may feel different.
+
+1. Start the truck, cable out, wait for "ready: plug in the computer now", plug in, wait for "the big model runs". Then leave Park.
+2. A known road, dry, daylight, 20 to 30 minutes, with a stop, a curve and a part at freeway speed. A second person watches the computer.
+3. Any alert that is new, a stutter, or a hot comma: disengage, stop, pull the cable. The toggle works only in Park.
+4. After it: the same table as above, then `smallCurvature` against `bigCurvature` and `smallAcceleration` against `bigAcceleration` for
+   messages with an empty `dropReason`, `history` over 100 and no step in `missed`. Write it down under `drives/`.

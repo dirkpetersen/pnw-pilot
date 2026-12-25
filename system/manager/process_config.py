@@ -1,13 +1,17 @@
 import os
 import operator
 import platform
+import signal
+import time
 
 from cereal import car
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 from openpilot.system.manager.park_record_gate import ParkRecordGate
 from openpilot.system.mapd.installer import MAPD_BINARY
+from openpilot.system.jetlink_pnw import adapter as jetlink
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
@@ -77,6 +81,32 @@ def or_(*fns):
 
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
+
+class JetlinkProcess(PythonProcess):
+  """jetlink2pnw: manager never waits for these two in a drive. The stock stop waits up to 5 s for a slow one; managerState stops
+  for that time, which is a commIssue. They get longer to end, and SIGKILL after that."""
+  KILL_AFTER_S = 20.
+  asked = 0.
+
+  def stop(self, retry=True, block=True, sig=None):
+    if block or self.proc is None or self.proc.exitcode is not None:
+      return super().stop(retry, block, sig)
+    if not self.shutting_down:
+      self.asked = time.monotonic()
+      return super().stop(retry, block, sig)   # the signal only
+    if time.monotonic() - self.asked > self.KILL_AFTER_S:
+      self.asked = time.monotonic()
+      cloudlog.error(f"{self.name} did not end in {self.KILL_AFTER_S:.0f} s, SIGKILL")
+      self.signal(signal.SIGKILL)
+    return None
+
+  def start(self):
+    if self.shutting_down:
+      self.stop(block=False)
+      if self.proc is not None:
+        return   # still ending: manager asks again in half a second
+    super().start()
+
 
 procs = [
   DaemonProcess("manage_athenad", "system.athena.manage_athenad", "AthenadPid"),
@@ -148,6 +178,11 @@ procs = [
   # restart_if_crash -- non-control daemon; a crash would otherwise leave remote access dead until reboot
   # (the daemon also publishes the crash to TailscaleStatus). Not tied to IsOnroad or gear.
   PythonProcess("tailscale_pnw", "system.tailscale.tailscale_pnw", always_run, enabled=TICI, restart_if_crash=True),
+  # jetlink2pnw, shadow only: jetlinkd holds the USB-C port, jetlink_shadowd runs the big model on the computer and logs its answer.
+  # The condition is the toggle AND the start lock (this car, no USB panda).
+  # NON_ESSENTIAL in selfdrived: nothing reads them.
+  JetlinkProcess("jetlinkd", "system.jetlink_pnw.adapter", jetlink.should_run, enabled=TICI, restart_if_crash=True),
+  JetlinkProcess("jetlink_shadowd", "system.jetlink_pnw.shadowd", jetlink.should_run, enabled=TICI, restart_if_crash=True),
   PythonProcess("curvedb_updated", "system.curvedb.curvedb_updated", always_run, enabled=TICI, restart_if_crash=True),  # curvedbpull2pnw
   PythonProcess("location_servicesd", "system.location_services.location_servicesd", always_run, enabled=TICI),  # location2pnw: display-only, NON_ESSENTIAL
   PythonProcess("tombstoned", "system.tombstoned", always_run, enabled=not PC),

@@ -82,6 +82,9 @@ disjoint key space (below), and only the wire changes.
   - `RadarStatePnw` (reuses **CustomReserved13**, Event **@139**; radarvision2pnw, 2026-12-20) = `visionOnly :Bool`,
     `reasons :List(Text)`: radard's debounced vision-only state, published beside `radarState`
     (`services.py`: `radarStatePnw (True, 20., 5)`). See `RADAR-VISION-FALLBACK.md`.
+  - `CustomReserved15` (service `customReserved15`, jetlink2pnw, 2026-12-25) = @0 to @16: `jetlink_shadowd`'s log of what the
+    big model would do, beside the small model. `CustomReserved16` (service `customReserved16`, not logged) = @0 to @8: the frame from
+    modeld to it. Both keep the reserved names, so `log.capnp` is not touched.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).
   - `PandaState`: `controlsAllowedLateral @38 :Bool` (unchanged), **`healthPacketMismatch @39 :Bool`**

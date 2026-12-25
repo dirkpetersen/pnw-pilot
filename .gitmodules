@@ -15,6 +15,9 @@
 [submodule "teleoprtc_repo"]
   path = teleoprtc_repo
   url = ../../commaai/teleoprtc
+[submodule "jetlink"]
+  path = jetlink_repo
+  url = ../jetlink.git
 [submodule "tinygrad"]
   path = tinygrad_repo
   url = https://github.com/tinygrad/tinygrad.git

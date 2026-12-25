@@ -135,6 +135,18 @@ def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
   return model_output is not None and nonfinite.settled
 
 
+def jetlink_tap(CP):
+  """jetlink2pnw: copies each frame to jetlink_shadowd after it is published, or None. OFF (default) imports nothing."""
+  try:
+    if not Params().get_bool("Jetlink"):
+      return None
+    from openpilot.system.jetlink_pnw.tap import FrameTap
+    return FrameTap(CP)
+  except Exception:
+    cloudlog.exception("jetlink: no shadow frames this drive")
+    return None
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
@@ -290,6 +302,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  tap = None if demo else jetlink_tap(CP)
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
@@ -310,6 +323,8 @@ def main(demo=False):
     if buf_main is None:
       cloudlog.debug("vipc_client_main no frame")
       continue
+    if tap is not None:
+      tap.arrived(meta_main.timestamp_eof)
 
     if use_extra_client:
       # Keep receiving extra frames until frame id matches main camera
@@ -410,6 +425,8 @@ def main(demo=False):
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
       last_good = {'modelV2': modelv2_send, 'drivingModelData': drivingdata_send, 'cameraOdometry': posenet_send}
+      if tap is not None:  # last: this frame is out, and nothing comes back from here
+        tap.send(model, inputs, meta_main.frame_id, v_ego, action)
     else:
       for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: bad or unsettled frame, see NonFiniteGuard
         pm.send(svc, msg)

@@ -926,6 +926,10 @@ class PnwVehicle:
     # publisher already self-gates on the DBC carrying the messages).
     self.car_gps: bool = fp == "FORD_F_150_LIGHTNING_MK1"
 
+    # jetlink2pnw: the comma's USB-C port is free on this car, so Jetlink may use it for the big shadow model. Never on the
+    # Tesla: its external black panda is on that port and carries the speed control. Read by system/jetlink_pnw/adapter.py.
+    self.jetlink: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+
     # fordtsr2pnw: the car's own camera reports the posted speed limit, decoded by opendbc into
     # carState.cruiseState.speedLimitSign(/Status) (Ford CAN FD 0x3CD Traffic_RecognitnData). Measured only on our
     # 2025 Lightning (drives/2026-09-24/ford-tsr-measure: a limit 99.5 % of driving time, 94 % agreement with mapd).
