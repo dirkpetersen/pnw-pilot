@@ -109,7 +109,7 @@ class LongitudinalPlanner:
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
-    self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not read yet = no lift
+    self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
     self._ssa_err_t = -1e9
     self._stopgo_err_t = None       # monotonic time of the last logged stopgo failure (None = never)
@@ -230,7 +230,7 @@ class LongitudinalPlanner:
     return self.model_lead_disabled
 
   def _set_speed_assist_on(self) -> bool:
-    # ssaactive2pnw: a read failure keeps the last value (as in lead2pnw above), but no lift before the first good read. Logged every 60 s.
+    # ssaactive2pnw: it speeds the car up, so unreadable = no lift until it is readable again. Logged every 60 s.
     if not self.CP.openpilotLongitudinalControl:
       return False
     now = time.monotonic()
@@ -241,13 +241,14 @@ class LongitudinalPlanner:
         if off is None:
           raise OSError("empty or unreadable")   # manager writes the default at every start
         on = not off
-        if on != self.ssa_on:
+        if on is not self.ssa_on:
           cloudlog.warning(f"ssaactive2pnw: Set Speed Assist on = {on}")
         self.ssa_on = on
       except Exception:
+        self.ssa_on = None
         if now - self._ssa_err_t >= 60.:
           self._ssa_err_t = now
-          cloudlog.exception(f"ssaactive2pnw: DisableSetSpeedAssist unreadable, keeping Set Speed Assist on = {self.ssa_on}")
+          cloudlog.exception("ssaactive2pnw: DisableSetSpeedAssist unreadable, Set Speed Assist is off until it can be read")
     return bool(self.ssa_on)
 
   def update(self, sm):

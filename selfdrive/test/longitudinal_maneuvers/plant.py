@@ -33,6 +33,8 @@ class _PlantSubMaster(dict):
   def valid(self) -> dict[str, bool]:
     return collections.defaultdict(bool, {k: True for k in self})
 
+  freq_ok = valid  # ssaactive2pnw reads it
+
   def __getitem__(self, key):
     # A missing key here would otherwise be a KeyError deep inside the planner. Say which key, and
     # say that it is the HARNESS that does not publish it -- not the planner that is wrong.

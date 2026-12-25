@@ -23,6 +23,8 @@ class SM(dict):
   def valid(self):
     return collections.defaultdict(bool, dict.fromkeys(self, True))
 
+  freq_ok = valid  # ssaactive2pnw reads it
+
 
 def make_cp():
   CP = CarInterface.get_non_essential_params(CAR.TESLA_MODEL_S_HW3)

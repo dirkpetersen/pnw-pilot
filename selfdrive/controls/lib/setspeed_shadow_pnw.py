@@ -55,6 +55,7 @@ MIN_GAP = 0.05  # m/s^2
 # the confidence ball on the screen (selfdrive/ui/onroad/confidence_ball.py): same source, filter and threshold (owner 2026-12-24)
 CONF_TAU = 0.5   # s
 CONF_GREEN = 0.5
+CONF_RED = 0.2    # at or under it the ball is red, between the two it is amber
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
 INPUTS = ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState')   # dead or invalid: no lift on that frame
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
@@ -80,11 +81,11 @@ def approach_accel(v_ego: float, v_target: float, personality: int) -> float:
   return min(math.sqrt(2. * jerk * max(gap, 0.)), gap, ceiling)
 
 
-def model_confidence(probs) -> float:
-  """The value behind the ball, before its filter, from modelV2.meta.disengagePredictions. Anything missing or not a probability = 0 = red."""
+def model_confidence(probs) -> float | None:
+  """The value behind the ball, before its filter, from modelV2.meta.disengagePredictions. None = missing or not a probability."""
   brake, steer = list(probs.brakeDisengageProbs), list(probs.steerOverrideProbs)
   if not (brake and steer and all(0. <= p <= 1. for p in brake + steer)):
-    return 0.
+    return None
   return (1. - max(brake)) * (1. - max(steer))
 
 
@@ -112,6 +113,8 @@ class SetSpeedShadow:
     self.active = False
     self.lift = self.add = self.floor = self.fade = self.gain = self.a_model = self.set_gap = 0.
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
+    if why == "invalid":
+      self.conf.x = 0.    # unknown: the ball has to turn green again first
 
   def _off(self, err: str) -> None:
     self.err = err
@@ -134,19 +137,20 @@ class SetSpeedShadow:
         self.lift, self.e2e = was, self.a_model + was   # switched on while the logged lift is up: go on from what the planner really has
       self.on = on
       cs = sm['carState']
-      self.model_stop = bool(sm['modelV2'].action.shouldStop)
-      ok = math.isfinite(cs.vEgo) and all(sm.alive[k] and sm.valid[k] for k in INPUTS)
-      enabled = sm['selfdriveState'].enabled
-      if not ok:
-        self.conf.x = 0.   # unknown: not green now, not half a second later
-      else:
-        self.conf.update(model_confidence(sm['modelV2'].meta.disengagePredictions) if enabled else CONF_OFF)
-      if not ok:
+      md = sm['modelV2']
+      self.model_stop = bool(md.action.shouldStop)
+      ss = sm['selfdriveState']
+      conf = model_confidence(md.meta.disengagePredictions)
+      # alive is always True for modelV2 here (the planner runs on it): freq_ok sees a model that has become slow
+      if conf is None or not sm.freq_ok['modelV2'] or not all(sm.alive[k] and sm.valid[k] for k in INPUTS):
         self._reset("invalid")
-      elif active and enabled and not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel):
-        self.update(sm, cs, sm['radarState'].leadOne, float(v_target), float(a_model), float(a_mpc))
       else:
-        self._reset("off")
+        self.conf.update(conf if ss.enabled else CONF_OFF)
+        if (active and ss.enabled and ss.active and ss.state != log.SelfdriveState.OpenpilotState.softDisabling and
+            not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel or md.meta.hardBrakePredicted)):
+          self.update(sm, cs, sm['radarState'].leadOne, float(v_target), float(a_model), float(a_mpc))
+        else:
+          self._reset("off")
       # switched off during a lift: it goes out at the normal fall rate
       self.applied = self.lift if on else max(0., min(self.lift, was - LIFT_FALL * self.dt))
       self.over = self.over + 1 if time.thread_time() - t0 + self.cpu > BUDGET_S else 0
@@ -224,8 +228,8 @@ class SetSpeedShadow:
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     # the sum falls, not only the lift: when the model speeds up itself the lift gives way at once
     lift = max(min(target, rise), min(self.lift, self.e2e - a_model) - fall)
-    if not green:   # the ball flickers: alone it only eases the lift off, every other reason keeps its fast end
-      lift = max(0., min(lift, self.lift - FADE_JERK * self.dt))
+    if not green:   # the ball flickers around green: amber alone only eases the lift off. Red and every other reason end it fast
+      lift = max(0., min(lift, self.lift - (FADE_JERK if self.conf.x > CONF_RED else LIFT_FALL) * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
     self.lift = 0. if self.model_stop else lift
     self.e2e = a_model + self.lift

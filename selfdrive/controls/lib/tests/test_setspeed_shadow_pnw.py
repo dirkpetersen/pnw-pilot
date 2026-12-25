@@ -27,6 +27,7 @@ SETTLE = round(2. / (c.RISE_JERK * DT)) + 10
 class SM(dict):
   alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False}
   valid = dict(alive)
+  freq_ok = dict(alive)
 
 
 def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_change=False, lead=None, brake=False, a_model=0., v_cruise=30.,
@@ -54,6 +55,7 @@ def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_chan
   ctl.longControlState = LongCtrlState.pid
   sds = messaging.new_message('selfdriveState').selfdriveState
   sds.experimentalMode, sds.enabled, sds.personality = experimental, True, STANDARD
+  sds.active, sds.state = True, log.SelfdriveState.OpenpilotState.enabled
   cc = messaging.new_message('carControl').carControl
   cc.orientationNED, cc.longActive = [0., 0., 0.], True
   return SM({'carState': cs, 'modelV2': md, 'radarState': rs, 'controlsState': ctl, 'selfdriveState': sds, 'carControl': cc,
@@ -588,25 +590,75 @@ def test_an_error_or_a_cpu_overrun_gives_zero_at_once_and_stays_off(monkeypatch,
   assert "TimeoutError" in s.err and min(got[:-6]) > 0. and got[-6:] == [0.] * 6
 
 
-@pytest.mark.parametrize("what", ["alive", "valid"])
-@pytest.mark.parametrize("service", ["modelV2", "radarState", "carState", "controlsState", "selfdriveState"])
-def test_a_dead_or_invalid_input_gives_zero_on_that_frame(monkeypatch, service, what):
-  s = green()
-  assert drive(s, 200, build_sm())[-1] > 0.4
-  monkeypatch.setattr(SM, what, {**getattr(SM, what), service: False})
-  assert drive(s, 1, build_sm())[0] == 0. and s.why == s.status()["why"] == "invalid" and s.conf.x == 0.
-  monkeypatch.undo()
-  assert not drive(s, 6, build_sm()).any()                             # and the ball has to turn green again first
+def _set(where, **fields):
+  def f(sm, kw):
+    obj = sm[where]
+    for name, value in fields.items():
+      *path, last = name.split("__")
+      o = obj
+      for p in path:
+        o = getattr(o, p)
+      setattr(o, last, value)
+  return f
 
 
-@pytest.mark.parametrize("what", ["enabled", "brakePressed", "regenBraking", "gasPressed", "forceDecel"])
-def test_driver_disengage_and_forced_slowdown_give_zero_on_that_frame(what):
+def _arg(**new):
+  return lambda sm, kw: kw.update(new)
+
+
+def _flag(what, service):
+  def f(sm, kw):
+    setattr(sm, what, {**getattr(SM, what), service: False})
+  return f
+
+
+BAD = [math.nan, math.inf, -math.inf]
+SOFT = log.SelfdriveState.OpenpilotState
+AT_ONCE = {
+  **{f"{s_} {w}": (_flag(w, s_), "invalid") for s_ in ("modelV2", "radarState", "carState", "controlsState", "selfdriveState") for w in ("alive", "valid")},
+  "model too slow": (_flag("freq_ok", "modelV2"), "invalid"),
+  **{f"vEgo {b}": (_set("carState", vEgo=b), "invalid") for b in BAD},
+  **{f"{a} {b}": (_arg(**{a: b}), "invalid") for a in ("v_target", "a_model", "a_mpc") for b in BAD},
+  **{f"curvature {b}": (_set("controlsState", curvature=b), "invalid") for b in BAD},
+  **{f"plan {n} {v}": (_set("modelV2", **{n: v}), "invalid") for n in ("velocity__x", "orientationRate__z") for v in ([], [20.] * 5, [20.] * 32 + [math.nan])},
+  **{f"lead {n} {b}": (_set("radarState", leadOne={"status": True, "dRel": 60., "vRel": 0., n: b}), "invalid") for n in ("dRel", "vRel") for b in BAD},
+  **{f"probs {n}": (_set("modelV2", **{f"meta__disengagePredictions__{n}": []}), "invalid") for n in ("brakeDisengageProbs", "steerOverrideProbs")},
+  "stop request": (_set("modelV2", action__shouldStop=True), "stop"),
+  "hard brake predicted": (_set("modelV2", meta__hardBrakePredicted=True), "off"),
+  "model brakes": (_arg(a_model=-0.3), None),
+  "model plans to slow down": (_set("modelV2", velocity__x=[V_EGO] * 10 + [V_EGO - 4.] * 23), None),
+  "lead close and closing": (_set("radarState", leadOne={"status": True, "dRel": 20., "vRel": -6.}), None),
+  "not enabled": (_set("selfdriveState", enabled=False), "off"), "not active": (_set("selfdriveState", active=False), "off"),
+  "soft disabling": (_set("selfdriveState", state=SOFT.softDisabling), "off"), "forced slowdown": (_set("controlsState", forceDecel=True), "off"),
+  "brake": (_set("carState", brakePressed=True), "off"), "regen": (_set("carState", regenBraking=True), "off"),
+  "gas": (_set("carState", gasPressed=True), "off"),
+  "Chill, hand-off or longitudinal off": (_arg(active=False), "off"),
+}
+AT_THE_FALL_RATE = {
+  "lane change": _set("modelV2", meta__laneChangeState=log.LaneChangeState.laneChangeStarting), "disabled by the toggle": _arg(on=False),
+  "set speed or a cap under the speed": _arg(v_target=V_EGO - 1.), "MPC wants no more speed": _arg(a_mpc=0.),
+}
+
+
+@pytest.mark.parametrize("case", [*AT_ONCE, *AT_THE_FALL_RATE])
+def test_whatever_goes_bad_or_changes_in_the_middle_of_a_lift(case):
   s = green()
-  assert drive(s, 200, build_sm())[-1] > 0.4
-  sm = build_sm()
-  where = {"enabled": "selfdriveState", "forceDecel": "controlsState"}.get(what, "carState")
-  setattr(sm[where], what, what != "enabled")
-  assert drive(s, 1, sm)[0] == 0. and s.why == "off"
+  top = drive(s, 200, build_sm())[-1]
+  sm, kw = build_sm(), {"on": True}
+  sm.alive, sm.valid, sm.freq_ok = dict(SM.alive), dict(SM.valid), dict(SM.freq_ok)
+  if case in AT_THE_FALL_RATE:
+    AT_THE_FALL_RATE[case](sm, kw)
+    assert frame(s, sm, **kw) == pytest.approx(max(0., top - c.LIFT_FALL * DT))
+    assert not drive(s, 20, sm, **kw)[4:].any()
+    return
+  change, why = AT_ONCE[case]
+  change(sm, kw)
+  assert top > 0.4 and frame(s, sm, **kw) == 0. and not s.err, s.err
+  assert why is None or s.why == why
+  if why == "invalid":
+    assert s.conf.x == 0. and not drive(s, 6, build_sm()).any()        # one bad frame: the ball has to turn green again first
+  back = drive(s, 1, build_sm())[0]
+  assert back <= c.RISE_JERK * DT + 1e-9, "after any cut it starts again from the model, slowly"
 
 
 @pytest.mark.parametrize("model", [0.1, 0.3, 0.6, 1.])
@@ -665,12 +717,23 @@ def test_every_other_reason_keeps_its_fast_end_without_green(sm_kw, kw, step):
 
 
 @pytest.mark.parametrize("field", ["brakeDisengageProbs", "steerOverrideProbs"])
-@pytest.mark.parametrize("probs", [[], [math.nan] * 5, [0., 0., math.nan, 0., 0.], [0., math.inf], [2.] * 5, [0., -5.], [1.] * 5])
-def test_unknown_confidence_is_not_green(probs, field):
+@pytest.mark.parametrize("probs", [[], [math.nan] * 5, [0., 0., math.nan, 0., 0.], [0., math.inf], [2.] * 5, [0., -5.]])
+def test_unknown_confidence_is_an_invalid_input(probs, field):
   sm = build_sm()
   setattr(sm['modelV2'].meta.disengagePredictions, field, probs)
-  assert c.model_confidence(sm['modelV2'].meta.disengagePredictions) == 0.
-  assert not drive(SetSpeedShadow(DT), 100, sm).any()
+  assert c.model_confidence(sm['modelV2'].meta.disengagePredictions) is None
+  s = green()
+  assert drive(s, 200, build_sm())[-1] > 0.4
+  assert drive(s, 1, sm)[0] == 0. and s.why == "invalid" and s.conf.x == 0.
+  assert not drive(s, 6, build_sm()).any()                             # one bad frame: the ball has to turn green again first
+
+
+@pytest.mark.parametrize("conf, rate", [(0.49, c.FADE_JERK), (0.21, c.FADE_JERK), (0.2, c.LIFT_FALL), (0., c.LIFT_FALL)])
+def test_amber_eases_and_red_ends_fast(conf, rate):
+  s = green()
+  top = drive(s, 200, build_sm())[-1]
+  s.conf.x = conf
+  assert drive(s, 3, build_sm(conf=conf)) == pytest.approx(np.maximum(top - rate * DT * np.arange(1, 4), 0.))
 
 
 # ---------------------------------------------------------------- toggle and car
@@ -700,7 +763,7 @@ class _Params:
     return self.value
 
 
-def test_toggle_is_read_live_keeps_the_last_value_and_no_lift_before_the_first_read(logs, monkeypatch):
+def test_toggle_is_read_live_and_unreadable_means_no_lift(logs, monkeypatch):
   import openpilot.selfdrive.controls.lib.longitudinal_planner as lp
   now = [100.]
   monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
@@ -714,11 +777,11 @@ def test_toggle_is_read_live_keeps_the_last_value_and_no_lift_before_the_first_r
     now[0] += 1.1
     return p._set_speed_assist_on()
   assert read(None) is False and read(OSError("x")) is False and len(said) == 1   # never read: no lift, logged
-  assert read(False) is True and read(OSError("x")) is True and read(None) is True           # default 0 = it runs; a failure keeps it
-  assert read(True) is False and read(None) is False
+  assert read(False) is True and read(OSError("x")) is False and read(False) is True and read(None) is False           # default 0 = it runs; a failure keeps it
+  assert read(True) is False and read(None) is False and read(False) is True
   assert read(False) is True
   now[0] += 60.
-  assert read(OSError("x")) is True and len(said) == 2               # logged again after a minute, not every second
+  assert read(OSError("x")) is False and len(said) == 2               # logged again after a minute, not every second
 
 
 def test_default_param_value_means_on():
@@ -795,3 +858,30 @@ def test_an_unreadable_param_file_is_not_the_default(tmp_path, monkeypatch):
   real.put_bool("DisableSetSpeedAssist", False)
   p._ssa_read_t = -1e9
   assert p._set_speed_assist_on() is True
+
+
+def test_the_real_submaster_is_fine_at_20_hz_and_notices_a_slow_model():
+  """freq_ok must not be False in normal driving, and must be there under that name."""
+  s = green()
+  sm = messaging.SubMaster(['carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState'], poll='modelV2')
+  t, lifts = 100., []
+
+  def go(dt, n):
+    nonlocal t
+    for _ in range(n):
+      t += dt
+      src, msgs = build_sm(), []
+      for k in sm.services:
+        m = messaging.new_message(k)
+        setattr(m, k, src[k])
+        m.valid = True
+        msgs.append(m.as_reader())
+      sm.update_msgs(t, msgs)
+      lifts.append(frame(s, sm, on=True))
+      assert not s.err, s.err
+  rng = np.random.default_rng(0)
+  for _ in range(200):
+    go(float(rng.uniform(0.035, 0.065)), 1)
+  assert lifts[0] == 0. and min(lifts[30:]) > 0. and lifts[-1] > 0.4    # the first message has no rate yet
+  go(0.3, 12)                                                          # its 10 s average needs ten slow frames to notice
+  assert lifts[-1] == 0. and s.why == "invalid"
