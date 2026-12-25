@@ -651,7 +651,7 @@ class TogglesLayout(Widget):
       # lanechgui2pnw: opt-OUT; greyed (CAR_GATED, PnwVehicle.ford_lane_change_display) off the Lightning. Read once at car init (a
       # panda safety-param bit), so it applies at the next drive start; needs_restart stays False like AllowFordLkaFallback.
       "DisableFordLaneChangeDisplay": (
-        lambda: tr("Disable Lane Change Display") + self._lane_change_display_title_suffix(),
+        lambda: tr("No Lane Change Display") + self._lane_change_display_title_suffix(),
         DESCRIPTIONS["DisableFordLaneChangeDisplay"],
         "chffr_wheel.png",
         False,
@@ -895,7 +895,10 @@ class TogglesLayout(Widget):
       sm = ui_state.sm
       states = list(sm["pandaStates"]) if sm.alive["pandaStates"] and sm.valid["pandaStates"] else None
       try:
-        status = lka_fallback_status(self._params.get_bool(param) != opt_out, ui_state.started, states, bit)
+        wanted = self._params.get_bool(param) != opt_out
+        if opt_out and self._grey_reason.get(param):
+          wanted = False  # another car: the feature is not wanted there, but a live bit or a dead panda must still show
+        status = lka_fallback_status(wanted, ui_state.started, states, bit)
       except UnknownKeyName as e:
         status = ("error", f"error status unavailable ({e})")
       self._ford_bit_text[param] = (now, status)
@@ -912,14 +915,14 @@ class TogglesLayout(Widget):
     return f" - {word}" if word else ""
 
   def _lane_change_display_status(self) -> tuple[str, str]:
-    """(title word, text) of the DISPLAY, not of the switch. On another car the feature never runs, whatever the switch says."""
-    if self._grey_reason.get("DisableFordLaneChangeDisplay"):
-      return "", tr("off")
+    """(title word, text) of the DISPLAY, not of the switch."""
     return self._ford_bit_status("DisableFordLaneChangeDisplay", FORD_SAFETY_LANE_CHANGE_UI, opt_out=True)
 
   def _lane_change_display_title_suffix(self) -> str:
     word = self._lane_change_display_status()[0]
-    return f" - {word}" if word else ""
+    if not word or not ui_state.started:  # offroad nothing runs: no word next to an untouched default
+      return ""
+    return f" - display {'on' if word == 'active' else word}"  # "No ... - active" would read as disabled
 
   def _tailscale_title_suffix(self) -> str:
     word = ts_status.title_word(self._tailscale_text())
@@ -988,6 +991,7 @@ class TogglesLayout(Widget):
     car_ok = {}
     for param in CAR_GATED:
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
+    self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist"):

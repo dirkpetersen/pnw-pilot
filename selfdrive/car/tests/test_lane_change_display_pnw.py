@@ -4,7 +4,7 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.car_helpers import interfaces
-from opendbc.car.ford.values import CAR as FORD
+from opendbc.car.ford.values import CAR as FORD, FordSafetyFlags
 from opendbc.car.pnw_vehicle import PnwVehicle as OpendbcPnwVehicle
 from opendbc.car.structs import CarParams
 from opendbc.car.tesla.values import CAR as TESLA
@@ -12,22 +12,35 @@ from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+from openpilot.selfdrive.ui.layouts.settings.toggles import FORD_SAFETY_LANE_CHANGE_UI
 
 LANE_CHANGE_UI = 0x4000
 LANE_CHANGE_DISP = 0x4D6
 LIGHTNING = FORD.FORD_F_150_LIGHTNING_MK1
 
 
+@pytest.fixture(autouse=True)
+def own_params_and_msgq():
+  with OpenpilotPrefix():  # around the car too: CarController opens modelV2 and params
+    yield
+
+
 def _car_params(platform, disabled):
-  with OpenpilotPrefix():
-    if disabled is None:  # a fresh install: what manager_init seeds, the compiled default
-      disabled = Params().get_default_value("DisableFordLaneChangeDisplay")
+  if disabled == "seeded":  # a fresh install: manager_init writes the compiled default
+    disabled = Params().get_default_value("DisableFordLaneChangeDisplay")
+    assert disabled is False  # put_bool(None) would write "0" too and hide a lost default
+  if disabled is not None:  # None: no file at all
     Params().put_bool("DisableFordLaneChangeDisplay", disabled)
-    return interfaces[platform].get_params(platform, {b: {} for b in range(7)}, [], alpha_long=False, is_release=False, docs=False)
+  return interfaces[platform].get_params(platform, {b: {} for b in range(7)}, [], alpha_long=False, is_release=False, docs=False)
+
+
+def test_the_ui_reads_the_same_bit():
+  assert FORD_SAFETY_LANE_CHANGE_UI == LANE_CHANGE_UI == FordSafetyFlags.LANE_CHANGE_UI
 
 
 @pytest.mark.parametrize("platform, disabled, on", [
   (LIGHTNING, None, True),
+  (LIGHTNING, "seeded", True),
   (LIGHTNING, False, True),
   (LIGHTNING, True, False),
   (FORD.FORD_F_150_MK14, False, False),  # CAN FD too, but bus 0 was never measured there

@@ -102,7 +102,8 @@ def run_update(monkeypatch, car, stored=None, op_long=False):
   toggles = {n: _Item() for n in names}
   toggles["CESMode"], toggles["AutoSpeedReduce"] = _Item(), _Item()
   me = SimpleNamespace(_params=params, _toggles=toggles, _toggle_defs=dict.fromkeys(names, (None, None, None, False)),
-                       _locked_toggles=set(), _long_personality_setting=_Item(), _grey_reason={})
+                       _locked_toggles=set(), _long_personality_setting=_Item(), _grey_reason={},
+                       _ford_bit_text={"AllowFordLkaFallback": (0.0, ("active", "active"))})
   monkeypatch.setattr(type(ui_state), "engaged", property(lambda s: False), raising=False)
   T.TogglesLayout._update_toggles(me)
   return me, params
@@ -127,6 +128,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   assert SETTABLE_EVERYWHERE in me._toggles and SETTABLE_EVERYWHERE not in me._grey_reason, "never greyed, on either car"
   assert me._toggles[SETTABLE_EVERYWHERE].enabled is True
   assert params.writes == [], "greying is display only: the stored params are never written"
+  assert me._ford_bit_text == {}, "the live state is read again: the car may have changed"
   for k in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
             "DisableFordConvenience", "DisableSharpTurnHandsAlert", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay"):
     assert params.vals[k] is True
@@ -322,7 +324,7 @@ def test_lane_change_display_row_is_an_opt_out_and_says_when_it_applies():
   init = inspect.getsource(T.TogglesLayout.__init__)
   i = init.index(f'"{p}": (')
   block = init[i:init.index("\n      ),", i)]
-  assert '"Disable Lane Change Display"' in block and block.rstrip().rstrip(",").endswith("False")
+  assert '"No Lane Change Display"' in block and block.rstrip().rstrip(",").endswith("False")
 
 
 def _panda(model, param):
@@ -412,11 +414,11 @@ def _display_row(monkeypatch, disabled, states, started=True, grey=None):
 
 
 @pytest.mark.parametrize("disabled, states, started, title, text", [
-  (False, DISPLAY_ON, True, " - active", "active"),
+  (False, DISPLAY_ON, True, " - display on", "active"),
   (True, DISPLAY_OFF, True, "", "off"),
-  (True, DISPLAY_ON, True, " - still on", "still active until a reboot or full ignition-off"),  # parked + charging
-  (False, DISPLAY_OFF, True, " - later", "takes effect after a reboot or full ignition-off"),
-  (False, DISPLAY_OFF, False, " - later", "on, takes effect at the next drive start"),
+  (True, DISPLAY_ON, True, " - display still on", "still active until a reboot or full ignition-off"),  # parked + charging
+  (False, DISPLAY_OFF, True, " - display later", "takes effect after a reboot or full ignition-off"),
+  (False, DISPLAY_OFF, False, "", "on, takes effect at the next drive start"),
   (True, DISPLAY_ON, False, "", "off"),
 ])
 def test_lane_change_display_row_shows_what_the_panda_runs(monkeypatch, disabled, states, started, title, text):
@@ -425,17 +427,23 @@ def test_lane_change_display_row_shows_what_the_panda_runs(monkeypatch, disabled
   assert me._lane_change_display_status()[1] == text
 
 
-def test_lane_change_display_row_claims_nothing_on_another_car(monkeypatch):
-  me = _display_row(monkeypatch, False, _panda("tesla", 0x4000), grey="F-150 Lightning only")
-  assert me._lane_change_display_title_suffix() == "" and me._lane_change_display_status()[1] == "off"
+@pytest.mark.parametrize("states, title, text", [
+  (_panda("tesla", 0x4000), "", "off"),  # that bit means something else there
+  (DISPLAY_OFF, "", "off"),
+  (DISPLAY_ON, " - display still on", "still active until a reboot or full ignition-off"),  # must not happen, so it must show
+  ([], " - display error", "error no live panda state"),
+])
+def test_a_greyed_lane_change_display_row_still_reads_the_live_panda(monkeypatch, states, title, text):
+  me = _display_row(monkeypatch, False, states, grey="F-150 Lightning only")
+  assert me._lane_change_display_title_suffix() == title and me._lane_change_display_status()[1] == text
 
 
 def test_a_tap_on_the_switch_shows_the_new_state_at_once(monkeypatch):
   me = _display_row(monkeypatch, False, DISPLAY_ON)
   me._toggle_defs = {"DisableFordLaneChangeDisplay": (None, None, None, False)}
-  assert me._lane_change_display_title_suffix() == " - active"
+  assert me._lane_change_display_title_suffix() == " - display on"
   me._toggle_callback(True, "DisableFordLaneChangeDisplay")
-  assert me._lane_change_display_title_suffix() == " - still on"
+  assert me._lane_change_display_title_suffix() == " - display still on"
 
 
 def test_lka_fallback_title_fits_next_to_the_switch():
@@ -456,7 +464,7 @@ def test_lka_fallback_title_fits_next_to_the_switch():
   assert words == {"", "active", "later", "still on", "idle", "error"}, words
   for w in words:
     for title in ("Allow Ford lane keeping as fallback" + (f" - {w}" if w else ""),
-                  "Disable Lane Change Display" + (f" - {w}" if w else "")):
+                  "No Lane Change Display" + (f" - display {w}" if w else "")):
       assert font.getlength(title) <= room, title
 
 
