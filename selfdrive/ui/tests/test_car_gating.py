@@ -34,6 +34,7 @@ OPERABLE_ON = {
   "DisengageOnBrake": {"lightning", "tesla"},
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
@@ -91,10 +92,10 @@ class _Params:
     self.vals[k] = v
 
 
-def run_update(monkeypatch, car, stored=None):
+def run_update(monkeypatch, car, stored=None, op_long=False):
   monkeypatch.setattr(ui_state, "update_params", lambda: None)
   monkeypatch.setattr(ui_state, "CP", CARS[car], raising=False)
-  monkeypatch.setattr(ui_state, "has_longitudinal_control", False, raising=False)
+  monkeypatch.setattr(ui_state, "has_longitudinal_control", op_long, raising=False)
   params = _Params(stored)
   names = list(OPERABLE_ON) + [SETTABLE_EVERYWHERE, "DisableLaneCentering", "RefreshLocationMap"]
   toggles = {n: _Item() for n in names}
@@ -115,7 +116,8 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold"):
+                 "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
+                 "DisableSetSpeedAssist"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -203,10 +205,12 @@ def test_fsd_guard_row_exists_defaults_off_and_is_registered():
   assert "Tesla: Comma overrides FSD" in block and block.rstrip().rstrip(",").endswith("False")  # no restart
 
 
+@pytest.mark.parametrize("param", ["DisableModelLeadPrediction", "DisableSetSpeedAssist"])
+@pytest.mark.parametrize("car", ["tesla", "lightning"])
 @pytest.mark.parametrize("op_long", [True, False])
-def test_model_lead_row_follows_openpilot_longitudinal(op_long):
-  """lead2pnw: operable exactly when the car has openpilot longitudinal (Tesla; Lightning only with AlphaLong)."""
-  ok, reason = T.car_gate(PnwVehicle(CARS["tesla"], live_op_long=op_long), "DisableModelLeadPrediction")
+def test_model_lead_and_set_speed_assist_rows_follow_openpilot_longitudinal(op_long, car, param):
+  """lead2pnw / ssaactive2pnw: operable exactly when the car has openpilot longitudinal (Tesla; Lightning only with AlphaLong)."""
+  ok, reason = T.car_gate(PnwVehicle(CARS[car], live_op_long=op_long), param)
   assert ok is op_long and (reason is None) is op_long
 
 
@@ -215,6 +219,18 @@ def test_gas_hold_row_is_tesla_with_openpilot_longitudinal_only(car, op_long, wa
   """gashold2pnw: off (greyed, with a reason) on the Lightning, also with Alpha Long."""
   ok, reason = T.car_gate(PnwVehicle(CARS[car], live_op_long=op_long), "DisableGasSpeedHold")
   assert ok is want and (reason is None) is want
+
+
+def test_set_speed_assist_row_exists_defaults_off_and_is_registered():
+  """ssaactive2pnw: opt-out row, default 0, no restart, and the text says what it does not do."""
+  import inspect
+  from openpilot.common.params import Params
+  assert Params().get("DisableSetSpeedAssist", return_default=True) is False
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS["DisableSetSpeedAssist"] and "does not see stop signs" in T.DESCRIPTIONS["DisableSetSpeedAssist"]
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"DisableSetSpeedAssist": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert 'tr("Disable Speed Assist")' in block and block.rstrip().rstrip(",").endswith("False")
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():
@@ -377,3 +393,14 @@ def test_lka_fallback_title_fits_next_to_the_switch():
   for w in words:
     title = "Allow Ford lane keeping as fallback" + (f" - {w}" if w else "")
     assert font.getlength(title) <= room, title
+
+
+def test_set_speed_assist_row_follows_a_switched_alpha_long(monkeypatch):
+  """ssaactive2pnw: the Toggles page refreshes on every open, so the row follows Alpha Long without a restart of the UI."""
+  import inspect
+  for op_long in (False, True, False):
+    me, _ = run_update(monkeypatch, "lightning", op_long=op_long)
+    assert me._toggles["DisableSetSpeedAssist"].enabled is op_long
+    assert me._grey_reason["DisableSetSpeedAssist"] == (None if op_long else "openpilot longitudinal control only")
+  assert "self._update_toggles()" in inspect.getsource(T.TogglesLayout.show_event)
+  assert "ui_state.update_params()" in inspect.getsource(T.TogglesLayout._update_toggles)

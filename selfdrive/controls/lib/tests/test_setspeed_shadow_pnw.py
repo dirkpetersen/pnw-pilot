@@ -30,7 +30,7 @@ class SM(dict):
 
 
 def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_change=False, lead=None, brake=False, a_model=0., v_cruise=30.,
-             experimental=True):
+             experimental=True, conf=1.):
   """All the planner reads, with real messages. lead: (dRel, vRel)."""
   cs = messaging.new_message('carState').carState
   cs.vEgo, cs.brakePressed, cs.vCruise = v_ego, brake, v_cruise * 3.6
@@ -44,6 +44,8 @@ def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_chan
   md.action.shouldStop = should_stop
   md.meta.laneChangeState = log.LaneChangeState.laneChangeStarting if lane_change else log.LaneChangeState.off
   md.meta.disengagePredictions.gasPressProbs = [1.] * 6
+  md.meta.disengagePredictions.brakeDisengageProbs = [1. - conf] * 5
+  md.meta.disengagePredictions.steerOverrideProbs = [0.] * 5
   rs = messaging.new_message('radarState').radarState
   if lead is not None:
     rs.leadOne = {'status': True, 'dRel': float(lead[0]), 'vRel': float(lead[1]), 'vLead': v_ego + lead[1], 'vLeadK': v_ego + lead[1],
@@ -58,10 +60,24 @@ def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_chan
              'liveParameters': messaging.new_message('liveParameters').liveParameters})
 
 
+def green(cls=SetSpeedShadow):
+  """A new one whose confidence ball has already settled on green."""
+  s = cls(DT)
+  s.conf.x = 1.
+  return s
+
+
+def frame(s, sm, active=True, long_active=True, v_target=30., a_model=0., a_mpc=0.5, a_out=0., a_max=2., on=False):
+  """One planner frame -> the lift handed to the planner."""
+  lift = s.lift_step(sm, active, on, v_target, a_model, a_mpc)
+  s.step(sm, long_active, a_mpc, a_out, a_max)
+  return lift
+
+
 def run(s, n, sm, a_model=0., a_mpc=FLOOR, a_out=None, active=True, long_active=None, v_target=100., a_max=2.):
   """-> the lifted candidate. a_out: the plan sent, by default what the planner's own min() gives."""
   for _ in range(n):
-    s.step(sm, active, active if long_active is None else long_active, v_target, a_model, a_mpc, min(a_model, a_mpc) if a_out is None else a_out, a_max)
+    frame(s, sm, active, active if long_active is None else long_active, v_target, a_model, a_mpc, min(a_model, a_mpc) if a_out is None else a_out, a_max)
   assert not s.err, s.err
   return a_model + s.lift
 
@@ -73,7 +89,7 @@ def no_pace(monkeypatch):
 
 
 def settled(floor=FLOOR):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, SETTLE, build_sm(), a_mpc=floor)
   assert s.lift == pytest.approx(floor)
   return s
@@ -109,7 +125,7 @@ def logs():
 
 @pytest.mark.parametrize("floor", [lambda t: 1.5, lambda t: min(t, 0.8)])
 def test_lifted_candidate_rises_on_the_jerk(no_pace, floor):
-  s = SetSpeedShadow(DT)
+  s = green()
   out = [run(s, 1, build_sm(), a_mpc=floor(i * DT)) for i in range(SETTLE)]
   assert out[0] == 0. and max(np.diff(out)) <= c.RISE_JERK * DT + 1e-9
   assert out[20] == pytest.approx(0.2, abs=0.02)
@@ -118,12 +134,12 @@ def test_lifted_candidate_rises_on_the_jerk(no_pace, floor):
 
 @pytest.mark.parametrize("a_model, lifted", [(0.2, 0.5), (0.7, 0.7), (-0.2, 0.15), (-0.3, -0.3)])
 def test_floor_and_gain(no_pace, a_model, lifted):
-  assert run(SetSpeedShadow(DT), SETTLE, build_sm(), a_model=a_model) == pytest.approx(lifted)
+  assert run(green(), SETTLE, build_sm(), a_model=a_model) == pytest.approx(lifted)
 
 
 @pytest.mark.parametrize("v, gain", [(6.5, 0.5), (4., 0.), (8., 1.)])
 def test_lift_fades_in_above_walking_pace(no_pace, v, gain):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, 1, build_sm(v))
   assert s.gain == pytest.approx(gain)
 
@@ -138,7 +154,7 @@ def test_lets_go_of_the_models_braking_at_once(no_pace):
 @pytest.mark.parametrize("drop, gain", [(0., 1.), (1., 1.), (2., 0.5), (3., 0.), (8., 0.)])
 def test_plan_drop_fades_the_lift(no_pace, drop, gain):
   """A gentle coast toward a stop or a light: the plan drops, the model's acceleration alone does not show it."""
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, SETTLE, build_sm(plan_v=plan_ramp(drop)), a_model=-0.05)
   assert s.gain == pytest.approx(gain) and s.lift == pytest.approx(gain * 0.55)
   assert s.why == ("plan" if gain < 1. else "")
@@ -147,7 +163,7 @@ def test_plan_drop_fades_the_lift(no_pace, drop, gain):
 @pytest.mark.parametrize("lead, gain", [((60., 0.), 1.), ((60., -0.9), 1.), ((30., -3.), 0.), ((60., -3.), 0.75), ((150., -3.), 1.),
                                         ((20., -2.), 0.5), ((60., 2.), 1.)])
 def test_closing_lead_fades_the_lift(no_pace, lead, gain):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, SETTLE, build_sm(lead=lead))
   assert s.lift == pytest.approx(gain * FLOOR)
   assert s.why == ("lead" if gain < 1. else "")
@@ -155,14 +171,14 @@ def test_closing_lead_fades_the_lift(no_pace, lead, gain):
 
 @pytest.mark.parametrize("lat, fade", [(0.4, 1.), (0.8, 0.5), (1.2, 0.)])
 def test_a_bend_ahead_fades_the_lift(no_pace, lat, fade):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, SETTLE, build_sm(yaw_rate=bend_ahead(lat)))
   assert s.lift == pytest.approx(fade * FLOOR)
   assert s.why == ("bend" if fade < 1. else "")
 
 
 def test_a_bend_now_from_the_steering_fades_the_lift(no_pace):
-  s, sm = SetSpeedShadow(DT), build_sm()
+  s, sm = green(), build_sm()
   sm['controlsState'].curvature = -1.2 / V_EGO ** 2
   run(s, SETTLE, sm)
   assert (s.lift, s.why) == (0., "bend")
@@ -192,7 +208,7 @@ def test_approach_pace():
 
 
 def test_the_real_floor_is_the_lower_of_mpc_and_pace():
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, SETTLE, build_sm(), a_mpc=1.9, v_target=V_EGO + 1.)
   assert s.floor == s.lift == pytest.approx(math.sqrt(2 * 0.035))
   run(s, SETTLE, build_sm(), a_mpc=0.1, v_target=V_EGO + 1.)
@@ -215,19 +231,19 @@ def test_add_is_bounded_by_the_planners_ceiling_and_mpc(no_pace):
 
 
 def test_a_stop_request_and_a_lead_are_named(no_pace):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, 5, build_sm(should_stop=True), a_model=-1.)
   assert s.status()["stop"] is True and s.status()["why"] == "stop"
 
 
 def test_the_lead_mpc_is_named():
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, 5, build_sm(lead=(30., 0.)), a_mpc=-0.2)
   assert s.why == "leadMpc"
 
 
 def test_off_and_invalid():
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, 60, build_sm())
   assert s.lift > 0.
   run(s, 1, build_sm(), active=False)
@@ -243,7 +259,7 @@ def test_off_and_invalid():
 # ---------------------------------------------------------------- events
 
 def after_lift(sm, secs, lift_s=3., **kw):
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, round(lift_s / DT), build_sm())
   run(s, round(secs / DT), sm, **kw)
   return s
@@ -274,7 +290,7 @@ def test_a_flicker_does_not_end_the_watch():
 
 
 def test_a_very_long_lift_is_cut_marked_and_goes_on():
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, round((c.EVENT_MAX_S + 1.) / DT), build_sm())
   first = s.last
   assert first["n"].endswith("-1+") and first["onS"] == pytest.approx(c.EVENT_MAX_S, abs=0.4) and s.ev["n"].endswith("-2")
@@ -285,7 +301,7 @@ def test_a_very_long_lift_is_cut_marked_and_goes_on():
 @pytest.mark.parametrize("lift_s", [50., 50.5, 55., 57., 59.9, 60., 65.])
 def test_every_closed_event_stays_published_long_enough(lift_s):
   """Second review: a cut just before the watch ends let the next event replace this one before ces_events had read it."""
-  s = SetSpeedShadow(DT)
+  s = green()
   held = {}
   for i in range(round((lift_s + 25.) / DT)):
     run(s, 1, build_sm(), a_model=0. if i * DT < lift_s else -0.5)
@@ -319,9 +335,9 @@ def test_the_watch_goes_on_in_chill_and_after_a_disengage():
 
 def test_event_numbers_differ_between_two_starts(monkeypatch):
   monkeypatch.setattr(c.time, "monotonic", lambda: 100.)
-  a = SetSpeedShadow(DT)
+  a = green()
   monkeypatch.setattr(c.time, "monotonic", lambda: 200.)
-  b = SetSpeedShadow(DT)
+  b = green()
   for s in (a, b):
     run(s, 20, build_sm())
   assert a.ev["n"] != b.ev["n"]
@@ -348,7 +364,7 @@ def test_a_lead_with_nan_is_invalid_not_no_lead(lead):
 
 
 def test_a_closed_event_is_published_for_a_few_seconds_only():
-  s = SetSpeedShadow(DT)
+  s = green()
   run(s, round(1. / DT), build_sm())
   seen = 0
   for _ in range(round(30. / DT)):
@@ -364,11 +380,11 @@ def test_a_closed_event_is_published_for_a_few_seconds_only():
 # ---------------------------------------------------------------- failure, time, memory
 
 def test_an_exception_is_logged_once_and_turns_the_shadow_off(logs):
-  s = SetSpeedShadow(DT)
+  s = green()
   for _ in range(50):
-    s.step({}, True, True, 30., 0., 0.5, 0., 2.)
+    frame(s, {})
   assert len(logs()) == 1 and logs()[0].levelno >= logging.ERROR and logs()[0].exc_info
-  s.step(build_sm(), True, True, 30., 0., 0.5, 0., 2.)
+  frame(s, build_sm())
   assert s.lift == 0. and "err" in s.status()
 
 
@@ -376,14 +392,14 @@ def test_a_failing_log_call_does_not_reach_the_planner(monkeypatch):
   def boom(*a, **k):
     raise OSError("log socket gone")
   monkeypatch.setattr(c.cloudlog, "exception", boom)
-  s = SetSpeedShadow(DT)
+  s = green()
   for _ in range(3):
-    s.step({}, True, True, 30., 0., 0.5, 0., 2.)
+    frame(s, {})
   assert s.status() == {"err": s.err} and "KeyError" in s.err and s.err.endswith("(log failed: OSError)")
 
 
 def test_a_slow_shadow_turns_itself_off(logs, monkeypatch):
-  s = SetSpeedShadow(DT)
+  s = green()
   clock = [0.]
 
   def tick():
@@ -392,23 +408,23 @@ def test_a_slow_shadow_turns_itself_off(logs, monkeypatch):
   slow = [c.BUDGET_S * 1.1]
   monkeypatch.setattr(c.time, "thread_time", tick)
   for i in range(200):                              # single slow frames are fine
-    slow[0] = c.BUDGET_S * (0.5 if i % c.BUDGET_FRAMES == 0 else 1.1)
-    s.step(build_sm(), True, True, 30., 0., 0.5, 0., 2.)
+    slow[0] = c.BUDGET_S * (0.4 if i % c.BUDGET_FRAMES == 0 else 1.1)
+    frame(s, build_sm())
   assert not s.err and not logs()
   for _ in range(c.BUDGET_FRAMES + 1):
     slow[0] = c.BUDGET_S * 1.1
-    s.step(build_sm(), True, True, 30., 0., 0.5, 0., 2.)
+    frame(s, build_sm())
   assert "TimeoutError" in s.status()["err"] and len(logs()) == 1
 
 
 def test_no_memory_growth():
-  s = SetSpeedShadow(DT)
+  s = green()
   on, off = build_sm(), build_sm(1.5, should_stop=True)
 
   def lap():
     for sm, active in ((on, True), (off, True), (on, False)):
       for _ in range(300):
-        s.step(sm, active, active, 30., 0., 0.5, 0., 2.)
+        frame(s, sm, active, active)
         s.status()
   lap()
   tracemalloc.start()
@@ -435,11 +451,13 @@ def _scenes():
     yield {**kw, "v_ego": v, "plan_v": kw.get("plan_v", v), "a_model": float(rng.normal(-0.3 if k == 3 else 0., 0.08))}
 
 
-def _planner_trace(shadow):
+def _planner_trace(shadow, on=False, CP=None):
   from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
   from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp
-  p = LongitudinalPlanner(make_cp(), init_v=15.)
-  p._stopgo_mem = None
+  p = LongitudinalPlanner(CP or make_cp(), init_v=15.)
+  p._stopgo_mem, p.ssa.conf.x = None, 1.
+  if on is not None:
+    p._set_speed_assist_on = lambda: on
   if shadow is not None:
     p.ssa = shadow
   out, lifts = [], []
@@ -455,6 +473,9 @@ def _planner_trace(shadow):
 class _NoShadow:
   add = 0.
 
+  def lift_step(self, *a, **k):
+    return 0.
+
   def step(self, *a, **k):
     pass
 
@@ -464,12 +485,12 @@ class _BrokenShadow(SetSpeedShadow):
     raise RuntimeError("boom")
 
 
-def test_planner_output_is_bit_identical_with_and_without_the_shadow(logs):
+def test_planner_output_is_bit_identical_with_and_without_the_disabled_assist(logs):
   without = _planner_trace(_NoShadow())[0]
   with_shadow, adds, p = _planner_trace(None)
   assert not p.ssa.err and max(adds) > 0.2 and p.ssa.n > 0, "the shadow never lifted: this test would prove nothing"
   assert with_shadow == without
-  broken, _, p = _planner_trace(_BrokenShadow(DT))
+  broken, _, p = _planner_trace(green(_BrokenShadow), on=True)
   assert "boom" in p.ssa.err and len(logs()) == 1
   assert broken == without
 
@@ -482,6 +503,7 @@ def test_the_planner_hands_over_its_final_values():
   put = []
   p._stopgo_mem = type("Mem", (), {"put_nonblocking": lambda self, k, v: put.append(v)})()
   p.vtsc.cap = lambda sm, v_cruise, v_ego: 25.
+  p.ssa.conf.x, p._set_speed_assist_on = 1., lambda: False
   for _ in range(60):
     p.update(build_sm(a_model=0.05))
   assert p.ssa.set_gap == pytest.approx(5.) and p.ssa.a_model == pytest.approx(0.05)
@@ -494,6 +516,7 @@ def test_the_planner_hands_over_its_final_values():
   p.update(build_sm(a_model=0.05, experimental=False))
   assert p.ssa.lift == 0. and not p.ssa.active
   seen = {}
+  p.ssa.lift_step = lambda sm, **kw: seen.update(kw) or 0.
   p.ssa.step = lambda sm, **kw: seen.update(kw)
   p.update(build_sm(experimental=False))
   assert seen["long_active"] and not seen["active"]                    # Chill: openpilot still controls the speed
@@ -501,3 +524,228 @@ def test_the_planner_hands_over_its_final_values():
   off['controlsState'].longControlState = LongCtrlState.off
   p.update(off)
   assert not seen["long_active"] and not seen["active"]
+
+
+# ---------------------------------------------------------------- ssaactive2pnw: the lift that is really used
+
+def drive(s, n, sm, on=True, **kw):
+  """-> the lifts handed to the planner."""
+  out = [frame(s, sm, on=on, **kw) for _ in range(n)]
+  assert not s.err, s.err
+  return np.array(out)
+
+
+def test_the_lift_is_handed_over_only_when_on_and_the_log_says_so():
+  s = green()
+  assert not drive(s, 60, build_sm(), on=False).any()
+  st = s.status()
+  assert st["lift"] > 0.3 and st["add"] > 0.3 and (st["on"], st["app"]) == (False, 0.)
+  got = drive(s, 60, build_sm())
+  assert got[0] <= c.RISE_JERK * DT + 1e-9 and np.diff(got).max() <= c.RISE_JERK * DT + 1e-9   # not from the logged lift
+  st = s.status()
+  assert st["on"] and st["app"] == st["lift"] > 0.3 and st["add"] > 0.3
+  assert s.ev["app"] and not drive(s, 60, build_sm(), active=False).any()
+
+
+def test_switched_off_during_a_lift_it_goes_out_at_the_fall_rate_and_back_on_without_a_jump():
+  s = green()
+  top = drive(s, 200, build_sm())[-1]
+  down = drive(s, 10, build_sm(), on=False)
+  want = np.maximum(top - c.LIFT_FALL * DT * np.arange(1, 11), 0.)
+  assert top > 0.4 and down == pytest.approx(want)
+  s = green()
+  drive(s, 200, build_sm())
+  low = drive(s, 2, build_sm(), on=False)[-1]
+  assert drive(s, 1, build_sm())[0] == pytest.approx(low + c.RISE_JERK * DT)
+
+
+def test_a_stop_request_ends_the_lift_on_that_frame():
+  s = green()
+  assert drive(s, 200, build_sm())[-1] > 0.4
+  assert drive(s, 1, build_sm(should_stop=True))[0] == 0. and s.why == "stop"
+
+
+def test_an_error_after_the_lift_was_computed_still_gives_zero(monkeypatch):
+  s = green()
+  drive(s, 200, build_sm())
+  clock = iter([0.])
+  monkeypatch.setattr(c.time, "thread_time", lambda: next(clock))
+  assert s.lift_step(build_sm(), True, True, 30., 0., 0.5) == 0. and "StopIteration" in s.err
+
+
+def test_an_error_or_a_cpu_overrun_gives_zero_at_once_and_stays_off(monkeypatch, logs):
+  s = green()
+  drive(s, 200, build_sm())
+  monkeypatch.setattr(s, "update", lambda *a: 1 / 0)
+  assert frame(s, build_sm(), on=True) == 0. and "ZeroDivisionError" in s.err
+  monkeypatch.undo()
+  assert not any(frame(s, build_sm(), on=True) for _ in range(20)) and len(logs()) == 1
+  s = green()
+  drive(s, 200, build_sm())
+  clock = iter(np.arange(1e6) * c.BUDGET_S)
+  monkeypatch.setattr(c.time, "thread_time", lambda: next(clock))
+  got = [frame(s, build_sm(), on=True) for _ in range(c.BUDGET_FRAMES + 5)]
+  assert "TimeoutError" in s.err and got[c.BUDGET_FRAMES - 1] > 0. and got[c.BUDGET_FRAMES:] == [0.] * 5
+
+
+@pytest.mark.parametrize("dead, why", [("radarState", "invalid"), ("modelV2", "confidence")])
+def test_no_lift_without_lead_data_or_with_a_stale_model(monkeypatch, dead, why):
+  s = green()
+  drive(s, 200, build_sm())
+  monkeypatch.setattr(SM, "alive", {**SM.alive, dead: False})
+  assert drive(s, 6, build_sm())[-1] == 0. and s.why == why
+
+
+# ---------------------------------------------------------------- the confidence ball
+
+def test_confidence_is_the_value_and_the_colour_of_the_ball_on_the_screen(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import confidence_ball as ball
+  ui = type("Ui", (), {"status": ball.UIStatus.ENGAGED, "sm": None})()
+  monkeypatch.setattr(ball, "ui_state", ui)
+  b = ball.ConfidenceBallRenderer()
+  b._filter = c.FirstOrderFilter(-0.5, 0.5, DT)   # the ball runs at the screen's rate, ours at the model's
+  s = SetSpeedShadow(DT)
+  rng = np.random.default_rng(3)
+  for i in range(400):
+    sm = build_sm(conf=float(rng.uniform(0., 1.)))
+    sm['selfdriveState'].enabled = i % 100 > 5
+    ui.sm, ui.status = sm, ball.UIStatus.ENGAGED if i % 100 > 5 else ball.UIStatus.DISENGAGED
+    b._update_state()
+    drive(s, 1, sm)
+    assert s.conf.x == pytest.approx(b._filter.x)
+  import inspect
+  assert f"self._filter.x > {c.CONF_GREEN}:" in inspect.getsource(ball.ConfidenceBallRenderer._render)
+
+
+def test_not_green_ends_the_lift_at_the_fall_rate_and_at_once_when_the_model_brakes():
+  s = green()
+  top = drive(s, 200, build_sm())[-1]
+  s.conf.x = 0.4
+  got = drive(s, 3, build_sm(conf=0.4))
+  assert got == pytest.approx(top - c.LIFT_FALL * DT * np.arange(1, 4)) and s.status()["why"] == "confidence" and s.status()["conf"] == 0.4
+  s.conf.x = 1.
+  assert np.diff(drive(s, 60, build_sm())).max() <= c.RISE_JERK * DT + 1e-9
+  drive(s, 200, build_sm())
+  s.conf.x = 0.4
+  assert drive(s, 1, build_sm(conf=0.4), a_model=-0.3)[0] == 0.
+
+
+@pytest.mark.parametrize("probs", [[], [math.nan] * 5, [1.] * 5])
+def test_unknown_confidence_is_not_green(probs):
+  sm = build_sm()
+  sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs = probs
+  assert c.model_confidence(sm['modelV2'].meta.disengagePredictions) == 0.
+  assert not drive(SetSpeedShadow(DT), 100, sm).any()
+
+
+# ---------------------------------------------------------------- toggle and car
+
+def _planner(CP=None):
+  from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
+  from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp
+  p = LongitudinalPlanner(CP or make_cp(), init_v=V_EGO)
+  p._stopgo_mem, p.ssa.conf.x = None, 1.
+  return p
+
+
+def _truck():
+  from opendbc.car.ford.interface import CarInterface
+  CP = CarInterface.get_non_essential_params("FORD_F_150_LIGHTNING_MK1")
+  CP.openpilotLongitudinalControl = True
+  return CP
+
+
+class _Params:
+  value: object = False
+
+  def get_bool(self, key):
+    assert key == "DisableSetSpeedAssist"
+    if isinstance(self.value, Exception):
+      raise self.value
+    return self.value
+
+
+def test_toggle_is_read_live_keeps_the_last_value_and_no_lift_before_the_first_read(logs, monkeypatch):
+  import openpilot.selfdrive.controls.lib.longitudinal_planner as lp
+  now = [100.]
+  monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
+  said = []
+  monkeypatch.setattr(lp.cloudlog, "exception", lambda m, *a, **k: said.append(m))
+  p = _planner()
+  p._params = _Params()
+  p._params.value = OSError("params gone")
+
+  def read(v):
+    p._params.value = v
+    now[0] += 1.1
+    return p._set_speed_assist_on()
+  assert read(OSError("x")) is False and len(said) == 1               # never read: no lift, logged
+  assert read(False) is True and read(OSError("x")) is True           # default 0 = it runs; a failure keeps it
+  assert read(True) is False and read(OSError("x")) is False
+  assert read(False) is True
+  now[0] += 60.
+  assert read(OSError("x")) is True and len(said) == 2               # logged again after a minute, not every second
+
+
+def test_default_param_value_means_on():
+  from openpilot.common.params import Params
+  assert Params().get("DisableSetSpeedAssist", return_default=True) is False
+
+
+def test_stock_acc_changes_nothing_with_the_toggle_at_its_default():
+  CP = _truck()
+  CP.openpilotLongitudinalControl = False
+  p = _planner(CP)
+  p._params = _Params()
+  assert p._set_speed_assist_on() is False
+  without, with_it = _planner_trace(_NoShadow(), CP=CP)[0], _planner_trace(None, on=None, CP=CP)
+  assert with_it[0] == without and not any(with_it[1])
+
+
+@pytest.mark.parametrize("truck", [False, True])
+def test_the_plan_is_lifted_but_never_over_the_mpc_or_the_ceiling(truck):
+  p = _planner(_truck() if truck else None)
+  p._params = _Params()
+  for _ in range(150):
+    p.update(build_sm(a_model=0.05))
+  assert p.ssa.applied > 0.3 and p.output_a_target == pytest.approx(0.05 + p.ssa.applied)
+  assert p.ssa.add == pytest.approx(p.ssa.applied)
+  p.vtsc.cap = lambda sm, v_cruise, v_ego: 15.                          # a cap under the speed: the MPC brakes, the lift is gone
+  for _ in range(100):
+    p.update(build_sm(a_model=0.05))
+  assert p.output_a_target < -0.2 and p.ssa.applied == 0.
+
+
+def test_chill_to_experimental_never_steps_up():
+  """The step down to the model is stock; the lift then starts at the model's value and rises slowly."""
+  p = _planner()
+  p._set_speed_assist_on = lambda: True
+  for _ in range(100):
+    p.update(build_sm(experimental=False))
+  chill, plan = p.output_a_target, []
+  for _ in range(40):
+    p.update(build_sm())
+    plan.append(p.output_a_target)
+  assert chill > 0.4 and plan[0] <= 0.011 and np.diff(plan).max() <= c.RISE_JERK * DT + 1e-6
+  p.update(build_sm(experimental=False))
+  assert p.ssa.applied == 0. and p.output_a_target >= plan[-1]
+
+
+# ---------------------------------------------------------------- closed loop
+
+def test_closed_loop_clear_road_reaches_the_set_speed_gently():
+  from openpilot.selfdrive.controls.lib.tests.setspeed_sim import simulate
+  o, _ = simulate(True, 18., 21., T=30.)
+  assert 20.9 < o[-1, 1] < 21.05 and o[:, 1].max() < 21.05 and o[:, 4].max() < 0.6
+  assert abs(np.diff(o[:, 3])).max() <= c.LIFT_FALL * DT
+
+
+def test_closed_loop_the_lift_does_not_delay_the_braking():
+  """A stop 7 s away in the middle of a lift, against the same car at the same speed without the assist."""
+  from openpilot.selfdrive.controls.lib.tests.setspeed_sim import simulate
+  a, line = simulate(True, 18., 23., T=40., stop_t=5.)
+  v = float(a[100, 1])
+  b, line_b = simulate(False, v, v, T=40., stop_t=5.)
+  to_brake = [np.where(o[100:, 3] <= -1.)[0][0] for o in (a, b)]
+  assert v > 19. and to_brake[0] - to_brake[1] <= 1 and a[100:, 3].min() > b[100:, 3].min() - 0.15
+  assert a[-1, 2] - line < 0.5 and b[-1, 2] - line_b < 0.5

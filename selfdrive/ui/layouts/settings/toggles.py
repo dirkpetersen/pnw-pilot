@@ -133,6 +133,12 @@ DESCRIPTIONS = {
     "speed or when cruise goes off. Slowdowns for police, curves and the next lower limit still apply. Turn this ON to " +
     "disable it: the car then slows down again after you release the gas."
   ),
+  # ssaactive2pnw: Set Speed Assist (longitudinal_planner). Runs by default; this is the opt-OUT toggle.
+  "DisableSetSpeedAssist": tr_noop(
+    "By default, in Experimental mode the car speeds up to your set speed as long as the driving model does not want to slow " +
+    "down. It does not see stop signs or red lights: be ready to brake. It stays below the slowdowns for speed limits, police, " +
+    "curves and cars ahead. Turn this ON to disable it: the driving model then chooses the speed."
+  ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
     "switch to Experimental Mode only for tight curves, low-speed/city driving, stop lights, and when closing " +
@@ -309,6 +315,7 @@ CAR_GATED = {
   "NoFordAngleSteering": (lambda v: v.stock_acc_buttons, tr_noop("Ford F-150 Lightning only")),
   "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
+  "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -566,6 +573,13 @@ class TogglesLayout(Widget):
       "DisableGasSpeedHold": (
         lambda: tr("Disable Gas Speed Hold"),
         DESCRIPTIONS["DisableGasSpeedHold"],
+        "speed_limit.png",
+        False,
+      ),
+      # ssaactive2pnw: opt-OUT (default OFF = Set Speed Assist runs); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableSetSpeedAssist": (
+        lambda: tr("Disable Speed Assist"),
+        DESCRIPTIONS["DisableSetSpeedAssist"],
         "speed_limit.png",
         False,
       ),
@@ -940,7 +954,7 @@ class TogglesLayout(Widget):
       car_ok[param], self._grey_reason[param] = car_gate(veh, param)
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback",
-                  "DisableGasSpeedHold"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

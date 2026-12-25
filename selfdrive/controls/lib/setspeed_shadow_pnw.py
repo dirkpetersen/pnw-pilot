@@ -11,12 +11,15 @@ Copyright (c) 2024, Haibin Wen, SUNNYPILOT LLC
 "This software is licensed under a custom license requiring permission for use."
 "This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use."
 
-ssashadow2pnw: SHADOW (log-only). In Experimental mode the plan is min(mpc, model), and the model does not know the set
-speed. Set Speed Assist lifts the model's acceleration toward what Chill would do. This computes that lift and logs it; it
-returns nothing and the planner reads nothing back. Without the original's launch part (needs a radar lead under 8 m/s).
+Set Speed Assist. In Experimental mode the plan is min(mpc, model), and the model does not know the set speed. This lifts the
+model's acceleration toward what Chill would do. Without the original's launch part (needs a radar lead under 8 m/s).
 
-step() runs once per planner frame, status() feeds the "ssa" key of StopGoStatus -> ces_events. The first exception, or a
-step that stays over its CPU budget, is logged once and turns the shadow off until plannerd restarts (= for the drive).
+ssashadow2pnw: every car computes and logs the lift (the "ssa" key of StopGoStatus -> ces_events).
+ssaactive2pnw: where openpilot controls the speed, unless the toggle DisableSetSpeedAssist is ON, lift_step() also hands the
+lift to the planner, which adds it to the model's candidate before its min() with the MPC and its clips. Otherwise it returns 0.0.
+
+Once per planner frame: lift_step() before that min(), step() after the plan is final. The first exception, or a frame time that
+stays over the CPU budget, is logged once and turns both the lift and the log off until plannerd restarts (= for the drive).
 """
 import math
 import time
@@ -24,6 +27,7 @@ import time
 import numpy as np
 
 from cereal import log
+from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.constants import ModelConstants
@@ -48,6 +52,10 @@ RISE_JERK = 0.2  # m/s^3
 LIFT_FALL = 2.4  # m/s^3
 FADE_JERK = 0.3  # m/s^3
 MIN_GAP = 0.05  # m/s^2
+# the confidence ball on the screen (selfdrive/ui/onroad/confidence_ball.py): same source, filter and threshold (owner 2026-12-24)
+CONF_TAU = 0.5   # s
+CONF_GREEN = 0.5
+CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
 
 # ---- the event record (ours)
@@ -71,11 +79,21 @@ def approach_accel(v_ego: float, v_target: float, personality: int) -> float:
   return min(math.sqrt(2. * jerk * max(gap, 0.)), gap, ceiling)
 
 
+def model_confidence(probs) -> float:
+  """The value behind the ball, before its filter, from modelV2.meta.disengagePredictions. No or bad numbers = 0 = red."""
+  conf = (1. - max(probs.brakeDisengageProbs, default=1.)) * (1. - max(probs.steerOverrideProbs, default=1.))
+  return conf if math.isfinite(conf) else 0.
+
+
 class SetSpeedShadow:
   def __init__(self, dt: float = DT_MDL):
     self.dt = dt
     self.err = ""     # not empty = off for the drive
     self.over = 0     # frames in a row over the CPU budget
+    self.cpu = 0.     # s, this frame's lift_step
+    self.on = False   # the lift goes to the planner
+    self.applied = 0. # m/s^2 handed to the planner this frame
+    self.conf = FirstOrderFilter(CONF_OFF, CONF_TAU, dt)
     self.t = 0.
     self.ev: dict | None = None    # the open event
     self.last: dict | None = None  # the last closed one
@@ -94,36 +112,66 @@ class SetSpeedShadow:
 
   def _off(self, err: str) -> None:
     self.err = err
+    self.applied = 0.
+    self._reset("off")
     try:
-      cloudlog.exception(f"ssashadow2pnw: {err} -- shadow OFF for this drive, `ssa` telemetry stops; the planner is not affected")
+      cloudlog.exception(f"ssashadow2pnw: {err} -- Set Speed Assist and its log OFF for this drive; the plan goes on without a lift")
     except Exception as e:   # an observer must not stop plannerd (never restarted): ces_events gets it through `ssa.err`
       self.err += f" (log failed: {type(e).__name__})"
 
-  def step(self, sm, active: bool, long_active: bool, v_target: float, a_model: float, a_mpc: float, a_out: float,
-           a_max: float) -> None:
-    """long_active: openpilot controls the speed, not reset. active: that, in Experimental without a stop hand-off.
-    v_target: the cruise speed after every cap. a_out / a_max: the plan that was really sent and its acceleration ceiling."""
+  def lift_step(self, sm, active: bool, on: bool, v_target: float, a_model: float, a_mpc: float) -> float:
+    """-> what the planner adds to the model's acceleration, never negative, 0.0 unless `on` (or just switched off). active: Experimental, openpilot
+    controls the speed, no stop hand-off. on: not disabled by the toggle. v_target: the cruise speed after every cap."""
+    was, self.applied = self.applied, 0.
+    if self.err:
+      return 0.
+    try:
+      t0 = time.thread_time()
+      if on and not self.on and self.active:
+        self.lift, self.e2e = was, self.a_model + was   # switched on while the logged lift is up: go on from what the planner really has
+      self.on = on
+      cs = sm['carState']
+      self.model_stop = bool(sm['modelV2'].action.shouldStop)
+      if not sm['selfdriveState'].enabled:
+        self.conf.update(CONF_OFF)
+      elif sm.alive['modelV2'] and sm.valid['modelV2']:
+        self.conf.update(model_confidence(sm['modelV2'].meta.disengagePredictions))
+      else:
+        self.conf.x = 0.   # stale: not green now, not half a second later
+      if not (math.isfinite(cs.vEgo) and sm.alive['radarState']):   # no lead data is not "no lead"
+        self._reset("invalid")
+      elif active:
+        self.update(sm, cs, sm['radarState'].leadOne, float(v_target), float(a_model), float(a_mpc))
+      else:
+        self._reset("off")
+      # switched off during a lift: it goes out at the normal fall rate
+      self.applied = self.lift if on else max(0., min(self.lift, was - LIFT_FALL * self.dt))
+      self.cpu = time.thread_time() - t0
+    except Exception as e:
+      self._off(f"{type(e).__name__}: {e}"[:80])
+    return self.applied
+
+  def step(self, sm, long_active: bool, a_mpc: float, a_out: float, a_max: float) -> None:
+    """The log, after the plan is final. long_active: openpilot controls the speed, not reset. a_out / a_max: the plan that was
+    really sent and its acceleration ceiling."""
     if self.err:
       return
     try:
       t0 = time.thread_time()
       self.t += self.dt
       cs = sm['carState']
-      lead = sm['radarState'].leadOne if sm.alive['radarState'] else None
-      self.model_stop = bool(sm['modelV2'].action.shouldStop)
-      v_ego, a_out, a_max = float(cs.vEgo), float(a_out), float(a_max)
-      finite = math.isfinite(v_ego) and math.isfinite(a_out) and math.isfinite(a_max)
-      if not finite:
+      a_out, a_max = float(a_out), float(a_max)
+      self.add = 0.
+      if not (math.isfinite(cs.vEgo) and math.isfinite(a_out) and math.isfinite(a_max)):
         self._reset("invalid")
-      elif active:
-        self.update(sm, cs, lead, float(v_target), float(a_model), float(a_mpc))
-        # what the lift would have changed in the plan: the same min() and ceiling as the planner
-        self.add = max(0., min(self.a_model + self.lift, float(a_mpc), a_max) - a_out) if self.lift > 0. else 0.
       else:
-        self._reset("off")
-      if finite:
-        self._event(v_ego, a_out, long_active, bool(sm['selfdriveState'].enabled), bool(cs.brakePressed), lead)
-      self.over = self.over + 1 if time.thread_time() - t0 > BUDGET_S else 0
+        if self.lift > 0.:
+          # what the lift changes in the plan: the same min() and ceiling as the planner, against the plan without it
+          without = min(self.a_model, float(a_mpc), a_max) if self.applied > 0. else a_out
+          self.add = max(0., min(self.a_model + self.lift, float(a_mpc), a_max) - without)
+        self._event(cs.vEgo, a_out, long_active, bool(sm['selfdriveState'].enabled), bool(cs.brakePressed),
+                    sm['radarState'].leadOne if sm.alive['radarState'] else None)
+      self.over = self.over + 1 if self.cpu + time.thread_time() - t0 > BUDGET_S else 0
       if self.over >= BUDGET_FRAMES:
         raise TimeoutError(f"over {BUDGET_S * 1e3:.0f} ms CPU for {BUDGET_FRAMES} frames in a row")
     except Exception as e:
@@ -167,10 +215,12 @@ class SetSpeedShadow:
     self.fade = max(float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.])), self.fade - FADE_JERK * self.dt / max(gap, MIN_GAP))
 
     lane_change = md.meta.laneChangeState != log.LaneChangeState.off
-    target = 0. if lane_change else self.gain * self.fade * gap
+    green = self.conf.x > CONF_GREEN
+    target = 0. if lane_change or not green else self.gain * self.fade * gap
     rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
-    self.lift = max(min(target, rise), self.lift - fall)
+    # never against a stop request, not even for the frames the lift takes to fall
+    self.lift = 0. if self.model_stop else max(min(target, rise), self.lift - fall)
     self.e2e = a_model + self.lift
 
     # what holds the lift back most, "" = nothing
@@ -178,6 +228,8 @@ class SetSpeedShadow:
       self.why = "laneChange"
     elif self.model_stop and self.lift == 0.:
       self.why = "stop"
+    elif not green:
+      self.why = "confidence"
     elif gap == 0.:
       self.why = "leadMpc" if has_lead and a_mpc < pace else "noGap"
     else:
@@ -203,7 +255,7 @@ class SetSpeedShadow:
       if not (lifting or cut):
         return
       self.n += 1
-      self.ev = {"n": f"{self.salt}-{self.n}", "t0": self.t, "v0": v_ego, "gap": self.set_gap, "ld0": has_lead, "max": 0., "dv": 0.,
+      self.ev = {"n": f"{self.salt}-{self.n}", "t0": self.t, "v0": v_ego, "gap": self.set_gap, "ld0": has_lead, "app": False, "max": 0., "dv": 0.,
                  "onS": 0., "endT": self.lift_t - self.t, "vMin": v_ego, "aMin": None, "stopT": None, "mStopT": None, "drvT": None,
                  "opT": None, "leadT": None, "disT": None}
     ev = self.ev
@@ -213,6 +265,7 @@ class SetSpeedShadow:
       ev["dv"] += self.add * self.dt
       ev["onS"] += self.dt
       ev["endT"] = t
+      ev["app"] = ev["app"] or self.applied > 0.
     ev["vMin"] = min(ev["vMin"], v_ego)
     if long_active:
       ev["aMin"] = a_out if ev["aMin"] is None else min(ev["aMin"], a_out)
@@ -229,8 +282,8 @@ class SetSpeedShadow:
       st: dict = {}
       if self.active or self.why == "invalid":
         st = {"lift": round(self.lift, 3), "add": round(self.add, 3), "floor": round(self.floor, 3), "aMod": round(self.a_model, 3),
-              "gap": round(self.set_gap, 2), "gain": round(self.gain, 2), "fade": round(self.fade, 2), "stop": self.model_stop,
-              "why": self.why}
+              "gap": round(self.set_gap, 2), "gain": round(self.gain, 2), "fade": round(self.fade, 2), "conf": round(self.conf.x, 2), "stop": self.model_stop,
+              "on": self.on, "app": round(self.applied, 3), "why": self.why}
       if self.last is not None and self.t - self.closed_t < EVENT_PUB_S:
         st["ev"] = {k: round(v, 2) if isinstance(v, float) else v for k, v in self.last.items() if k != "t0"}
       return st or None

@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # standstil
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw (shadow)
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
@@ -108,7 +108,10 @@ class LongitudinalPlanner:
     self._leadloss_err_t = None   # leadlossr2pnw: monotonic time of the last logged detector failure (None = never)
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
-    self.ssa = SetSpeedShadow(self.dt)   # ssashadow2pnw: SHADOW-only Set Speed Assist (logs, never actuates)
+    self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
+    self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not read yet = no lift
+    self._ssa_read_t = -1e9
+    self._ssa_err_t = -1e9
     self._stopgo_err_t = None       # monotonic time of the last logged stopgo failure (None = never)
     self._stopgo_pub_t = -1e9
     try:
@@ -205,7 +208,7 @@ class LongitudinalPlanner:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
-        "ssa": self.ssa.status()})   # ssashadow2pnw: the previous tick's, its step runs at the end of update()
+        "ssa": self.ssa.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -225,6 +228,24 @@ class LongitudinalPlanner:
           self._model_lead_err_t = now
           cloudlog.exception(f"lead2pnw: DisableModelLeadPrediction unreadable, keeping {self.model_lead_disabled}")
     return self.model_lead_disabled
+
+  def _set_speed_assist_on(self) -> bool:
+    # ssaactive2pnw: a read failure keeps the last value (as in lead2pnw above), but no lift before the first good read. Logged every 60 s.
+    if not self.CP.openpilotLongitudinalControl:
+      return False
+    now = time.monotonic()
+    if now - self._ssa_read_t >= 1.0:
+      self._ssa_read_t = now
+      try:
+        on = not self._params.get_bool("DisableSetSpeedAssist")
+        if on != self.ssa_on:
+          cloudlog.warning(f"ssaactive2pnw: Set Speed Assist on = {on}")
+        self.ssa_on = on
+      except Exception:
+        if now - self._ssa_err_t >= 60.:
+          self._ssa_err_t = now
+          cloudlog.exception(f"ssaactive2pnw: DisableSetSpeedAssist unreadable, keeping Set Speed Assist on = {self.ssa_on}")
+    return bool(self.ssa_on)
 
   def update(self, sm):
     if len(sm['carControl'].orientationNED) == 3:
@@ -372,13 +393,18 @@ class LongitudinalPlanner:
     # handoff False is exactly the stock combine.
     experimental = bool(sm['selfdriveState'].experimentalMode)
     handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental, output_a_target_e2e)
-    output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental, handoff, output_a_target_e2e,
+    # ssaactive2pnw: Set Speed Assist lifts the model's candidate only, so the MPC (lead, every speed cap) and the clips below still bound it.
+    # 0.0 when disabled or with stock ACC: the candidate is then the model's own value, untouched.
+    long_active = self.CP.openpilotLongitudinalControl and not reset_state
+    lift = self.ssa.lift_step(sm, active=long_active and experimental and not handoff, on=self._set_speed_assist_on(), v_target=v_cruise,
+                              a_model=output_a_target_e2e, a_mpc=output_a_target_mpc)
+    a_e2e = output_a_target_e2e + lift if lift > 0. else output_a_target_e2e
+    output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(should_stop)
     if e2e_binds:
       self.mpc.source = LongitudinalPlanSource.e2e
-    self._stopgo_publish(sm, output_a_target_mpc, output_should_stop_mpc, output_should_stop_e2e)
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
@@ -393,10 +419,9 @@ class LongitudinalPlanner:
     self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego))
     self.prev_accel_clip = accel_clip
 
-    # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back
-    long_active = self.CP.openpilotLongitudinalControl and not reset_state
-    self.ssa.step(sm, active=long_active and experimental and not handoff, long_active=long_active, v_target=v_cruise,
-                  a_model=output_a_target_e2e, a_mpc=output_a_target_mpc, a_out=self.output_a_target, a_max=accel_clip[1])
+    # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back into this plan
+    self.ssa.step(sm, long_active=long_active, a_mpc=output_a_target_mpc, a_out=self.output_a_target, a_max=accel_clip[1])
+    self._stopgo_publish(sm, output_a_target_mpc, output_should_stop_mpc, output_should_stop_e2e)
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
