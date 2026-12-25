@@ -237,7 +237,10 @@ class LongitudinalPlanner:
     if now - self._ssa_read_t >= 1.0:
       self._ssa_read_t = now
       try:
-        on = not self._params.get_bool("DisableSetSpeedAssist")
+        off = self._params.get("DisableSetSpeedAssist")   # not get_bool: that reads an unreadable file as False = run
+        if off is None:
+          raise OSError("empty or unreadable")   # manager writes the default at every start
+        on = not off
         if on != self.ssa_on:
           cloudlog.warning(f"ssaactive2pnw: Set Speed Assist on = {on}")
         self.ssa_on = on

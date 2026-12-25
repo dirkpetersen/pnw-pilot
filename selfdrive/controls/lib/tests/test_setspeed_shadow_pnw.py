@@ -25,8 +25,8 @@ SETTLE = round(2. / (c.RISE_JERK * DT)) + 10
 
 
 class SM(dict):
-  alive = dict.fromkeys(("radarState", "modelV2", "mapdOut"), True) | {"mapdOut": False}
-  valid = dict.fromkeys(("radarState", "modelV2", "carState"), True)
+  alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False}
+  valid = dict(alive)
 
 
 def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_change=False, lead=None, brake=False, a_model=0., v_cruise=30.,
@@ -407,8 +407,8 @@ def test_a_slow_shadow_turns_itself_off(logs, monkeypatch):
     return clock[0]
   slow = [c.BUDGET_S * 1.1]
   monkeypatch.setattr(c.time, "thread_time", tick)
-  for i in range(200):                              # single slow frames are fine
-    slow[0] = c.BUDGET_S * (0.4 if i % c.BUDGET_FRAMES == 0 else 1.1)
+  for i in range(200):                              # not in a row is fine; a frame is its lift_step and the step before it
+    slow[0] = c.BUDGET_S * (0.4 if i % c.BUDGET_FRAMES < 2 else 1.1)
     frame(s, build_sm())
   assert not s.err and not logs()
   for _ in range(c.BUDGET_FRAMES + 1):
@@ -585,15 +585,38 @@ def test_an_error_or_a_cpu_overrun_gives_zero_at_once_and_stays_off(monkeypatch,
   clock = iter(np.arange(1e6) * c.BUDGET_S)
   monkeypatch.setattr(c.time, "thread_time", lambda: next(clock))
   got = [frame(s, build_sm(), on=True) for _ in range(c.BUDGET_FRAMES + 5)]
-  assert "TimeoutError" in s.err and got[c.BUDGET_FRAMES - 1] > 0. and got[c.BUDGET_FRAMES:] == [0.] * 5
+  assert "TimeoutError" in s.err and min(got[:-6]) > 0. and got[-6:] == [0.] * 6
 
 
-@pytest.mark.parametrize("dead, why", [("radarState", "invalid"), ("modelV2", "confidence")])
-def test_no_lift_without_lead_data_or_with_a_stale_model(monkeypatch, dead, why):
+@pytest.mark.parametrize("what", ["alive", "valid"])
+@pytest.mark.parametrize("service", ["modelV2", "radarState", "carState", "controlsState", "selfdriveState"])
+def test_a_dead_or_invalid_input_gives_zero_on_that_frame(monkeypatch, service, what):
+  s = green()
+  assert drive(s, 200, build_sm())[-1] > 0.4
+  monkeypatch.setattr(SM, what, {**getattr(SM, what), service: False})
+  assert drive(s, 1, build_sm())[0] == 0. and s.why == s.status()["why"] == "invalid" and s.conf.x == 0.
+  monkeypatch.undo()
+  assert not drive(s, 6, build_sm()).any()                             # and the ball has to turn green again first
+
+
+@pytest.mark.parametrize("what", ["enabled", "brakePressed", "regenBraking", "gasPressed", "forceDecel"])
+def test_driver_disengage_and_forced_slowdown_give_zero_on_that_frame(what):
+  s = green()
+  assert drive(s, 200, build_sm())[-1] > 0.4
+  sm = build_sm()
+  where = {"enabled": "selfdriveState", "forceDecel": "controlsState"}.get(what, "carState")
+  setattr(sm[where], what, what != "enabled")
+  assert drive(s, 1, sm)[0] == 0. and s.why == "off"
+
+
+@pytest.mark.parametrize("model", [0.1, 0.3, 0.6, 1.])
+def test_the_sum_stays_at_the_floor_when_the_model_speeds_up_itself(model):
   s = green()
   drive(s, 200, build_sm())
-  monkeypatch.setattr(SM, "alive", {**SM.alive, dead: False})
-  assert drive(s, 6, build_sm())[-1] == 0. and s.why == why
+  assert s.e2e == pytest.approx(0.5) == s.floor
+  for _ in range(5):
+    lift = drive(s, 1, build_sm(), a_model=model)[0]
+    assert model + lift <= max(0.5, model) + 1e-9
 
 
 # ---------------------------------------------------------------- the confidence ball
@@ -641,10 +664,11 @@ def test_every_other_reason_keeps_its_fast_end_without_green(sm_kw, kw, step):
   assert drive(s, 1, build_sm(conf=0.4, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
 
 
-@pytest.mark.parametrize("probs", [[], [math.nan] * 5, [1.] * 5])
-def test_unknown_confidence_is_not_green(probs):
+@pytest.mark.parametrize("field", ["brakeDisengageProbs", "steerOverrideProbs"])
+@pytest.mark.parametrize("probs", [[], [math.nan] * 5, [0., 0., math.nan, 0., 0.], [0., math.inf], [2.] * 5, [0., -5.], [1.] * 5])
+def test_unknown_confidence_is_not_green(probs, field):
   sm = build_sm()
-  sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs = probs
+  setattr(sm['modelV2'].meta.disengagePredictions, field, probs)
   assert c.model_confidence(sm['modelV2'].meta.disengagePredictions) == 0.
   assert not drive(SetSpeedShadow(DT), 100, sm).any()
 
@@ -669,7 +693,7 @@ def _truck():
 class _Params:
   value: object = False
 
-  def get_bool(self, key):
+  def get(self, key):
     assert key == "DisableSetSpeedAssist"
     if isinstance(self.value, Exception):
       raise self.value
@@ -684,15 +708,14 @@ def test_toggle_is_read_live_keeps_the_last_value_and_no_lift_before_the_first_r
   monkeypatch.setattr(lp.cloudlog, "exception", lambda m, *a, **k: said.append(m))
   p = _planner()
   p._params = _Params()
-  p._params.value = OSError("params gone")
 
   def read(v):
     p._params.value = v
     now[0] += 1.1
     return p._set_speed_assist_on()
-  assert read(OSError("x")) is False and len(said) == 1               # never read: no lift, logged
-  assert read(False) is True and read(OSError("x")) is True           # default 0 = it runs; a failure keeps it
-  assert read(True) is False and read(OSError("x")) is False
+  assert read(None) is False and read(OSError("x")) is False and len(said) == 1   # never read: no lift, logged
+  assert read(False) is True and read(OSError("x")) is True and read(None) is True           # default 0 = it runs; a failure keeps it
+  assert read(True) is False and read(None) is False
   assert read(False) is True
   now[0] += 60.
   assert read(OSError("x")) is True and len(said) == 2               # logged again after a minute, not every second
@@ -760,3 +783,15 @@ def test_closed_loop_the_lift_does_not_delay_the_braking():
   to_brake = [np.where(o[100:, 3] <= -1.)[0][0] for o in (a, b)]
   assert v > 19. and to_brake[0] - to_brake[1] <= 1 and a[100:, 3].min() > b[100:, 3].min() - 0.15
   assert a[-1, 2] - line < 0.5 and b[-1, 2] - line_b < 0.5
+
+
+def test_an_unreadable_param_file_is_not_the_default(tmp_path, monkeypatch):
+  """The real binding: an empty or missing file gives None from get(), but False = "run it" from get_bool()."""
+  from openpilot.common.params import Params
+  real = Params(str(tmp_path))
+  p = _planner()
+  p._params = real
+  assert real.get_bool("DisableSetSpeedAssist") is False and p._set_speed_assist_on() is False
+  real.put_bool("DisableSetSpeedAssist", False)
+  p._ssa_read_t = -1e9
+  assert p._set_speed_assist_on() is True

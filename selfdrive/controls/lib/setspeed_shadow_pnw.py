@@ -56,6 +56,7 @@ MIN_GAP = 0.05  # m/s^2
 CONF_TAU = 0.5   # s
 CONF_GREEN = 0.5
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
+INPUTS = ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState')   # dead or invalid: no lift on that frame
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
 
 # ---- the event record (ours)
@@ -80,9 +81,11 @@ def approach_accel(v_ego: float, v_target: float, personality: int) -> float:
 
 
 def model_confidence(probs) -> float:
-  """The value behind the ball, before its filter, from modelV2.meta.disengagePredictions. No or bad numbers = 0 = red."""
-  conf = (1. - max(probs.brakeDisengageProbs, default=1.)) * (1. - max(probs.steerOverrideProbs, default=1.))
-  return conf if math.isfinite(conf) else 0.
+  """The value behind the ball, before its filter, from modelV2.meta.disengagePredictions. Anything missing or not a probability = 0 = red."""
+  brake, steer = list(probs.brakeDisengageProbs), list(probs.steerOverrideProbs)
+  if not (brake and steer and all(0. <= p <= 1. for p in brake + steer)):
+    return 0.
+  return (1. - max(brake)) * (1. - max(steer))
 
 
 class SetSpeedShadow:
@@ -90,7 +93,7 @@ class SetSpeedShadow:
     self.dt = dt
     self.err = ""     # not empty = off for the drive
     self.over = 0     # frames in a row over the CPU budget
-    self.cpu = 0.     # s, this frame's lift_step
+    self.cpu = 0.     # s, the last frame's step
     self.on = False   # the lift goes to the planner
     self.applied = 0. # m/s^2 handed to the planner this frame
     self.conf = FirstOrderFilter(CONF_OFF, CONF_TAU, dt)
@@ -100,7 +103,7 @@ class SetSpeedShadow:
     self.n = 0
     # like SteerEvent's evId: a counter alone would repeat after a plannerd restart
     self.salt = format(int(time.monotonic() * 1000) & 0xFFFFFF, "x")
-    self.model_stop = self.stale = False
+    self.model_stop = False
     self.lift_t = self.closed_t = -math.inf
     self._reset("off")
 
@@ -132,22 +135,23 @@ class SetSpeedShadow:
       self.on = on
       cs = sm['carState']
       self.model_stop = bool(sm['modelV2'].action.shouldStop)
-      self.stale = not (sm.alive['modelV2'] and sm.valid['modelV2'])
-      if not sm['selfdriveState'].enabled:
-        self.conf.update(CONF_OFF)
-      elif not self.stale:
-        self.conf.update(model_confidence(sm['modelV2'].meta.disengagePredictions))
+      ok = math.isfinite(cs.vEgo) and all(sm.alive[k] and sm.valid[k] for k in INPUTS)
+      enabled = sm['selfdriveState'].enabled
+      if not ok:
+        self.conf.x = 0.   # unknown: not green now, not half a second later
       else:
-        self.conf.x = 0.   # stale: not green now, not half a second later
-      if not (math.isfinite(cs.vEgo) and sm.alive['radarState']):   # no lead data is not "no lead"
+        self.conf.update(model_confidence(sm['modelV2'].meta.disengagePredictions) if enabled else CONF_OFF)
+      if not ok:
         self._reset("invalid")
-      elif active:
+      elif active and enabled and not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel):
         self.update(sm, cs, sm['radarState'].leadOne, float(v_target), float(a_model), float(a_mpc))
       else:
         self._reset("off")
       # switched off during a lift: it goes out at the normal fall rate
       self.applied = self.lift if on else max(0., min(self.lift, was - LIFT_FALL * self.dt))
-      self.cpu = time.thread_time() - t0
+      self.over = self.over + 1 if time.thread_time() - t0 + self.cpu > BUDGET_S else 0
+      if self.over >= BUDGET_FRAMES:   # tripped here, so that this frame already has no lift
+        raise TimeoutError(f"over {BUDGET_S * 1e3:.0f} ms CPU for {BUDGET_FRAMES} frames in a row")
     except Exception as e:
       self._off(f"{type(e).__name__}: {e}"[:80])
     return self.applied
@@ -172,9 +176,7 @@ class SetSpeedShadow:
           self.add = max(0., min(self.a_model + self.lift, float(a_mpc), a_max) - without)
         self._event(cs.vEgo, a_out, long_active, bool(sm['selfdriveState'].enabled), bool(cs.brakePressed),
                     sm['radarState'].leadOne if sm.alive['radarState'] else None)
-      self.over = self.over + 1 if self.cpu + time.thread_time() - t0 > BUDGET_S else 0
-      if self.over >= BUDGET_FRAMES:
-        raise TimeoutError(f"over {BUDGET_S * 1e3:.0f} ms CPU for {BUDGET_FRAMES} frames in a row")
+      self.cpu = time.thread_time() - t0
     except Exception as e:
       self._off(f"{type(e).__name__}: {e}"[:80])
 
@@ -217,10 +219,11 @@ class SetSpeedShadow:
 
     lane_change = md.meta.laneChangeState != log.LaneChangeState.off
     green = self.conf.x > CONF_GREEN
-    target = 0. if lane_change or self.stale else self.gain * self.fade * gap
+    target = 0. if lane_change else self.gain * self.fade * gap
     rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
-    lift = max(min(target, rise), self.lift - fall)
+    # the sum falls, not only the lift: when the model speeds up itself the lift gives way at once
+    lift = max(min(target, rise), min(self.lift, self.e2e - a_model) - fall)
     if not green:   # the ball flickers: alone it only eases the lift off, every other reason keeps its fast end
       lift = max(0., min(lift, self.lift - FADE_JERK * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
