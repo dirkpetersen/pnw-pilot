@@ -290,7 +290,10 @@ DESCRIPTIONS = {
   "DisableFordLaneChangeDisplay": tr_noop(
     "By default the truck's own cluster shows openpilot's lane changes: ready, waiting for the lane change, and changing lanes, " +
     "left or right. Turn this ON to disable it, then the cluster gets only what Ford's camera sends. Display only, it never " +
-    "affects steering. CAN FD Fords (F-150 Lightning) only. Takes effect after a reboot of the comma or a full ignition-off."
+    "affects steering. F-150 Lightning only. " +
+    "It is set in the panda when openpilot starts with the car, so it takes effect after a reboot of the comma or a " +
+    "full ignition-off. Parked and charging, the truck stays on, so shifting into Drive does not apply it. " +
+    "The row shows whether the running drive has it."
   ),
   # toggles2pnw: troubleshooting switch for everything the comma WRITES to the Ford over CAN that is not driving control.
   "DisableFordConvenience": tr_noop(
@@ -325,7 +328,7 @@ CAR_GATED = {
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
-  "DisableFordLaneChangeDisplay": (lambda v: v.ford_lane_change_display, tr_noop("CAN FD Ford (F-150 Lightning) only")),
+  "DisableFordLaneChangeDisplay": (lambda v: v.ford_lane_change_display, tr_noop("F-150 Lightning only")),
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
@@ -343,24 +346,26 @@ def sleep_status_text(disabled: bool, raw) -> str:
 
 
 FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FALLBACK
+FORD_SAFETY_LANE_CHANGE_UI = 0x4000  # lanechgui2pnw: opendbc FordSafetyFlags.LANE_CHANGE_UI
 
 
-def lka_fallback_status(toggle_on: bool, started: bool, panda_states) -> tuple[str, str]:
+def lka_fallback_status(toggle_on: bool, started: bool, panda_states, bit: int = FORD_SAFETY_LKA_FALLBACK) -> tuple[str, str]:
   """lkafwd2pnw: (title word, Status line) from what the RUNNING panda has, against the toggle. The bit is set at car init
   (opendbc ford/interface.py) and the truck stays on while parked and charging, so a changed toggle can wait a long time:
   say so, never hide it. Offroad the panda runs no car safety, so there is nothing live to compare. The title word is
   short on purpose: the title shares one line with the switch (test_lka_fallback_title_fits_next_to_the_switch).
-  panda_states None or empty = no live, valid pandaStates (an error, never "off")."""
+  panda_states None or empty = no live, valid pandaStates (an error, never "off").
+  lanechgui2pnw uses it too, with its own bit; for an opt-out toggle_on is the FEATURE being wanted, not the switch."""
   if not started:
     return ("later", tr("on, takes effect at the next drive start")) if toggle_on else ("", tr("off"))
   if not panda_states:
     return "error", tr("error no live panda state")
   try:
     ford = [s for s in panda_states if s.safetyModel == "ford"]  # compare the enum, never str() it
-    active = any(int(s.safetyParam) & FORD_SAFETY_LKA_FALLBACK for s in ford)
+    active = any(int(s.safetyParam) & bit for s in ford)
   except (AttributeError, TypeError, ValueError) as e:
     return "error", f"error panda state unreadable ({e})"
-  if not ford:  # openpilot disabled (noOutput), card still starting, or another car: 0x2000 means nothing here
+  if not ford:  # openpilot disabled (noOutput), card still starting, or another car: the bit means nothing here
     if toggle_on:
       return "idle", tr("not active: the panda does not run Ford safety this drive (openpilot off, starting, or another car)")
     return "", tr("off")
@@ -390,8 +395,7 @@ class TogglesLayout(Widget):
     self._cdb_text_v = cdb_status.STARTING_TEXT
     self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
     self._sleep_text_v = ""
-    self._lkafb_read_at = -1e9  # lkafwd2pnw: throttle for the status line
-    self._lkafb_text = ("", "")
+    self._ford_bit_text: dict[str, tuple[float, tuple[str, str]]] = {}  # lkafwd2pnw / lanechgui2pnw: param -> (read at, status)
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
@@ -644,10 +648,10 @@ class TogglesLayout(Widget):
         "chffr_wheel.png",
         False,
       ),
-      # lanechgui2pnw: opt-OUT; greyed (CAR_GATED, PnwVehicle.ford_lane_change_display) off a CAN FD Ford. Read once at car init (a
+      # lanechgui2pnw: opt-OUT; greyed (CAR_GATED, PnwVehicle.ford_lane_change_display) off the Lightning. Read once at car init (a
       # panda safety-param bit), so it applies at the next drive start; needs_restart stays False like AllowFordLkaFallback.
       "DisableFordLaneChangeDisplay": (
-        lambda: tr("Disable Lane Change Display"),
+        lambda: tr("Disable Lane Change Display") + self._lane_change_display_title_suffix(),
         DESCRIPTIONS["DisableFordLaneChangeDisplay"],
         "chffr_wheel.png",
         False,
@@ -809,6 +813,9 @@ class TogglesLayout(Widget):
       if param == "AllowFordLkaFallback":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
                                + self._grey_suffix("AllowFordLkaFallback"))
+      if param == "DisableFordLaneChangeDisplay":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: display " + self._lane_change_display_status()[1]
+                               + self._grey_suffix("DisableFordLaneChangeDisplay"))
 
       if param == "DisableCurveDbAutoInstall":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableCurveDbAutoInstall"]) + "\n\nStatus: " + self._curvedb_text())
@@ -880,24 +887,38 @@ class TogglesLayout(Widget):
         self._sleep_text_v = f"error status unavailable ({e})"
     return self._sleep_text_v
 
-  def _lka_fallback_status(self) -> tuple[str, str]:
-    """lkafwd2pnw: the toggle against the live panda safety param of this drive, re-read at most every 2 s."""
+  def _ford_bit_status(self, param: str, bit: int, opt_out: bool = False) -> tuple[str, str]:
+    """lkafwd2pnw / lanechgui2pnw: the toggle against the live panda safety param of this drive, re-read at most every 2 s."""
     now = time.monotonic()
-    if now - self._lkafb_read_at > 2.0:
-      self._lkafb_read_at = now
+    read_at, status = self._ford_bit_text.get(param, (-1e9, ("", "")))
+    if now - read_at > 2.0:
       sm = ui_state.sm
       states = list(sm["pandaStates"]) if sm.alive["pandaStates"] and sm.valid["pandaStates"] else None
       try:
-        self._lkafb_text = lka_fallback_status(self._params.get_bool("AllowFordLkaFallback"), ui_state.started, states)
+        status = lka_fallback_status(self._params.get_bool(param) != opt_out, ui_state.started, states, bit)
       except UnknownKeyName as e:
-        self._lkafb_text = ("error", f"error status unavailable ({e})")
-    return self._lkafb_text
+        status = ("error", f"error status unavailable ({e})")
+      self._ford_bit_text[param] = (now, status)
+    return status
+
+  def _lka_fallback_status(self) -> tuple[str, str]:
+    return self._ford_bit_status("AllowFordLkaFallback", FORD_SAFETY_LKA_FALLBACK)
 
   def _lka_fallback_text(self) -> str:
     return self._lka_fallback_status()[1]
 
   def _lka_fallback_title_suffix(self) -> str:
     word = self._lka_fallback_status()[0]
+    return f" - {word}" if word else ""
+
+  def _lane_change_display_status(self) -> tuple[str, str]:
+    """(title word, text) of the DISPLAY, not of the switch. On another car the feature never runs, whatever the switch says."""
+    if self._grey_reason.get("DisableFordLaneChangeDisplay"):
+      return "", tr("off")
+    return self._ford_bit_status("DisableFordLaneChangeDisplay", FORD_SAFETY_LANE_CHANGE_UI, opt_out=True)
+
+  def _lane_change_display_title_suffix(self) -> str:
+    word = self._lane_change_display_status()[0]
     return f" - {word}" if word else ""
 
   def _tailscale_title_suffix(self) -> str:
@@ -1036,8 +1057,7 @@ class TogglesLayout(Widget):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
     self._params.put_bool(param, state)
-    if param == "AllowFordLkaFallback":
-      self._lkafb_read_at = -1e9  # lkafwd2pnw: show the new state at once, not up to 2 s later
+    self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

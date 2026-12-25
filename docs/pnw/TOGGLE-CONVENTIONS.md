@@ -61,7 +61,7 @@ Stock openpilot toggles keep their stock semantics (see the audit table) and are
 
 - One table, `CAR_GATED` in `selfdrive/ui/layouts/settings/toggles.py`: `param -> (capability predicate on PnwVehicle,
   reason)`. `car_gate(veh, param)` is the pure function behind it; `_update_toggles` applies it. Rows today:
-  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (CAN FD Fords), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control),
+  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (Lightning), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control),
   `NudgeForLaneChange` (both cars), `DisengageOnBrake` (both cars, plus its MADS-panda condition). The reason is
   appended to the description (`Greyed out: Ford F-150 Lightning only.`).
 - Greying is **display only**. The stored param is never written by it. Two older forced *displays* are kept as they were

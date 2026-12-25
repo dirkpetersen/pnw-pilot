@@ -36,7 +36,7 @@ OPERABLE_ON = {
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
-  "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: same cars
+  "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: Lightning only, not every CAN FD Ford
 }
 # owner 2026-10-04: affects only the Lightning but is settable on EVERY car (set in advance, before the first start in the truck)
 SETTABLE_EVERYWHERE = "DisableFordConvenience"
@@ -112,7 +112,8 @@ def run_update(monkeypatch, car, stored=None, op_long=False):
 def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   stored = {"DisableCoopSteer": True, "TeslaCommaOverridesFsd": True,
             "DisableEverDrive": True, "DisableFordSignSpeedLimit": True, "DisableMapdCarGps": True, "DisableFordConvenience": True,
-            "DisableSharpTurnHandsAlert": True, "FordAngleLateral": False, "AllowFordLkaFallback": True}
+            "DisableSharpTurnHandsAlert": True, "FordAngleLateral": False, "AllowFordLkaFallback": True,
+            "DisableFordLaneChangeDisplay": True}
   me, params = run_update(monkeypatch, car, dict(stored))
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
@@ -127,7 +128,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   assert me._toggles[SETTABLE_EVERYWHERE].enabled is True
   assert params.writes == [], "greying is display only: the stored params are never written"
   for k in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
-            "DisableFordConvenience", "DisableSharpTurnHandsAlert", "AllowFordLkaFallback"):
+            "DisableFordConvenience", "DisableSharpTurnHandsAlert", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay"):
     assert params.vals[k] is True
 
 
@@ -135,7 +136,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
 def test_unknown_car_leaves_everything_enabled_and_unforced(monkeypatch, car):
   me, params = run_update(monkeypatch, car)
   for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableFordConvenience",
-                "NoFordAngleSteering", "NudgeForLaneChange"):
+                "NoFordAngleSteering", "NudgeForLaneChange", "DisableFordLaneChangeDisplay"):
     assert me._toggles[param].enabled is True, param
   assert me._toggles["NoFordAngleSteering"].state is False, "an unknown car must not paint 'no angle steering' ON"
   assert me._toggles["NudgeForLaneChange"].state is False
@@ -309,7 +310,12 @@ def test_lane_change_display_row_is_an_opt_out_and_says_when_it_applies():
   import inspect
   import re
   from pathlib import Path
+  from openpilot.common.params import Params
   p = "DisableFordLaneChangeDisplay"
+  assert Params().get_default_value(p) is False  # the COMPILED default, which manager seeds; the header alone does not prove it
+  assert "Parked and charging" in T.DESCRIPTIONS[p]
+  other_canfd = PnwVehicle(cp("FORD_F_150_MK14", "ford", flags=1))
+  assert T.car_gate(other_canfd, p) == (False, "F-150 Lightning only") and T.car_gate(other_canfd, "AllowFordLkaFallback")[0]
   hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
   assert re.search(r'\{"' + p + r'", \{PERSISTENT, BOOL, "0"\}\}', hdr)
   assert "Turn this ON to disable it" in T.DESCRIPTIONS[p] and "reboot of the comma or a full ignition-off" in T.DESCRIPTIONS[p]
@@ -385,8 +391,51 @@ def test_lka_fallback_reads_only_live_and_valid_panda_states(monkeypatch, alive,
   sm.alive, sm.valid = {"pandaStates": alive}, {"pandaStates": valid}
   fake = SimpleNamespace(started=True, sm=sm)
   monkeypatch.setattr(T, "ui_state", fake)
-  me = SimpleNamespace(_params=SimpleNamespace(get_bool=lambda k: True), _lkafb_read_at=-1e9, _lkafb_text=("", ""))
-  assert T.TogglesLayout._lka_fallback_status(me)[0] == want
+  me = SimpleNamespace(_params=SimpleNamespace(get_bool=lambda k: True), _ford_bit_text={})
+  assert T.TogglesLayout._ford_bit_status(me, "AllowFordLkaFallback", T.FORD_SAFETY_LKA_FALLBACK)[0] == want
+
+
+DISPLAY_ON, DISPLAY_OFF = _panda("ford", 2 | 0x4000), _panda("ford", 2 | 0x2000)  # 0x2000: another feature's bit
+
+
+def _display_row(monkeypatch, disabled, states, started=True, grey=None):
+  """The real title and status methods of the row, on a fake panda."""
+  class FakeSM(dict):
+    pass
+  sm = FakeSM(pandaStates=states)
+  sm.alive, sm.valid = {"pandaStates": True}, {"pandaStates": True}
+  monkeypatch.setattr(T, "ui_state", SimpleNamespace(started=started, sm=sm))
+  me = T.TogglesLayout.__new__(T.TogglesLayout)
+  me._params = _Params({"DisableFordLaneChangeDisplay": disabled})
+  me._ford_bit_text, me._grey_reason = {}, {"DisableFordLaneChangeDisplay": grey}
+  return me
+
+
+@pytest.mark.parametrize("disabled, states, started, title, text", [
+  (False, DISPLAY_ON, True, " - active", "active"),
+  (True, DISPLAY_OFF, True, "", "off"),
+  (True, DISPLAY_ON, True, " - still on", "still active until a reboot or full ignition-off"),  # parked + charging
+  (False, DISPLAY_OFF, True, " - later", "takes effect after a reboot or full ignition-off"),
+  (False, DISPLAY_OFF, False, " - later", "on, takes effect at the next drive start"),
+  (True, DISPLAY_ON, False, "", "off"),
+])
+def test_lane_change_display_row_shows_what_the_panda_runs(monkeypatch, disabled, states, started, title, text):
+  me = _display_row(monkeypatch, disabled, states, started)
+  assert me._lane_change_display_title_suffix() == title
+  assert me._lane_change_display_status()[1] == text
+
+
+def test_lane_change_display_row_claims_nothing_on_another_car(monkeypatch):
+  me = _display_row(monkeypatch, False, _panda("tesla", 0x4000), grey="F-150 Lightning only")
+  assert me._lane_change_display_title_suffix() == "" and me._lane_change_display_status()[1] == "off"
+
+
+def test_a_tap_on_the_switch_shows_the_new_state_at_once(monkeypatch):
+  me = _display_row(monkeypatch, False, DISPLAY_ON)
+  me._toggle_defs = {"DisableFordLaneChangeDisplay": (None, None, None, False)}
+  assert me._lane_change_display_title_suffix() == " - active"
+  me._toggle_callback(True, "DisableFordLaneChangeDisplay")
+  assert me._lane_change_display_title_suffix() == " - still on"
 
 
 def test_lka_fallback_title_fits_next_to_the_switch():
@@ -406,8 +455,9 @@ def test_lka_fallback_title_fits_next_to_the_switch():
   words = _every_lka_word()
   assert words == {"", "active", "later", "still on", "idle", "error"}, words
   for w in words:
-    title = "Allow Ford lane keeping as fallback" + (f" - {w}" if w else "")
-    assert font.getlength(title) <= room, title
+    for title in ("Allow Ford lane keeping as fallback" + (f" - {w}" if w else ""),
+                  "Disable Lane Change Display" + (f" - {w}" if w else "")):
+      assert font.getlength(title) <= room, title
 
 
 def test_set_speed_assist_row_follows_a_switched_alpha_long(monkeypatch):
