@@ -1785,7 +1785,13 @@ class SpeedAdjustController:
       self._zone_target = None
       self._zone_elapsed = 0.0
     if target < self._cap_out:
-      self._cap_out = max(target, self._cap_out - CAP_SLEW * dt)
+      start = self._cap_out
+      if self._long_ok and engaged and self._ovr != "baseline" and v_cruise_set >= MIN_CAP:
+        # capwind2pnw: a target above the set (a police cap, a re-engage at a lower set) leaves the ramp above it, and slowing
+        # then did nothing until it was back at the set. Not on stock ACC: there the ramp is the floor that tells a driver SET-
+        # from our own taps. Not on a standby reading (~0) or the first engaged tick: that would throw the ramp away.
+        start = min(start, v_cruise_set)
+      self._cap_out = max(target, start - CAP_SLEW * dt)
     else:
       self._cap_out = min(target, self._cap_out + CAP_SLEW * dt)
     out = max(0.0, min(v_cruise, self._cap_out))   # reduce-only — never raise above the driver's set
