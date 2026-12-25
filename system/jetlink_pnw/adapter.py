@@ -27,6 +27,7 @@ PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0x
 
 READY = Path("/dev/shm/pnw_jetlink_shadow")   # beat() of jetlink_shadowd while it has a link: modeld copies no frame without it
 BEAT_S = 3.0           # longer than one wait for a frame and one ping; older, and its writer is dead or hangs
+RUNS = "the big model runs"   # the start of the beat() text while answers come and are good; ui_mark() looks for it
 DRAW_CUT = Path("/dev/shm/pnw_jetlink_draw_cut")   # there while the USB-C port's current limit is 0. tmpfs, so gone at a reboot, like the limit
 RETRY_S = 60.0         # after a process of ours failed: manager starts it again at once, twice a second
 ROOT_RETRY_S = 10.0    # after the current limit could not be set
@@ -377,6 +378,25 @@ def hooks():
     if _hooks is None:
       _hooks = _make_hooks()
     return _hooks
+
+
+# -- the mark on the driving screen ---------------------------------------------------
+
+def ui_mark(params) -> str | None:
+  """"runs", "dropped" (there is a link, but no good answers), "no link", or None: the toggle is off, or the car has no Jetlink or is not
+  identified yet. Raises when the state cannot be read. Cheap: the UI asks once a second, so it does not ask the start lock why."""
+  if not params.get_bool(TOGGLE):
+    return None
+  cp_bytes = params.get("CarParams")
+  if not cp_bytes or _car_block(cp_bytes) is not None:
+    return None
+  try:
+    text = READY.read_text()   # before link_is_up(), to which every error is "no link"
+  except FileNotFoundError:
+    return "no link"
+  if not link_is_up():
+    return "no link"
+  return "runs" if text.startswith(RUNS) else "dropped"
 
 
 # -- the settings row ---------------------------------------------------------------

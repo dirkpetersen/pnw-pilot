@@ -131,7 +131,7 @@ def answer(shadow: Shadow, sock, pm) -> None:
       pm.send("customReserved15", msg)
       said, shadow.longest = r.dropReason, 0.0
     answers += 1
-    J.beat(f"{r.dropReason or 'the big model runs'}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")
+    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")
 
 
 def run() -> None:

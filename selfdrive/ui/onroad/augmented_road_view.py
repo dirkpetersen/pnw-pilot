@@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.onroad.speed_limit import SpeedLimitRenderer  # mapd
 from openpilot.selfdrive.ui.onroad.ces_status import CesStatusRenderer  # ces2xnor
 from openpilot.selfdrive.ui.onroad.location_services_status import LocationServicesStatusRenderer  # location2pnw
 from openpilot.selfdrive.ui.onroad.everdrive_status import EverDriveStatusRenderer  # everdrive2pnw
+from openpilot.selfdrive.ui.onroad.jetlink_mark import JetlinkMarkRenderer  # jlmark2pnw
 from openpilot.selfdrive.ui.onroad.confidence_ball import ConfidenceBallRenderer  # ball2pnw
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
@@ -57,6 +58,7 @@ class AugmentedRoadView(CameraView):
     self.ces_status_renderer = CesStatusRenderer()  # ces2xnor
     self.location_services_renderer = LocationServicesStatusRenderer()  # location2pnw (lower-left)
     self.everdrive_status_renderer = EverDriveStatusRenderer()  # everdrive2pnw (lower-right, below CES)
+    self.jetlink_mark_renderer = JetlinkMarkRenderer()  # jlmark2pnw (bottom right, below every box)
     self.confidence_ball_renderer = ConfidenceBallRenderer()  # ball2pnw (right edge, behind CES overlay)
 
     # debug
@@ -106,6 +108,7 @@ class AugmentedRoadView(CameraView):
     self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
     self.ces_status_renderer.render(self._content_rect)  # ces2xnor
     self.everdrive_status_renderer.render(self._content_rect)  # everdrive2pnw (lower-right, below CES)
+    self.jetlink_mark_renderer.render(self._content_rect)  # jlmark2pnw (before the alerts: a full-screen one covers it)
     # juiceprice2pnw: the green price banner yields to the red speed-limit warning (drawn above, so read it here)
     self.location_services_renderer.speed_warning_active = self.speed_limit_renderer.warning_active()
     self.location_services_renderer.render(self._content_rect)  # location2pnw (lower-left)

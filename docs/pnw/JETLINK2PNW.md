@@ -74,6 +74,19 @@ compression, and at 1 Hz in the qlog.
 A step in `missed` is a gap in the big model's history, so do not compare the frames just after one. The big model's acceleration
 is smoothed over its own last value, the same as the small one's.
 
+## The "JL" mark on the driving screen
+
+A tiny "JL" at the bottom right (comma 3X layout), read once a second (`ui_mark()` in `adapter.py`, `selfdrive/ui/onroad/jetlink_mark.py`):
+
+| Colour | Meaning |
+|--------|---------|
+| none | the toggle is off, the car has no Jetlink (Tesla), or the car is not identified yet |
+| green | the link is up and the big model answers. The small model still drives |
+| orange | the link is up, but there are no good answers (dropped, or no frame yet), or the state cannot be read (then one line in the log) |
+| grey | no link: no computer, Jetlink refuses to run, or the last heartbeat is older than 3 s |
+
+Green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
+
 ## Toggle OFF (default)
 
 No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change. modeld reads one param at its start and imports nothing.
