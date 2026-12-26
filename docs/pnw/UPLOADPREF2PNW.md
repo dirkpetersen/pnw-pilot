@@ -12,6 +12,15 @@ video over it while driving.
 `uploader.upload_pause_reason(network_type, at_home)`: `None` = drive files may go, else `not_wifi` or `not_preferred_wifi`.
 `at_home` is the param `OnPriorityNetwork`.
 
+`uploader.UploadLink` asks it with fresh inputs, for the uploader, the athena queue and the swaglog forward:
+
+- The link type is read from the default route at that moment, not from `deviceState`.
+- `link_settling`: after the LAN address changed, drive files wait 90 s, because `OnPriorityNetwork` can still describe the network
+  before. This also delays the first upload at home by 90 s.
+- A running drive file checks the link once per second and stops when it is lost. The file is not marked as uploaded; the uploader
+  tries it again after its normal 15 minutes. Small device logs are not stopped.
+- Pass 2 runs only when pass 1 was allowed and found nothing in the same loop, and after a new look at the link.
+
 | Link | Drive files | Small device logs |
 |---|---|---|
 | Preferred Wi-Fi, not explicitly marked as metered | yes | yes, no cap |
@@ -26,8 +35,8 @@ The locator ping (about 1 KB in 5 minutes) goes on every link.
 
 | Sender | Now |
 |---|---|
-| athena upload queue (files asked for from the web app) | same rule; a file asked for with `allow_cellular` still goes on every link |
-| athena swaglog forward | same rule, pause reason `not_preferred_wifi` |
+| athena upload queue (files asked for from the web app) | same rule (the metered bit of NetworkManager plays no role); one `athena.upload_handler.hold` line per change; a file asked for with `allow_cellular` still goes on every link |
+| athena swaglog forward | same rule |
 | ces_events, curvedb_obs, net_events, boot logs | sent by the uploader: the 50 MB column above |
 | athena stats and remote commands, police and charger requests | small requests, no drive files: not changed |
 | software update, maps, curve table | downloads: not changed. The curve table keeps `effective_metered` |
@@ -41,11 +50,20 @@ The locator ping (about 1 KB in 5 minutes) goes on every link.
 
 ## Limits
 
-- `OnPriorityNetwork` is written every 20 s. A direct change from a preferred Wi-Fi to another Wi-Fi can send files until the next
-  poll. If the loop of `network_arbiterd` fails on each pass, a stale 1 stays. A crash is restarted by the manager.
+- `OnPriorityNetwork` is written every 20 s. It falls to 0 when nmcli gives no answer, when the metered mark could not be read since
+  the start, and when a pass of the `network_arbiterd` loop fails (it stays 0 while each pass fails).
+- What can still leak, at 20 Mbit/s (2.5 MB/s):
+  - Direct change from home to another Wi-Fi: nothing new starts. If both networks give the comma the SAME address, the change is not
+    seen: until the next poll, about 50 MB.
+  - The owner takes the network he is on out of the list, or marks it as metered: until the next poll plus 1 s, about 50 MB.
+  - Wi-Fi to mobile data: at most 1 s of the running file, about 2.5 MB.
+  - `network_arbiterd` hangs (does not fail) for more than 90 s: not limited until it runs again.
+- A preferred network whose NetworkManager profile was not made in the openpilot settings (the name does not start with
+  `openpilot connection`) is not recognised as preferred, so it does not upload.
+- The settings row does not know `link_settling`: it can show `ACTIVE` in the 90 s before the first file.
 - Storage: the deleter is not changed and does not read this gate. Waiting files are not marked as uploaded. When space is short
   (less than 10 % or 5 GB free) it deletes uploaded segments first, then the HD video of the oldest waiting segments, then whole
   waiting segments. The loss shows as an offroad alert and a `deleterLoss` record.
 
-Tests: `test_uploader.py` (`TestUploadGate`, `test_other_wifi_uploads_nothing_until_a_preferred_one`), `test_athenad.py`,
-`selfdrive/ui/tests/test_uploadpref_status.py`.
+Tests: `test_uploader.py` (`TestUploadGate`, `TestUploadLink`, `TestRunningUpload`, `test_other_wifi_uploads_nothing_until_a_preferred_one`), `test_athenad.py`,
+`test_network_arbiter_sequences.py` (`TestOnPriorityNetworkMeaning`), `selfdrive/ui/tests/test_uploadpref_status.py`.

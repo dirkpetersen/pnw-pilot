@@ -185,8 +185,9 @@ class TestOnPriorityNetwork:
     metered -- the 2026-09-10 shape: 2,642 MB over metered Starlink while it was a configured entry."""
     assert on_priority_network(STAR, [*self.CONFIGURED, STAR], "yes") is False
 
-  def test_a_failed_read_with_nothing_cached_is_not_evidence_of_cost(self):
-    assert on_priority_network("Visitor", self.CONFIGURED, None) is True
+  def test_a_failed_read_with_nothing_cached_does_not_qualify(self):
+    """uploadpref2pnw: the owner may have marked it metered and nobody could read that; uploads wait."""
+    assert on_priority_network("Visitor", self.CONFIGURED, None) is False
 
   def test_an_unconfigured_network_never_qualifies(self):
     assert on_priority_network(STAR, self.CONFIGURED, "no") is False

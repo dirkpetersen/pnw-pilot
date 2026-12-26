@@ -14,10 +14,10 @@ from collections.abc import Iterator
 from cereal import log
 import cereal.messaging as messaging
 from openpilot.common.api import Api
-from openpilot.common.utils import get_upload_stream
+from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
-from openpilot.system.hardware import PC
+from openpilot.system.hardware import HARDWARE, PC
 from openpilot.system.hardware.hw import Paths
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
@@ -279,7 +279,9 @@ MAX_UPLOAD_SIZES = {
 
 def upload_pause_reason(network_type: int, at_home: bool) -> str | None:
   """uploadpref2pnw (owner, 2026-12-26): why drive files must wait on this link, or None if they may go. THE one place
-  that decides it: both passes, the per-file throttle, the athena queue, the swaglog forward and the settings row use it.
+  that decides it: both passes, a running upload, the athena queue, the swaglog forward (all through UploadLink) and the
+  settings row use it. The motion state plays no role (2026-09-05). ACCEPTED RISK: full HD video while driving was never
+  measured for the 2026-07-13 commIssue cascade, only the rlog-only queue was; if it returns, turn DeferHDVideoUpload ON.
 
   ONLY a Wi-Fi network in the owner's list of preferred networks may upload. Every other link counts as metered,
   whatever NetworkManager says about its cost, driving or parked. That replaces uploadanywifi2pnw (2026-09-05, "any
@@ -304,30 +306,49 @@ def effective_metered(network_type: int, metered: bool, at_home: bool) -> bool:
   return metered and not (at_home and network_type in PASS2_NETWORK_TYPES)
 
 
-def pass1_allowed(network_type: int, metered: bool, at_home: bool) -> bool:
-  # Pass 1 = qlog/qcamera. The same rule as pass 2 (uploadgate3pnw): on 2026-09-10 two different rules sent 75 MB videos
-  # over a link that refused 1 MB qlogs. `metered` is not consulted (uploadpref2pnw); it stays so no call site changes.
-  # The locator ping (LOCATOR_PING_S) is not gated by this: the device stays findable on every link.
-  return upload_pause_reason(network_type, at_home) is None
+# uploadpref2pnw: after the LAN address changed, OnPriorityNetwork can still describe the network before it. The arbiter polls
+# every 20 s and one slow nmcli call takes up to 15 s, so wait this long before it is believed again.
+LINK_SETTLE_S = 90.0
+LINK_CHECK_S = 1.0   # how often a running upload checks its link
+
+
+class UploadLinkLost(Exception):
+  pass
+
+
+class UploadLink:
+  """uploadpref2pnw: may drive files go on the link as it is NOW? upload_pause_reason with fresh inputs, plus the wait after a
+  change of the LAN address (a direct change from home to a phone hotspot: networkType stays wifi and the param is stale).
+  The route is read from HARDWARE, not deviceState: no msgq subscription, so athenad's threads can share one object."""
+  def __init__(self) -> None:
+    self._ip: str | None = None
+    self._ip_since = 0.0
+    self._checked = float("-inf")
+    self._reason: str | None = None
+
+  def pause_reason(self) -> str | None:
+    network_type = int(NetworkType.wifi) if force_wifi else int(HARDWARE.get_network_type())
+    now = time.monotonic()
+    ip = _get_local_ip()
+    if ip != self._ip:
+      self._ip, self._ip_since = ip, now
+    reason = upload_pause_reason(network_type, Params().get_bool("OnPriorityNetwork"))
+    if reason is None and now - self._ip_since < LINK_SETTLE_S:
+      reason = "link_settling"
+    self._checked, self._reason = now, reason
+    return reason
+
+  def lost(self) -> bool:
+    """For the progress callback of a running upload: reads the link at most once per LINK_CHECK_S."""
+    if time.monotonic() - self._checked >= LINK_CHECK_S:
+      self.pause_reason()
+    return self._reason is not None
 
 
 # uploadgate2pnw: device-locator heartbeat period. On a connection where file uploads are blocked
 # (metered) no upload_url requests happen, which used to silence the CloudWatch CLIENT_IP locator.
 # This standalone ping (~1 KB request, no file transferred) keeps the locator alive everywhere.
 LOCATOR_PING_S = 300.0
-
-
-def pass2_allowed(network_type: int, metered: bool, at_home: bool, onroad: bool, parked: bool,
-                  defer_hd: bool = False) -> bool:
-  # Pass 2 = rlog + HD video. uploadpref2pnw (owner, 2026-12-26): only on a preferred Wi-Fi, see upload_pause_reason.
-  # `metered`, `onroad`, `parked` and `defer_hd` are not consulted; they stay so no call site changes. The motion state
-  # was dropped on 2026-09-05 ("car running or not should not play a role") and that part of the rule still holds.
-  #
-  # ACCEPTED RISK, recorded deliberately: the old onroad block came from the 2026-07-13 commIssue cascade. Only the
-  # rlog-only queue (DeferHDVideoUpload ON) was measured while driving: 8-10 uploads/min for 23 min, ZERO
-  # selfdrivedLagging. Full HD video while driving was not. If commIssue / selfdrivedLagging returns on a preferred
-  # Wi-Fi that travels with the car, turn DeferHDVideoUpload ON.
-  return upload_pause_reason(network_type, at_home) is None
 
 
 allow_sleep = bool(int(os.getenv("UPLOADER_SLEEP", "1")))
@@ -385,6 +406,7 @@ class Uploader:
     self.root = root
 
     self.params = Params()
+    self.link: UploadLink | None = None   # uploadpref2pnw: set by main(); a running drive file stops when it is lost
 
     # stats for last successfully uploaded file
     self.last_filename = ""
@@ -878,6 +900,10 @@ class Uploader:
         fallback = (name, key, fn)
     return fallback
 
+  def _stop_if_link_lost(self, sent: int) -> None:
+    if self.link is not None and self.link.lost():
+      raise UploadLinkLost(f"{self.link.pause_reason()} after {sent} bytes")
+
   def do_upload(self, key: str, fn: str):
     # connect2pnw device-locator: local_ip rides along as a query param (api_get forwards **kwargs
     # as query-string params); the Lambda logs it so the roaming device's LAN IP is findable in AWS.
@@ -908,6 +934,8 @@ class Uploader:
     try:
       compress = key.endswith('.zst') and not fn.endswith('.zst')
       stream, _ = get_upload_stream(fn, compress)
+      if not key.startswith((*PNW_LOG_PREFIXES, "boot/")):   # those may go on every link (step_metered)
+        stream = CallbackReader(stream, self._stop_if_link_lost)
       response = requests.put(url, data=stream, headers=headers, timeout=10)
       return response
     finally:
@@ -1047,7 +1075,7 @@ def _firehose_network_guard(uploader: Uploader, exit_event: threading.Event) -> 
   # eligible WiFi window). This daemon watches deviceState on its OWN SubMaster (the main loop is
   # busy) and clears the indicator within ~0.5s of the network leaving WiFi or becoming metered. It
   # only ever CLEARS (never sets) the flag, so it can't make the UI show "uploading" when ineligible;
-  # the uploader still sets it True only under pass2_allowed (preferred WiFi).
+  # the uploader still sets it True only on a preferred WiFi (UploadLink).
   if force_wifi:
     return
   sm = messaging.SubMaster(['deviceState'])
@@ -1059,13 +1087,10 @@ def _firehose_network_guard(uploader: Uploader, exit_event: threading.Event) -> 
       if not sm.updated['deviceState']:
         continue
       ds = sm['deviceState']
-      onroad = ds.started   # onroad gate: clear the indicator too when a drive starts mid-transfer
       # uploadgate2pnw: gate inputs from PARAMS only (change-only writers elsewhere) — this guard
       # thread deliberately subscribes to nothing beyond the 2 Hz deviceState.
       at_home = uploader.params.get_bool("OnPriorityNetwork")
-      parked = uploader.params.get_bool("GearPark")
-      defer_hd = uploader.params.get_bool(DEFER_HD_PARAM)   # uploadgate2pnw2: relaxes the onroad block
-      if not pass2_allowed(ds.networkType.raw, ds.networkMetered, at_home, onroad, parked, defer_hd) and uploader.params.get_bool(FIREHOSE_ACTIVE_PARAM):
+      if upload_pause_reason(ds.networkType.raw, at_home) is not None and uploader.params.get_bool(FIREHOSE_ACTIVE_PARAM):
         uploader._set_firehose_active(False)
         uploader._set_firehose_speed(0)   # connect2pnw: drop the stale Mbps too, so it can't show on resume
     except Exception:
@@ -1098,6 +1123,7 @@ def main(exit_event: threading.Event | None = None) -> None:
 
   sm = messaging.SubMaster(['deviceState'])
   uploader = Uploader(dongle_id, Paths.log_root())
+  link = uploader.link = UploadLink()
 
   # connect2pnw: clear the firehose ("uploading") indicator promptly when WiFi drops mid-transfer.
   # The main loop blocks inside the in-flight pass-2 PUT (up to its ~10s timeout) and can't clear the
@@ -1110,7 +1136,6 @@ def main(exit_event: threading.Event | None = None) -> None:
   while not exit_event.is_set():
     sm.update(0)
     offroad = params.get_bool("IsOffroad")
-    onroad = not offroad   # connect2pnw onroad gate: pass 2 (75 MB bursts) only while parked/at home
     network_type = sm['deviceState'].networkType if not force_wifi else NetworkType.wifi
     if network_type == NetworkType.none:
       if allow_sleep:
@@ -1128,28 +1153,20 @@ def main(exit_event: threading.Event | None = None) -> None:
       except Exception:
         cloudlog.event("locator_ping_failed")
 
+    sm.update(0)   # uploadpref2pnw: the ping above can block for 5 s; for the log fields only, the gate reads `link`
     # connect2xnor: honor force_wifi (test/debug) for the raw value too.
     network_type_raw = int(NetworkType.wifi) if force_wifi else sm['deviceState'].networkType.raw
     metered = sm['deviceState'].networkMetered
 
-    # uploadgate3pnw: pass 1 consults at_home too now, so it needs its OWN read here. Pass 2 keeps a
-    # separate read BELOW, after pass 1 has run -- deliberately, and NOT hoisted up to share this one.
-    # uploader.step() can block for tens of seconds clearing a backlog on a slow link, and the truck
-    # can leave the geofence inside that window; pass 2 is the 75 MB one, so it gets the freshest
-    # answer available. Two Params reads per loop is one file read each. (Gemini wanted the fresh
-    # read; Fable judged a single shared read acceptable but not better. Refreshing only ever moves
-    # pass 2 in the conservative direction, so it is the cheap side to be wrong on.)
-    at_home = params.get_bool("OnPriorityNetwork")
-
     # uploadpref2pnw (Rule 2): say once per change why drive files wait, or that they may go again.
-    reason = upload_pause_reason(network_type_raw, at_home)
+    reason = link.pause_reason()
     if reason != pause_reason:
       cloudlog.event("upload_gate", drive_files="allowed" if reason is None else "waiting for a preferred Wi-Fi",
                      reason=reason, network_type=network_type_raw, metered=metered)
       pause_reason = reason
 
     p1 = None
-    if pass1_allowed(network_type_raw, metered, at_home):
+    if reason is None:
       p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
       uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
     else:
@@ -1161,11 +1178,9 @@ def main(exit_event: threading.Event | None = None) -> None:
     # uploadpref2pnw: PASS 2 (rlog + HD video) ONLY on a preferred Wi-Fi, driving or parked.
     # cesarchive2pnw: pass 2 runs ONLY when pass 1 has nothing eligible left (p1 is None): every log
     # (small logs, qlog, qcamera) precedes any rlog/video. No interleave (owner decision 2026-09-23).
-    at_home = params.get_bool("OnPriorityNetwork")   # RE-read: pass 1 above may have taken a while
-    parked = params.get_bool("GearPark")
-    defer_hd = params.get_bool(DEFER_HD_PARAM)   # uploadgate2pnw2: relaxes the onroad block (rlog-only)
+    # Pass 1 must have been allowed in THIS iteration, and the link is read again: pass 1 may have taken a while.
     p2 = None
-    if pass2_allowed(network_type_raw, metered, at_home, onroad, parked, defer_hd) and p1 is None:
+    if reason is None and p1 is None and link.pause_reason() is None:
       p2 = uploader.step(network_type_raw, False, pass2=True)   # False: as in pass 1
 
     # backoff from the combined outcome: None=nothing to do anywhere; True=made progress; False=failure

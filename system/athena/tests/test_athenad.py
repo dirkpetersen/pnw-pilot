@@ -20,6 +20,7 @@ from cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
 from openpilot.system.athena import athenad
+from openpilot.system.loggerd import uploader
 from openpilot.system.athena.athenad import MAX_RETRY_COUNT, UPLOAD_SESS, dispatcher
 from openpilot.system.athena.tests.helpers import HTTPRequestHandler, MockWebsocket, MockApi, EchoSocket
 from openpilot.selfdrive.test.helpers import http_server_context
@@ -95,6 +96,10 @@ class TestAthenadMethods:
     # and whitelists the one it actually got. See the comment there.
 
   def setup_method(self):
+    uploader.LINK_SETTLE_S = 0.0   # uploadpref2pnw: no wait after the first look at the link
+    uploader.force_wifi = False    # the uploader tests set it and leave it
+    athenad.upload_link = uploader.UploadLink()
+    athenad.hold_reason = None
     self.default_params = {
       "DongleId": "0000000000000000",
       "GithubSshKeys": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC307aE+nuHzTAgaJhzSf5v7ZZQW9gaperjhCmyPyl4PzY7T1mDGenTlVTN7yoVFZ9UfO9oMQqo0n1OwDIiqbIFxqnhrHU0cYfj88rI85m5BEKlNu5RdaVTj1tcbaPpQc5kZEolaI1nDDjzV0lwS7jo5VYDHseiJHlik3HH1SgtdtsuamGR2T80q1SyW+5rHoMOJG73IH2553NnWuikKiuikGHUYBd00K1ilVAK2xSiMWJp55tQfZ0ecr9QjEsJ+J/efL4HqGNXhffxvypCXvbUYAFSddOwXUPo5BTKevpxMtH+2YrkpSjocWA04VnTYFiPG6U4ItKmbLOTFZtPzoez private", # noqa: E501
@@ -285,35 +290,39 @@ class TestAthenadMethods:
     if retry:
       assert athenad.upload_queue.get().retry_count == 1
 
-  @pytest.mark.parametrize("network_type,metered,preferred,expected", [
-    ("wifi", False, True, False),
-    ("wifi", False, False, True),    # uploadpref2pnw: an unmetered phone hotspot that is not in the list
-    ("wifi", True, True, True),
-    ("cell4G", False, True, True),   # preferred WLAN associated, but the modem carries the traffic
-  ])
-  def test_upload_metered(self, network_type, metered, preferred, expected):
-    ds = messaging.new_message('deviceState').deviceState
-    ds.networkType, ds.networkMetered = network_type, metered
-    self.params.put_bool("OnPriorityNetwork", preferred)
-    assert athenad.upload_metered({'deviceState': ds}) is expected
-
   @with_upload_handler
-  def test_upload_handler_waits_for_a_preferred_wifi(self, mocker, host):
-    # both gates of a queued file: before the start and in the progress callback
-    mocker.patch.object(athenad, 'upload_metered', return_value=True)
+  def test_a_held_file_waits_says_so_once_and_does_not_wear_the_flash(self, mocker, host):
+    mocker.patch('openpilot.system.athena.athenad.RETRY_DELAY', 0)
+    self.params.put_bool("OnPriorityNetwork", False)
     mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
+    mock_put.return_value.__enter__.return_value.status_code = 200
+    event = mocker.spy(athenad.cloudlog, 'event')
+    pops = mocker.spy(athenad, 'retry_upload')
     item = athenad.UploadItem(path=self._create_file('qlog.zst'), url=f"{host}/qlog.zst", headers={},
-                              created_at=int(time.time()*1000), id='', allow_cellular=False)  # noqa: TID251
+                              created_at=int(time.time()*1000), id='held', allow_cellular=False)  # noqa: TID251
+    writes = []
+    real_put = Params.put
+    mocker.patch.object(athenad, 'Params', lambda: mocker.MagicMock(
+      get=self.params.get, get_bool=self.params.get_bool, put=lambda k, v: (writes.append(k), real_put(self.params, k, v))))
     athenad.upload_queue.put_nowait(item)
-    self._wait_for_upload()
-    time.sleep(0.1)
+    assert _wait_until(lambda: pops.call_count >= 20)
     assert not mock_put.called
-    assert athenad.upload_queue.get().retry_count == 0, "waiting must not use up the retries"
+    assert writes == ["AthenadUploadQueue"], "the held file is written once, not on each try"
+    held = [c.kwargs for c in event.call_args_list if c.args[0] == "athena.upload_handler.hold"]
+    assert [h["reason"] for h in held] == ["not_preferred_wifi"]
 
-    sm = mocker.MagicMock()
-    sm.recv_time = {'deviceState': 0.}
+    self.params.put_bool("OnPriorityNetwork", True)     # NetworkMetered plays no role: a guess must not hold it for ever
+    self.params.put_bool("NetworkMetered", True)
+    assert _wait_until(lambda: mock_put.called)
+    assert "athena.upload_handler.hold_ended" in [c.args[0] for c in event.call_args_list]
+    assert _wait_until(lambda: self.params.get("AthenadUploadQueue") == [])
+
+  def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
+    mocker.patch.object(athenad.upload_link, 'lost', return_value=True)
+    item = athenad.UploadItem(path="", url="", headers={}, created_at=0, id='', allow_cellular=False)
     with pytest.raises(athenad.AbortTransferException):
-      athenad.cb(sm, item, 0, threading.Event(), 1, 0)
+      athenad.cb(item, 0, threading.Event(), 1, 0)
+    athenad.cb(replace(item, allow_cellular=True), 0, threading.Event(), 1, 0)
 
   @with_upload_handler
   def test_upload_handler_timeout(self):
@@ -559,23 +568,19 @@ class TestAthenadMethods:
         t.join(10)
         assert not t.is_alive()
 
-  @pytest.mark.parametrize("value,expected", [(None, "unknown"), (True, "metered"), (False, None)])
-  def test_log_forward_pause_reason(self, value, expected):
-    # unset is NOT "unmetered": nobody has told us what the link costs yet
-    if value is None:
-      self.params.remove("NetworkMetered")
-    else:
-      self.params.put_bool("NetworkMetered", value)
-    assert athenad.log_forward_pause_reason(self.params) == expected
-
-  def test_log_forward_waits_for_a_preferred_wifi(self):
+  def test_log_forward_only_on_wifi(self, mocker):
+    # LTE that is "not metered" carries the traffic while the preferred WLAN is still associated
+    self._seed_swaglogs(3)
     self.params.put_bool("NetworkMetered", False)
-    self.params.put_bool("OnPriorityNetwork", False)
-    assert athenad.log_forward_pause_reason(self.params) == "not_preferred_wifi"
+    mocker.patch('openpilot.system.loggerd.uploader.HARDWARE.get_network_type', return_value=athenad.NetworkType.cell4G)
+    with self._log_forwarding(mocker) as (forwarded, events):
+      time.sleep(0.4)
+    assert forwarded == []
+    assert [kw["reason"] for name, kw in events if name == "athena.log_handler.forward_paused"] == ["not_wifi"]
 
-  def test_log_handler_pauses_on_metered(self, mocker):
+  def test_log_handler_pauses_off_the_preferred_wifi(self, mocker):
     files = self._seed_swaglogs(5)
-    self.params.put_bool("NetworkMetered", True)
+    self.params.put_bool("OnPriorityNetwork", False)
 
     with self._log_forwarding(mocker) as (forwarded, events):
       time.sleep(0.6)  # ~12 gate ticks at the patched recheck interval
@@ -585,20 +590,18 @@ class TestAthenadMethods:
 
     paused = [kw for name, kw in events if name == "athena.log_handler.forward_paused"]
     assert len(paused) == 1, "the pause must be logged change-only, not every tick"
-    assert paused[0]["reason"] == "metered"
+    assert paused[0]["reason"] == "not_preferred_wifi"
     assert paused[0]["pending"] == len(files) - 1
-    # a routine metered pause is informational; only a missing source of truth is an error
-    assert "error" not in paused[0]
     assert not any(name == "athena.log_handler.forward_resumed" for name, _ in events)
 
-  def test_log_handler_resumes_on_unmetered(self, mocker):
+  def test_log_handler_resumes_on_a_preferred_wifi(self, mocker):
     files = self._seed_swaglogs(5)
-    self.params.put_bool("NetworkMetered", True)
+    self.params.put_bool("OnPriorityNetwork", False)
 
     with self._log_forwarding(mocker) as (forwarded, events):
       time.sleep(0.4)
       assert forwarded == []
-      self.params.put_bool("NetworkMetered", False)
+      self.params.put_bool("OnPriorityNetwork", True)
       assert _wait_until(lambda: len(forwarded) >= len(files) - 1), forwarded
       time.sleep(0.4)  # ... and then stops, rather than resending
 
@@ -607,45 +610,26 @@ class TestAthenadMethods:
 
     resumed = [kw for name, kw in events if name == "athena.log_handler.forward_resumed"]
     assert len(resumed) == 1, "the resume must be logged change-only, not every tick"
-    assert resumed[0]["was"] == "metered"
+    assert resumed[0]["was"] == "not_preferred_wifi"
 
   def test_log_handler_pause_loses_nothing_and_resends_nothing(self, mocker):
     files = self._seed_swaglogs(10)
-    self.params.put_bool("NetworkMetered", False)
+    self.params.put_bool("OnPriorityNetwork", True)
 
     # ~0.1 s per file, so the metered flip lands part-way through the backlog
     with self._log_forwarding(mocker, ack_delay=0.1) as (forwarded, events):
       assert _wait_until(lambda: len(forwarded) >= 2), forwarded
-      self.params.put_bool("NetworkMetered", True)
+      self.params.put_bool("OnPriorityNetwork", False)
       time.sleep(0.5)  # lets the in-flight file finish, then the gate must hold
       sent_when_metered = len(forwarded)
       time.sleep(0.5)  # ~5 more files would have gone out without the gate
       assert len(forwarded) == sent_when_metered, "forwarding continued over a metered link"
       assert sent_when_metered < len(files) - 1, "the pause came too late to prove anything"
 
-      self.params.put_bool("NetworkMetered", False)
+      self.params.put_bool("OnPriorityNetwork", True)
       assert _wait_until(lambda: len(forwarded) >= len(files) - 1), forwarded
       time.sleep(0.4)
 
     assert forwarded == list(reversed(files[:-1]))  # every rotated file, in order, exactly once
     assert len(set(forwarded)) == len(forwarded)
     assert athenad.get_logs_to_send_sorted() == []
-
-  def test_log_handler_pauses_when_metered_is_unknown(self, mocker):
-    files = self._seed_swaglogs(4)
-    self.params.remove("NetworkMetered")
-
-    with self._log_forwarding(mocker) as (forwarded, events):
-      time.sleep(0.6)
-      assert forwarded == []
-      self.params.put_bool("NetworkMetered", False)
-      assert _wait_until(lambda: len(forwarded) >= len(files) - 1), forwarded
-
-    paused = [kw for name, kw in events if name == "athena.log_handler.forward_paused"]
-    assert len(paused) == 1
-    assert paused[0]["reason"] == "unknown"
-    # Rule 2: a missing source of truth stops forwarding for good, so it is logged at ERROR
-    assert paused[0]["error"] is True
-    resumed = [kw for name, kw in events if name == "athena.log_handler.forward_resumed"]
-    assert len(resumed) == 1
-    assert resumed[0]["was"] == "unknown"

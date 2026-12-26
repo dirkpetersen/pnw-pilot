@@ -452,8 +452,8 @@ def on_priority_network(active_ssid: str, configured_ssids: list[str], active_me
   metered Starlink while it was a configured entry). Under the generic ranking an explicit `metered=yes` is
   the driver's statement that the link costs money, and list membership does not override that for
   uploads any more than it does for ranking. `unknown` still qualifies (unchanged for Visitor-like
-  networks), and so does a failed read with nothing cached (`active_metered` None): no evidence of cost
-  is not evidence of cost, and that was the previous behaviour.
+  networks). `active_metered` None = the read failed and nothing is cached: the owner may have marked the link metered, so
+  it does NOT qualify (uploadpref2pnw; it did before, when the uploader still looked at the NM bit itself).
 
   Independent of DisableNetworkCostLadder, deliberately: the kill switch reverts RADIO SELECTION. It must
   not re-open metered uploads as a side effect of someone reverting a radio problem."""
@@ -462,7 +462,7 @@ def on_priority_network(active_ssid: str, configured_ssids: list[str], active_me
     return False
   if not any((c or "").strip().lower() == low for c in configured_ssids):
     return False
-  return (active_metered or "").strip().lower() != "yes"
+  return active_metered is not None and active_metered.strip().lower() != "yes"
 
 
 def pending_for_new_link(active_ssid: str, pending: tuple[str, float] | None,

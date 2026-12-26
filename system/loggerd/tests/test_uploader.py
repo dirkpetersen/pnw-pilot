@@ -4,12 +4,13 @@ import threading
 import logging
 import json
 import pytest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from openpilot.system.hardware.hw import Paths
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.loggerd.uploader import (main, effective_metered, pass1_allowed, pass2_allowed, PASS2_NETWORK_TYPES,
-                                               upload_pause_reason,
+from openpilot.system.loggerd.uploader import (main, effective_metered, PASS2_NETWORK_TYPES,
+                                               upload_pause_reason, UploadLink, UploadLinkLost,
                                                UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE, Uploader,
                                                uploadable_firehose_files, FIREHOSE_FILES)
 from cereal import log
@@ -28,30 +29,16 @@ class TestUploadGate:
   Only a Wi-Fi network in the owner's list of preferred networks (OnPriorityNetwork, `at_home`) may carry drive files,
   whatever NM says about its cost, driving or parked. The expected values below are written out, not derived."""
 
-  @pytest.mark.parametrize("onroad,parked", [(True, False), (True, True), (False, True), (False, False)])
-  @pytest.mark.parametrize("metered", [True, False])
-  @pytest.mark.parametrize("network_type,at_home,allowed", [
-    (WIFI, True, True),        # preferred Wi-Fi (metered=True here is NM's guess; an explicit mark makes at_home False)
-    (WIFI, False, False),      # any other Wi-Fi, and a network that is not known yet
-    (CELL, False, False),
-    (CELL, True, False),       # preferred WLAN associated, but the modem carries the traffic
-    (NONE, True, False),
-    (ETHERNET, False, False),
+  @pytest.mark.parametrize("network_type,at_home,reason", [
+    (WIFI, True, None),
+    (WIFI, False, "not_preferred_wifi"),   # any other Wi-Fi, metered or not, and a network that is not known yet
+    (CELL, False, "not_wifi"),
+    (CELL, True, "not_wifi"),              # preferred WLAN associated, but the modem carries the traffic
+    (NONE, True, "not_wifi"),
+    (ETHERNET, True, "not_wifi"),
   ])
-  def test_both_passes(self, network_type, at_home, allowed, metered, onroad, parked):
-    assert pass1_allowed(network_type, metered, at_home) is allowed
-    for defer_hd in (True, False):
-      assert pass2_allowed(network_type, metered, at_home, onroad, parked, defer_hd) is allowed
-
-  def test_unmetered_phone_hotspot_while_driving(self):
-    """2026-12-26: the phone was taken out of the list, NM said "not metered", and 20 Mbit/s of video still went out."""
-    assert not pass1_allowed(WIFI, metered=False, at_home=False)
-    assert not pass2_allowed(WIFI, metered=False, at_home=False, onroad=True, parked=False)
-
-  def test_the_reason_names_the_blocking_condition(self):
-    assert upload_pause_reason(WIFI, True) is None
-    assert upload_pause_reason(WIFI, False) == "not_preferred_wifi"
-    assert upload_pause_reason(CELL, True) == "not_wifi"
+  def test_the_rule(self, network_type, at_home, reason):
+    assert upload_pause_reason(network_type, at_home) == reason
 
   def test_the_curve_table_download_keeps_its_own_rule(self):
     """effective_metered is the DOWNLOAD rule (curvedb_updated): an unmetered Wi-Fi that is not preferred may still be used."""
@@ -261,6 +248,32 @@ class TestUploader(UploaderTestCase):
       cloudlog.removeHandler(h)
     assert sorted(k.split("/")[-1] for k in log_handler.upload_order) == ["fcamera.hevc", "qlog.zst", "rlog.zst"]
     assert gates[1:] == [("allowed", None)]
+
+  @pytest.mark.parametrize("reasons,passes", [
+    (["not_preferred_wifi", None], ["metered"]),        # allowed only after pass 1 was refused: pass 2 waits for the next loop
+    ([None, "not_wifi"], ["pass1"]),                    # the link changed during pass 1
+    ([None, None], ["pass1", "pass2"]),
+  ])
+  def test_pass2_needs_an_allowed_and_empty_pass1_and_a_fresh_link(self, monkeypatch, reasons, passes):
+    import openpilot.system.loggerd.uploader as upl
+    end_event = threading.Event()
+    seq, ran = list(reasons), []
+
+    def reason(link):
+      r = seq.pop(0)
+      if not seq:
+        end_event.set()
+      return r
+    monkeypatch.setattr(upl.UploadLink, "pause_reason", reason)
+    monkeypatch.setattr(upl, "_firehose_network_guard", lambda *a: None)
+    monkeypatch.setattr(upl.Uploader, "step", lambda s, n, m, pass2=False: ran.append("pass2" if pass2 else "pass1"))
+
+    def metered(s, n):
+      ran.append("metered")
+      end_event.set()
+    monkeypatch.setattr(upl.Uploader, "step_metered", metered)
+    main(end_event)
+    assert ran == passes
 
   def test_upload_with_wrong_xattr(self):
     self.gen_files(lock=False, xattr=b'0')
@@ -669,6 +682,141 @@ class TestSkipWideFullLoop(UploaderTestCase):
     assert pass2, "no pass-2 uploads happened at all"
     assert pass2[0].endswith(("rlog.zst", "rlog")), \
       f"pass 2 did not start with rlog (got {pass2[0]}) -- priority ordering regressed"
+
+
+class TestUploadLink(UploaderTestCase):
+  """uploadpref2pnw: the link as it is now, with the wait after a change of network."""
+
+  def setup_method(self):
+    super().setup_method()
+    self.now, self.ip, self.net = 1000.0, "192.168.1.5", WIFI
+
+  @pytest.fixture(autouse=True)
+  def _env(self, monkeypatch):
+    import openpilot.system.loggerd.uploader as upl
+    monkeypatch.setattr(upl, "force_wifi", False)
+    monkeypatch.setattr(upl, "LINK_SETTLE_S", 90.0)
+    monkeypatch.setattr(upl, "_get_local_ip", lambda: self.ip)
+    monkeypatch.setattr(upl.HARDWARE, "get_network_type", lambda: self.net)
+    monkeypatch.setattr(upl.time, "monotonic", lambda: self.now)
+
+  def _settled(self):
+    link = UploadLink()
+    assert link.pause_reason() == "link_settling"
+    self.now += 90
+    assert link.pause_reason() is None
+    return link
+
+  def test_home_to_hotspot_with_a_stale_param_waits(self):
+    link = self._settled()
+    self.ip = "172.20.10.3"      # joined the phone; OnPriorityNetwork is still 1 until the arbiter's next poll
+    self.now += 1
+    assert link.lost(), "a running upload must stop"
+    assert link.pause_reason() == "link_settling"
+    self.now += 60
+    self.params.put_bool("OnPriorityNetwork", False)
+    assert link.pause_reason() == "not_preferred_wifi"
+
+  def test_lte_takes_over_while_the_wlan_stays_associated(self):
+    link = self._settled()
+    self.net = CELL
+    self.now += 1
+    assert link.lost() and link.pause_reason() == "not_wifi"
+
+  def test_lost_reads_the_link_once_a_second_and_keeps_the_answer(self, monkeypatch):
+    link = self._settled()
+    reads = []
+    real = link.pause_reason
+    monkeypatch.setattr(link, "pause_reason", lambda: reads.append(1) or real())
+    self.params.put_bool("OnPriorityNetwork", False)
+    for _ in range(1000):
+      assert not link.lost()
+    assert not reads
+    self.now += 1
+    for _ in range(1000):        # every thread that shares the object sees the loss
+      assert link.lost()
+    assert len(reads) == 1
+
+
+class _Sink(BaseHTTPRequestHandler):
+  got: list = []
+
+  def do_PUT(self):
+    n, seen = int(self.headers["Content-Length"]), b""
+    while len(seen) < n:
+      chunk = self.rfile.read1(65536)
+      if not chunk:
+        break
+      seen += chunk
+    self.got.append((n, seen))
+    if len(seen) == n:
+      self.send_response(200)
+      self.end_headers()
+
+  def log_message(self, *a):
+    pass
+
+
+class TestRunningUpload(UploaderTestCase):
+  """uploadpref2pnw: a drive file that is on its way stops when the link is lost; a small device log does not."""
+
+  class _Link:
+    def __init__(self, ok_checks):
+      self.left = ok_checks
+
+    def lost(self):
+      self.left -= 1
+      return self.left < 0
+
+    def pause_reason(self):
+      return "not_preferred_wifi"
+
+  @pytest.fixture(autouse=True)
+  def _server(self):
+    _Sink.got = []
+    self.srv = HTTPServer(("127.0.0.1", 0), _Sink)
+    t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+    t.start()
+    yield
+    self.srv.shutdown()
+    t.join()
+    self.srv.server_close()
+
+  def _uploader(self, monkeypatch, link):
+    import openpilot.system.loggerd.uploader as upl
+    monkeypatch.setattr(upl, "fake_upload", False)
+    up = Uploader("0000000000000000", str(Path(Paths.log_root())))
+    up.api = _StatusApi(200, json.dumps({"url": f"http://127.0.0.1:{self.srv.server_port}/x", "headers": {}}))
+    up.link = link
+    return up
+
+  @pytest.mark.parametrize("name", ["fcamera.hevc", "rlog"])   # a plain file, and one that is compressed in memory
+  def test_a_good_link_sends_the_whole_file(self, monkeypatch, name):
+    fn = str(self.make_file_with_data(self.seg_dir, name, 1))
+    key = f"{self.seg_dir}/{name}" + (".zst" if name == "rlog" else "")
+    assert self._uploader(monkeypatch, self._Link(10**9)).upload(name, key, fn, WIFI, False)
+    (n, seen), = _Sink.got
+    assert n == len(seen) > 0
+    if name == "fcamera.hevc":
+      assert seen == Path(fn).read_bytes()
+
+  def test_a_lost_link_stops_it_and_the_file_stays(self, monkeypatch):
+    fn = str(self.make_file_with_data(self.seg_dir, "fcamera.hevc", 20))
+    up = self._uploader(monkeypatch, self._Link(3))
+    with pytest.raises(UploadLinkLost, match="not_preferred_wifi"):
+      up.do_upload(f"{self.seg_dir}/fcamera.hevc", fn)
+    up.link = self._Link(3)
+    assert not up.upload("fcamera.hevc", f"{self.seg_dir}/fcamera.hevc", fn, WIFI, False)
+    assert UPLOAD_ATTR_NAME not in os.listxattr(fn)
+    assert all(len(seen) < 1e6 for _, seen in _Sink.got)
+
+  @pytest.mark.parametrize("key", ["boot/x.zst", "pnwlogs/ces_events/x.zst"])
+  def test_a_small_device_log_goes_on_every_link(self, monkeypatch, key):
+    import openpilot.system.loggerd.uploader as upl
+    if not key.startswith("boot/"):
+      key = f"{upl.PNW_LOG_PREFIXES[0]}x.zst"
+    fn = str(self.make_file_with_data(self.seg_dir, "x", 1))
+    assert self._uploader(monkeypatch, self._Link(0)).upload("x", key, fn, CELL, True)
 
 
 class _StatusApi:

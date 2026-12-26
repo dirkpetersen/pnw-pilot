@@ -651,7 +651,54 @@ class TestGenericRanking:
 
 
 class TestOnPriorityNetworkMeaning:
-  """OnPriorityNetwork is the uploader's `at_home`: on it, a metered link may still carry drive files."""
+  """OnPriorityNetwork is the uploader's `at_home`: drive files go only while it is 1."""
+
+  class _Writes(dict):
+    """The params of one run, with every write of OnPriorityNetwork in order."""
+    def __init__(self):
+      super().__init__()
+      self.seen = []
+
+    def __setitem__(self, k, v):
+      super().__setitem__(k, v)
+      if k == "OnPriorityNetwork":
+        self.seen.append(v)
+
+  def _home(self):
+    nm = FakeNM()
+    _with(nm, VISITOR)
+    nm.active, nm.ip[ID_VISITOR] = ID_VISITOR, "10.0.0.4"
+    nm.scan = [VISITOR]
+    return nm
+
+  @pytest.mark.parametrize("read", ["--active", "connection.metered"])
+  def test_nmcli_without_an_answer_is_not_preferred(self, monkeypatch, events, read):
+    nm, params = self._home(), self._Writes()
+    nm.fail_reads.add(read)
+    run_loop(monkeypatch, nm, ticks=3, near_home=False, priority=(VISITOR,), mobile=(), params=params)
+    assert params.seen == [False]
+
+  @pytest.mark.parametrize("where", ["_read_gps", "decide"])   # before and after the publish
+  def test_a_loop_that_keeps_failing_falls_to_0_and_stays_there(self, monkeypatch, events, where):
+    nm, params = self._home(), self._Writes()
+    real = getattr(d, where)
+    during = []
+
+    def hook(nm, tk):
+      if tk == 3:
+        monkeypatch.setattr(d, where, boom)
+      if tk == 6:
+        during.append(params["OnPriorityNetwork"])
+      if tk == 8:
+        monkeypatch.setattr(d, where, real)
+
+    def boom(*a, **kw):
+      raise RuntimeError("broken tick")
+    if where == "_read_gps":
+      real = lambda p, m: None  # noqa: E731 -- what run_loop installs
+    run_loop(monkeypatch, nm, ticks=12, near_home=False, priority=(VISITOR,), mobile=(), params=params, hooks=[hook])
+    assert during == [False], "a stale 1 while the loop fails"
+    assert params.seen == [True, False, True], "one write per change, and 1 again only after a tick that worked"
 
   def test_a_configured_but_EXPLICITLY_METERED_network_is_not_at_home(self, monkeypatch, events):
     nm = FakeNM()

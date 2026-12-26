@@ -36,7 +36,7 @@ from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.system.hardware import HARDWARE, PC
-from openpilot.system.loggerd.uploader import upload_pause_reason
+from openpilot.system.loggerd.uploader import UploadLink
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.version import get_build_metadata
@@ -55,7 +55,6 @@ RETRY_DELAY = 10  # seconds
 MAX_RETRY_COUNT = 30  # Try for at most 5 minutes if upload fails immediately
 MAX_AGE = 31 * 24 * 3600  # seconds
 WS_FRAME_SIZE = 4096
-DEVICE_STATE_UPDATE_INTERVAL = 1.0  # in seconds
 DEFAULT_UPLOAD_PRIORITY = 99  # higher number = lower priority
 
 # athenalogmeter2pnw: how long log_handler sleeps between re-checks while forwarding is paused.
@@ -175,7 +174,10 @@ class UploadQueueCache:
     try:
       queue: list[UploadItem | None] = list(upload_queue.queue)
       items = [asdict(i) for i in queue if i is not None and (i.id not in cancelled_uploads)]
-      Params().put("AthenadUploadQueue", items)
+      # uploadpref2pnw: write only a real change (order does not count): a held file comes back here every 10 s
+      params = Params()
+      if sorted(items, key=lambda i: i["id"]) != sorted(params.get("AthenadUploadQueue") or [], key=lambda i: i["id"]):
+        params.put("AthenadUploadQueue", items)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
@@ -255,20 +257,24 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
         break
 
 
-def upload_metered(sm: messaging.SubMaster) -> bool:
-  # uploadpref2pnw: a link that is not a preferred Wi-Fi counts as metered, the same rule as the uploader's
-  ds = sm['deviceState']
-  return ds.networkMetered or upload_pause_reason(ds.networkType.raw, Params().get_bool("OnPriorityNetwork")) is not None
+# uploadpref2pnw: the uploader's rule. One object for the upload and swaglog threads.
+upload_link = UploadLink()
+hold_reason: str | None = None   # why queued files wait, as last logged
 
 
-def cb(sm, item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
+def note_hold(reason: str | None, item: UploadItem) -> None:
+  # Rule 2: a queue that waits must say so, once per change and not every 10 s from each of the 4 threads
+  global hold_reason
+  if reason != hold_reason:
+    hold_reason = reason
+    cloudlog.event("athena.upload_handler.hold" if reason is not None else "athena.upload_handler.hold_ended", reason=reason, fn=item.path)
+
+
+def cb(item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
   # Abort transfer if connection changed to metered after starting upload
   # or if athenad is shutting down to re-connect the websocket
-  if not item.allow_cellular:
-    if (time.monotonic() - sm.recv_time['deviceState']) > DEVICE_STATE_UPDATE_INTERVAL:
-      sm.update(0)
-      if upload_metered(sm):
-        raise AbortTransferException
+  if not item.allow_cellular and upload_link.lost():
+    raise AbortTransferException
 
   if end_event.is_set():
     raise AbortTransferException
@@ -298,8 +304,11 @@ def upload_handler(end_event: threading.Event) -> None:
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      metered = upload_metered(sm)
+      reason = upload_link.pause_reason()
+      metered = reason is not None
       network_type = sm['deviceState'].networkType.raw
+      if not item.allow_cellular:
+        note_hold(reason, item)
       if metered and (not item.allow_cellular):
         retry_upload(tid, end_event, False)
         continue
@@ -313,7 +322,7 @@ def upload_handler(end_event: threading.Event) -> None:
 
         cloudlog.event("athena.upload_handler.upload_start", fn=fn, sz=sz, network_type=network_type, metered=metered, retry_count=item.retry_count)
 
-        with _do_upload(item, partial(cb, sm, item, tid, end_event)) as response:
+        with _do_upload(item, partial(cb, item, tid, end_event)) as response:
           if response.status_code not in (200, 201, 401, 403, 412):
             cloudlog.event("athena.upload_handler.retry", status_code=response.status_code, fn=fn, sz=sz, network_type=network_type, metered=metered)
             retry_upload(tid, end_event)
@@ -615,65 +624,10 @@ def get_logs_to_send_sorted() -> list[str]:
   return sorted(logs)[:-1]
 
 
-def log_forward_pause_reason(params: Params) -> str | None:
-  """athenalogmeter2pnw: why swaglog forwarding must not run right now, or None if it may run.
-
-  WHY THIS EXISTS. log_handler ships every rotated swaglog file to ATHENA_HOST over the websocket,
-  and its only gate was `if PC: return` -- the metered check lives in upload_handler, on the other
-  queue. So the one traffic class with NO cost gate was the one that runs continuously: ~12 MB/day
-  steady state, and after swaglogcap2pnw raised the cap to 20,000 files / 200 MiB, a single
-  reconnect backlog flush can be up to 200 MiB. The driver's standing rule (uploadgate2pnw, spec
-  2026-07-13, quoted in system/loggerd/uploader.py:pass1_allowed) is "METERED -> no drive-FILE
-  uploads at all ... the driver wants zero metered file traffic". Swaglogs are files leaving the
-  device over the same link, so they fall under the same rule.
-
-  SOURCE OF TRUTH: the `NetworkMetered` param, which system/hardware/hardwared.py writes every
-  DT_HW (0.5 s) straight from `deviceState.networkMetered` -- the same field the uploader's
-  SubMaster reads. Param, not a msgq subscription: athenad already holds four deviceState
-  SubMasters (one per upload_handler thread) so a fifth would not be novel, but it buys nothing
-  here and costs a socket plus a poller in a background thread -- the shape that produced the
-  2026-07-13 commIssue cascade (see [[feedback-no-carstate-sub-in-background-procs]]). The two
-  sources cannot disagree, because one is written from the other. Freshness: the param lags
-  deviceState by at most one hardwared loop plus the params write, which is two orders of
-  magnitude below the LOG_FORWARD_RECHECK_S granularity this gate acts on.
-
-  uploadpref2pnw (owner, 2026-12-26): a link that is not a preferred Wi-Fi counts as metered too, so
-  OnPriorityNetwork must also be set ("not_preferred_wifi").
-
-  WHY THE RAW BIT AS WELL, unlike uploader.upload_pause_reason(). That one also needs
-  deviceState.networkType, i.e. exactly the msgq coupling avoided above; the raw bit covers the case it
-  is there for (LTE primary while the preferred WiFi is still associated), and a stricter gate can
-  only ever reduce metered traffic, never increase it -- it cannot violate the driver's rule in the
-  expensive direction. The residual asymmetry is narrow and deliberate: on a preferred WiFi that NM
-  merely GUESSES is metered, drive files flow while swaglog forwarding stays paused. It costs a
-  12 MB/day trickle that resumes within LOG_FORWARD_RECHECK_S of any link NM reports unmetered.
-
-  NM's THREE-STATE metered is already collapsed upstream by HARDWARE.get_network_metered(), and
-  this gate inherits that mapping unchanged rather than inventing a second one: on WiFi both
-  NM_METERED_YES and NM_METERED_GUESS_YES read metered, while NM_METERED_UNKNOWN reads unmetered;
-  on cellular everything except an explicit NM_METERED_NO reads metered. ([[nm-metered-three-state]]
-  -- "unknown is not unmetered" -- is about the network_arbiterd cost ladder that ranks profiles,
-  not about this bool; diverging here would recreate the two-specs-coexisting defect uploadgate3pnw
-  removed.)
-
-  OUR OWN unknown is a different thing and is NOT collapsed: the param being UNSET means nobody has
-  told us what the link costs yet (hardwared has not written it since the params dir was created,
-  or hardwared is not running). get_bool() would return False there and forward, which is the
-  expensive direction, so unset returns "unknown" and the caller pauses and logs it as an error.
-  """
-  metered = params.get("NetworkMetered")
-  if metered is None:
-    return "unknown"
-  if metered:
-    return "metered"
-  return None if params.get_bool("OnPriorityNetwork") else "not_preferred_wifi"
-
-
 def log_handler(end_event: threading.Event) -> None:
   if PC:
     return
 
-  params = Params()
   pause_reason: str | None = None
   paused_since = 0.
 
@@ -686,21 +640,20 @@ def log_handler(end_event: threading.Event) -> None:
         log_files = get_logs_to_send_sorted()
         last_scan = curr_scan
 
-      # athenalogmeter2pnw: hold the forward while the link is metered. Placed AFTER the scan so
+      # athenalogmeter2pnw: hold the forward while the link may not upload. After a reconnect the backlog can be
+      # 200 MiB, and it goes over the websocket, not through upload_handler. uploadpref2pnw: the uploader's rule,
+      # so only on a preferred Wi-Fi. Placed AFTER the scan so
       # `pending` is a true backlog count and not a stale one, and BEFORE the send so at most the
-      # one file already in flight crosses a metered link. Nothing else changes: log_files keeps
+      # one file already in flight goes on the new link. Nothing else changes: log_files keeps
       # its order, no xattr is written while paused, and un-acked files stay un-acked, so a pause
       # neither loses a file nor causes one to be sent twice.
-      reason = log_forward_pause_reason(params)
+      reason = upload_link.pause_reason()
       if reason != pause_reason:
         # Rule 2: a forward that quietly stops is indistinguishable from one that has nothing to
-        # send, so both edges are logged once. "unknown" is an error because it means the gate's
-        # own source of truth is missing and forwarding will not resume on its own.
+        # send, so both edges are logged once.
         if reason is None:
           cloudlog.event("athena.log_handler.forward_resumed", was=pause_reason, pending=len(log_files),
                          paused_s=round(time.monotonic() - paused_since, 1))
-        elif reason == "unknown":
-          cloudlog.event("athena.log_handler.forward_paused", reason=reason, pending=len(log_files), error=True)
         else:
           cloudlog.event("athena.log_handler.forward_paused", reason=reason, pending=len(log_files))
         if reason is not None:

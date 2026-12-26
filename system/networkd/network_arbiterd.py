@@ -814,6 +814,7 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
   portal_last_ok = 0.0                 # monotonic: last time the portal was known good
   portal_expired_since: float | None = None  # monotonic: first expiry seen, until we are online again
   prev_on_priority: bool | None = None  # firehose2pnw: change-only publish of OnPriorityNetwork (flash-wear guard)
+  tick_failed = False                   # uploadpref2pnw: the last tick raised, so do not publish 1 in the next one
   assoc_fail: dict[str, tuple[int, float]] = {}  # netcosttier2pnw: ssid -> (consecutive failures, blocked-until)
   pending_up: tuple[str, float] | None = None   # netcosttier2pnw: (ssid, raised_at) awaiting judgement
   # hotspotretry2pnw: how the LAST client bring-up went, as (ssid_lower, classification, rc, error).
@@ -1003,7 +1004,8 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
       # netrank2pnw: a configured entry that is NOT explicitly metered (see on_priority_network). Was:
       # membership alone, exact case -- which let a configured, explicitly metered link authorise 75 MB
       # uploads over it. The uploader consumes this as `at_home`.
-      on_priority = on_priority_network(active_ssid_now, net_ssids, active_metered)
+      on_priority = on_priority_network(active_ssid_now, net_ssids, active_metered) and not tick_failed
+      tick_failed = False
       if on_priority != prev_on_priority:
         params.put_bool("OnPriorityNetwork", on_priority)
         prev_on_priority = on_priority
@@ -1388,7 +1390,13 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
           portal_tries.clear()
           portal_result.clear()
     except Exception:
-      cloudlog.exception("network_arbiterd: unhandled error in loop")
+      cloudlog.exception("network_arbiterd: unhandled error in loop -- OnPriorityNetwork goes to 0, uploads wait")
+      # uploadpref2pnw: a stale 1 would let drive files go on whatever Wi-Fi comes next. tick_failed keeps it at 0 while
+      # EVERY tick fails, also when the error comes after the publish, so it does not flip (and write) each tick.
+      tick_failed = True
+      if prev_on_priority is not False:
+        params.put_bool("OnPriorityNetwork", False)
+        prev_on_priority = False
 
     # LTE signal-strength logging (operator + bars + dBm, only on change -> qlog timeline of slow
     # spots), on a slower cadence than the arbiter loop (every SIGNAL_EVERY_N ticks ~= 60 s). agnos20pnw:

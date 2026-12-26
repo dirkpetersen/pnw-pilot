@@ -265,7 +265,7 @@ If you cannot verify health, LEAVE IT AT 1 and say so — a deferred upload cost
 > silently). If you leave it at `1`, say so explicitly and say why; a silently-suppressed upload is
 > exactly the failure this rule exists to prevent.
 
-Interaction to know: pass 2 also needs `pass2_allowed()` to be true. Since `uploadpref2pnw`
+Interaction to know: pass 2 also needs `UploadLink.pause_reason()` to be None. Since `uploadpref2pnw`
 (2026-12-26) that is a Wi-Fi in the list of preferred networks, only — the car's motion state is not
 a factor. On a device still running the OLDER gate, pass 2 additionally needs parked-or-offroad, so
 flipping to `0` while the car is driving will appear to do nothing until it parks.

@@ -583,8 +583,8 @@ the join.
   reports `wifi`.
 - `at_home`: the `OnPriorityNetwork` param, written change-only by `network_arbiterd` from `on_priority_network(...)`: **True**
   iff the active client SSID is a configured `TetheringPriorityNetworks` entry (case-insensitive) **and** its
-  `connection.metered` is not explicitly `yes` (the 2026-09-10 incident). `unknown` still qualifies, and so does a failed cost
-  read with nothing cached.
+  `connection.metered` is not explicitly `yes` (the 2026-09-10 incident). `unknown` still qualifies; a failed cost
+  read with nothing cached does not (`uploadpref2pnw`).
 
 Pass 1 = small files (`qlog`/`qcam`), pass 2 = `FIREHOSE_FILES` (rlog, fcamera, ecamera). The NM metered bit and the motion state
 are not consulted. **Accepted risk:** full HD video while driving was never measured for the `commIssue`/`selfdrivedLagging`
@@ -662,7 +662,7 @@ not something the code intentionally does.
 | mapd whole-state download | ✅ | ✅ | ✅ | ✅ | ✅ (always, metered or not; also leaks onto LTE via IPv6 even from WiFi, see above) |
 | Locator ping (~1 KB/300 s) | ✅ | ✅ | ✅ | ✅ | ✅ (always) |
 | Police proxy | ✅ | ✅ | ✅ | ✅ | ✅ (speed-gated only, not network-gated) |
-| Athena file uploads | per-request `allow_cellular` | only if preferred, else per-request | per-request | per-request | per-request |
+| Athena file uploads | per-request `allow_cellular` | only if preferred, else per-request | per-request | ✅ | per-request |
 
 *("The comma's own hotspot" column describes what the **device itself** does while its radio is in AP
 mode — its own uplink in that state is whatever NM's default route is, normally LTE, since the AP
