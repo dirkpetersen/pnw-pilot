@@ -269,6 +269,8 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert text() == "shadow, the small model drives: the big model runs, 31 ms"
   J.tell_drives(True)
   assert text() == "THE BIG MODEL DRIVES: the big model runs, 31 ms"
+  J.tell_drives(True, "start by the small model")
+  assert text() == "the big model steers, start by the small model: the big model runs, 31 ms"
   J.tell_drives(False)
   J.READY.unlink()
   with monkeypatch.context() as m:

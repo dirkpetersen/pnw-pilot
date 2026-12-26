@@ -4271,6 +4271,13 @@ def test_a_creep_under_the_start_speed_needs_all_of_the_frames():
   assert r.go().c.out[1:] == (pytest.approx(-.1), False) and r.c.jump[2:] == (pytest.approx(1.15), pytest.approx(.15))
 
 
+def test_a_big_model_that_comes_back_in_a_creep_needs_all_of_the_frames_too():
+  """What the small model said at a higher speed does not count."""
+  r = wants(Told(v=1.), (.3, False), (-.1, True)).go(S.GOOD_FRAMES - 1)
+  r.v = .29
+  assert r.go().c.big and r.c.out[2] and r.go(S.START_FRAMES - 2).c.out[2] and not r.go().c.out[2]
+
+
 def test_no_stop_at_the_limit_of_the_speed():
   r = wants(standing(), (.8, False), (-.1, True)).go(S.START_FRAMES + 6)
   r.v = S.STOP_SPEED   # rails() still lets the big model stop at just this speed
