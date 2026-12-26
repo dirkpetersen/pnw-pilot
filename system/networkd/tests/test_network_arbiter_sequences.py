@@ -171,7 +171,8 @@ def run_loop(monkeypatch, nm, ticks=8, near_home=True, hooks=(), priority=(HOME,
       params[k] = v          # gpscarry2pnw: record, so a location write is assertable (get() above ignores it)
 
     def put_bool(self, k, v):
-      params[k] = v          # netrank2pnw: record, so OnPriorityNetwork (the uploader's at_home) is assertable
+      if state["n"] < ticks:   # not the write when main() exits: TestMainExit has that one
+        params[k] = v        # netrank2pnw: record, so OnPriorityNetwork (the uploader's at_home) is assertable
 
   monkeypatch.setattr(d, "Params", lambda *a, **k: P())
 

@@ -291,6 +291,9 @@ class TestAthenadMethods:
       assert athenad.upload_queue.get().retry_count == 1
 
   @with_upload_handler
+  @with_upload_handler
+  @with_upload_handler
+  @with_upload_handler   # 4 threads, like athenad
   def test_a_held_file_waits_says_so_once_and_does_not_wear_the_flash(self, mocker, host):
     mocker.patch('openpilot.system.athena.athenad.RETRY_DELAY', 0)
     self.params.put_bool("OnPriorityNetwork", False)
@@ -307,9 +310,10 @@ class TestAthenadMethods:
     athenad.upload_queue.put_nowait(item)
     assert _wait_until(lambda: pops.call_count >= 20)
     assert not mock_put.called
-    assert writes == ["AthenadUploadQueue"], "the held file is written once, not on each try"
+    assert writes == [], "a held file does not change, so nothing is written"
     held = [c.kwargs for c in event.call_args_list if c.args[0] == "athena.upload_handler.hold"]
-    assert [h["reason"] for h in held] == ["not_preferred_wifi"]
+    assert {h["reason"] for h in held} == {"not_preferred_wifi"}
+    assert len(held) <= 4, "one per change (two threads can say it at the same moment), not one per try"
 
     self.params.put_bool("OnPriorityNetwork", True)     # NetworkMetered plays no role: a guess must not hold it for ever
     self.params.put_bool("NetworkMetered", True)
@@ -318,7 +322,7 @@ class TestAthenadMethods:
     assert _wait_until(lambda: self.params.get("AthenadUploadQueue") == [])
 
   def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
-    mocker.patch.object(athenad.upload_link, 'lost', return_value=True)
+    mocker.patch.object(athenad.upload_link, 'lost', return_value="not_wifi")
     item = athenad.UploadItem(path="", url="", headers={}, created_at=0, id='', allow_cellular=False)
     with pytest.raises(athenad.AbortTransferException):
       athenad.cb(item, 0, threading.Event(), 1, 0)

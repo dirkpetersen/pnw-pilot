@@ -291,6 +291,18 @@ class TestMainExit:
       d.main()
     assert starts == ["start", "start"], "a park must not outlive the daemon"
 
+  def test_exit_clears_on_priority_network(self, starts, monkeypatch):
+    """uploadpref2pnw: nobody keeps the param up to date after this process, so uploads must wait."""
+    params = d.Params()
+
+    def loop(g):
+      params.put_bool("OnPriorityNetwork", True)
+      raise KeyboardInterrupt
+    monkeypatch.setattr(d, "_arbiter_loop", loop)
+    with pytest.raises(KeyboardInterrupt):
+      d.main()
+    assert params.get("OnPriorityNetwork") is False
+
   def test_sigterm_runs_the_exit_start(self, starts, monkeypatch):
     monkeypatch.setattr(d.signal, "signal", lambda sig, h: handlers.__setitem__(sig, h))
     handlers = {}

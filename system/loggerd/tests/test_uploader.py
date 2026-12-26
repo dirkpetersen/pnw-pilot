@@ -250,6 +250,7 @@ class TestUploader(UploaderTestCase):
     assert gates[1:] == [("allowed", None)]
 
   @pytest.mark.parametrize("reasons,passes", [
+    (["link_settling"], []),                            # perhaps home: nothing on the metered budget
     (["not_preferred_wifi", None], ["metered"]),        # allowed only after pass 1 was refused: pass 2 waits for the next loop
     ([None, "not_wifi"], ["pass1"]),                    # the link changed during pass 1
     ([None, None], ["pass1", "pass2"]),
@@ -265,6 +266,7 @@ class TestUploader(UploaderTestCase):
         end_event.set()
       return r
     monkeypatch.setattr(upl.UploadLink, "pause_reason", reason)
+    monkeypatch.setattr(upl.UploadLink, "lost", lambda link: None)
     monkeypatch.setattr(upl, "_firehose_network_guard", lambda *a: None)
     monkeypatch.setattr(upl.Uploader, "step", lambda s, n, m, pass2=False: ran.append("pass2" if pass2 else "pass1"))
 
@@ -274,6 +276,20 @@ class TestUploader(UploaderTestCase):
     monkeypatch.setattr(upl.Uploader, "step_metered", metered)
     main(end_event)
     assert ran == passes
+
+  @pytest.mark.parametrize("reason,longest", [("not_preferred_wifi", 10), ("link_settling", 10), (None, 120)])
+  def test_offroad_the_link_is_looked_at_again_soon(self, monkeypatch, reason, longest):
+    import openpilot.system.loggerd.uploader as upl
+    end_event, slept = threading.Event(), []
+    monkeypatch.setattr(upl, "allow_sleep", True)
+    monkeypatch.setattr(upl.UploadLink, "pause_reason", lambda link: reason)
+    monkeypatch.setattr(upl, "_firehose_network_guard", lambda *a: None)
+    monkeypatch.setattr(upl.Uploader, "step", lambda *a, **kw: None)
+    monkeypatch.setattr(upl.Uploader, "step_metered", lambda *a: None)
+    monkeypatch.setattr(upl.random, "uniform", lambda a, b: b)
+    monkeypatch.setattr(upl.time, "sleep", lambda s: (slept.append(s), end_event.set()))
+    main(end_event)
+    assert slept == [longest]
 
   def test_upload_with_wrong_xattr(self):
     self.gen_files(lock=False, xattr=b'0')
@@ -695,7 +711,7 @@ class TestUploadLink(UploaderTestCase):
   def _env(self, monkeypatch):
     import openpilot.system.loggerd.uploader as upl
     monkeypatch.setattr(upl, "force_wifi", False)
-    monkeypatch.setattr(upl, "LINK_SETTLE_S", 90.0)
+    monkeypatch.setattr(upl, "LINK_SETTLE_S", 45.0)
     monkeypatch.setattr(upl, "_get_local_ip", lambda: self.ip)
     monkeypatch.setattr(upl.HARDWARE, "get_network_type", lambda: self.net)
     monkeypatch.setattr(upl.time, "monotonic", lambda: self.now)
@@ -703,7 +719,7 @@ class TestUploadLink(UploaderTestCase):
   def _settled(self):
     link = UploadLink()
     assert link.pause_reason() == "link_settling"
-    self.now += 90
+    self.now += 45
     assert link.pause_reason() is None
     return link
 
@@ -713,9 +729,51 @@ class TestUploadLink(UploaderTestCase):
     self.now += 1
     assert link.lost(), "a running upload must stop"
     assert link.pause_reason() == "link_settling"
-    self.now += 60
+    self.now += 20
     self.params.put_bool("OnPriorityNetwork", False)
     assert link.pause_reason() == "not_preferred_wifi"
+
+  def test_arriving_at_home_needs_no_wait(self):
+    self.params.put_bool("OnPriorityNetwork", False)
+    self.net, self.ip = CELL, "10.0.0.9"
+    link = UploadLink()
+    assert link.pause_reason() == "not_wifi"
+    self.net, self.ip = WIFI, "192.168.1.5"
+    assert link.pause_reason() == "not_preferred_wifi"
+    self.params.put_bool("OnPriorityNetwork", True)     # the arbiter's poll
+    assert link.pause_reason() is None
+
+  def test_a_blip_back_to_the_same_address_needs_no_wait(self):
+    link = self._settled()
+    self.net, self.ip = CELL, "10.0.0.9"
+    assert link.pause_reason() == "not_wifi"
+    self.net, self.ip = WIFI, "192.168.1.5"
+    assert link.pause_reason() is None
+    self.net, self.ip = CELL, "10.0.0.9"
+    assert link.pause_reason() == "not_wifi"
+    self.net, self.ip = WIFI, "172.20.10.3"             # another Wi-Fi after the blip, the param still 1
+    assert link.pause_reason() == "link_settling"
+
+  def test_threads_never_read_an_older_answer(self, monkeypatch):
+    """athenad shares one object: a thread that read the good link first must not write its answer over a newer loss."""
+    import openpilot.system.loggerd.uploader as upl
+    link = self._settled()
+    in_read, go = threading.Event(), threading.Event()
+
+    def slow_rule(network_type, at_home):
+      if threading.current_thread() is t:
+        in_read.set()
+        go.wait(5)
+      return upload_pause_reason(network_type, at_home)
+    monkeypatch.setattr(upl, "upload_pause_reason", slow_rule)
+    t = threading.Thread(target=link.pause_reason)
+    t.start()
+    assert in_read.wait(5)
+    self.net = CELL
+    threading.Timer(0.3, go.set).start()
+    assert link.pause_reason() == "not_wifi"
+    t.join()
+    assert link.lost() == "not_wifi"
 
   def test_lte_takes_over_while_the_wlan_stays_associated(self):
     link = self._settled()
@@ -766,10 +824,7 @@ class TestRunningUpload(UploaderTestCase):
 
     def lost(self):
       self.left -= 1
-      return self.left < 0
-
-    def pause_reason(self):
-      return "not_preferred_wifi"
+      return "not_preferred_wifi" if self.left < 0 else None
 
   @pytest.fixture(autouse=True)
   def _server(self):
@@ -806,7 +861,8 @@ class TestRunningUpload(UploaderTestCase):
     with pytest.raises(UploadLinkLost, match="not_preferred_wifi"):
       up.do_upload(f"{self.seg_dir}/fcamera.hevc", fn)
     up.link = self._Link(3)
-    assert not up.upload("fcamera.hevc", f"{self.seg_dir}/fcamera.hevc", fn, WIFI, False)
+    assert up.upload("fcamera.hevc", f"{self.seg_dir}/fcamera.hevc", fn, WIFI, False) is None, "not a failed upload"
+    assert not up._retry_after, "it may go again as soon as the link is back"
     assert UPLOAD_ATTR_NAME not in os.listxattr(fn)
     assert all(len(seen) < 1e6 for _, seen in _Sink.got)
 

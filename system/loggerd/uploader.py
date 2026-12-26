@@ -306,9 +306,9 @@ def effective_metered(network_type: int, metered: bool, at_home: bool) -> bool:
   return metered and not (at_home and network_type in PASS2_NETWORK_TYPES)
 
 
-# uploadpref2pnw: after the LAN address changed, OnPriorityNetwork can still describe the network before it. The arbiter polls
-# every 20 s and one slow nmcli call takes up to 15 s, so wait this long before it is believed again.
-LINK_SETTLE_S = 90.0
+# uploadpref2pnw: how long an OnPriorityNetwork that was already 1 when the Wi-Fi address changed is not believed: the arbiter's
+# 20 s poll + its slowest single nmcli call (15 s) + a margin. It can describe the network before the change.
+LINK_SETTLE_S = 45.0
 LINK_CHECK_S = 1.0   # how often a running upload checks its link
 
 
@@ -317,32 +317,39 @@ class UploadLinkLost(Exception):
 
 
 class UploadLink:
-  """uploadpref2pnw: may drive files go on the link as it is NOW? upload_pause_reason with fresh inputs, plus the wait after a
-  change of the LAN address (a direct change from home to a phone hotspot: networkType stays wifi and the param is stale).
+  """uploadpref2pnw: may drive files go on the link as it is NOW? upload_pause_reason with fresh inputs, plus a wait when the
+  Wi-Fi changed under a param that was already 1 (home to a phone hotspot: networkType stays wifi and the param is stale).
+  Arriving at home needs no wait: the param was 0 on the way, so a 1 is new. A blip to LTE and back to the same address neither.
   The route is read from HARDWARE, not deviceState: no msgq subscription, so athenad's threads can share one object."""
   def __init__(self) -> None:
-    self._ip: str | None = None
-    self._ip_since = 0.0
+    self._params = Params()
+    self._lock = threading.RLock()
+    self._wifi_ip: str | None = None
+    self._settled_at = 0.0
     self._checked = float("-inf")
     self._reason: str | None = None
 
   def pause_reason(self) -> str | None:
-    network_type = int(NetworkType.wifi) if force_wifi else int(HARDWARE.get_network_type())
-    now = time.monotonic()
-    ip = _get_local_ip()
-    if ip != self._ip:
-      self._ip, self._ip_since = ip, now
-    reason = upload_pause_reason(network_type, Params().get_bool("OnPriorityNetwork"))
-    if reason is None and now - self._ip_since < LINK_SETTLE_S:
-      reason = "link_settling"
-    self._checked, self._reason = now, reason
-    return reason
+    with self._lock:
+      network_type = int(NetworkType.wifi) if force_wifi else int(HARDWARE.get_network_type())
+      now = time.monotonic()
+      reason = upload_pause_reason(network_type, self._params.get_bool("OnPriorityNetwork"))
+      if network_type in PASS2_NETWORK_TYPES:
+        ip = _get_local_ip()
+        if reason is not None:
+          self._settled_at = now   # the param is 0 on this Wi-Fi: the next 1 is new
+        elif ip != self._wifi_ip:
+          self._settled_at = now + LINK_SETTLE_S
+        self._wifi_ip = ip
+      if reason is None and now < self._settled_at:
+        reason = "link_settling"
+      self._checked, self._reason = now, reason
+      return reason
 
-  def lost(self) -> bool:
-    """For the progress callback of a running upload: reads the link at most once per LINK_CHECK_S."""
-    if time.monotonic() - self._checked >= LINK_CHECK_S:
-      self.pause_reason()
-    return self._reason is not None
+  def lost(self) -> str | None:
+    """pause_reason for the progress callback of a running upload: reads the link at most once per LINK_CHECK_S."""
+    with self._lock:
+      return self.pause_reason() if time.monotonic() - self._checked >= LINK_CHECK_S else self._reason
 
 
 # uploadgate2pnw: device-locator heartbeat period. On a connection where file uploads are blocked
@@ -901,8 +908,8 @@ class Uploader:
     return fallback
 
   def _stop_if_link_lost(self, sent: int) -> None:
-    if self.link is not None and self.link.lost():
-      raise UploadLinkLost(f"{self.link.pause_reason()} after {sent} bytes")
+    if self.link is not None and (reason := self.link.lost()) is not None:
+      raise UploadLinkLost(f"{reason} after {sent} bytes")
 
   def do_upload(self, key: str, fn: str):
     # connect2pnw device-locator: local_ip rides along as a query param (api_get forwards **kwargs
@@ -942,7 +949,7 @@ class Uploader:
       if stream:
         stream.close()
 
-  def upload(self, name: str, key: str, fn: str, network_type: int, metered: bool) -> bool:
+  def upload(self, name: str, key: str, fn: str, network_type: int, metered: bool) -> bool | None:
     try:
       sz = os.path.getsize(fn)
     except OSError:
@@ -964,6 +971,10 @@ class Uploader:
       last_exc = None
       try:
         stat = self.do_upload(key, fn)
+      except UploadLinkLost as e:
+        # uploadpref2pnw: not a failed upload. No cooldown and no backoff: only the link rule holds the file
+        cloudlog.event("upload_stopped", key=key, fn=fn, reason=str(e))
+        return None
       except Exception as e:
         last_exc = (e, traceback.format_exc())
 
@@ -1139,7 +1150,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     network_type = sm['deviceState'].networkType if not force_wifi else NetworkType.wifi
     if network_type == NetworkType.none:
       if allow_sleep:
-        time.sleep(60 if offroad else 5)
+        time.sleep(5)   # uploadpref2pnw: also offroad (was 60): the time at home before the power goes off is short
       continue
 
     # uploadgate2pnw: keep the CloudWatch device locator alive on EVERY connection, incl. metered
@@ -1169,6 +1180,8 @@ def main(exit_event: threading.Event | None = None) -> None:
     if reason is None:
       p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
       uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
+    elif reason == "link_settling":
+      uploader.set_pass1_active(False)   # perhaps home: do not spend the metered budget on it
     else:
       # cesarchive2pnw: not a preferred Wi-Fi = METERED. No drive file, ever -- only the small device logs, within the
       # persisted 50 MB/Pacific-day budget. Not shown as pass-1 progress (GREEN means drive files move).
@@ -1193,7 +1206,7 @@ def main(exit_event: threading.Event | None = None) -> None:
       success = False
 
     if success is None:
-      backoff = 60 if offroad else 5
+      backoff = 60 if offroad and link.lost() is None else 5   # uploadpref2pnw: look again soon while the link holds files
     elif success:
       backoff = 0.1
     else:

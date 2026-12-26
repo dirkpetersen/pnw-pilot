@@ -174,10 +174,7 @@ class UploadQueueCache:
     try:
       queue: list[UploadItem | None] = list(upload_queue.queue)
       items = [asdict(i) for i in queue if i is not None and (i.id not in cancelled_uploads)]
-      # uploadpref2pnw: write only a real change (order does not count): a held file comes back here every 10 s
-      params = Params()
-      if sorted(items, key=lambda i: i["id"]) != sorted(params.get("AthenadUploadQueue") or [], key=lambda i: i["id"]):
-        params.put("AthenadUploadQueue", items)
+      Params().put("AthenadUploadQueue", items)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
@@ -235,7 +232,7 @@ def jsonrpc_handler(end_event: threading.Event) -> None:
       send_queue_push(json.dumps({"error": str(e)}), SEND_PRIORITY_HIGH)
 
 
-def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = True) -> None:
+def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = True, cache: bool = True) -> None:
   item = cur_upload_items[tid]
   if item is not None and item.retry_count < MAX_RETRY_COUNT:
     new_retry_count = item.retry_count + 1 if increase_count else item.retry_count
@@ -247,7 +244,8 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
       current=False
     )
     upload_queue.put_nowait(item)
-    UploadQueueCache.cache(upload_queue)
+    if cache:
+      UploadQueueCache.cache(upload_queue)
 
     cur_upload_items[tid] = None
 
@@ -273,7 +271,7 @@ def note_hold(reason: str | None, item: UploadItem) -> None:
 def cb(item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
   # Abort transfer if connection changed to metered after starting upload
   # or if athenad is shutting down to re-connect the websocket
-  if not item.allow_cellular and upload_link.lost():
+  if not item.allow_cellular and upload_link.lost() is not None:
     raise AbortTransferException
 
   if end_event.is_set():
@@ -310,7 +308,7 @@ def upload_handler(end_event: threading.Event) -> None:
       if not item.allow_cellular:
         note_hold(reason, item)
       if metered and (not item.allow_cellular):
-        retry_upload(tid, end_event, False)
+        retry_upload(tid, end_event, False, cache=False)   # nothing changed: no flash write every 10 s
         continue
 
       try:

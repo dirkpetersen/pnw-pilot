@@ -790,6 +790,7 @@ def main() -> None:
         ok = False
       if not ok:
         cloudlog.error(f"network_arbiterd: exiting with {MODEM_SERVICE}.service STOPPED -- LTE is down until the next start or reboot")
+    Params().put_bool("OnPriorityNetwork", False)   # uploadpref2pnw: nobody keeps it up to date now, so uploads wait
 
 
 def _arbiter_loop(lte_guard: dict) -> NoReturn:
