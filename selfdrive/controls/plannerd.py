@@ -20,8 +20,9 @@ def main():
   longitudinal_planner = LongitudinalPlanner(CP)
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState', 'modelV2', 'selfdriveState',
-                            'mapdOut'],  # mapd2pnw: official mapd suggested speed (speed-limit + curve control)
-                           poll='modelV2')
+                            'mapdOut',  # mapd2pnw: official mapd suggested speed (speed-limit + curve control)
+                            'customReserved6'],  # jlball2pnw: does the big model drive, and its confidence, for Set Speed Assist only
+                           poll='modelV2', ignore_alive=['customReserved6'], ignore_avg_freq=['customReserved6'], ignore_valid=['customReserved6'])
 
   while True:
     sm.update()

@@ -3902,7 +3902,8 @@ def test_who_reads_the_source():
   """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought."""
   found = subprocess.run(["git", "grep", "-lE", r"customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR, capture_output=True, text=True, check=True)
   assert {f for f in found.stdout.split() if "/tests/" not in f} == {
-    "cereal/services.py", "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py"}
+    "cereal/services.py", "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
+    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py"}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():

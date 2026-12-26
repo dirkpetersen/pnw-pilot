@@ -34,6 +34,7 @@ class _PlantSubMaster(dict):
     return collections.defaultdict(bool, {k: True for k in self})
 
   freq_ok = valid  # ssaactive2pnw reads it
+  seen = valid  # jlball2pnw
 
   def __getitem__(self, key):
     # A missing key here would otherwise be a KeyError deep inside the planner. Say which key, and

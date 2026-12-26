@@ -28,6 +28,7 @@ class SM(dict):
   alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False}
   valid = dict(alive)
   freq_ok = dict(alive)
+  seen = alive | {c.SOURCE: False}
 
 
 def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_change=False, lead=None, brake=False, a_model=0., v_cruise=30.,
@@ -738,6 +739,159 @@ def test_amber_eases_and_red_ends_fast(conf, rate):
   assert drive(s, 3, build_sm(conf=conf)) == pytest.approx(np.maximum(top - rate * DT * np.arange(1, 4), 0.))
 
 
+# ---------------------------------------------------------------- jlball2pnw: the big model drives
+
+def big_sm(big=True, big_conf=1., small_conf=1., frame_id=7, sent_for=7, valid=True, **kw):
+  sm = build_sm(conf=small_conf, **kw)
+  sm['modelV2'].frameId = frame_id
+  s = messaging.new_message(c.SOURCE).customReserved6
+  s.frameId, s.big = sent_for, big
+  if big_conf is not None:
+    s.confidence = big_conf
+  sm[c.SOURCE] = s
+  sm.seen, sm.valid = SM.seen | {c.SOURCE: True}, SM.valid | {c.SOURCE: valid}
+  return sm
+
+
+def said(monkeypatch):
+  lines = []
+  monkeypatch.setattr(c.cloudlog, "warning", lines.append)
+  return lines
+
+
+@pytest.mark.parametrize("big, big_conf, small_conf, lifts", [(True, 1., 0., True), (True, 0., 1., False), (False, 1., 0., False), (False, 0., 1., True)])
+def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, big, big_conf, small_conf, lifts):
+  """big = False with a seen message is also a start by the small model."""
+  lines, s = said(monkeypatch), SetSpeedShadow(DT)
+  got = drive(s, 200, big_sm(big, big_conf, small_conf))
+  assert bool(got[-1] > 0.4) is lifts and got.any() == lifts and s.status()["src"] == ("big" if big else "small") and lines == []
+
+
+@pytest.mark.parametrize("bad", [{"big_conf": None}, {"big_conf": math.inf}, {"big_conf": 1.5}, {"big_conf": -.1}, {"valid": False}])
+def test_no_known_confidence_of_the_big_model_is_no_lift_and_logged_once(monkeypatch, bad):
+  lines, s = said(monkeypatch), green()
+  top = drive(s, 200, big_sm())[-1]
+  assert top > 0.4 and not drive(s, 50, big_sm(**bad)).any() and s.why == "invalid" and s.conf.x == 0.
+  assert len(lines) == 1 and "unknown" in lines[0] and s.status()["src"] == "unknown"
+  back = drive(s, 200, big_sm())
+  assert not back[:6].any() and back[-1] == pytest.approx(top) and len(lines) == 2, "the ball has to turn green again first"
+
+
+@pytest.mark.parametrize("big", [True, False])
+@pytest.mark.parametrize("missing", [1, 3, 4])
+@pytest.mark.parametrize("sent_for", [6, 8])
+def test_up_to_3_frames_without_the_message_do_not_end_a_lift(monkeypatch, big, missing, sent_for):
+  lines, s, never = said(monkeypatch), green(), green()
+  values = {"big": big, "big_conf": .9, "small_conf": .9}
+  drive(s, 200, big_sm(**values))
+  drive(never, 200, big_sm(**values))
+  got, want = drive(s, missing, big_sm(sent_for=sent_for, **values)), drive(never, missing, big_sm(**values))
+  assert got[:3].tolist() == want[:3].tolist() and got[0] > 0.4 and s.status()["miss"] == missing
+  if missing <= 3:
+    assert drive(s, 5, big_sm(**values)).tolist() == drive(never, 5, big_sm(**values)).tolist() and lines == []
+    drive(s, 3, big_sm(sent_for=sent_for, **values))
+    assert s.lift > 0.4, "in a row"
+    return
+  assert got[3] == 0. and s.why == "invalid" and s.status()["src"] == "unknown" and len(lines) == 1
+  assert not drive(s, 50, big_sm(sent_for=sent_for, **values)).any() and len(lines) == 1
+
+
+def test_a_shifted_message_is_never_held_against_a_change():
+  s = green()
+  drive(s, 200, big_sm(small_conf=0.))
+  assert drive(s, 1, big_sm(big=False, small_conf=0., sent_for=8))[0] < 0.4 and s.source == "small" and s.conf.x == 0., "the small model drives: at once"
+  s = green()
+  drive(s, 1, big_sm())   # an old value of the big model is there
+  drive(s, 200, big_sm(big=False))
+  assert drive(s, 1, big_sm(sent_for=8))[0] == 0. and s.source == "unknown", "the big one drives now or in the next frame: not known"
+
+
+@pytest.mark.parametrize("to_big", [True, False])
+@pytest.mark.parametrize("before, after", [(1., .3), (.3, 1.), (1., 1.)])
+def test_a_change_of_the_model_starts_from_the_lower_value(to_big, before, after):
+  s = SetSpeedShadow(DT)
+  one, two = {"big_conf": before, "small_conf": after}, {"big_conf": before, "small_conf": after}
+  if to_big:
+    one, two = ({"big_conf": after, "small_conf": before} for _ in range(2))
+  drive(s, 400, big_sm(not to_big, **one))
+  assert s.conf.x == pytest.approx(before, abs=1e-3)
+  x = s.conf.x
+  drive(s, 1, big_sm(to_big, **two))
+  want = c.FirstOrderFilter(min(x, after), c.CONF_TAU, DT)
+  assert s.conf.x == pytest.approx(want.update(after))
+
+
+@pytest.mark.parametrize("change", [_set("modelV2", meta__hardBrakePredicted=True), _set("modelV2", action__shouldStop=True), _arg(a_model=-0.3),
+                                    _set("modelV2", velocity__x=[V_EGO] * 10 + [V_EGO - 4.] * 23),
+                                    _set("modelV2", meta__disengagePredictions__brakeDisengageProbs=[]),
+                                    _set("radarState", leadOne={"status": True, "dRel": 20., "vRel": -6.})])
+def test_the_other_brakes_also_the_small_models_still_hold_the_lift(change):
+  s, kw = green(), {"on": True}
+  assert drive(s, 200, big_sm())[-1] > 0.4
+  sm = big_sm()
+  change(sm, kw)
+  assert frame(s, sm, **kw) == 0. and not s.err
+
+
+def test_without_jetlink_every_number_is_as_before(monkeypatch):
+  """Against the line that was there: conf = model_confidence(). A drive with everything that changes the lift, bit for bit."""
+  class Before(SetSpeedShadow):
+    def _confidence(self, sm, md):
+      return c.model_confidence(md.meta.disengagePredictions)
+  lines, now, before = said(monkeypatch), SetSpeedShadow(DT), Before(DT)
+  before.salt = now.salt   # the clock at the start, it names the events
+  rng, lifted = np.random.default_rng(5), 0
+  v, conf = 20., .9
+  for i in range(3000):
+    v, conf = v + float(rng.normal(0, .02)), float(np.clip(conf + rng.normal(0, .05), 0, 1))
+    sm = build_sm(v_ego=v, conf=math.nan if i % 700 == 699 else conf, lane_change=i % 900 > 850, brake=i % 1000 > 980,
+                  lead=(60., -1.) if i % 400 > 300 else None)
+    a = float(rng.normal(.05, .1))
+    got = [frame(s, sm, a_model=a, on=True) for s in (now, before)]
+    assert got[0] == got[1] and now.conf.x == before.conf.x and now.status() == before.status()
+    lifted += got[0] > 0
+  assert lifted > 500 and not now.err and lines == []
+
+
+def test_plannerd_never_waits_for_the_source_nor_fails_without_it(monkeypatch):
+  """The SubMaster as plannerd makes it: nothing of customReserved6 counts, and only modelV2 wakes it."""
+  from openpilot.selfdrive.controls import plannerd
+  made = []
+
+  class Stop(Exception):
+    pass
+
+  def sub_master(*a, **kw):
+    made.append(messaging.SubMaster(*a, **kw))
+    raise Stop
+  monkeypatch.setattr(plannerd, "messaging", type("M", (), {"SubMaster": staticmethod(sub_master), "PubMaster": lambda s: None,
+                                                            "log_from_bytes": staticmethod(lambda *a: _truck())}))
+  monkeypatch.setattr(plannerd, "config_realtime_process", lambda *a: None)
+  monkeypatch.setattr(plannerd, "Params", lambda: type("P", (), {"get": lambda self, *a, **kw: b""})())
+  with pytest.raises(Stop):
+    plannerd.main()
+  [sm] = made
+  assert c.SOURCE in sm.services and c.SOURCE in sm.non_polled_services
+  msgs = []
+  for k in sm.services:
+    if k != c.SOURCE:
+      m = messaging.new_message(k)
+      m.valid = True
+      msgs.append(m.as_reader())
+  sm.freq_ok = dict.fromkeys(sm.services, True)
+  sm.update_msgs(100., msgs)
+  assert not sm.alive[c.SOURCE] and not sm.valid[c.SOURCE] and not sm.seen[c.SOURCE] and sm.all_alive() and sm.all_valid()
+  assert not sm._check_avg_freq(c.SOURCE)
+
+
+def test_a_missing_source_leaves_the_plan_valid():
+  p = _planner()
+  p._params = _Params()
+  for bad in ({}, {"sent_for": 6}, {"big_conf": None}):
+    p.update(big_sm(**bad))
+    assert not p.ssa.err
+
+
 # ---------------------------------------------------------------- toggle and car
 
 def _planner(CP=None):
@@ -865,7 +1019,7 @@ def test_an_unreadable_param_file_is_not_the_default(tmp_path, monkeypatch):
 def test_the_real_submaster_is_fine_at_20_hz_and_notices_a_slow_model():
   """freq_ok must not be False in normal driving, and must be there under that name."""
   s = green()
-  sm = messaging.SubMaster(['carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState'], poll='modelV2')
+  sm = messaging.SubMaster(['carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', c.SOURCE], poll='modelV2')
   t, lifts = 100., []
 
   def go(dt, n):
@@ -874,6 +1028,8 @@ def test_the_real_submaster_is_fine_at_20_hz_and_notices_a_slow_model():
       t += dt
       src, msgs = build_sm(), []
       for k in sm.services:
+        if k == c.SOURCE:   # never sent: Jetlink is off
+          continue
         m = messaging.new_message(k)
         setattr(m, k, src[k])
         m.valid = True

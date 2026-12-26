@@ -24,6 +24,7 @@ class SM(dict):
     return collections.defaultdict(bool, dict.fromkeys(self, True))
 
   freq_ok = valid  # ssaactive2pnw reads it
+  seen = valid  # jlball2pnw
 
 
 def make_cp():

@@ -57,6 +57,8 @@ CONF_TAU = 0.5   # s
 CONF_GREEN = 0.5
 CONF_RED = 0.2    # at or under it the ball is red, between the two it is amber
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
+SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, only with JetlinkDrive. Not in INPUTS: it is checked by frameId
+SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift
 INPUTS = ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState')   # dead or invalid: no lift on that frame
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
 
@@ -98,6 +100,10 @@ class SetSpeedShadow:
     self.on = False   # the lift goes to the planner
     self.applied = 0. # m/s^2 handed to the planner this frame
     self.conf = FirstOrderFilter(CONF_OFF, CONF_TAU, dt)
+    self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
+    self.big_conf = math.nan  # the big model's last value
+    self.missed = 0    # frames in a row without the message of this modelV2
+    self.misses = 0    # count: all of them, for the log
     self.t = 0.
     self.ev: dict | None = None    # the open event
     self.last: dict | None = None  # the last closed one
@@ -125,6 +131,32 @@ class SetSpeedShadow:
     except Exception as e:   # an observer must not stop plannerd (never restarted): ces_events gets it through `ssa.err`
       self.err += f" (log failed: {type(e).__name__})"
 
+  def _confidence(self, sm, md) -> float | None:
+    """Of the model whose acceleration is in this modelV2, as the ball. None: not known, so no lift."""
+    conf = model_confidence(md.meta.disengagePredictions)   # the small model's. Not a probability: modelV2 is bad, whoever drives
+    source = "small"
+    if sm.seen[SOURCE]:   # else JetlinkDrive is off
+      s = sm[SOURCE]
+      if s.frameId == md.frameId:
+        self.missed = 0
+        if s.big:
+          source, self.big_conf = "big", s.confidence
+      else:   # missed or shifted: the last value again, while the model is the same. "The small model drives" counts at once
+        self.missed, self.misses = self.missed + 1, self.misses + 1
+        if s.big:
+          source = "big" if self.source == "big" else "unknown"
+      if not sm.valid[SOURCE] or self.missed > SOURCE_HOLD or source == "big" and not 0. <= self.big_conf <= 1.:
+        source = "unknown"
+    if source != self.source:
+      if "unknown" in (source, self.source):
+        cloudlog.warning(f"jlball2pnw: Set Speed Assist: the confidence is now of: {source}" + (", no lift" if source == "unknown" else ""))
+      self.source = source
+      if conf is not None and source != "unknown":   # a green of the other model does not count for this one
+        self.conf.x = min(self.conf.x, self.big_conf if source == "big" else conf)
+    if conf is None or source == "unknown":
+      return None
+    return self.big_conf if source == "big" else conf
+
   def lift_step(self, sm, active: bool, on: bool, v_target: float, a_model: float, a_mpc: float) -> float:
     """-> what the planner adds to the model's acceleration, never negative, 0.0 unless `on` (or just switched off). active: Experimental, openpilot
     controls the speed, no stop hand-off. on: not disabled by the toggle. v_target: the cruise speed after every cap."""
@@ -140,7 +172,7 @@ class SetSpeedShadow:
       md = sm['modelV2']
       self.model_stop = bool(md.action.shouldStop)
       ss = sm['selfdriveState']
-      conf = model_confidence(md.meta.disengagePredictions)
+      conf = self._confidence(sm, md)
       # alive is always True for modelV2 here (the planner runs on it): freq_ok sees a model that has become slow
       if conf is None or not sm.freq_ok['modelV2'] or not all(sm.alive[k] and sm.valid[k] for k in INPUTS):
         self._reset("invalid")
@@ -296,7 +328,7 @@ class SetSpeedShadow:
       if self.active or self.why == "invalid":
         st = {"lift": round(self.lift, 3), "add": round(self.add, 3), "floor": round(self.floor, 3), "aMod": round(self.a_model, 3),
               "gap": round(self.set_gap, 2), "gain": round(self.gain, 2), "fade": round(self.fade, 2), "conf": round(self.conf.x, 2), "stop": self.model_stop,
-              "on": self.on, "app": round(self.applied, 3), "why": self.why}
+              "src": self.source, "miss": self.misses, "on": self.on, "app": round(self.applied, 3), "why": self.why}
       if self.last is not None and self.t - self.closed_t < EVENT_PUB_S:
         st["ev"] = {k: round(v, 2) if isinstance(v, float) else v for k, v in self.last.items() if k != "t0"}
       return st or None
