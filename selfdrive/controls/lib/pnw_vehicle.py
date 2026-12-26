@@ -54,16 +54,50 @@ _TIGHT_DT_DEFAULT = 0.05             # planner tick (DT_MDL) when the caller doe
 # this the nearest to Ford's measured 1.39 s (docs/pnw/FORDGAP2PNW.md).
 _TRUCK_GAP_T_FOLLOW = {2: _TIGHT_AGGRESSIVE_BASELINE, 3: 1.60, 4: 2.10}
 _TRUCK_GAP_SLEW_S_PER_S = 0.2
-_TRUCK_GAP_STALE_S = 5.0             # FordLatStatus is published at ~4 Hz
+_TRUCK_GAP_LOST_S = 5.0              # no valid value for this long = unknown (FordLatStatus is published at 4 Hz)
+_TRUCK_GAP_UNKNOWN = 3               # the setting in force while the truck's own is unknown, or the last one if that is 4
 
 
-def truck_gap_from_status(status, now_wall: float) -> int | None:
-  """fordgap2pnw: the truck's gap setting (1 to 4) from the FordLatStatus mem-param, None = no valid fresh value."""
-  # abs: the publisher rounds ts to 0.01 s, so a new one can be up to 5 ms in the future
-  if not isinstance(status, dict) or not abs(now_wall - float(status.get("ts", 0.0))) < _TRUCK_GAP_STALE_S:
-    return None
-  gap = status.get("gap")
-  return gap if gap in (1, 2, 3, 4) else None
+class TruckGap:
+  """fordgap2pnw: the truck's own gap setting (1 to 4) from the FordLatStatus mem-param (opendbc ford carcontroller). plannerd
+  and selfdrived both use this class, so the distance and the texts on the comma follow the same rules."""
+
+  def __init__(self, now: float):
+    self.last: int | None = None        # last valid setting
+    self.unknown = False                # no valid setting for _TRUCK_GAP_LOST_S
+    self._start = now
+    self._ok_t: float | None = None     # stamp of the last valid setting; before the first: since when one could be there
+    self._read_failed = False
+
+  @property
+  def setting(self) -> int:
+    """The setting in force."""
+    if self.last is None or self.unknown:
+      return max(self.last or 0, _TRUCK_GAP_UNKNOWN)
+    return self.last
+
+  def read(self, mem, started: bool) -> None:
+    status = None
+    try:
+      status = mem.get("FordLatStatus")
+      self._read_failed = False
+    except Exception:
+      if not self._read_failed:
+        cloudlog.exception("fordgap2pnw: FordLatStatus read failed, no gap setting from the truck")
+      self._read_failed = True
+    self.update(status, time.monotonic(), started)
+
+  def update(self, status, now: float, started: bool) -> None:
+    """started: the car controller runs (it starts after selfdriveInitializing). Its first publish also proves that."""
+    status = status if isinstance(status, dict) else {}
+    mono, gap = status.get("mono"), status.get("gap")
+    # a stamp from before this process started is the drive before; one in the future is broken
+    published = type(mono) in (int, float) and self._start <= mono <= now
+    if published and type(gap) is int and 1 <= gap <= 4:
+      self.last, self._ok_t = gap, mono
+    elif self._ok_t is None and (started or published):
+      self._ok_t = now
+    self.unknown = self._ok_t is not None and now - self._ok_t >= _TRUCK_GAP_LOST_S
 
 # standstillsoft2pnw: the launch accel ramp rises to this ceiling by launch_v (slightly above the stock
 # ~2.0 m/s^2 max so the cap never binds the normal accel envelope at/after launch_v).
@@ -1540,19 +1574,19 @@ class PnwVehicle:
       return None
     return cur
 
-  def truck_gap_t_follow(self, gap: int | None, personality, lead, v_ego: float, baseline: float, dt: float) -> float | None:
-    """fordgap2pnw: T_FOLLOW (s) of the truck's gap setting, the same with every personality. gap None (no valid value yet, or
-    another car) = aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S."""
-    if gap is None or not self.truck_gap:
-      t = self.aggressive_t_follow(personality, lead=lead, v_ego=v_ego, baseline=baseline, dt=dt)
-      self._truck_gap_t = baseline if t is None else t
-      return t
+  def truck_gap_t_follow(self, gap: int | None, personality, lead, v_ego: float, baseline: float, dt: float, active: bool) -> float | None:
+    """fordgap2pnw: T_FOLLOW (s) of the truck's gap setting (TruckGap.setting), the same with every personality. Another car =
+    aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S while openpilot controls the speed
+    (active); else at once, so that SET never starts with the shorter gap of before."""
+    if not self.truck_gap:
+      return self.aggressive_t_follow(personality, lead=lead, v_ego=v_ego, baseline=baseline, dt=dt)
     # always stepped, so its calm-lead clock is right when the driver changes to setting 1
     closest = self.aggressive_t_follow(log.LongitudinalPersonality.aggressive, lead=lead, v_ego=v_ego, dt=dt)
     if closest is None:
       closest = _TIGHT_AGGRESSIVE_BASELINE
-    target = _TRUCK_GAP_T_FOLLOW.get(gap, closest)
-    cur = target if self._truck_gap_t is None else self._truck_gap_t
+    # setting 1 only when it really is 1; anything unexpected is the setting for "unknown", never the shortest gap
+    target = closest if type(gap) is int and gap == 1 else _TRUCK_GAP_T_FOLLOW.get(gap, _TRUCK_GAP_T_FOLLOW[_TRUCK_GAP_UNKNOWN])
+    cur = target if self._truck_gap_t is None or not active else self._truck_gap_t
     step = _TRUCK_GAP_SLEW_S_PER_S * dt
     self._truck_gap_t = _clamp(target, cur - step, cur + step)
     return self._truck_gap_t

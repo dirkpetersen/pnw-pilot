@@ -554,4 +554,5 @@ def test_personality_text_says_that_the_trucks_gap_button_sets_the_distance(monk
   assert me._truck_gap is truck_gap
   src = inspect.getsource(T.TogglesLayout.__init__)
   assert 'DESCRIPTIONS["LongitudinalPersonalityTruckGap" if self._truck_gap else "LongitudinalPersonality"]' in src
+  assert "self._truck_gap = False" in src and src.index("self._truck_gap = False") < src.index("LongitudinalPersonalityTruckGap")
   assert "does not change the distance" in T.DESCRIPTIONS["LongitudinalPersonalityTruckGap"]

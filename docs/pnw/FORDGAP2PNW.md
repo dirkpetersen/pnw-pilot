@@ -27,7 +27,10 @@ The planner keeps `T x speed + 6 m`. The gaps are from the simulation (`test_for
 - **Setting 2 is 1.25 s and not 1.20 s.** Setting 1 is 1.25 s until the lead was calm for 5 s. With 1.20 s setting 2 would be shorter than
   setting 1 in that time. 1.25 s is the upper end of setting 1, so setting 2 is never shorter, and it is the nearest to Ford's value that holds
   this. While the lead is not calm, settings 1 and 2 are the same.
-- A new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds and brakes with at most 0.3 m/s2 (simulation at 62 mph).
+- While openpilot controls the speed, a new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds. Simulation at 45, 62 and
+  74 mph: 1 to 4 brakes with at most 0.30 m/s2, 4 to 1 accelerates with at most 0.36 m/s2, 4 to 2 with at most 0.34 m/s2; largest jerk 0.16 m/s3,
+  also at 1.45 s, where the reaction changes.
+- While openpilot does not control the speed, the new setting counts at once. So SET never starts with the shorter gap of before.
 
 ## The personality setting
 
@@ -52,17 +55,25 @@ So with setting 1 or 2 at highway speed the driver must brake for a hard stop in
 
 1. opendbc `ford/carstate.py` reads the setting. Only 1 to 4, not older than 2 s; else no value. The message was already read, so `carState` cannot get
    invalid because of it.
-2. `ford/carcontroller.py` publishes it as `gap` in the memory param `FordLatStatus`, 4 times per second. No new param key, no capnp change.
+2. `ford/carcontroller.py` publishes it as `gap` in the memory param `FordLatStatus`, 4 times per second
+   and at once when it changes. The time stamp is `mono` (`time.monotonic`); `ts` is wall time and stays for the other readers. No new param key, no capnp change.
 3. `longitudinal_planner.py` reads it 5 times per second; `PnwVehicle.truck_gap_t_follow` gives the T.
 4. `fordcan.py` / `fordcan_pnw.py` keep the camera's `AccTGap_D_Dsply` and `AccTGap_B_Dsply`. Nothing else in the frame depends on them: the
-   checksum `HaDsply_No_Cs` covers only the counter and the TJA warning.
-5. `selfdrived.py` does not step the personality. When the setting changes while engaged, the comma shows `Gap 3 of 4` for 1.5 s (the existing personality alert).
+   checksum `HaDsply_No_Cs` covers only the counter and the TJA warning. The frame goes out at once when the camera's gap or bars change.
+5. `selfdrived.py` does not step the personality. The comma shows short texts without sound, only while engaged (the existing personality alert):
+   `Gap 3 of 4` (new setting, 1.5 s), `Gap Setting Unknown, Using 3 of 4` and `Gap Button: No Change` (3 s, see below).
 
 Only cars with the capability `truck_gap` do this: the Lightning with openpilot longitudinal. Panda safety is not changed.
 
-**No value.** None yet: the gap of the personality, as before. Lost in a drive: the last setting stays. Both are logged once per change (`fordgap2pnw:`).
+**No value.** The last setting stays for 5 seconds. Then the setting is unknown: openpilot uses setting 3, or 4 when the last one was 4, never a shorter gap.
+It comes in slowly. The comma shows it once per loss and the log has one error line. When the value comes back, it counts again. At the start the 5 seconds
+begin when the car controller publishes for the first time, or when openpilot is engaged, so a normal start has no error line.
 
-**Log.** `ces_events` has `gapSet` (1 to 4), `gapOk` (valid now) and `gapT` (T in force, seconds; also on the Tesla, there `gapSet` is null).
+**The button does nothing.** The first press only shows the bars. When a second press within 4 s does not change the setting in 1 s, the comma shows
+`Gap Button: No Change` and the log has an error line. This is judged only while openpilot is engaged.
+
+**Log.** `ces_events` has `gapSet` (last valid setting, 1 to 4), `gapOk` (false = unknown, null = none seen yet) and `gapT` (T in force, seconds; also on the
+Tesla, there `gapSet` is null). opendbc logs an invalid raw value with its number and a stale frame, at most one line per 10 s.
 
 ## How others do it (code read 2026-12-25, after a fetch)
 
@@ -77,11 +88,12 @@ Only cars with the capability `truck_gap` do this: the Lightning with openpilot 
 1. Ignition on, Alpha Long on. Press the gap button: the truck shows its own four bars.
 2. On a quiet straight road, engaged behind a steady car at 45 mph or more: press through 4, 3, 2, 1 and wait 15 s at each. Keep a foot ready.
    The comma shows `Gap n of 4`, the same number as the truck, and the distance gets shorter each time.
-3. `grep -h fordgap2pnw /data/log/swaglog.*` shows each setting. A line `gap setting unknown` in the drive is a fault to look at.
+3. `grep -h fordgap2pnw /data/log/swaglog.*` shows each setting. A line `gap setting unknown` or `did not change` is a fault to look at.
 4. Switch to stock ACC: the button works as before.
 
 ## Not checked
 
 - The real gap on the road. On 2026-12-24 it was longer than the formula in a few short stretches.
 - Whether the camera also follows the button while driving fast with Alpha Long. The proof is from standing in Drive.
+  If it does not, the comma shows `Gap Button: No Change`.
 - The behavior with `radarfuse2pnw`. Do not ship both in one push.

@@ -17,7 +17,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCController  # vtsc
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, truck_gap_from_status  # standstillsoft2pnw
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
@@ -120,11 +120,11 @@ class LongitudinalPlanner:
       from openpilot.common.params import Params as _P
       self._stopgo_mem = _P("/dev/shm/params")
     except Exception:
-      cloudlog.exception("stopgo2pnw: cannot open the mem-param store -- StopGoStatus telemetry will NOT be recorded (control unaffected)")
+      cloudlog.exception("stopgo2pnw: cannot open the mem-param store -- StopGoStatus telemetry will NOT be recorded, " +
+                         "and on the Lightning with openpilot longitudinal the truck's gap setting cannot be read (fordgap2pnw)")
       self._stopgo_mem = None
 
-    self.truck_gap: int | None = None      # fordgap2pnw: last valid gap setting of the truck (1 to 4)
-    self.truck_gap_ok: bool | None = None  # a valid value at the last read; None = not read yet
+    self.truck_gap = TruckGap(time.monotonic())   # fordgap2pnw: the truck's own gap setting (1 to 4)
     self._truck_gap_tick = 0
     self.t_follow: float | None = None     # the T_FOLLOW given to the MPC, for the log
 
@@ -215,32 +215,32 @@ class LongitudinalPlanner:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
-        "ssa": self.ssa.status(), "gapSet": self.truck_gap, "gapOk": self.truck_gap_ok,
+        "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
-  def _read_truck_gap(self) -> int | None:
-    """fordgap2pnw: the truck's gap setting (opendbc ford carcontroller, FordLatStatus), read at 5 Hz. No valid value: the last
-    one of this drive, or None = today's gap. Every change of state or value is logged."""
+  @property
+  def truck_gap_ok(self) -> bool | None:
+    """fordgap2pnw: False = the truck's setting is unknown, None = none seen yet (start, or another car)."""
+    return False if self.truck_gap.unknown else None if self.truck_gap.last is None else True
+
+  def _read_truck_gap(self, enabled: bool) -> int | None:
+    """fordgap2pnw: the gap setting in force, read at 5 Hz; None on every other car. Every change is logged."""
+    if not self.veh.truck_gap:
+      return None
     self._truck_gap_tick += 1
-    if not self.veh.truck_gap or self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1:
-      return self.truck_gap
-    gap, why = None, "no valid value from the truck"
-    try:
-      gap = truck_gap_from_status(self._stopgo_mem.get("FordLatStatus"), time.time())  # noqa: TID251 -- carcontroller stamps wall time
-    except Exception as e:
-      why = f"read failed: {type(e).__name__}: {e}"
-    if gap is None:
-      if self.truck_gap_ok is not False:
-        cloudlog.error(f"fordgap2pnw: gap setting unknown ({why}), keeping " +
-                       ("the gap of the driving personality" if self.truck_gap is None else f"setting {self.truck_gap}"))
-    elif gap != self.truck_gap or not self.truck_gap_ok:
-      cloudlog.warning(f"fordgap2pnw: truck gap setting {gap} (was {self.truck_gap})")
-    self.truck_gap_ok = gap is not None
-    if gap is not None:
-      self.truck_gap = gap
-    return self.truck_gap
+    gap = self.truck_gap
+    if self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1:
+      return gap.setting
+    before = (gap.last, gap.unknown)
+    gap.read(self._stopgo_mem, started=enabled)
+    if (gap.last, gap.unknown) != before:
+      if gap.unknown:
+        cloudlog.error(f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}")
+      else:
+        cloudlog.warning(f"fordgap2pnw: truck gap setting {gap.last} (was {before[0]})")
+    return gap.setting
 
   def _model_lead_disabled_now(self) -> bool:
     # lead2pnw: a read failure keeps the LAST value, not the default (TOGGLE-CONVENTIONS step 5 says default): a
@@ -377,7 +377,7 @@ class LongitudinalPlanner:
     personality = sm['selfdriveState'].personality
     # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
     t_follow_override = self.veh.truck_gap_t_follow(
-      self._read_truck_gap(), personality,
+      self._read_truck_gap(bool(sm['selfdriveState'].enabled)), personality,
       # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
       # lead frozen in place and the gate would hold the tightened target on stale data until the
       # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
@@ -386,6 +386,7 @@ class LongitudinalPlanner:
       v_ego=sm['carState'].vEgo,
       baseline=get_T_FOLLOW(personality),
       dt=self.dt,
+      active=not reset_state,
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow

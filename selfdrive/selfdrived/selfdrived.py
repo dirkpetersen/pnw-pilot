@@ -33,7 +33,7 @@ from openpilot.selfdrive.selfdrived.steer_limit_pnw import LIMIT_REACHED, LOG_EV
 from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, truck_gap_from_status  # madsresume2pnw: capability view
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap  # madsresume2pnw: capability view
 from openpilot.selfdrive.controls.radard import vision_only_state  # radarvision2pnw
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -97,6 +97,10 @@ def steer_sat_verdict(desired_lat: float, actual_lat: float, saturated: bool, fl
 # system had died rather than been switched off.
 OFF_REQUEST_HOLD_S = 3.0
 
+# fordgap2pnw: the first press only shows the truck's bars, for about 4 s. A second press in that time must change the setting; 1 s
+# is long enough to see it (camera 0.1 s, poll 0.25 s).
+TRUCK_GAP_PRESS_FRAMES = 400
+TRUCK_GAP_CHANGE_FRAMES = 100
 STEER_LIMIT_DARK_FRAMES = 100   # pscmtakecontrol2pnw: 1 s of a dead carStatePnw before it counts (and is logged)
 
 # locdebounce2pnw: consecutive livePose frames (20 Hz -> 3 = 150 ms) that must report inputsOK False
@@ -236,9 +240,19 @@ class SelfdriveD:
     self.steer_sat_floor_now = 1.0
     self.steer_sat_mode = "unset"           # last FordLatStatus mode seen (logged on every change)
     self.latstat_mem = None
-    self.truck_gap_owner = False            # fordgap2pnw: the truck's own gap setting is the one setting (capability)
-    self.truck_gap: int | None = None       # last valid setting, only for the "Gap 3 of 4" alert
-    self.truck_gap_err_logged = False
+    # fordgap2pnw: the truck's own gap setting is the one setting (capability). Not in the try-block below: when another feature
+    # there fails, plannerd still follows the truck, and the button must not step the personality too.
+    self.truck_gap_owner = PnwVehicle(self.CP).truck_gap
+    self.truck_gap = TruckGap(time.monotonic())
+    self.truck_gap_text = ""                # the text of the next personalityChanged alert
+    self.truck_gap_told = False             # "unknown" was shown for this loss
+    self.truck_gap_press_frame: int | None = None     # last press while engaged
+    self.truck_gap_due_frame: int | None = None       # the setting must have changed by then
+    if self.truck_gap_owner:
+      try:
+        self.latstat_mem = Params("/dev/shm/params")
+      except Exception:
+        cloudlog.exception("fordgap2pnw: cannot open the mem-param store, selfdrived does not know the truck's gap setting")
     self.steer_sat_sup_count = 0            # suppressed would-be alert episodes this drive
     self.steer_sat_sup_start = None         # frame the open suppressed episode started (None = none open)
     self.steer_sat_sup_last = None          # last frame of the open episode
@@ -287,8 +301,7 @@ class SelfdriveD:
         self.wheel_weight = WheelWeight()
       if veh.nudgeless:
         self.road_edge = RoadEdgeLaneChange()
-      self.truck_gap_owner = veh.truck_gap
-      if self.steer_sat_floor > 1.0 or self.sharp_turn is not None or self.truck_gap_owner:
+      if self.steer_sat_floor > 1.0 or self.sharp_turn is not None:
         self.latstat_mem = Params("/dev/shm/params")
       if not veh.mads_resume:
         self.mads_resume = None
@@ -740,7 +753,7 @@ class SelfdriveD:
 
     # Decrement personality on distance button press
     if self.truck_gap_owner:   # fordgap2pnw: there the truck steps its own setting and openpilot follows it
-      self._truck_gap_alert_step()
+      self._truck_gap_alert_step(CS)
     elif self.CP.openpilotLongitudinalControl:
       if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
         self.personality = (self.personality - 1) % 3
@@ -829,8 +842,8 @@ class SelfdriveD:
       clear_event_types.add(ET.NO_ENTRY)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
-    if self.truck_gap is not None:   # fordgap2pnw: only personality_changed_alert reads it
-      pers = f"Gap {self.truck_gap} of 4"
+    if self.truck_gap_text:   # fordgap2pnw: only personality_changed_alert reads it
+      pers = self.truck_gap_text
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 self.state_machine.soft_disable_timer, pers])
     # madsquiet2pnw: silence engagement chimes only while MADS keeps steering (see madsquiet_pnw.py).
@@ -1109,23 +1122,39 @@ class SelfdriveD:
       if self.mads_resume_fail == 1 or self.mads_resume_fail % 1000 == 0:
         cloudlog.exception(f"madsresume2pnw: _mads_resume_step FAILED ({self.mads_resume_fail} consecutive) -- auto-resume is NOT deciding")
 
-  def _truck_gap_alert_step(self) -> None:
-    """fordgap2pnw: show "Gap 3 of 4" when the truck's setting changes. Display only; the planner reads the setting itself
-    and logs a lost value."""
-    if self.sm.frame % STEER_SAT_MODE_POLL_FRAMES != 0:
+  def _truck_gap_alert_step(self, CS) -> None:
+    """fordgap2pnw: the texts of the truck's gap button, through the personalityChanged alert: the new setting, a setting that is
+    unknown (once per loss), and a button that does nothing. Display and log only; plannerd reads the setting itself."""
+    frame, gap = self.sm.frame, self.truck_gap
+    if not self.active:
+      self.truck_gap_press_frame = self.truck_gap_due_frame = None
+    elif any(be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
+      second = self.truck_gap_press_frame is not None and frame - self.truck_gap_press_frame < TRUCK_GAP_PRESS_FRAMES
+      if second and self.truck_gap_due_frame is None:
+        self.truck_gap_due_frame = frame + TRUCK_GAP_CHANGE_FRAMES
+      self.truck_gap_press_frame = frame
+
+    if frame % STEER_SAT_MODE_POLL_FRAMES != 0:
       return
-    try:
-      gap = truck_gap_from_status(self.latstat_mem.get("FordLatStatus"), time.time())  # noqa: TID251 -- carcontroller stamps wall time
-      self.truck_gap_err_logged = False
-    except Exception:
-      if not self.truck_gap_err_logged:
-        cloudlog.exception("fordgap2pnw: FordLatStatus read failed, no gap text on the comma")
-        self.truck_gap_err_logged = True
-      return
-    if gap is not None and gap != self.truck_gap:
-      if self.truck_gap is not None:
-        self.events.add(EventName.personalityChanged)
-      self.truck_gap = gap
+    last, text = gap.last, ""
+    gap.read(self.latstat_mem, started=True)     # update_events comes here only after selfdriveInitializing
+    if not gap.unknown:
+      self.truck_gap_told = False
+    if gap.last != last:
+      self.truck_gap_due_frame = None
+      if last is not None:
+        text = f"Gap {gap.last} of 4"
+    elif self.truck_gap_due_frame is not None and frame >= self.truck_gap_due_frame:
+      self.truck_gap_due_frame = None
+      text = "Gap Button: No Change"
+      cloudlog.error(f"fordgap2pnw: the gap button was pressed twice and the truck's setting did not change (last one: {last}, " +
+                     f"{'unknown' if gap.unknown else 'valid'})")
+    elif gap.unknown and self.active and not self.truck_gap_told:
+      self.truck_gap_told = True
+      text = f"Gap Setting Unknown, Using {gap.setting} of 4"
+    if text:
+      self.truck_gap_text = text
+      self.events.add(EventName.personalityChanged)
 
   def _refresh_steer_sat_mode(self) -> None:
     """steersatfloor2pnw B2: the angle floor applies only while the Ford carcontroller says the angle lateral path is live
