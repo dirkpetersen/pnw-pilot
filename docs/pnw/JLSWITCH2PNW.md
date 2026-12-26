@@ -26,7 +26,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
 4. The big model starts to drive with a good answer to the current frame, after 40 good ones without a gap (2 s): finite, inside plain limits, with a history of 100 frames.
    On that way nobody waits, so an answer that came within the 46 ms counts also when it was after `modelV2`. Else the small model drives, at this same frame.
-   modeld reads **every** answer, in order, not only the newest. Each one is compared with the small model of its own frame. One that is missing, late, outside the limits or on a
+   modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
+   and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is missing, late, outside the limits or on a
    rail starts the 2 s from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
 5. One model fills the whole `modelV2`, as in comma's modeld. What always stays with the small model is in [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
@@ -127,6 +128,7 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `jumpLatAccel` / `fadedLatAccel`, `jumpAccel` / `fadedAccel` | the step at a change, without and with the fade |
 | `sinceGoodMs` | last new good answer to the change: 50 ms, or 250 when answers did not come |
 | `switchMs` | time the choice takes from modeld. 0.26 ms (50 %), 0.35 ms (99 %) on the comma in Park, before the whole message was copied |
+| the last message | when the switch ends, one more message goes out with `reason` "gave up: ...", `waits`, `earlyStopped` and the times of that frame |
 | `reason` "gave up: ..." | too many changes (it tries again); too slow, no more frames, frames too late, wait too late (for the rest of the drive) |
 | `waitMs` | the part of it before `modelV2`, without the wait for the answer |
 | `answerWaitMs`, `waitEndMs`, `waits` | the wait for the answer, the longest since the message before; its latest end after the camera's end of frame; false: it ended too late too often |
@@ -138,7 +140,8 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
-The "JL" mark is filled only while the big model really drives. The dry run does not change it. `customReserved15` is sent before modeld chooses, so it cannot
+The "JL" mark is filled only while the big model really drives. With `JetlinkDrive` ON it is green only when the modeld that runs now has said that the big model may drive
+(`/dev/shm/pnw_jetlink_refused`, written last at the start). No such file, one that cannot be read or one of a dead modeld: orange. The dry run does not change it. `customReserved15` is sent before modeld chooses, so it cannot
 say who drove. Every `customReserved8` is also in the qlog, and `drove` names the source of every frame between two of them.
 
 ## Replay of the drive of 2026-12-25
@@ -180,7 +183,9 @@ Where openpilot drove, the truck followed the small model and the car in front, 
 
 1. Computer connected as in JETLINK2PNW.md, both toggles ON, truck on, in Park. The row must say "the big model runs".
 2. Run `python3 -m openpilot.system.jetlink_pnw.measure_early` (openpilot's Python and `PYTHONPATH`; 4 minutes). It turns the early way off and on every 30 s, and ends with FAIL when
-   modeld gives the early way up, when one of the three messages stops, or when there is no data. A killed script leaves nothing: its file is valid for 2 s only.
+   modeld gives anything up (it waits for one message after the end of each block), when one of the three messages stops, or when a series is empty, also the answers that can be used. "Done"
+   is no pass: compare the numbers with the table. It prints how often the small model came back: each change to a LATE block counts as a loss, so in a dry run "too many changes" is
+   normal and no FAIL. **A dry run does not copy the big model's message into `modelV2`.** Run it a second time with `JetlinkDrive` ON, in Park, before the first drive. A killed script leaves nothing: its file is valid for 2 s only.
 
 | Pass | Limit |
 |---|---|
@@ -188,7 +193,7 @@ Where openpilot drove, the truck followed the small model and the car in front, 
 | driver monitoring execution, 99 % | not more than 2.5 ms higher, and under 40 ms. **Measured 2.64 ms higher: over this limit**, see below |
 | warp seen ready, 99 % | under 22 ms; under 7 ms for "same frame" at 99 % |
 | small model started | a few ms: it says that the start does not wait |
-| the choice, its part before `modelV2`, 99 % | under 1 ms, else the script ends with FAIL |
+| the choice, its part before `modelV2`, 99 %, EARLY blocks alone | under 1 ms, else the script ends with FAIL. With the time to read and check the answers, only the sleep is not in it |
 | end of the wait for the answer, 99 % | under 47 ms after the camera's end of frame. The script fails when modeld stops waiting |
 | answer there for the same frame, EARLY blocks | over 90 %. Under that, look at the warp's time first |
 
@@ -243,8 +248,9 @@ Same rules as the first shadow drive. 30 minutes, known road, daylight. Nothing 
 Toggle "Jetlink: Big Model Drives (Test)", param `JetlinkDrive`, default OFF, Lightning only, with a confirmation, only in Park with openpilot off. It needs `Jetlink`
 ON: without it the row is grey, with the reason. Owner decision of 2026-12-25. Never run on a comma yet. The row has its own Status line: who drives, and why the small
 model does. When the big model refuses (too slow, an error, too many changes), the JL mark is orange.
-**`Jetlink` OFF also switches `JetlinkDrive` OFF**, so it never drives again without a new confirmation. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
-time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, or it is dead", and without frames "no frames, modeld is too late or gave up".
+**Each change of `Jetlink`, OFF or ON, switches `JetlinkDrive` OFF first**, so a value that is still stored never drives without a new confirmation. After the confirmation the row looks
+again at `Jetlink`, the car and Park. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
+time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, it is dead, or it cannot tell", and without frames "no frames, modeld is too late or gave up".
 
 Panda, controls and all limits are unchanged.
 
@@ -260,9 +266,11 @@ modeld takes from it (`WHOLE` in `switch.py`):
 | `confidence`, `engagedProb`, `disengagePredictions` | `hardBrakePredicted` (collision warning), `cameraOdometry`, driver monitoring |
 | `action`, with the fade and the rails | frame numbers and times, also when an answer is held |
 
-Every number must be finite, every list must have its length, and its frame number must be the answer's. Else there is no answer: the small model drives.
+Every number must be finite (looked at in `jetlink_shadowd`), every list that is taken must have its exact length (looked at in modeld), and the frame number must be the answer's. Else there
+is no answer: the small model drives. An empty `gasPressProbs` would be no error to the planner, it would then always allow gas. A model whose `meta` is too narrow for modeld's code is refused
+when the link comes up, with the reason in the Jetlink row (`check_meta_slices()`, as for the small model). An error in `drivingModelData`, which is made from the message, ends the big model and not modeld.
 Without the big model, `modelV2` is the small model's to the last byte. An error while copying gives the whole small message back.
-The check and the copy cost 0.1 ms on the laptop (50 %), before `modelV2`; on the comma it is **not measured**, the limit is 1 ms. A `modelV2` of the big model is 15 KB in place of 8
+The whole choice with the check and the copy takes 0.20 ms on the laptop (50 %), before `modelV2` (dry run: 0.16); on the comma it is **not measured**, the limit is 1 ms. A `modelV2` of the big model is 15 KB in place of 8
 (the replaced lists stay in it as zeros, which the log compresses).
 
 ### The rails

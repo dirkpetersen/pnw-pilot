@@ -1233,16 +1233,21 @@ class TogglesLayout(Widget):
   def _toggle_callback(self, state: bool, param: str, confirmed: bool = False):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
-    if param in JETLINK_TOGGLES and (why := jetlink_restart_block(ui_state.sm)) is not None:
+    why = jetlink_restart_block(ui_state.sm) if param in JETLINK_TOGGLES else None
+    if param == "JetlinkDrive" and state and why is None:   # asked again after the confirmation: the dialog can be open for long
+      ok, reason = car_gate(PnwVehicle(ui_state.CP), param)
+      why = "Jetlink is OFF" if not self._params.get_bool("Jetlink") else None if ok else reason
+    if why is not None:
       cloudlog.warning(f"toggles: {param} not switched: {why}")
       self._toggles[param].action_item.set_state(not state)
       return
     if param == "JetlinkDrive" and state and not confirmed:
       self._confirm_jetlink_drive()
       return
-    if param == "Jetlink" and not state:   # jlswitch2pnw: so that the big model never drives again without the confirmation
+    if param == "Jetlink":   # jlswitch2pnw: ON too: the big model never drives without a new confirmation, whatever is stored
       self._params.put_bool("JetlinkDrive", False)
-      self._toggles["JetlinkDrive"].action_item.set_state(False)
+      if "JetlinkDrive" in self._toggles:
+        self._toggles["JetlinkDrive"].action_item.set_state(False)
     self._params.put_bool(param, state)
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same

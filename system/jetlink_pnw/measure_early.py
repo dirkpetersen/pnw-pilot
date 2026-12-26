@@ -16,6 +16,7 @@ from openpilot.system.jetlink_pnw.early import OFF, OFF_S, START_S, switch_off
 
 SETTLE_S = 2.0   # after each change
 START_WAIT_S = 3.0   # customReserved8 comes every 0.2 s
+LAST_WAIT_S = 1.0    # for the one after the end of a block: what modeld gave up in its last frames is in there
 
 
 def line(name, values, unit="ms"):
@@ -38,7 +39,9 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
   refreshed = 0.0
   end = time.monotonic() + seconds
   settled = time.monotonic() + SETTLE_S
-  while time.monotonic() < end:
+  while not (time.monotonic() > end and sm.updated["customReserved8"] and sm.logMonoTime["customReserved8"] > end * 1e9):
+    if time.monotonic() > end + LAST_WAIT_S:
+      return "FAIL: no message from the choice in modeld after the end of the block"
     if not early and time.monotonic() - refreshed > OFF_S / 4:
       switch_off()   # modeld ignores an old one, so a killed script switches nothing off for long
       refreshed = time.monotonic()
@@ -49,6 +52,11 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       return "no link to the computer"
     if gone := [s for s in ("modelV2", "driverStateV2", "customReserved8") if not sm.alive[s]]:
       return f"FAIL: no more {' and '.join(gone)}"
+    s = sm["customReserved8"]
+    # also in the first seconds. Each change to a LATE block counts as a loss, so a dry run comes to GAVE_UP by this script alone. It goes on all the
+    # same there, and main() prints the number
+    if sm.updated["customReserved8"] and s.reason.startswith(switch.ENDED) and (s.drives or s.reason != switch.GAVE_UP):
+      return f"FAIL: modeld says: {s.reason}"
     if time.monotonic() < settled:
       continue
     if sm.updated["modelV2"]:
@@ -61,7 +69,6 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
     if sm.updated["customReserved15"] and not sm["customReserved15"].dropReason:
       got["fill"].append(sm["customReserved15"].fillMs)
     if sm.updated["customReserved8"]:
-      s = sm["customReserved8"]
       got["choice"].append(s.switchMs)
       got["wait"].append(s.waitMs)
       if s.answerWaitMs > 0:
@@ -72,6 +79,8 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       missed.append(s.earlyMissed)
       if s.earlyStopped:
         return "FAIL: the early hand-over ended for this drive, the log says why"
+      if 0 <= s.answerAge <= switch.HOLDS:   # under 0: none that anyone can use
+        got["answers"].append(s.answerAge)
       got["same frame"].append(100.0 * (s.answerAge == 0))
       got["in time"].append(100.0 * (0 <= s.answerAge <= 1))
       if s.handedMs > 0:
@@ -117,9 +126,10 @@ def main() -> int:
   if not all(sm.seen.values()):
     print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, and is the truck on?")
     return 1
-  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "fill", "same frame", "in time", "submit", "warp", "copy", "handed")
+  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "fill", "answers", "same frame", "in time", "submit", "warp",
+          "copy", "handed")
   results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
-  why = None
+  why, changes = None, sm["customReserved8"].changes
   try:
     for n in range(args.blocks):
       early = n % 2 == 1
@@ -132,16 +142,23 @@ def main() -> int:
     OFF.unlink(missing_ok=True)
   report("LATE copy, as today", results[False])
   report("EARLY hand-over", results[True])
-  empty = [f"{'EARLY' if early else 'LATE'} {k}" for early, got in results.items() for k in ("small", "dm", "choice", "wait") if not got[k]]
+  print(f"\nchanges to the small model that count as a loss: {sm['customReserved8'].changes - changes}. One for each change to a LATE block is normal")
+  if not sm["customReserved8"].drives:
+    print("This was a dry run: the copy of the big model's message into modelV2 is not in the time of the choice. Measure that again with " +
+          "JetlinkDrive ON, in Park, before the first drive")
+  names = {"answers": "usable answers", "answer wait": "wait for the answer"}
+  empty = [f"{'EARLY' if early else 'LATE'} {names.get(k, k)}" for early, got in results.items()
+           for k in ("small", "out", "dm", "choice", "wait", "fill", "answers") + ("answer wait",) * early if not got[k]]
   if why is None and empty:
     why = f"FAIL: no data for {', '.join(empty)}"
   if why is None and not results[True]["warp"]:
     why = f"no frame was handed over early: the warp is not ready at {START_S * 1e3:.0f} ms, or the early hand-over stopped (see the log)"
-  waits = results[False]["wait"] + results[True]["wait"]
-  if why is None and (p99 := np.percentile(waits, 99)) >= switch.CHOOSE_S * 1e3:
-    print(f"\nFAIL: modelV2 waits {p99:.2f} ms for the choice (99 %), {switch.CHOOSE_S * 1e3:.0f} is the limit: do not turn JetlinkDrive ON")
+  # the EARLY blocks alone: in the LATE ones modeld never waits and never writes, so the choice is cheap there
+  if why is None and (p99 := np.percentile(results[True]["wait"], 99)) >= switch.CHOOSE_S * 1e3:
+    print(f"\nFAIL: modelV2 waits {p99:.2f} ms for the choice (99 %, EARLY blocks), {switch.CHOOSE_S * 1e3:.0f} is the limit: do not turn JetlinkDrive ON")
     return 1
-  print(f"\nSTOPPED EARLY: {why}. The numbers above are not complete." if why else "\nAges count from the frame's arrival. Done.")
+  print(f"\nSTOPPED EARLY: {why}. The numbers above are not complete." if why else "\nAges count from the frame's arrival. Done. This is no pass yet: " +
+        "compare the numbers with the table in docs/pnw/JLSWITCH2PNW.md.")
   return 1 if why else 0
 
 

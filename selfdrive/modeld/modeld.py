@@ -31,8 +31,8 @@ from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
-from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta
+from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState, check_meta_slices
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, modeld_pkl_path, load_oob, NonFiniteGuard
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -89,25 +89,6 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   fn, externs = Tensor.export(tensor)
   jit = CapturedJit(tensor, Tensor.compile(fn), externs, [], [], {})
   return lambda: jit([], {})
-
-
-META_EXPECTED = {'ENGAGED': 1} | \
-  {k: len(ModelConstants.META_T_IDXS) for k in ('GAS_DISENGAGE', 'BRAKE_DISENGAGE', 'STEER_OVERRIDE', 'HARD_BRAKE_3', 'HARD_BRAKE_4',
-                                                'HARD_BRAKE_5')} | \
-  {k: len(ModelConstants.META_T_IDXS) + 1 for k in ('GAS_PRESS', 'BRAKE_PRESS')}
-
-
-def check_meta_slices(output_slices: dict) -> None:
-  """scarab2pnw: each Meta slice fill_model_msg reads must be full for the loaded model. numpy gives [] for a slice past
-  the end, and the planner then reads gasPressProbs as missing (allow_throttle True) with no error."""
-  meta = output_slices.get('meta')
-  if meta is None:
-    raise RuntimeError("modeld: the model has no 'meta' output")
-  width = meta.stop - meta.start
-  for name, n in META_EXPECTED.items():
-    got = len(range(width)[getattr(Meta, name)])
-    if got != n:
-      raise RuntimeError(f"modeld: meta.{name} has {got} values for this model, expected {n} (meta width {width})")
 
 
 def invalid_copies(last: dict) -> dict:
@@ -424,7 +405,12 @@ def main(demo=False):
       waited = False
       if tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own
         waited = tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
-      fill_driving_model_data(drivingdata_send, modelv2_send)
+      try:
+        fill_driving_model_data(drivingdata_send, modelv2_send)
+      except Exception as e:  # jlswitch2pnw: the big model's fault ends the big model, not modeld. Any other one goes on
+        if tap is None or not tap.give_back(modelv2_send.modelV2, e):
+          raise
+        fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, live_calib_seen)
       if waited:  # the stamp is the time they go out
         modelv2_send.logMonoTime = drivingdata_send.logMonoTime = posenet_send.logMonoTime = time.monotonic_ns()

@@ -188,7 +188,7 @@ def test_jetlink_restarts_openpilot_only_in_park_with_nothing_in_control(monkeyp
   """jetlink2pnw: the row is grey live, with the panel open, and a tap that gets through anyway changes nothing."""
   sm = ui_sm()
   monkeypatch.setattr(ui_state, "sm", sm)
-  me, params = run_update(monkeypatch, "lightning")
+  me, params = run_update(monkeypatch, "lightning", {"Jetlink": True})
   item = me._toggles[param]
   item.state = False
   me._toggles["Jetlink"].state = param != "Jetlink"
@@ -205,11 +205,14 @@ def test_jetlink_restarts_openpilot_only_in_park_with_nothing_in_control(monkeyp
 
 
 @pytest.mark.parametrize("answer, later, on", [("CONFIRM", {}, True), ("CANCEL", {}, False), ("CONFIRM", {"gear": "drive"}, False),
-                                               ("CONFIRM", {"op": True}, False)])
+                                               ("CONFIRM", {"op": True}, False), ("CONFIRM", {"jetlink": False}, False),
+                                               ("CONFIRM", {"car": "tesla"}, False)])
 def test_the_big_model_drives_only_after_a_confirmation(monkeypatch, answer, later, on):
   """jlswitch2pnw: nothing is written before the answer, and the lock is asked again then: the dialog can stay open into a drive."""
   monkeypatch.setattr(ui_state, "sm", ui_sm())
-  me, params = run_update(monkeypatch, "lightning")
+  later = dict(later)
+  jetlink, car = later.pop("jetlink", True), later.pop("car", "lightning")
+  me, params = run_update(monkeypatch, "lightning", {"Jetlink": True})
   me._toggle_defs["JetlinkDrive"] = (None, None, None, True)
   me._toggle_callback = lambda *a, **kw: T.TogglesLayout._toggle_callback(me, *a, **kw)
   me._confirm_jetlink_drive = lambda: T.TogglesLayout._confirm_jetlink_drive(me)
@@ -222,6 +225,8 @@ def test_the_big_model_drives_only_after_a_confirmation(monkeypatch, answer, lat
   [(text, callback)] = dialogs
   assert params.writes == [] and "will steer and brake" in text and "test" in text
   monkeypatch.setattr(ui_state, "sm", ui_sm(**later))
+  monkeypatch.setattr(ui_state, "CP", CARS[car])
+  params.vals["Jetlink"] = jetlink
   callback(getattr(T.DialogResult, answer))
   assert (("JetlinkDrive", True) in params.writes) == (("OnroadCycleRequested", True) in params.writes) == on
   assert item.state is on and len(dialogs) == 1
@@ -230,21 +235,23 @@ def test_the_big_model_drives_only_after_a_confirmation(monkeypatch, answer, lat
     assert params.writes[-2:] == [("JetlinkDrive", False), ("OnroadCycleRequested", True)] and len(dialogs) == 1, "OFF asks nothing"
 
 
-def test_jetlink_off_also_ends_the_big_models_drive(monkeypatch):
-  """jlswitch2pnw: else Jetlink ON would let it drive without the confirmation."""
+@pytest.mark.parametrize("state", [False, True])
+def test_jetlink_off_or_on_also_ends_the_big_models_drive(monkeypatch, state):
+  """jlswitch2pnw: else Jetlink ON would let it drive without the confirmation, also with a JetlinkDrive that was stored in another way."""
   monkeypatch.setattr(ui_state, "sm", ui_sm())
   me, params = run_update(monkeypatch, "lightning")
   me._toggle_defs["Jetlink"] = (None, None, None, True)
   me._toggles["JetlinkDrive"].state = True
-  T.TogglesLayout._toggle_callback(me, True, "Jetlink")
-  assert me._toggles["JetlinkDrive"].state is True and "JetlinkDrive" not in dict(params.writes)
   monkeypatch.setattr(ui_state, "sm", ui_sm(op=True))
-  T.TogglesLayout._toggle_callback(me, False, "Jetlink")
+  T.TogglesLayout._toggle_callback(me, state, "Jetlink")
   assert "JetlinkDrive" not in dict(params.writes), "the lock comes first"
   monkeypatch.setattr(ui_state, "sm", ui_sm())
-  T.TogglesLayout._toggle_callback(me, False, "Jetlink")
-  assert params.writes[-3:] == [("JetlinkDrive", False), ("Jetlink", False), ("OnroadCycleRequested", True)]
+  T.TogglesLayout._toggle_callback(me, state, "Jetlink")
+  assert params.writes[-3:] == [("JetlinkDrive", False), ("Jetlink", state), ("OnroadCycleRequested", True)]
   assert me._toggles["JetlinkDrive"].state is False
+  del me._toggles["JetlinkDrive"]   # Neon 6: a panel without that row
+  T.TogglesLayout._toggle_callback(me, state, "Jetlink")
+  assert params.vals["JetlinkDrive"] is False
 
 
 def test_any_error_of_jetlink_leaves_the_ui_alive_and_is_logged_once(monkeypatch):

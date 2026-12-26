@@ -11,7 +11,7 @@ from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.fill_model_msg import PublishState, fill_model_msg
+from openpilot.selfdrive.modeld.fill_model_msg import PublishState, check_meta_slices, fill_model_msg
 from openpilot.system.jetlink_pnw import adapter as J
 from openpilot.system.jetlink_pnw.switch import ANSWERS, Practice
 
@@ -29,6 +29,7 @@ NO_FRAMES = "no frames, modeld is too late or gave up"
 class Shadow:
   """The big model on one link."""
   def __init__(self, client, spec, face):
+    check_meta_slices(spec.output_slices)   # as modeld: a model that is too narrow would give empty lists, and the planner then always allows gas
     self.client, self.spec, self.face = client, spec, face
     self.parser = face.parser()
     self.packed = np.zeros(spec.packed_nelem, np.float32)
@@ -98,10 +99,10 @@ class Shadow:
     if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, path.sum()]).all():
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
-    out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
-    out.bigShouldStop = action.shouldStop
     if self.whole and not self.fill(out, outputs, action, f.frameId):
       return False
+    out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
+    out.bigShouldStop = action.shouldStop
     if self.path:
       out.bigX, out.bigY, out.bigV = path.T.tolist()
     return True
@@ -132,6 +133,7 @@ def serve(shadow: Shadow, sock, pm) -> None:
   try:
     answer(shadow, sock, pm)
   except LinkError as e:
+    shadow.model = b""   # of the last good answer, when a ping failed
     lost = messaging.new_message("customReserved15", valid=True)
     lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
                              "bad": shadow.bad, "maxRoundTripMs": shadow.longest}

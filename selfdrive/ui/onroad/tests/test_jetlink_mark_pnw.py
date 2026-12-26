@@ -103,6 +103,16 @@ def test_a_refusal_is_orange_only_with_the_driving_mode_on(world):
   assert color(world) is GREEN
 
 
+@pytest.mark.parametrize("text", [None, "", "from an old version"])
+def test_the_mark_is_not_green_when_nobody_knows_if_the_big_model_may_drive(world, text):
+  """Decision to Neon 3: a modeld that could not even write its refusal."""
+  if text is not None:
+    J.REFUSED.write_text(text)
+  assert color(world) is GREEN, "the shadow alone needs none"
+  world.params.put_bool("JetlinkDrive", True)
+  assert color(world) is ORANGE and world.lines == []
+
+
 @pytest.mark.parametrize("text", ["not finite, 24 ms; 0 frames missed, 0 late, 1 bad", "no frames, modeld is too late or gave up",
                                   "the big model is ready, no frame yet", ""])
 def test_a_link_without_good_answers_is_orange(world, text):

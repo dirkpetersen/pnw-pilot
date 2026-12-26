@@ -61,12 +61,14 @@ class FrameTap:
     """jlswitch2pnw. An error here costs only the choice, not the shadow."""
     try:
       params = Params()
-      J.tell_refused("")   # from the drive before
+      J.REFUSED.unlink(missing_ok=True)   # from the drive before. While it is not there, the mark is not green
       drives = params.get_bool("JetlinkDrive")   # wins when both are ON
       if drives or params.get_bool("JetlinkSwitchTest"):
         from openpilot.system.jetlink_pnw.early import Early
         from openpilot.system.jetlink_pnw.switch import ModeldSwitch
         self.early, self.switch = Early(self), ModeldSwitch(drives)
+        if drives:
+          J.tell_refused("")   # last: only what is complete may drive
         cloudlog.warning("jetlink switch: " + ("THE BIG MODEL MAY DRIVE" if drives else "dry run, the small model drives"))
     except Exception:
       self.early = self.switch = None
@@ -106,8 +108,12 @@ class FrameTap:
       signal = cs.leftBlinker or cs.rightBlinker or not (sm.alive["carState"] and sm.valid["carState"])   # not known: as if it were on
       return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0)
     except Exception as e:
-      self.switch.failed = e   # send() ends the choice and tells it. model_v2 is still the small model's
+      self.switch.give_back(model_v2, e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
       return False
+
+  def give_back(self, model_v2, error: Exception) -> bool:
+    """The message that choose() made does not work. True: the small model's is back. send() ends the choice and tells it."""
+    return self.switch is not None and self.switch.give_back(model_v2, error)
 
   def bad_frame(self, frame_id: int, v_ego: float) -> None:
     """After modeld has sent its last messages again, because the small model's frame is bad or not settled. Never raises."""

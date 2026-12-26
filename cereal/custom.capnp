@@ -45,7 +45,7 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
 struct CustomReserved8 @0xf416ec09499d9d19 {
   frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
   big @1 :Bool;                     # the source that drives (with drives = false: that WOULD drive)
-  reason @2 :Text;                  # why not the big model; empty = big
+  reason @2 :Text;                  # why not the big model; empty = big. "gave up: ...": it is over, or for 10 min. The last message always says it
   practice @3 :Text;                # not empty: a practice fault of jetlink_shadowd, not a real one
   curvature @4 :Float32;            # the result: inside the rails and with the fade
   acceleration @5 :Float32;
@@ -56,7 +56,7 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   bigCurvature @10 :Float32;        # of the last answer, used or not
   bigAcceleration @11 :Float32;
   bigShouldStop @12 :Bool;
-  answerAge @13 :Int32;             # frameId - the answer's frameId: 0 same frame, 1 the frame before, -1000 no answer yet
+  answerAge @13 :Int32;             # frameId - the answer's frameId: 0 same frame, 1 the frame before, -1000 no answer yet, or the last one had a dropReason
   jumpLatAccel @14 :Float32;        # at a change of source, m/s2: the step without the fade ...
   fadedLatAccel @15 :Float32;       # ... and with it. 0 when nothing changed
   jumpAccel @16 :Float32;

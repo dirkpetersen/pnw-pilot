@@ -293,7 +293,7 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   params.put_bool("JetlinkDrive", True)
   assert text() == "the small model drives, no link to the computer"
   J.beat("the big model runs, 31 ms")
-  assert text() == "modeld is starting, or it is dead"
+  assert text() == "modeld is starting, it is dead, or it cannot tell"
   J.tell_refused("")
   assert text() == "the small model drives, waiting for good answers"
   J.beat("no frames, modeld is too late or gave up")
@@ -306,6 +306,18 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   assert J.drive_text(False, params) == "the small model drives: waiting for the car to start"
   params.put_bool("Jetlink", False)
   assert text() == "does nothing, Jetlink is OFF"
+
+
+def test_the_link_goes_down_while_the_row_is_read(world, monkeypatch):
+  """Neon 5 B, Carbon 5 B: FileNotFoundError, and both rows said "error"."""
+  params, _ = world
+  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
+  params.put_bool("JetlinkDrive", True)
+  J.tell_refused("")
+  J.beat("the big model runs, 31 ms")
+  real = J.link_is_up
+  monkeypatch.setattr(J, "link_is_up", lambda: real() and (J.READY.unlink() or True))
+  assert J.drive_text(True, params) == "the small model drives, no link to the computer"
 
 
 @pytest.mark.parametrize("ended", ["dead", "zombie", "same number, later"])
@@ -329,7 +341,7 @@ def test_a_refusal_ends_with_its_modeld(world, monkeypatch, ended):
       os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)   # a zombie from here on
       if ended == "dead":
         p.wait()
-    assert J.refused() is None and J.drive_text(True, params) == "modeld is starting, or it is dead"
+    assert J.refused() is None and J.drive_text(True, params) == "modeld is starting, it is dead, or it cannot tell"
   finally:
     p.kill()
     p.wait()

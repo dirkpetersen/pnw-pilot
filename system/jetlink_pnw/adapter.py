@@ -161,6 +161,8 @@ def tell_drives(big: bool) -> None:
 
 def tell_refused(why: str) -> None:
   """modeld: it will not drive now, for the JL mark and the settings row. Empty: it may again."""
+  if why:
+    REFUSED.unlink(missing_ok=True)   # when the write fails, the file may not go on to say that it may drive
   _write(REFUSED, f"{_process(os.getpid())}\n{why}")
 
 
@@ -174,12 +176,14 @@ def _process(pid: int) -> str:
 
 
 def refused() -> str | None:
-  """tell_refused() of the modeld that runs now, or None: that has not told anything yet, or it is dead."""
+  """tell_refused() of the modeld that runs now. None: it has not told anything, it is dead, or the text is not one of tell_refused(). Then
+  nobody knows if the big model may drive, and that is not a yes."""
   try:
     who, _, why = REFUSED.read_text().partition("\n")
   except FileNotFoundError:
     return None
-  return why if _process(int(who.split()[0])) == who else None
+  pid = who.partition(" ")[0]
+  return why if pid.isdecimal() and _process(int(pid)) == who else None
 
 
 def drives() -> bool:
@@ -469,7 +473,7 @@ def ui_mark(params) -> str | None:
     return "no link"
   if drives():
     return "drives"
-  if params.get_bool("JetlinkDrive") and refused():
+  if params.get_bool("JetlinkDrive") and refused() != "":   # None too: nobody knows
     return "dropped"
   return "runs" if text.startswith(RUNS) else "dropped"
 
@@ -488,11 +492,14 @@ def drive_text(started: bool, params) -> str:
     return "THE BIG MODEL DRIVES"
   if why := refused():
     return f"the small model drives: {why}"
-  if not link_is_up():
+  text = ""
+  if link_is_up():
+    with contextlib.suppress(FileNotFoundError):   # the link went down since
+      text = READY.read_text()
+  if not text:
     return "the small model drives, no link to the computer"
   if why is None:
-    return "modeld is starting, or it is dead"
-  text = READY.read_text()
+    return "modeld is starting, it is dead, or it cannot tell"
   return "the small model drives, " + ("waiting for good answers" if text.startswith(RUNS) else text)
 
 
