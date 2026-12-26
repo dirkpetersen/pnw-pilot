@@ -327,16 +327,28 @@ def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_
   block = init[i:init.index("\n      ),", i)]
   assert 'tr("Disable Smoother Speed Control")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
   assert "self._smooth_p_suffix()" in init
-  text = T.smooth_p_status_text
-  assert (text(False, False, None), text(True, False, {"lpOn": True})) == ("on at the next drive", "off")
-  assert (text(False, True, {"lpOn": True}), text(True, True, {"lpOn": False})) == ("on", "off")
-  assert (text(True, True, {"lpOn": True}), text(False, True, {"lpOn": False})) == ("on, changing", "off, changing")
-  assert text(False, True, None).startswith("error") and text(False, True, {}).startswith("error")
+  live = {"lpOn": True, "lpMono": 100.}
+  def text(disabled, started=True, live=live, alive=True, now=101.):
+    return T.smooth_p_status_text(disabled, started, alive, live, now)
+  off = live | {"lpOn": False}
+  assert (text(False, False, None), text(True, False)) == ("on at the next drive", "off")
+  assert (text(False), text(True, live=off), text(True), text(False, live=off)) == ("on", "off", "on, changing", "off, changing")
+  for old in (text(False, live=None), text(False, live={}), text(False, alive=False), text(False, now=103.1), text(False, now=99.),
+              text(False, live={"lpOn": True})):
+    assert old == "error no live state from controlsd", "an old state is never shown as live"
 
   monkeypatch.setattr(ui_state, "started", True, raising=False)
-  me = SimpleNamespace(_grey_reason={}, _smooth_p_read_at=-1e9, _smooth_p_text_v="", _params=_Params())
-  monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: {"lpOn": True} if key == "SteerLimitStatus" else None))
-  assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: on"
+  mem = {"lpOn": True, "lpMono": T.time.monotonic()}
+  monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: mem if key == "SteerLimitStatus" else None))
+  me = SimpleNamespace(_grey_reason={}, _smooth_p_read_at=-1e9, _smooth_p_text_v="", _params=_Params(), _ford_bit_text={},
+                       _toggle_defs={"DisableSmoothSpeedControl": (None, None, None, False)})
+  for alive, want in ((True, "on"), (False, "error no live state from controlsd")):
+    monkeypatch.setattr(ui_state, "sm", SimpleNamespace(alive={"controlsState": alive}))
+    me._smooth_p_read_at = -1e9
+    assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: " + want
+  monkeypatch.setattr(ui_state, "sm", SimpleNamespace(alive={"controlsState": True}))
+  T.TogglesLayout._toggle_callback(me, True, "DisableSmoothSpeedControl")
+  assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: on, changing", "the tap shows at once"
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

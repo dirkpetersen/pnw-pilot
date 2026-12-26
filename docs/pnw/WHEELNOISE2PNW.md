@@ -64,13 +64,14 @@ Largest difference between P in use and today's P in the same frame, on the logg
 1. Same road, same time of day, Alpha Long, Experimental. Drive it once with the toggle OFF (smoothing runs) and once ON.
 2. You can also switch while driving. It changes within about 2 seconds, without a step.
 3. `/data/pnw/ces_events.jsonl` has at about 1 Hz: `lpOn` (smoothing on), `lpRaw` (today's P) and `lpUsed` (P in use). `null` = the car does not
-   smooth. At 100 Hz the rlog has `controlsState.upAccelCmd`, which is the P in use; today's P is 0.2 x (`ufAccelCmd` - `aEgo`).
+   smooth, or the value was not finite. At 100 Hz the rlog has `controlsState.upAccelCmd`, which is the P in use; today's P is 0.2 x (`ufAccelCmd` - `aEgo`).
 4. **Pass:** at least 25 % fewer confirmed dips and brake lamp onsets, and no later braking. If not, take it out.
 
 ## Turn it off
 
 Settings, Toggles, **Disable Smoother Speed Control** (`DisableSmoothSpeedControl`, default OFF = the smoothing runs). No restart. The row shows what
-runs now. On other cars and without Alpha Long the row is greyed. If the toggle cannot be read, the last value stays and it is logged.
+runs now, or an error when controlsd gave no state for 3 s. On other cars and without Alpha Long the row is greyed. If the toggle cannot be read
+(also a missing or empty file), the last value stays and it is logged.
 
 ## What the others do
 

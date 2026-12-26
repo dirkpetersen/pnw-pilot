@@ -275,6 +275,42 @@ def test_an_unreadable_toggle_keeps_the_last_value_and_says_so_once(monkeypatch)
     assert c.LoC.smooth_p_on is on and len(logged) == n
 
 
+@pytest.mark.parametrize("broken", ["missing", "empty"])
+def test_a_missing_or_empty_toggle_file_keeps_the_choice_of_the_driver(monkeypatch, broken):
+  """with the real Params: the registered default must not switch the smoothing on again"""
+  logged, params = [], Params()
+  monkeypatch.setattr(controlsd.cloudlog, "exception", logged.append)
+  params.put_bool("DisableSmoothSpeedControl", True)
+  c = make_controls(params)
+  c._read_smooth_p_on()
+  assert c.LoC.smooth_p_on is False and not logged
+  if broken == "missing":
+    params.remove("DisableSmoothSpeedControl")
+  else:
+    open(params.get_param_path("DisableSmoothSpeedControl"), "w").close()
+  for _ in range(300):
+    c._read_smooth_p_on()
+  assert c.LoC.smooth_p_on is False and len(logged) == 1
+
+
+@pytest.mark.parametrize("a_target,a_ego", [(float('nan'), 0.), (0.5, float('inf')), (0.5, float('-inf'))])
+def test_the_telemetry_is_valid_json_with_a_value_that_is_not_finite(a_target, a_ego):
+  lc = LongControl(make_cp())
+  lc.update(True, cs(0.), 0.5, False, LIM)
+  assert json.loads(json.dumps(lc.smooth_p_tele(), allow_nan=False))["lpRaw"] == pytest.approx(0.1)
+  lc.update(True, cs(a_ego), a_target, False, LIM)
+  tele = json.loads(json.dumps(lc.smooth_p_tele(), allow_nan=False))
+  assert tele["lpRaw"] is None and tele["lpUsed"] is None and tele["lpOn"] is True
+
+
+def test_the_toggle_acts_at_once_while_the_controller_is_off():
+  lc = LongControl(make_cp())
+  for on in (False, True):
+    lc.smooth_p_on = on
+    lc.update(False, cs(0.), 0., False, LIM)
+    assert lc.smooth_p_mix == float(on)
+
+
 def test_toggle_state_and_both_p_reach_ces_events():
   """through the real _read_map; both records take the whole fragment"""
   tele = {"lpOn": True, "lpRaw": -0.0612, "lpUsed": 0.0123}
@@ -283,6 +319,7 @@ def test_toggle_state_and_both_p_reach_ces_events():
   assert _stub_after_read_map({"angErr": 0.})._long_p_tele == dict.fromkeys(tele), "another car: None, not 0"
   import inspect
   assert '"_long_p_tele"' in inspect.getsource(_ces_cls()._event_record) and '"_long_p_tele"' in inspect.getsource(_ces_cls()._steer_log_step)
+  assert set(LongControl(make_cp()).smooth_p_tele()) == set(tele) | {"lpMono"}, "the names that controlsd writes"
   src = inspect.getsource(controlsd.Controls.state_control)
   assert src.index("self._read_smooth_p_on()") < src.index("self.LoC.update(")
-  assert src.index('"lpOn": bool(self.LoC.smooth_p_on)') < src.index('put_nonblocking("SteerLimitStatus"')
+  assert src.index("steer_limit_status.update(self.LoC.smooth_p_tele())") < src.index('put_nonblocking("SteerLimitStatus"')

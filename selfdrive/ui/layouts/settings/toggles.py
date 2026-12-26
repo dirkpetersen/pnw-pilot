@@ -377,12 +377,15 @@ def sleep_status_text(disabled: bool, raw) -> str:
   return "off, sleep is only logged" if disabled else "on"
 
 
-def smooth_p_status_text(disabled: bool, started: bool, live) -> str:
-  """wheelnoise2pnw: the live line under Disable Smoother Speed Control. live = controlsd's SteerLimitStatus."""
+SMOOTH_P_LIVE_S = 3.0   # controlsd writes at 5 Hz; the file stays when controlsd is gone
+
+
+def smooth_p_status_text(disabled: bool, started: bool, controlsd_alive: bool, live, now: float) -> str:
+  """wheelnoise2pnw: the live line under Disable Smoother Speed Control. live = controlsd's SteerLimitStatus, now = time.monotonic()."""
   if not started:   # controlsd does not run
     return "off" if disabled else "on at the next drive"
   on = live.get("lpOn") if isinstance(live, dict) else None
-  if on is None:
+  if on is None or not controlsd_alive or not 0. <= now - live.get("lpMono", -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from controlsd"
   return ("on" if on else "off") + (", changing" if on == disabled else "")
 
@@ -992,7 +995,8 @@ class TogglesLayout(Widget):
       self._smooth_p_read_at = now
       try:
         self._smooth_p_text_v = smooth_p_status_text(self._params.get_bool("DisableSmoothSpeedControl"), ui_state.started,
-                                                     Params("/dev/shm/params").get("SteerLimitStatus"))
+                                                     ui_state.sm.alive["controlsState"],
+                                                     Params("/dev/shm/params").get("SteerLimitStatus"), time.monotonic())
       except Exception as e:  # the status line must not take the UI down
         text = f"error status unavailable ({type(e).__name__})"
         if text != self._smooth_p_text_v:
@@ -1198,6 +1202,7 @@ class TogglesLayout(Widget):
       return
     self._params.put_bool(param, state)
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
+    self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

@@ -290,9 +290,9 @@ class Controls:
     Unreadable: the last value read stays (before any: the default, on), logged once per episode."""
     if self.LoC.smooth_p and self._smooth_p_frame % max(1, int(1.0 / DT_CTRL)) == 0:
       try:
-        off = self.params.get("DisableSmoothSpeedControl", return_default=True)
+        off = self.params.get("DisableSmoothSpeedControl")   # not get_bool, no return_default: they hide a missing or empty file
         if off is None:
-          raise ValueError("no value and no registered default")
+          raise OSError("empty or unreadable")   # manager writes the default at every start
         self.LoC.smooth_p_on = not off
         self._smooth_p_err_logged = False
       except Exception:
@@ -669,8 +669,7 @@ class Controls:
                                                           getattr(CS, "steeringRateDeg", None),
                                                           actuating=self._coop_enabled, applied_deg=self._coop_applied))
         if self.LoC.smooth_p:   # wheelnoise2pnw: toggle state, today's P and the P in use (ces_pnw copies these names)
-          steer_limit_status.update({"lpOn": bool(self.LoC.smooth_p_on), "lpRaw": round(float(self.LoC.p_raw), 4),
-                                     "lpUsed": round(float(self.LoC.pid.p), 4)})
+          steer_limit_status.update(self.LoC.smooth_p_tele())
         self._mem_params.put_nonblocking("SteerLimitStatus", steer_limit_status)
 
         # steerevent2pnw: PURE OBSERVATION flight-recorder burst (LANE-DEPARTURE-LOGGING-PROPOSALS.md

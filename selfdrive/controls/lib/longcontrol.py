@@ -1,4 +1,5 @@
 import math
+import time
 
 import numpy as np
 from cereal import car
@@ -91,6 +92,11 @@ class LongControl:
     self.pid.speed = v_ego   # k_p is looked up at this speed
     return float(self.pid.k_p * (self.error_lp - error) * self.smooth_p_mix * np.interp(a_target, SMOOTH_P_A, (0., 1.)))
 
+  def smooth_p_tele(self) -> dict:
+    """wheelnoise2pnw: for SteerLimitStatus. None = not finite, which is no valid JSON. lpMono: the settings row must know how old this is."""
+    raw, used = (round(float(p), 4) if math.isfinite(p) else None for p in (self.p_raw, self.pid.p))
+    return {"lpOn": bool(self.smooth_p_on), "lpRaw": raw, "lpUsed": used, "lpMono": round(time.monotonic(), 2)}
+
   def update(self, active, CS, a_target, should_stop, accel_limits):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
     self.smooth_p_mix += float(np.clip(self.smooth_p_on - self.smooth_p_mix, -DT_CTRL / SMOOTH_P_SWITCH_S, DT_CTRL / SMOOTH_P_SWITCH_S))
@@ -102,6 +108,7 @@ class LongControl:
                                                        CS.cruiseState.standstill)
     if self.long_control_state == LongCtrlState.off:
       self.reset()
+      self.smooth_p_mix = float(self.smooth_p_on)   # nothing is controlled, so nothing can step
       output_accel = 0.
 
     elif self.long_control_state == LongCtrlState.stopping:
