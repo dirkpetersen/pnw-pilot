@@ -659,7 +659,7 @@ def test_whatever_goes_bad_or_changes_in_the_middle_of_a_lift(case):
   assert top > 0.4 and frame(s, sm, **kw) == 0. and not s.err, s.err
   assert why is None or s.why == why
   if why == "invalid":
-    assert s.conf.x == 0. and not drive(s, 6, build_sm()).any()        # one bad frame: the ball has to turn green again first
+    assert s.conf.x == 0. and not drive(s, 3, build_sm()).any()        # one bad frame: the ball has to leave red again first
   back = drive(s, 1, build_sm())[0]
   assert back <= c.RISE_JERK * DT + 1e-9, "after any cut it starts again from the model, slowly"
 
@@ -692,31 +692,40 @@ def test_confidence_is_the_value_and_the_colour_of_the_ball_on_the_screen(monkey
     drive(s, 1, sm)
     assert s.conf.x == pytest.approx(b._filter.x)
   import inspect
-  assert f"self._filter.x > {c.CONF_GREEN}:" in inspect.getsource(ball.ConfidenceBallRenderer._render)
+  assert f"self._filter.x > {c.CONF_RED}:" in inspect.getsource(ball.ConfidenceBallRenderer._render)
 
 
-def test_not_green_alone_eases_the_lift_off_and_green_again_rises_from_there():
+def test_amber_lifts_as_green_and_red_ends_it_fast():
+  """Owner 2026-12-26."""
   s = green()
   top = drive(s, 200, build_sm())[-1]
-  s.conf.x = 0.4
-  got = drive(s, 10, build_sm(conf=0.4))
-  assert got == pytest.approx(top - c.FADE_JERK * DT * np.arange(1, 11)) and s.status()["why"] == "confidence" and s.status()["conf"] == 0.4
-  s.conf.x = 1.
-  back = drive(s, 5, build_sm())
-  assert back == pytest.approx(got[-1] + c.RISE_JERK * DT * np.arange(1, 6))
-  s.conf.x = 0.4
-  low = drive(s, 200, build_sm(conf=0.4))
-  assert low.min() == low[-1] == 0. and np.diff(low).min() >= -c.FADE_JERK * DT - 1e-9
+  s.conf.x = 0.21
+  assert top > 0.4 and drive(s, 50, build_sm(conf=0.21)) == pytest.approx(top) and s.status()["why"] == ""
+  s.conf.x = 0.2
+  assert drive(s, 10, build_sm(conf=0.2)) == pytest.approx(np.maximum(top - c.LIFT_FALL * DT * np.arange(1, 11), 0.))
+  assert s.status()["why"] == "confidence" and s.status()["conf"] == 0.2
+
+
+def test_a_value_that_wanders_around_red_does_not_pump_the_lift():
+  s = green()
+  drive(s, 200, build_sm())
+  got = []
+  for i in range(400):   # 1 s under the limit, 1 s over it
+    s.conf.x = conf = 0.19 if i // 20 % 2 == 0 else 0.245
+    got += drive(s, 1, build_sm(conf=conf)).tolist()
+  assert not any(got[6:]), "it ends once and stays out"
+  s.conf.x = 0.26
+  assert drive(s, 5, build_sm(conf=0.26)) == pytest.approx(c.RISE_JERK * DT * np.arange(1, 6)), "still amber: it rises from the model, slowly"
 
 
 @pytest.mark.parametrize("sm_kw, kw, step", [
   ({}, {"a_model": -0.3}, 1.), ({"plan_v": 15.}, {}, 1.), ({"lead": (20., -6.)}, {}, 1.), ({"should_stop": True}, {}, 1.),
   ({"lane_change": True}, {}, c.LIFT_FALL * DT), ({}, {"a_mpc": 0.}, c.LIFT_FALL * DT), ({}, {"on": False}, c.LIFT_FALL * DT)])
-def test_every_other_reason_keeps_its_fast_end_without_green(sm_kw, kw, step):
+def test_every_other_reason_keeps_its_fast_end_in_amber(sm_kw, kw, step):
   s = green()
   top = drive(s, 200, build_sm())[-1]
-  s.conf.x = 0.4
-  assert drive(s, 1, build_sm(conf=0.4, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
+  s.conf.x = 0.3
+  assert drive(s, 1, build_sm(conf=0.3, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
 
 
 @pytest.mark.parametrize("field", ["brakeDisengageProbs", "steerOverrideProbs"])
@@ -728,15 +737,7 @@ def test_unknown_confidence_is_an_invalid_input(probs, field):
   s = green()
   assert drive(s, 200, build_sm())[-1] > 0.4
   assert drive(s, 1, sm)[0] == 0. and s.why == "invalid" and s.conf.x == 0.
-  assert not drive(s, 6, build_sm()).any()                             # one bad frame: the ball has to turn green again first
-
-
-@pytest.mark.parametrize("conf, rate", [(0.49, c.FADE_JERK), (0.21, c.FADE_JERK), (0.2, c.LIFT_FALL), (0., c.LIFT_FALL)])
-def test_amber_eases_and_red_ends_fast(conf, rate):
-  s = green()
-  top = drive(s, 200, build_sm())[-1]
-  s.conf.x = conf
-  assert drive(s, 3, build_sm(conf=conf)) == pytest.approx(np.maximum(top - rate * DT * np.arange(1, 4), 0.))
+  assert not drive(s, 3, build_sm()).any()                             # one bad frame: the ball has to leave red again first
 
 
 # ---------------------------------------------------------------- jlball2pnw: the big model drives
@@ -759,7 +760,8 @@ def said(monkeypatch):
   return lines
 
 
-@pytest.mark.parametrize("big, big_conf, small_conf, lifts", [(True, 1., 0., True), (True, 0., 1., False), (False, 1., 0., False), (False, 0., 1., True)])
+@pytest.mark.parametrize("big, big_conf, small_conf, lifts", [(True, 1., 0., True), (True, 0., 1., False), (False, 1., 0., False), (False, 0., 1., True),
+                                                              (True, .3, 0., True), (True, .2, 1., False), (False, 0., .3, True), (False, 1., .2, False)])
 def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, big, big_conf, small_conf, lifts):
   """big = False with a seen message is also a start by the small model."""
   lines, s = said(monkeypatch), SetSpeedShadow(DT)
@@ -774,7 +776,7 @@ def test_no_known_confidence_of_the_big_model_is_no_lift_and_logged_once(monkeyp
   assert top > 0.4 and not drive(s, 50, big_sm(**bad)).any() and s.why == "invalid" and s.conf.x == 0.
   assert len(lines) == 1 and "unknown" in lines[0] and s.status()["src"] == "unknown"
   back = drive(s, 200, big_sm())
-  assert not back[:6].any() and back[-1] == pytest.approx(top) and len(lines) == 2, "the ball has to turn green again first"
+  assert not back[:3].any() and back[3] > 0. and back[-1] == pytest.approx(top) and len(lines) == 2, "the ball has to leave red again first"
 
 
 @pytest.mark.parametrize("big", [True, False])
@@ -832,7 +834,7 @@ def test_a_bad_input_is_no_missed_message(monkeypatch, bad):
 
 
 def test_not_known_never_lifts_the_filter():
-  """Carbon 4: from its place while openpilot is off, -0.5, a bad frame made it 0, so green came sooner."""
+  """Carbon 4: from its place while openpilot is off, -0.5, a bad frame made it 0, so the lift came sooner."""
   s = SetSpeedShadow(DT)
   drive(s, 1, big_sm(big_conf=None))
   assert s.conf.x == c.CONF_OFF

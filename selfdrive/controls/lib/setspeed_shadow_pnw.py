@@ -52,10 +52,10 @@ RISE_JERK = 0.2  # m/s^3
 LIFT_FALL = 2.4  # m/s^3
 FADE_JERK = 0.3  # m/s^3
 MIN_GAP = 0.05  # m/s^2
-# the confidence ball on the screen (selfdrive/ui/onroad/confidence_ball.py): same source, filter and threshold (owner 2026-12-24)
+# the confidence ball on the screen (selfdrive/ui/onroad/confidence_ball.py): same source and filter. Green and amber lift, red does not (owner 2026-12-26)
 CONF_TAU = 0.5   # s
-CONF_GREEN = 0.5
-CONF_RED = 0.2    # at or under it the ball is red, between the two it is amber
+CONF_RED = 0.2    # at or under it the ball is red
+CONF_RED_END = 0.25   # over it red has ended for the lift: a value that wanders around 0.2 must not pump it
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
 SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, only with JetlinkDrive. Not in INPUTS: it is checked by frameId
 SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift by themselves
@@ -100,6 +100,7 @@ class SetSpeedShadow:
     self.on = False   # the lift goes to the planner
     self.applied = 0. # m/s^2 handed to the planner this frame
     self.conf = FirstOrderFilter(CONF_OFF, CONF_TAU, dt)
+    self.red = True   # the ball is red, with CONF_RED_END
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
     self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
     self.missed = 0    # frames in a row without the message of this modelV2
@@ -120,7 +121,7 @@ class SetSpeedShadow:
     self.lift = self.add = self.floor = self.fade = self.gain = self.a_model = self.set_gap = 0.
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     if why == "invalid":
-      self.conf.x = min(self.conf.x, 0.)   # unknown: the ball has to turn green again first
+      self.conf.x = min(self.conf.x, 0.)   # unknown: the ball has to leave red again first
 
   def _off(self, err: str) -> None:
     self.err = err
@@ -261,14 +262,12 @@ class SetSpeedShadow:
     self.fade = max(float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.])), self.fade - FADE_JERK * self.dt / max(gap, MIN_GAP))
 
     lane_change = md.meta.laneChangeState != log.LaneChangeState.off
-    green = self.conf.x > CONF_GREEN
-    target = 0. if lane_change else self.gain * self.fade * gap
+    self.red = self.conf.x <= (CONF_RED_END if self.red else CONF_RED)
+    target = 0. if lane_change or self.red else self.gain * self.fade * gap
     rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     # the sum falls, not only the lift: when the model speeds up itself the lift gives way at once
     lift = max(min(target, rise), min(self.lift, self.e2e - a_model) - fall)
-    if not green:   # the ball flickers around green: amber alone only eases the lift off. Red and every other reason end it fast
-      lift = max(0., min(lift, self.lift - (FADE_JERK if self.conf.x > CONF_RED else LIFT_FALL) * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
     self.lift = 0. if self.model_stop else lift
     self.e2e = a_model + self.lift
@@ -278,7 +277,7 @@ class SetSpeedShadow:
       self.why = "laneChange"
     elif self.model_stop and self.lift == 0.:
       self.why = "stop"
-    elif not green:
+    elif self.red:
       self.why = "confidence"
     elif gap == 0.:
       self.why = "leadMpc" if has_lead and a_mpc < pace else "noGap"
