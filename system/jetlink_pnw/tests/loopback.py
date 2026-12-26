@@ -243,6 +243,7 @@ class ShadowProcess:
       if self.stopping:
         raise Done
       link_.client, spec = server.connect()
+      link_.client.deadline = INFERENCE_TIMEOUT   # as the real one leaves it
       return link_.client, spec
     monkeypatch.setattr(link, 'open_link', open_link)
     monkeypatch.setattr(J, '_limit_network', lambda: None)

@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from jetlink.client import JetlinkClient
 from openpilot.common.params import Params
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.system.jetlink_pnw import adapter as J, shadowd
-from openpilot.system.jetlink_pnw.tests.loopback import BIG, SMALL, SPEC, Drive, Server, ShadowProcess, raw_output, wait_for
+from openpilot.system.jetlink_pnw.tests.loopback import BIG, SLACK, SMALL, SPEC, Drive, Server, ShadowProcess, raw_output, wait_for
 
 
 def drive(monkeypatch, tmp_path, server, until, **kw):
@@ -45,6 +46,31 @@ def test_a_slow_computer_loses_frames_and_the_loss_is_counted(monkeypatch, tmp_p
   missed = [m.missed for m in shadow.good()]
   assert np.diff(missed).tolist() == [b - a - 1 for a, b in zip(ids, ids[1:], strict=False)] and missed[-1] > 20
   assert shadow.good()[-1].late == len(ids), "each answer took more than a camera frame"
+
+
+def test_a_computer_that_wakes_up_slowly_keeps_the_link(monkeypatch, tmp_path):
+  slow = {1: 1.4, 30: .35}   # the first frame of the link, and one later
+
+  def fault(frame_id, s):
+    s.delay = slow.get(s.frames, 0) / SLACK
+    return "late" if s.frames in slow else None
+  server = Server(fault=fault)
+  shadow, d = drive(monkeypatch, tmp_path, server, lambda s: len(s.good()) > 60)
+  assert server.connections == 1 and not [m for m in shadow.messages if m.dropReason]
+  slowest = sorted(m.roundTripMs for m in shadow.good())[-2:]
+  assert slowest[0] > 350 and slowest[1] > 1400 and shadow.good()[-1].late >= 2 and shadow.good()[-1].missed > 20
+  assert len(d.of("modelV2")) == d.frame, "modeld does not wait for it"
+
+
+def test_a_computer_that_never_answers_is_given_up_after_two_seconds(monkeypatch, tmp_path):
+  lines = []
+  monkeypatch.setattr(shadowd, "cloudlog", SimpleNamespace(warning=lines.append))
+  server = Server(fault=lambda frame_id, s: "silent" if s.connections == 1 and s.frames > 20 else None)
+  shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 40)
+  lost = [m for m in shadow.messages if m.dropReason]
+  assert len(lost) == 1 and "no answer for frame in 2.0s" in lost[0].dropReason and 1990 < lost[0].maxRoundTripMs < 2700
+  assert len([line for line in lines if "no shadow model" in line and "no answer" in line]) == 1
+  assert shadowd.ANSWER_S < J.BEAT_S, "modeld sees the link as up while a slow frame is out"
 
 
 @pytest.mark.parametrize("what", ["close", "silent"])

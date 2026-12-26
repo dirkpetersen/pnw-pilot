@@ -17,6 +17,9 @@ RESET_GAP = 10      # frames missed in a row after which the big model's history
 LOG_EVERY = 4       # answers: 5 Hz
 FRAME_MS = 50.0
 FRAME_TIMEOUT_MS = 1000
+# For one frame, send and answer. Jetlink's 0.2 s is for a model that drives. A computer that was idle for some seconds takes 0.2 to 1.4 s for its
+# first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
+ANSWER_S = 2.0
 
 
 class Shadow:
@@ -154,6 +157,7 @@ def run() -> None:
       up = None
       try:
         client, spec = open_link(parts, link)
+        client.deadline = ANSWER_S
         shadow = Shadow(client, spec, face)
         messaging.drain_sock_raw(sock)   # a frame from before the link came up: modeld sends none until the beat below
         parts.progress.clear()   # the reason of the last failure

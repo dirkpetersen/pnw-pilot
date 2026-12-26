@@ -17,7 +17,8 @@ The small model on the comma drives, always. Nothing on the comma reads the answ
 1. modeld runs the small model and publishes, as before. Then `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
    frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work, no wait.
 2. `jetlink_shadowd` (`shadowd.py`), its own process on cores 0 to 3 without real-time priority, takes the newest frame, sends it over
-   the link, waits at most 0.2 s, and logs `customReserved15`.
+   the link, waits at most 2 s (`ANSWER_S`), and logs `customReserved15`. Jetlink's own limit of 0.2 s is for a model that drives: a computer that was
+   idle takes 0.2 to 1.4 s for its first frame, so after one loss the shadow never came back (in the truck, 2026-12-25).
 3. `jetlinkd` (`adapter.py`) holds the USB port and its current limit. Only `adapter.py`, `shadowd.py` and the tests import Jetlink.
 
 Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used: they run one model per frame, not two. Nothing in
