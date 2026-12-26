@@ -7,6 +7,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.helper_cores import use_helper_cores
 from openpilot.selfdrive.ui.layouts.main import MainLayout
+from openpilot.selfdrive.ui.lib.camera_phase import FPS, CameraPhase
 from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 
@@ -50,7 +51,12 @@ def main():
   if TICI:
     make_renderer_realtime()
 
+  # only the 20 fps screen (tizi): the others draw at 60 fps
+  camera_phase = CameraPhase() if TICI and gui_app.target_fps == FPS else None
+
   for should_render in gui_app.render():
+    if should_render and camera_phase is not None:
+      camera_phase.update(ui_state)
     ui_state.update()
     if should_render:
       # normally one read and no change: move back if something outside changed our mask

@@ -46,6 +46,7 @@ the deeper per-feature design/rationale docs.
 | [REST_AREA_DATA.md](REST_AREA_DATA.md) | The corridor rest-area JSON dataset + schema + generators |
 | [DEFER_HD_UPLOAD.md](DEFER_HD_UPLOAD.md) | "Defer HD Video Upload" toggle |
 | [UI-CPU-TRIM.md](UI-CPU-TRIM.md) | UI CPU investigation → uicpu2pnw (param reads 60→2 Hz) |
+| [UIPHASE2PNW.md](UIPHASE2PNW.md) | `uiphase2pnw` (branch, NOT shipped): the onroad drawing follows the camera frame, so that it does not slow the driving model and driver monitoring; result, check in Park |
 | [CHANGELOG-2026-07-01.md](CHANGELOG-2026-07-01.md) | PNW changelog 06-29→07-06 |
 | [CHANGELOG-2026-07-12.md](CHANGELOG-2026-07-12.md) | PNW changelog 07-11→07-12 (the "Ford weekend") |
 | [CHANGELOG-2026-07-18.md](CHANGELOG-2026-07-18.md) | PNW changelog 07-12(eve)→07-18 (red-light-lurch arc, commIssue cascade, speedadjust, tightfollow arc + revert) |
