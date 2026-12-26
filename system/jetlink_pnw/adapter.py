@@ -179,11 +179,11 @@ def refused() -> str | None:
   """tell_refused() of the modeld that runs now. None: it has not told anything, it is dead, or the text is not one of tell_refused(). Then
   nobody knows if the big model may drive, and that is not a yes."""
   try:
-    who, _, why = REFUSED.read_text().partition("\n")
+    who, end, why = REFUSED.read_text().partition("\n")
   except FileNotFoundError:
     return None
   pid = who.partition(" ")[0]
-  return why if pid.isdecimal() and _process(int(pid)) == who else None
+  return why if end and pid.isdecimal() and _process(int(pid)) == who else None
 
 
 def drives() -> bool:

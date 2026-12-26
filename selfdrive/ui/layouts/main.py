@@ -29,7 +29,7 @@ class MainLayout(Widget):
     self._sidebar = Sidebar()
     self._current_mode = MainState.HOME
     self._prev_onroad = False
-    self._was_driving = False, False
+    self._was_driving = (False,) * 4
 
     # Initialize layouts
     self._layouts = {MainState.HOME: HomeLayout(), MainState.SETTINGS: SettingsLayout(), MainState.ONROAD: AugmentedRoadView()}
@@ -49,15 +49,17 @@ class MainLayout(Widget):
       gui_app.push_widget(self._onboarding_window)
 
   def _close_dialog_at_driving(self):
-    """jlswitch2pnw: a dialog that was opened in Park would stay over the driving screen and its alerts. Closed as Cancel when the car leaves Park or
-    openpilot engages. One that is opened after that stays: the driver opens it himself, for example "Disengage to Reboot"."""
+    """jlswitch2pnw: a dialog that was opened in Park would stay over the driving screen and its alerts. Closed as Cancel when the car
+    leaves Park or starts to move, or when openpilot or MADS starts to drive. One that is opened after that stays: the driver opens it himself, for
+    example "Disengage to Reboot"."""
     sm = ui_state.sm
     gear = car.CarState.GearShifter
-    driving = (ui_state.started and sm.alive["carState"] and sm["carState"].gearShifter not in (gear.park, gear.unknown),
-               ui_state.started and sm["selfdriveState"].enabled)
+    in_gear = ui_state.started and sm.alive["carState"] and sm["carState"].gearShifter not in (gear.park, gear.unknown)
+    driving = in_gear, in_gear and not sm["carState"].standstill, ui_state.started and sm["selfdriveState"].enabled, ui_state.started and sm["madsState"].active
     if any(now and not was for now, was in zip(driving, self._was_driving, strict=True)) and isinstance(dialog := gui_app.get_active_widget(), ConfirmDialog):
-      cloudlog.warning("ui: a dialog was open when the car left Park or openpilot engaged, closed as Cancel")
+      cloudlog.warning("ui: a dialog was open when the car began to drive, closed as Cancel")
       dialog._cancel_button_callback()
+      self._set_mode_for_state()   # the settings behind it hide the driving view too
     self._was_driving = driving
 
   def _render(self, _):

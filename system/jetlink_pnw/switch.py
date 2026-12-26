@@ -72,8 +72,13 @@ NO_FRAMES = ENDED + "the big model gets no more frames"
 NO_EARLY = ENDED + "the big model gets its frames too late"
 NO_WAIT = ENDED + "the wait for the answers ends too late"
 NOT_WHOLE = "its path is not whole"
-SLOW_FAR = "too far to the side from the small model at low speed"   # often a stop, where the curvature means little: no loss, like a lane change
+NO_SPEED = "the speed is not known"
+SLOW_FAR = "too far from the small model at low speed"   # under RAIL_SPEED, often a stop, where the two often differ: no loss, like a lane change
 SMALL_BAD, SMALL_NEW = "the small model's frame is bad", "the small model's history is not full"
+
+
+# What a model wants at a frame, "values" from here on: curvature, acceleration, shouldStop, and near_rate(), which is empty in a test of Choice alone
+Values = tuple
 
 
 class Answer(NamedTuple):
@@ -124,7 +129,7 @@ def unfit(a: Answer, v_ego: float) -> str:
   return ""
 
 
-def rails(big: tuple[float, float, bool], small: tuple[float, float, bool], v_ego: float, path: float = 0.0) -> tuple[tuple[float, float, bool], str]:
+def rails(big: Values, small: Values, v_ego: float, path: float = 0.0) -> tuple[Values, str]:
   """The big model's values with its acceleration inside the rails, and which rail it is on or outside of.
   path: path_difference()."""
   room = lateral_room(v_ego)
@@ -134,7 +139,7 @@ def rails(big: tuple[float, float, bool], small: tuple[float, float, bool], v_eg
   held = " and ".join(name for name, rail in (("lateral", outside), ("acceleration", acceleration != big[1])) if rail)
   if small[1] < (SMALL_BRAKES if v_ego >= RAIL_SPEED else 0.0) or small[2]:
     acceleration = min(acceleration, small[1])
-  return (big[0], acceleration, small[2] or big[2] and v_ego <= STOP_SPEED), held
+  return (big[0], acceleration, small[2] or big[2] and v_ego <= STOP_SPEED, *big[3:]), held
 
 
 def near_rate(model_v2) -> list[float]:
@@ -144,11 +149,19 @@ def near_rate(model_v2) -> list[float]:
 
 def path_difference(big: Sequence[float], small: Sequence[float], v_ego: float) -> float:
   """m/s2: how far the two paths are apart to the side in the part that the car steers with. At RAIL_SPEED under it, like the action."""
-  return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(v_ego, RAIL_SPEED)
+  return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(RAIL_SPEED, v_ego)
 
 
 def lateral_room(v_ego: float) -> float:
-  return RAIL_LAT / max(v_ego, RAIL_SPEED) ** 2
+  return RAIL_LAT / max(RAIL_SPEED, v_ego) ** 2   # in this order a speed that is not a number is none
+
+
+def to_the_rail(values: Values, small: Values, v_ego: float) -> Values:
+  """The 11 values to the side, the curvature and near_rate(), not farther from the small model's than RAIL_LAT."""
+  room = lateral_room(v_ego)
+  turn = room * max(RAIL_SPEED, v_ego)   # near_rate() is curvature x speed
+  return (min(max(values[0], small[0] - room), small[0] + room), *values[1:3],
+          *(min(max(x, s - turn), s + turn) for x, s in zip(values[3:], small[3:], strict=True)))
 
 
 def too_often(frames: deque[int]) -> bool:
@@ -187,18 +200,17 @@ class Choice:
     self.changes = 0          # real ones, big to small
     self.gave_up = ""         # why
     self.gave_up_at = self.retries = 0   # frame; how often it tried again
-    self.source: tuple[float, float, bool] | None = None   # curvature, acceleration, shouldStop of the model that drives, inside the rails
-    self.out = (0.0, 0.0, False)   # the same after the fade
-    self.left = 0.0, 0.0      # the part of the model that drove before in it: curvature, acceleration
-    self.old: tuple | None = None      # its values, when it has no usable ones of this frame
-    self.old_now: tuple = (0.0, 0.0)   # its values at the last frame
-    self.path_part = 0.0      # the big model's part in the path
+    self.source: Values | None = None   # of the model that drives, inside the rails
+    self.out: Values = (0.0, 0.0, False)   # the same after the fade
+    self.left = 0.0, 0.0      # the part of the model that drove before in it: to the side, acceleration
+    self.old: Values | None = None      # its values, when it has no usable ones of this frame
+    self.old_now: Values | None = None  # its values at the last frame
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
     self.stale = False        # the small model was out during a fade: it starts new when that is back
     self.jump = (0.0, 0.0, 0.0, 0.0)   # at a change: lateral without and with the fade, acceleration without and with it
     self.since_good_ms = 0.0
 
-  def step(self, a: Answer | None, frame_id: int, now_ns: int, v_ego: float, small: tuple[float, float, bool] | None, lane_change: bool = False,
+  def step(self, a: Answer | None, frame_id: int, now_ns: int, v_ego: float, small: Values | None, lane_change: bool = False,
            full: bool = True, eof_ns: int = 0, path: float = 0.0, earlier: Sequence[Answer] = ()) -> bool:
     """One frame. True when the source, the reason or the rail changed. small None: its frame is bad and modeld sends the last message again.
     full: the small model's history is. eof_ns: the camera's end of this frame, 0 when the big model did not get it early.
@@ -245,12 +257,14 @@ class Choice:
       why = LANE_CHANGE   # nobody waited for it
     if small is None:
       why = SMALL_BAD   # there is nothing to put the rails around
+    elif not math.isfinite(v_ego):
+      why = NO_SPEED
     self.missing = why not in ("", LANE_CHANGE)
     if not why and not self.big and not self.new:
       # against the small model's values of its own frame: those of now are other ones. No new answer: as before
       self.held = before_held if fresh else before[2]
     elif not why:
-      big, self.held = rails((a.curvature, a.acceleration, a.stop), small, v_ego, path)
+      big, self.held = rails((a.curvature, a.acceleration, a.stop, *a.rates), small, v_ego, path)
       if self.new:
         self.good, self.good_ns = min(self.good + 1, GOOD_FRAMES), now_ns
     usable = big if self.new and not why and "lateral" not in self.held else None
@@ -264,7 +278,7 @@ class Choice:
     elif not full:
       why = SMALL_NEW
     elif self.far > FAR_FRAMES or "lateral" in self.held if self.big else self.held:   # to come back it must be inside for all of GOOD_FRAMES
-      why = SLOW_FAR if "lateral" in self.held and v_ego < RAIL_SPEED else TOO_FAR
+      why = SLOW_FAR if v_ego < RAIL_SPEED else TOO_FAR
     elif sum(self.holds) > HOLDS_MAX:
       why = TOO_MANY_HELD
     if why:
@@ -328,37 +342,40 @@ class Choice:
   def held_before(self, x: Answer) -> str:
     """The rails that would have held it at that frame."""
     v_ego, small = self.asked[2:]
-    return rails((x.curvature, x.acceleration, x.stop), small, v_ego, x.path)[1]
+    return rails((x.curvature, x.acceleration, x.stop, *x.rates), small, v_ego, x.path)[1]
 
   def fade(self, source, other, small, changed: bool, v_ego: float) -> None:
     """The output of this frame. After a change: from the model that drove before to the source, always between the two.
-    other: the values of the model that does not drive now, None when it has no usable ones for this frame."""
+    other: the values of the model that does not drive now, None when it has no usable ones for this frame.
+    To the side: `source` and `old` are always inside the rail around the small model of now, so each mix of them is too. The difference that is left is then
+    at most 1 m/s2 (2 x RAIL_LAT), FADE_JERK never makes this fade longer, and it is over in FADE_S whatever the small model does."""
     last, v2 = self.out, max(1.0, v_ego) ** 2
     if small is None:   # the last output is sent again
       self.stale |= changed or self.fading
       return
     self.source = source
+    if not math.isfinite(v_ego):   # no rail and no fade without it
+      self.out, self.left, self.old, self.old_now, self.stale, self.capped = small, (0.0, 0.0), None, None, False, False
+      return
     if changed or self.stale:   # in the middle of a fade, or after an outage of the small model: from what was sent last
-      self.old = last[:2] if self.fading or other is None else None
+      self.old = last if self.fading or other is None else None
       self.left, self.stale, changed = (1.0, 1.0), False, True
-    fading, left = self.fading, self.left[0]
-    old = self.old or other or self.old_now   # one that is not usable any more stays at its last values, until the end of this fade
-    if other is None:
+    fading = self.fading
+    # one that is not usable any more stays at its last values until the end of this fade, or where the rail has put it since
+    old = to_the_rail(self.old or other or self.old_now or source, small, v_ego)
+    if other is None or self.old is not None:
       self.old = old
     self.old_now = old
     steps = (DT_MDL * min(1 / FADE_S, FADE_JERK / k / max(abs(old[n] - source[n]), 1e-9)) for n, k in enumerate((v2, 1.0)))
     self.left = tuple(max(0.0, left - step) for left, step in zip(self.left, steps, strict=True))
-    curvature, acceleration = (source[n] + self.left[n] * (old[n] - source[n]) for n in (0, 1))
-    # the path goes the same way as the curvature
-    done = left - self.left[0]
-    self.path_part = float(self.big) if not self.left[0] else min(self.path_part + done, 1.0) if self.big else max(self.path_part - done, 0.0)
-    room = lateral_room(v_ego)   # also for the small model: what was sent last can be outside of the rail by now
-    curvature = min(max(curvature, small[0] - room), small[0] + room)
+    part = self.left[0]   # one for all 11
+    curvature, *rates = (s + part * (o - s) for s, o in zip((source[0], *source[3:]), (old[0], *old[3:]), strict=True))
+    acceleration = source[1] + self.left[1] * (old[1] - source[1])
     # never more than both models want now, so the small model's braking comes at once, also when what was sent last was less
     acceleration = min(acceleration, max(source[1], small[1]))
     top = last[1] + FADE_JERK * DT_MDL if fading else math.inf
     self.capped = acceleration > top   # and this limit goes on until the source is reached: its end may not be a step
-    self.out = curvature, min(acceleration, top), source[2]
+    self.out = curvature, min(acceleration, top), source[2], *rates
     if changed:
       v2 = v_ego ** 2
       self.jump = ((source[0] - last[0]) * v2, (curvature - last[0]) * v2, source[1] - last[1], self.out[1] - last[1])
@@ -416,9 +433,8 @@ class ModeldSwitch:
     self.answer: Answer | None = None   # the newest
     self.fresh: list[Answer] = []       # all that came since the frame before
     self.path = 0.0           # path_difference() at this frame
-    self.apart = [0.0] * PATH_POINTS   # big minus small, when the big model drove last
     self.asked: tuple | None = None   # number, near_rate() and speed of the small model's frame before
-    self.small = (0.0, 0.0, False)
+    self.small: Values = (0.0, 0.0, False)
     self.changed = False
     self.last_id = -1
     self.frames = 0
@@ -456,14 +472,14 @@ class ModeldSwitch:
     rate = None
     try:
       start = time.monotonic()
-      self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop)
+      rate = near_rate(model_v2)
+      self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop), *rate
       signal = signal or model_v2.meta.laneChangeState != "off"
       self.new_frame(frame_id)
       if eof_ns and self.waits and self.free.ready and not signal and \
          time.monotonic_ns() > self.choice.practice_until - PRACTICE_SLACK_S * 1e9:   # else the small model drives in any case
         self.could_wait = True
         self.wait(frame_id, eof_ns * 1e-9)
-      rate = near_rate(model_v2)
       self.path = 0.0
       if self.answer is not None and self.answer.rates:   # while it does not drive, only one frame's values are held against each other
         own = self.answer.frame_id == frame_id or self.free.big
@@ -471,15 +487,12 @@ class ModeldSwitch:
       self.asked = frame_id, rate, float(v_ego)
       self.step(frame_id, v_ego, self.small, signal, good_run >= FULL_FRAMES, eof_ns)
       if self.drives:
-        curvature, acceleration, stop = self.choice.out
-        if not (math.isfinite(curvature) and math.isfinite(acceleration)):
+        curvature, acceleration, stop, *rates = self.choice.out
+        if not all(map(math.isfinite, self.choice.out)):
           raise ValueError(f"the choice made {self.choice.out}")
-        if self.choice.big:
-          self.apart = [b - s for b, s in zip(self.answer.rates, rate, strict=True)]
-        if part := self.choice.path_part:
-          z = model_v2.orientationRate.z
-          for i, (s, d) in enumerate(zip(rate, self.apart, strict=True)):
-            z[i] = s + part * d
+        z = model_v2.orientationRate.z
+        for i, x in enumerate(rates):
+          z[i] = x
         out = model_v2.action
         out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
       self.waited = time.monotonic() - start - self.asleep
@@ -669,8 +682,8 @@ class ModeldSwitch:
     s.frameId, s.big, s.reason, s.changes = frame_id, c.big, c.reason, c.changes
     s.drives, s.drove, s.held = self.drives, self.drove, c.held
     s.droveWithoutPause, s.gapFrames, s.gapOpen, s.gapReason = self.freely, self.gap, self.free.gap > 0, self.gap_why if self.gap else ""
-    s.curvature, s.acceleration, s.shouldStop = c.out
-    s.smallCurvature, s.smallAcceleration, s.smallShouldStop = self.small
+    s.curvature, s.acceleration, s.shouldStop = c.out[:3]
+    s.smallCurvature, s.smallAcceleration, s.smallShouldStop = self.small[:3]
     s.answerAge, s.newAnswer, s.reused, s.heldByAge = -1000, c.new, sum(c.held_by_age), c.held_by_age
     if a is not None:
       s.practice = a.practice if c.practice else ""

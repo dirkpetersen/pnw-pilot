@@ -40,8 +40,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 |---|---|---|
 | lateral acceleration, curvature | 6 m/s2, 0.2 1/m | the largest that openpilot's own limits allow |
 | acceleration | -10 to +3 m/s2 | only garbage. If a real emergency stop were refused, the change could let go of the brake |
-| fade of the curvature | 0.5 s, longer when it would pass 3 m/s3 (3 m/s2 takes 1 s) | see [The fade](#the-fade) |
-| fade of the acceleration | the same, 3 m/s3 | extra braking of the big model fades in and out. **Braking of the small model is never late.** `shouldStop` is always the new source's |
+| fade to the side, curvature and path | 0.5 s, always | see [The fade](#the-fade) |
+| fade of the acceleration | 0.5 s, longer when it would pass 3 m/s3 | extra braking of the big model fades in and out. **Braking of the small model is never late.** `shouldStop` is always the new source's |
 
 The rails, the lane change rule and "too far" (see [The big model drives](#the-big-model-drives)) work in the dry run too, so its log shows them.
 Any error, or 20 frames in one minute where the choice takes over 2 ms, ends the switch for the drive with one line in the log. The shadow and modeld go on.
@@ -57,7 +57,11 @@ At a change the output is `new + w x (old - new)`, and w goes from 1 to 0. So it
   value that comes back in would be a step. A change in the middle of a fade, and the first good frame after the small model was out, start from what was sent last.
 - The acceleration never goes up faster than 3 m/s3 in a fade, and is never over both models. When both let go of the brake at the same time, this limit wins: the output is
   below both for a moment, and the limit goes on until the driving model's value is reached.
-- To the side the rail wins: what was sent last may be outside the rail around the small model of now.
+- To the side there are 11 values, the curvature and the 10 near points of the path. They are one set: the same `w`, the same `old`, the same start after an outage of the small model.
+- To the side `old` is moved into the rail around the small model of **this frame** before it is mixed, and it stays where the rail put it. So the output is always inside the rail, and the fade
+  goes on when the small model turns away. The two ends are then at most 1 m/s2 apart, so 3 m/s3 never makes this fade longer. **A loss is over to the side in 0.5 s: from the 10th frame
+  with small model values on, the output is the small model's**, whatever that does. A new change in this time starts a new 0.5 s.
+- When the speed is not a finite number, the small model's values go out unchanged, without a fade.
 
 ## Where the rules come from
 
@@ -252,8 +256,8 @@ refused for more than 10 s for one of the other reasons, also before it ever dro
 again at `Jetlink`, the car and Park. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
 time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, it is dead, or it cannot tell", and without frames "no frames, modeld is too late or gave up".
 
-A dialog that was opened in Park is closed as Cancel when the car leaves Park or openpilot engages (`selfdrive/ui/layouts/main.py`, for every `ConfirmDialog` of the screen): on this screen it
-would hide the driving view and its alerts. One that the driver opens after that stays.
+A dialog that was opened in Park is closed as Cancel when the car leaves Park or starts to move, or when openpilot or MADS starts to drive, and the driving view comes back
+(`selfdrive/ui/layouts/main.py`, for every `ConfirmDialog` of the screen): on this screen it would hide the driving view and its alerts. One that the driver opens after that stays.
 
 Panda, controls and all limits are unchanged.
 
@@ -278,7 +282,7 @@ VTSC, CES and the set speed logic take `|z|` x speed or the curvature over the w
 begin or end by it at the lowest speeds; it only shows something. Set Speed Assist only makes its lift shorter by it.
 
 Every number must be finite and there must be exactly 10 points, else there is no answer: the small model drives. Without the big model, `modelV2` is the small model's to the last byte. An error while writing gives
-the small model's values back. The choice before `modelV2` takes 0.06 ms on the laptop (50 %, driving and dry run; 99 % 0.15 to 0.3), before this change 0.14 in the same runs; on the comma it is **not measured**, the limit is 1 ms.
+the small model's values back. The choice before `modelV2` takes 0.08 to 0.09 ms on the laptop (50 %, driving and dry run; 99 % 0.2 to 0.3); on the comma it is **not measured**, the limit is 1 ms.
 
 ### The rails
 
@@ -296,8 +300,8 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 At 5 m/s or faster this is a loss ("too far"). Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
 (its own `reason`, and the JL mark is not filled). The way back takes the whole 2 s, and both changes fade.
 **The acceleration** is held at its rail and `held` says it. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
-Slower than that the rail only holds. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
-drives, and in the first frame after the small model was out. There the rail comes before the 3 m/s3 of the fade.
+Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
+drives, and in the first frame after the small model was out. See [The fade](#the-fade).
 
 ### When it drives
 

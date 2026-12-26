@@ -3,6 +3,7 @@ import functools
 import gc
 import math
 import os
+import random
 import subprocess
 import sys
 import time
@@ -1124,33 +1125,6 @@ def test_an_answer_without_its_whole_path_is_none(path):
   assert not t.choice.big and t.choice.reason == S.NOT_WHOLE and not t.dead
 
 
-def test_the_path_fades_with_the_curvature():
-  """Also when it changes back in the middle of a fade: no step is larger than the largest one of a whole fade."""
-  pm, t, got = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True), []
-  for i in range(1, 260):
-    if not (90 <= i < 97 or 150 <= i < 156):
-      answer(pm, i, path=[.02] * S.PATH_POINTS, bigCurvature=.001 if i % 2 else .0011)
-    got.append((rate_of(with_frame(t, i)), t.choice.path_part, t.choice.big, t.choice.fading))
-  rates, parts, big, fading = map(np.array, zip(*got, strict=True))
-  assert big.any() and np.count_nonzero(np.diff(big)) >= 3
-  assert rates == pytest.approx(.02 * parts, abs=1e-6)
-  assert np.abs(np.diff(parts)).max() <= DT_MDL / S.FADE_S + 1e-6, "no jump"
-  assert (parts[big & ~fading] == 1).all() and (parts[~big & ~fading] == 0).all()
-
-
-@pytest.mark.parametrize("to_big", [False, True])
-def test_a_fade_that_turns_round_goes_on_from_where_it_is(to_big):
-  """The part of the path, with a Choice alone: the model changes in the middle of a fade."""
-  c = S.Choice()
-  c.big, c.path_part, c.source, c.out = to_big, .5, (0., 0., False), (0., 0., False)
-  parts = [.5]
-  for n in range(30):
-    c.fade((0., 0., False), (.001, 0., False), (0., 0., False), n == 0, 20.)
-    parts.append(c.path_part)
-  steps = np.diff(parts) * (1 if to_big else -1)
-  assert (steps >= 0).all() and steps.max() <= DT_MDL / S.FADE_S + 1e-6 and parts[-1] == to_big
-
-
 @pytest.mark.parametrize("v, rate, big", [(20., .024, True), (20., .026, False), (20., -.026, False), (2., .09, True), (2., .11, False)])
 def test_the_path_that_the_car_steers_with_has_the_same_rail(v, rate, big):
   """0.5 m/s2, at 5 m/s under it. Nothing is cut: outside, the small model's at that frame."""
@@ -1159,7 +1133,8 @@ def test_the_path_that_the_car_steers_with_has_the_same_rail(v, rate, big):
   answer(pm, 61, path=[rate] * S.PATH_POINTS)
   m = with_frame(t, 61, v)
   assert t.choice.big is big and t.path == pytest.approx(abs(rate) * max(v, 5.)) and not t.dead
-  assert rate_of(m) == pytest.approx(rate * t.choice.path_part if big else 0) and (t.choice.path_part > 0) is True
+  part = 1 - t.choice.left[0] if big else t.choice.left[0]
+  assert 0 < part <= 1 and rate_of(m) == pytest.approx(rate * part if big else 0)
   assert big or t.choice.reason == (S.TOO_FAR if v > 5 else S.SLOW_FAR) and "lateral" in t.choice.held
 
 
@@ -1443,7 +1418,8 @@ def test_the_output_is_always_between_the_two_models():
     middle += fading and r.c.big != was
     # the other end of the fade: the other model at this frame, or what was sent last, or the end of the frame before
     live = small[:2] if r.c.big else S.rails(big, small, r.v)[0][:2]
-    assert end in (live, last[:2], old)
+    room = S.lateral_room(r.v)
+    assert any(end[1] == x[1] and end[0] == pytest.approx(np.clip(x[0], small[0] - room, small[0] + room), abs=1e-12) for x in (live, last[:2], old))
     frozen += end == old
     for n in (0, 1):
       low, high = min(source[n], end[n]), max(source[n], end[n])
@@ -1511,7 +1487,7 @@ def test_the_fade_to_the_big_model_stays_inside_the_rail():
   r.c.good = S.GOOD_FRAMES
   assert r.go().c.big and r.c.fading
   r.small, r.big = (.004, 0., False), (.0045, 0., False)
-  assert r.go().c.big and (r.c.out[0] - .004) * 400 == pytest.approx(-S.RAIL_LAT)
+  assert r.go().c.big and (r.c.out[0] - .004) * 400 == pytest.approx(.2 - r.c.left[0] * (.2 + S.RAIL_LAT)), "the end that goes out is at the rail"
 
 
 def test_the_limit_upwards_goes_on_after_the_end_of_the_fade():
@@ -1558,7 +1534,7 @@ def test_an_outage_of_the_small_model_in_the_middle_of_a_fade():
   r.go(20, age=None)
   r.small = (-.003, 0., False)
   r.go(age=None)
-  assert (r.c.out[0] + .003) * 400 == pytest.approx(S.RAIL_LAT), "Carbon 2: the small model alone holds it now, so the rail comes before the fade"
+  assert (r.c.out[0] + .003) * 400 == pytest.approx(.9 * S.RAIL_LAT), "Carbon 2: the small model alone holds it now: from its rail, and the fade goes on"
   assert r.c.jump[:2] == pytest.approx(((-.003 - last) * 400, (r.c.out[0] - last) * 400)), "in the log like a change"
 
 
@@ -1904,6 +1880,15 @@ def test_a_rail_on_the_way_back_is_a_rail_and_not_a_late_answer(monkeypatch, big
   w.go(ms=42., history=5)
   w.go(ms=42., history=5)
   assert w.t.choice.reason == "its history is not full" and not w.t.choice.gap
+
+
+@pytest.mark.parametrize("cut", ["", " ", " x"])
+def test_a_refusal_without_its_line_end_is_none(cut):
+  """Neon 5: a file that was cut off said that the big model may drive."""
+  J.tell_refused("")
+  assert J.refused() == ""
+  J.REFUSED.write_text(J.REFUSED.read_text().rstrip("\n") + cut)
+  assert J.refused() is None
 
 
 @pytest.mark.parametrize("text", ["", "\n", "gave up", "x y\nz", "12", "-1 5\n", "1.5 2\nx", "\u0661\nx"])
@@ -2281,7 +2266,7 @@ def test_the_new_models_own_step_is_not_held_back():
   r.small = (.003, 2., False)   # +2.5 m/s2 at the frame of the loss
   r.lose()
   fade = S.FADE_JERK * DT_MDL
-  assert r.c.out[1] == pytest.approx(-1. + fade) and r.c.out[0] == pytest.approx(.003 - S.RAIL_LAT / 400), "the rail holds to the side"
+  assert r.c.out[1] == pytest.approx(-1. + fade) and r.c.out[0] == pytest.approx(.003 - .9 * S.RAIL_LAT / 400), "to the side from the rail"
   r.go(18, age=None)
   assert r.c.out[1] == pytest.approx(-1. + 19 * fade) and r.c.out[0] == .003 and r.c.fading
   assert r.go(age=None).c.out[1] == 2. and not r.c.fading
@@ -2298,7 +2283,7 @@ def test_the_new_models_own_step_at_the_take_over():
 def test_no_take_over_on_a_rail_at_any_speed(v):
   """C3."""
   r = Road(v=v, big=(0., -3., False), small=(0., 0., False))
-  assert not r.go(200).c.big and r.c.reason == S.TOO_FAR
+  assert not r.go(200).c.big and r.c.reason == (S.TOO_FAR if v > 5 else S.SLOW_FAR)
   r.big = (0., -1.4, False)
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
   assert r.c.out[1] == pytest.approx(-1.4 * DT_MDL / S.FADE_S), "its extra braking fades in"
@@ -2569,6 +2554,7 @@ class Waiting:
     self.now += s + self.over
 
   over = 0.   # a sleep takes so much longer
+  v = 20.
   tick = 0.   # and a look at the clock
 
   def clock(self):
@@ -2594,7 +2580,7 @@ class Waiting:
       self.tap.arrived(round(eof * 1e9))
       self.tap.early.done = self.frame if early else None
       small = log.ModelDataV2.Action(desiredCurvature=self.curvature, desiredAcceleration=0., shouldStop=False)
-      self.took = self.tap.choose(m, self.frame, 20., small, self.cs, 100)
+      self.took = self.tap.choose(m, self.frame, self.v, small, self.cs, 100)
       self.sent = m
       self.end = (self.now - eof) * 1e3
       self.tap.send(None, None, self.frame, 20., None)
@@ -2764,6 +2750,206 @@ def test_turned_wheels_at_a_standstill_are_no_difference(v, want):
   assert first == pytest.approx(.02) if want else first != pytest.approx(.02)
   assert ask(2, math.nan) == pytest.approx(.02) or v, "openpilot steers: it goes on from its own"
   assert ask(3, .03) == pytest.approx(.03) or v
+
+
+class Drives:
+  """Random drives through choose() and bad_frame(), with a pretend clock, and what must be true at each frame. It knows only what went in and what came
+  out, and which model drives."""
+  FADE = round(S.FADE_S / DT_MDL)   # good frames in a row after a change or an outage: then the output is the driving model's
+
+  def __init__(self, monkeypatch, seed):
+    self.rng, self.now, self.queue = random.Random(seed), 1000., []
+    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round"), 0)
+    monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9), sleep=self.sleep))
+    monkeypatch.setattr(S, "tap", SimpleNamespace(reserve_queue=lambda service: None))
+    monkeypatch.setattr(S, "messaging", SimpleNamespace(sub_sock=lambda s: self, pub_sock=lambda s: self, log_from_bytes=messaging.log_from_bytes))
+    monkeypatch.setattr(S, "cloudlog", SimpleNamespace(error=lambda *a, **kw: None, warning=lambda *a: None))
+    for name in ("tell_drives", "tell_refused", "tell_lost"):
+      monkeypatch.setattr(J, name, lambda *a: None)
+    self.monkeypatch, self.answers = monkeypatch, {}
+
+  def sleep(self, s):
+    self.now += s + 1e-6   # a real one is never shorter
+
+  def send(self, dat):
+    pass
+
+  def receive(self, non_blocking):
+    return self.queue.pop(0)[1] if self.queue and self.queue[0][0] <= self.now else None
+
+  def ask(self, frame, eof, big, delay):
+    m = log.Event.new_message()
+    m.logMonoTime = round((eof + delay) * 1e9)
+    a = m.init(S.ANSWERS)
+    r = a.answer
+    r.frameId, r.history, r.timestampEof, r.bigCurvature, r.bigAcceleration, r.bigShouldStop = frame, 500, round(eof * 1e9), big[0], big[1], big[2]
+    a.path = big[3:]
+    self.queue.append((eof + delay, m.to_bytes()))
+    self.queue.sort(key=lambda x: x[0])
+
+  def drive(self, frames=240):
+    rng, seen = self.rng, self.seen
+    quick = rng.random() < .8   # it comes back so soon that a fade turns round
+    for name, value in dict(GOOD_FRAMES=rng.choice((2, 4, 8)) if quick else 40, GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
+                            HOLDS_MAX=200 if quick else 20).items():
+      self.monkeypatch.setattr(S, name, value)
+    twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
+    self.queue.clear()
+    t, frame, good_run = S.ModeldSwitch(True), 100, 100
+    v, lat, apart = rng.uniform(5 if twin else 0, 35), [0.] * 11, [0.] * 11
+    speed_up, ramp, small_a, big_a = 0., 0., 0., 0.
+    outage = gap = blink = 0
+    last = start = small = None
+    was, count, gone = False, 0, []   # gone: the big model's values that were good since the last change, any of them may be held
+    for _ in range(frames):
+      frame, self.now = frame + 1, self.now + .05
+      eof = self.now - .038
+      if rng.random() < .004:
+        frame = rng.randint(1, 90)   # camerad starts again
+      if not twin:
+        speed_up = rng.uniform(-6, 4) if rng.random() < .03 else speed_up
+        v = min(max(v + speed_up * .05, 0.), 35.)
+      kv = max(v, 5.)
+      # m/s2 to the side: the small model's 11 values, and how far the big model's are from them
+      x = rng.random()
+      ramp = rng.uniform(-6, 6) if x < .04 else 0. if x < .08 else ramp
+      jump = rng.uniform(-3, 3) if rng.random() < .04 else 0.
+      jump = -2 * lat[0] if rng.random() < .01 else jump
+      lat = [min(max(a + ramp * .05 + jump, -4.), 4.) for a in lat]
+      if rng.random() < .1:
+        lat = [lat[0]] * 11 if twin else [lat[0] + rng.uniform(-.3, .3) for _ in lat]
+      if rng.random() < .15:
+        far = .7 if rng.random() < .1 else .49
+        apart = [rng.uniform(-far, far)] * 11 if twin else [rng.uniform(-far, far) for _ in lat]
+      small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
+      big_a = small_a + rng.uniform(-1.4, .29) if rng.random() < .3 else big_a
+      small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(a / kv for a in lat[1:]))
+      big = ((lat[0] + apart[0]) / kv ** 2, big_a, False, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
+      gap = gap - 1 if gap else rng.randint(1, 12) if rng.random() < .04 else 0
+      if not gap:
+        self.answers[frame] = big
+        self.ask(frame, eof, big, .1 if rng.random() < .02 else rng.uniform(.03, .045))
+      blink = blink - 1 if blink else rng.randint(1, 30) if rng.random() < .008 else 0
+      outage = outage - 1 if outage else rng.randint(1, 25) if rng.random() < .006 else 0
+      if outage:
+        t.bad_frame(frame, v, None)
+        count, good_run = 0, 20
+        seen["outages"] += 1
+        assert not t.choice.big and not t.dead
+        continue
+      good_run += 1
+      no_speed = rng.random() < .002
+      z = [*small[3:], *(7.,) * 23]
+      action = SimpleNamespace(desiredCurvature=small[0], desiredAcceleration=small[1], shouldStop=small[2])
+      m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=SimpleNamespace(**vars(action)), meta=SimpleNamespace(laneChangeState="off"))
+      t.choose(m, frame, math.nan if no_speed else v, action, blink > 0, good_run, round(eof * 1e9))
+      t.report(frame, None)
+      assert not t.dead and t.failed is None and z[10:] == [7.] * 23
+      out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
+      is_big, seen["frames"] = t.choice.big, seen["frames"] + 1
+      seen["turned round"] += is_big != was and 0 < count < self.FADE
+      count = 1 if is_big != was or not count else count + 1
+      start = last if count == 1 or start is None else start
+      if no_speed:
+        assert out == small and not is_big
+        last, was, start, gone, count = out, is_big, out, [], self.FADE   # nothing is left of the fade
+        seen["no speed"] += 1
+        continue
+      gone = gone[-1:] if count == 1 or count > self.FADE else gone
+      start, gone = self.inside(start, small, kv), [self.inside(x, small, kv) for x in gone]   # what is held stays where the rail puts it
+      self.check(small, out, kv, is_big, t, last, start, gone, count, twin and v)
+      used = self.answers.get(t.answer.frame_id) if t.answer is not None else None
+      if used is not None and all(abs(b - s) <= r + 1e-6 for b, s, r in self.sides(used, small, kv)):
+        gone.append(used)
+      last, was = out, is_big
+    self.answers.clear()
+
+  @staticmethod
+  def sides(a, b, kv):
+    """The 11 values to the side of both, and the rail of each."""
+    return [(a[0], b[0], S.RAIL_LAT / kv ** 2)] + [(x, y, S.RAIL_LAT / kv) for x, y in zip(a[3:], b[3:], strict=True)]
+
+  @classmethod
+  def inside(cls, held, small, kv):
+    if held is None:
+      return None
+    x = [min(max(h, s - r), s + r) for h, s, r in cls.sides(held, small, kv)]
+    return x[0], held[1], held[2], *x[1:]
+
+  def check(self, small, out, kv, is_big, t, last, start, gone, count, twin):
+    seen, eps = self.seen, 1e-6
+    big = self.answers.get(t.answer.frame_id) if t.answer is not None else None
+    if big is not None and not all(abs(b - s) <= r + eps for b, s, r in self.sides(big, small, kv)):
+      seen["cut"] += 1
+      big = None
+    assert not is_big or big is not None, "it drives from outside of the rail"
+    ends = [small, *gone, *(x for x in (big, last, start) if x is not None)]
+    ends = [self.sides(x, small, kv) for x in ends]
+    for i, (o, s, room) in enumerate(self.sides(out, small, kv)):
+      assert abs(o - s) <= room + eps, ("outside of the rail", i, (o - s) / room)
+      values = [e[i][0] for e in ends]
+      assert min(values) - eps <= o <= max(values) + eps, ("beyond all of them", i, o, values)
+    source = big if is_big else small
+    seen["fades"] += count < self.FADE
+    seen["held"] += is_big and not t.choice.new
+    if count >= self.FADE:
+      seen["ends"] += count == self.FADE
+      assert all(abs(o - x) <= eps for o, x, _ in self.sides(out, source, kv)), ("the fade is not over", count)
+    if twin:
+      seen["twins"] += count < self.FADE
+      assert all(abs(z - out[0] * twin) <= eps * 10 for z in out[3:]), "one share for all of them"
+    assert out[1] <= max(small[1], min(source[1], small[1] + S.RAIL_GAS)) + eps
+    assert out[1] <= small[1] + eps or is_big and small[1] >= S.SMALL_BRAKES and not small[2], "its braking comes at once"
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_drives_never_leave_the_rails_nor_the_two_models(monkeypatch, seed):
+  """2,000 drives of 12 s in all. The reviews of round 4: the near path went past both models, to the other side, and out of its rail."""
+  d = Drives(monkeypatch, seed)
+  for _ in range(250):
+    d.drive()
+  assert all(n > (20 if name == "no speed" else 200) for name, n in d.seen.items()), d.seen
+
+
+@pytest.mark.parametrize("turn", [2., 6., 12.])
+def test_a_loss_is_over_in_half_a_second_also_when_the_small_model_goes_on_turning(turn):
+  """Neon 2: it stood at the rail for 1.3 s. turn: m/s3."""
+  r = Road(big=(.0012, 0., False), small=(0., 0., False)).to_big().go(60)
+  assert r.c.out[0] == .0012
+  apart = []
+  for i in range(10):
+    r.small = (-turn * .05 * (i + 1) / 400, 0., False)
+    r.go(drop="link lost: x")
+    apart.append((r.c.out[0] - r.small[0]) * 400)
+  assert apart[-1] == pytest.approx(0, abs=1e-9) and all(b < a for a, b in zip(apart, apart[1:], strict=False)) and apart[0] <= S.RAIL_LAT
+
+
+def test_a_speed_that_is_not_a_number_gives_the_small_model(monkeypatch):
+  """Neon 3: max(nan, 5) is nan, and then there was no rail."""
+  w = driving(monkeypatch)
+  w.curvature, w.rate = .0005, .01
+  w.go(bigCurvature=.0009, path=[.02] * S.PATH_POINTS)
+  w.v = math.nan
+  w.go(bigCurvature=.0009, path=[.02] * S.PATH_POINTS)
+  assert not w.t.choice.big and w.t.choice.reason == S.NO_SPEED and not w.t.dead
+  assert w.sent.action.desiredCurvature == pytest.approx(.0005) and rate_of(w.sent) == pytest.approx(.01)
+  assert all(map(math.isfinite, (w.got[-1].pathLatAccel, w.got[-1].fadedLatAccel, w.got[-1].jumpLatAccel)))
+  w.v = 20.
+  w.go(bigCurvature=.0009)
+  assert w.sent.action.desiredCurvature == pytest.approx(.0005), "nothing is left of the fade"
+  assert S.lateral_room(math.nan) == S.lateral_room(0.) and math.isfinite(S.path_difference([1.], [0.], math.nan))
+
+
+@pytest.mark.parametrize("v, loss", [(4.9, False), (5., True)])
+def test_the_acceleration_rail_at_low_speed_is_no_loss(v, loss):
+  """Carbon 3: at a red light after a lane change, both models brake, one 0.4 m/s2 less."""
+  r = Told(v=v, big=(0., -.6, False), small=(0., -.6, False)).to_big()
+  r.lane_change = True
+  r.go(20)
+  r.lane_change, r.big = False, (0., -.2, False)
+  r.go(30)
+  assert r.c.held == "acceleration" and r.c.reason == (S.TOO_FAR if loss else S.SLOW_FAR) and bool(r.told) is loss
+  assert bool(r.go(400).told) is loss
 
 
 # -- modeld waits ----------------------------------------------------------------------------------
