@@ -37,6 +37,7 @@ OPERABLE_ON = {
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "FordSmootherBrakeLights": set(),  # brakelamp2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "Jetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "JetlinkSwitchTest": {"lightning"},  # jlswitch2pnw
   "JetlinkDrive": {"lightning"},
@@ -134,8 +135,8 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordLaneChangeDisplay", "Jetlink", "JetlinkSwitchTest",
-                 "JetlinkDrive"):
+                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "FordSmootherBrakeLights", "DisableFordLaneChangeDisplay", "Jetlink",
+                 "JetlinkSwitchTest", "JetlinkDrive"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -434,6 +435,22 @@ def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_
   del params.vals["DisableSmoothSpeedControl"]   # a missing or empty file
   me._smooth_p_read_at = -1e9
   assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: error status unavailable (OSError)"
+
+
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("can_ford", True, False), ("lightning", True, True), ("lightning", False, False)])
+def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
+  """brakelamp2pnw: opt-in, default OFF, no restart, greyed with a reason elsewhere"""
+  import inspect
+  from openpilot.common.params import Params
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, car, op_long=op_long)
+  assert me._toggles["FordSmootherBrakeLights"].enabled is want and params.writes == []
+  assert me._grey_reason["FordSmootherBrakeLights"] == (None if want else "F-150 Lightning with Alpha Long only")
+  assert Params().get("FordSmootherBrakeLights", return_default=True) is False
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"FordSmootherBrakeLights": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert 'tr("Smoother Brake Lights (Test)")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

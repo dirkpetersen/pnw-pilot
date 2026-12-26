@@ -155,6 +155,13 @@ DESCRIPTIONS = {
     "brake. When it wants to brake harder than lightly, nothing is smoothed. Turn this ON to disable it and compare. It changes " +
     "within about 2 seconds, also while driving. F-150 Lightning with Alpha Long only."
   ),
+  # brakelamp2pnw: opt-IN test, read by the Ford carcontroller.
+  "FordSmootherBrakeLights": tr_noop(
+    "Test only: openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
+    "weak. The brake lights then flash less. Slowing down lightly shows no brake lights to the cars behind, and the brakes are not " +
+    "already on before a stronger braking: be ready to brake. It changes within about a second, also while driving; during a " +
+    "slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
+  ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
     "Test only: run the big driving model on a computer connected to the comma's USB-C port, with the Jetlink server running on " +
@@ -366,6 +373,7 @@ CAR_GATED = {
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
+  "FordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -678,6 +686,13 @@ class TogglesLayout(Widget):
       "DisableSmoothSpeedControl": (
         lambda: tr("Disable Smoother Speed Control"),
         DESCRIPTIONS["DisableSmoothSpeedControl"],
+        "speed_limit.png",
+        False,
+      ),
+      # brakelamp2pnw: opt-IN test (default OFF = the stock brake bit); greyed without the capability. No restart: read at ~1 Hz.
+      "FordSmootherBrakeLights": (
+        lambda: tr("Smoother Brake Lights (Test)"),
+        DESCRIPTIONS["FordSmootherBrakeLights"],
         "speed_limit.png",
         False,
       ),
@@ -1152,7 +1167,7 @@ class TogglesLayout(Widget):
     self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
-                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "FordSmootherBrakeLights"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

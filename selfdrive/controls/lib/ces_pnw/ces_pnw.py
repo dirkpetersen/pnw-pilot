@@ -2820,6 +2820,8 @@ ICBM_RATCHET_CONFIRM_S = 0.6                             # s; ~2-3 ticks at 4 Hz
 # record as "sa<Key>". A module constant so a test can assert publisher keys == forwarded keys against
 # the REAL published dict -- a key published to /dev/shm but missing here silently evaporates.
 LONG_P_TELE_KEYS = ("lpOn", "lpRaw", "lpUsed")   # wheelnoise2pnw, from SteerLimitStatus. None = the car does not smooth P
+# brakelamp2pnw, from FordLatStatus (opendbc ford carcontroller): rule in force, brake bit, motor limit (Nm), threshold (m/s^2)
+BRAKE_LAMP_TELE_KEYS = ("blOn", "blBit", "blCap", "blT")
 # stopgo2pnw: the StopGoStatus mem-param fields (plannerd) that reach ces_events verbatim. ADD A KEY IN longitudinal_planner._stopgo_publish ->
 # ADD IT HERE, or it evaporates in /dev/shm (test_stopgo_telemetry pins both directions).
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
@@ -5146,6 +5148,16 @@ class CESController:
       if now_sg - (getattr(self, "_stopgo_err_t", None) or -1e9) > 60.0:
         self._stopgo_err_t = now_sg
         cloudlog.error(f"stopgo2pnw: StopGoStatus read FAILED ({type(e).__name__}: {e}) -- stop/launch telemetry is null")
+    # brakelamp2pnw: logging only. Absent on every car but the Lightning; a status older than 3 s is not shown (it is written at 4 Hz).
+    try:
+      fl = self.mem_params.get("FordLatStatus", return_default=True)
+      live = isinstance(fl, dict) and 0. <= time.monotonic() - fl.get("mono", -1e9) < 3.
+      self._brake_lamp_tele = {k: fl.get(k) if live else None for k in BRAKE_LAMP_TELE_KEYS}
+    except Exception:
+      self._brake_lamp_tele = {}
+      if not getattr(self, "_brake_lamp_err_logged", False):
+        self._brake_lamp_err_logged = True
+        cloudlog.exception("brakelamp2pnw: FordLatStatus read failed, no brake lamp telemetry")
     # lanecenter2pnw telemetry: lane-centering trim status — logging only (see _event_record).
     # Same cross-process read as VTSCStatus just above: controlsd (100 Hz) publishes to
     # /dev/shm/params at ~5 Hz, this reads it at ~1 Hz. Fully defensive — any missing key, wrong
@@ -5716,6 +5728,7 @@ class CESController:
         "cpTq": self._cp_tq, "cpRate": self._cp_rate, "cpCmd": self._cp_cmd,
         "cpAct": self._cp_act, "cpApp": self._cp_app,
         **(getattr(self, "_long_p_tele", None) or {}),   # wheelnoise2pnw
+        **(getattr(self, "_brake_lamp_tele", None) or {}),   # brakelamp2pnw
         # steerpower2pnw: LOGGING ONLY — delivered lateral accel (m/s^2, signed) + 8-pt compass
         # heading, to measure the truck's true hands-off steering capability by direction. I4 review
         # fix: heading nulls (not "N") when there's no current GPS fix, rather than _compass()
@@ -7033,6 +7046,7 @@ class CESController:
       "cpTq": self._cp_tq, "cpRate": self._cp_rate, "cpCmd": self._cp_cmd,
       "cpAct": self._cp_act, "cpApp": self._cp_app,
       **(getattr(self, "_long_p_tele", None) or {}),   # wheelnoise2pnw
+      **(getattr(self, "_brake_lamp_tele", None) or {}),   # brakelamp2pnw
       # steerpower2pnw: LOGGING ONLY — delivered lateral accel (m/s^2, signed) + 8-pt compass heading,
       # to measure the truck's true hands-off steering capability by direction (see module docstring
       # near _ach_lat/_compass).
