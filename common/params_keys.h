@@ -216,7 +216,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DongleIdCachePnw", {PERSISTENT, STRING}},  // connectsel2pnw: last dongle ID seen on the PNW backend
     {"DongleIdCacheKonik", {PERSISTENT, STRING}},  // connectsel2pnw: last dongle ID issued by Konik
     {"DongleIdCacheCustom", {PERSISTENT, STRING}},  // connectsel2pnw: JSON {sha256(url)[:16]: dongle_id} for Custom URLs
-    {"OnPriorityNetwork", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // uploadgate2pnw: network_arbiterd sets True while joined to a priority (home) SSID; pass-2 (rlog/HD) uploads run ONLY there (driver spec 2026-07-13)
+    {"OnPriorityNetwork", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // uploadgate2pnw: network_arbiterd sets True while joined to a priority (home) SSID; drive files upload ONLY there (uploadpref2pnw, owner 2026-12-26)
     {"GearPark", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // uploadgate2pnw: card's change-only "gear is in Park" flag; lets background procs gate on parked WITHOUT a 100Hz carState msgq sub (2026-07-13 commIssue lesson)
     {"SkipVideoWhenParked", {PERSISTENT, BOOL, "0"}},  // parkedvideo2pnw: skip writing fcamera/ecamera .hevc for any segment recorded while GearPark is set. The Lightning holds its ignition line live while parked/charging, so IsOnroad stays 1 and loggerd wrote ~145 MB/min of a stationary truck, pinning /data at the deleter threshold and evicting real drive footage. Gates ONLY the video writer -- rlog/qlog and segment rotation are untouched. Default OFF (no behaviour change); enable per-device.
     // parkedlog2pnw: sibling of SkipVideoWhenParked, for the bytes that gate does NOT stop. With

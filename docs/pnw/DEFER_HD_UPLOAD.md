@@ -13,7 +13,7 @@ pass-2 = `FIREHOSE_FILES` rlog/fcamera/ecamera) and `UPLOAD2XNOR.md`.
 ## Requirement (driver, 2026-07-06)
 
 > A normally-**OFF** toggle. When **ON**, prevent the large HD video files from uploading — so the
-> uploader "doesn't suck my entire connection dry" on a link that *qualifies* as unmetered WiFi but is
+> uploader "doesn't suck my entire connection dry" on a preferred Wi-Fi (`uploadpref2pnw`) that is
 > actually precious (RV-park WiFi, a borrowed hotspot) — while **still** uploading log data to the
 > self-hosted connect server. (This fork uploads far more than stock, which never uploads HD at all.)
 

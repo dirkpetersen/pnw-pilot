@@ -106,6 +106,7 @@ class TestAthenadMethods:
     for k, v in self.default_params.items():
       self.params.put(k, v)
     self.params.put_bool("GsmMetered", True)
+    self.params.put_bool("OnPriorityNetwork", True)   # uploadpref2pnw: uploads go only on a preferred Wi-Fi
 
     athenad.upload_queue = queue.PriorityQueue()
     athenad.cur_upload_items.clear()
@@ -283,6 +284,36 @@ class TestAthenadMethods:
 
     if retry:
       assert athenad.upload_queue.get().retry_count == 1
+
+  @pytest.mark.parametrize("network_type,metered,preferred,expected", [
+    ("wifi", False, True, False),
+    ("wifi", False, False, True),    # uploadpref2pnw: an unmetered phone hotspot that is not in the list
+    ("wifi", True, True, True),
+    ("cell4G", False, True, True),   # preferred WLAN associated, but the modem carries the traffic
+  ])
+  def test_upload_metered(self, network_type, metered, preferred, expected):
+    ds = messaging.new_message('deviceState').deviceState
+    ds.networkType, ds.networkMetered = network_type, metered
+    self.params.put_bool("OnPriorityNetwork", preferred)
+    assert athenad.upload_metered({'deviceState': ds}) is expected
+
+  @with_upload_handler
+  def test_upload_handler_waits_for_a_preferred_wifi(self, mocker, host):
+    # both gates of a queued file: before the start and in the progress callback
+    mocker.patch.object(athenad, 'upload_metered', return_value=True)
+    mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
+    item = athenad.UploadItem(path=self._create_file('qlog.zst'), url=f"{host}/qlog.zst", headers={},
+                              created_at=int(time.time()*1000), id='', allow_cellular=False)  # noqa: TID251
+    athenad.upload_queue.put_nowait(item)
+    self._wait_for_upload()
+    time.sleep(0.1)
+    assert not mock_put.called
+    assert athenad.upload_queue.get().retry_count == 0, "waiting must not use up the retries"
+
+    sm = mocker.MagicMock()
+    sm.recv_time = {'deviceState': 0.}
+    with pytest.raises(athenad.AbortTransferException):
+      athenad.cb(sm, item, 0, threading.Event(), 1, 0)
 
   @with_upload_handler
   def test_upload_handler_timeout(self):
@@ -536,6 +567,11 @@ class TestAthenadMethods:
     else:
       self.params.put_bool("NetworkMetered", value)
     assert athenad.log_forward_pause_reason(self.params) == expected
+
+  def test_log_forward_waits_for_a_preferred_wifi(self):
+    self.params.put_bool("NetworkMetered", False)
+    self.params.put_bool("OnPriorityNetwork", False)
+    assert athenad.log_forward_pause_reason(self.params) == "not_preferred_wifi"
 
   def test_log_handler_pauses_on_metered(self, mocker):
     files = self._seed_swaglogs(5)

@@ -346,7 +346,7 @@ DESCRIPTIONS = {
   "DeferHDVideoUpload": tr_noop(
     "Hold back the large HD video files (road/wide camera) from uploading while ON; " +
     "logs (qlog/rlog) and low-res video keep uploading. Held files upload normally once " +
-    "this is turned OFF (if the disk cleaner has not removed them). Use on precious WiFi."
+    "this is turned OFF (if the disk cleaner has not removed them). Drive files upload only on a Wi-Fi in your list of preferred networks."
   ),
 }
 
@@ -770,7 +770,7 @@ class TogglesLayout(Widget):
         "warning.png",
         False,
       ),
-      # connect2pnw: hold HD video uploads on precious "unmetered" connections; logs keep flowing
+      # connect2pnw: hold HD video uploads on a precious preferred Wi-Fi; logs keep flowing
       "DeferHDVideoUpload": (
         lambda: tr("Defer HD Video Upload"),
         DESCRIPTIONS["DeferHDVideoUpload"],

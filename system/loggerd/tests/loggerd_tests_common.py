@@ -77,6 +77,7 @@ class UploaderTestCase:
 
     self.params = Params()
     self.params.put("IsOffroad", True)
+    self.params.put_bool("OnPriorityNetwork", True)   # uploadpref2pnw: drive files go only on a preferred Wi-Fi
     self.params.put("DongleId", "0000000000000000")
 
   def make_file_with_data(self, f_dir: str, fn: str, size_mb: float = .1, lock: bool = False,

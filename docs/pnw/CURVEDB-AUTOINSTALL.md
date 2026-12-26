@@ -22,7 +22,7 @@ Runs at boot (after a valid clock), on each offroad/Park transition, then hourly
 
 1. Toggle `Disable Curve DB Auto-Install` ON: `disabled`.
 2. Wall clock not valid (`wall_time_valid`): `waiting for a valid clock`.
-3. No network: `waiting for a network`. Metered (`effective_metered` from the uploader, so the same cost rule as drive files):
+3. No network: `waiting for a network`. Metered (`effective_metered`; drive files have a stricter rule, `UPLOADPREF2PNW.md`):
    `waiting for unmetered network`. No request is made in any of these.
 4. `GET {API_HOST}/v1/curvedb/{dongle}/approved` with `Authorization: JWT <device token>`:
    200 pointer, 404 `none published`, 401/403 `error: auth HTTP <code>` (logged as an error), 5xx or timeout `gateway unavailable`

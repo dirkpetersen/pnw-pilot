@@ -576,49 +576,19 @@ the join.
 
 ### The uploader (`system/loggerd/uploader.py`)
 
-Two passes, both gated by **one** shared notion of cost, `effective_metered(network_type, metered,
-at_home)` (`uploader.py:176-215`, `uploadgate3pnw`, commit `718079e75a` — written specifically because
-the two passes had drifted and 2,642 MB went out over a metered link the driver had explicitly marked
-metered while 1 MB qlogs were refused on the very same link):
+**Since 2026-12-26 (`uploadpref2pnw`): drive files go ONLY over a preferred Wi-Fi. Full rule, table and limits:
+[UPLOADPREF2PNW.md](UPLOADPREF2PNW.md).** Two passes, both gated by `upload_pause_reason(network_type, at_home)`:
 
-```python
-def effective_metered(network_type, metered, at_home):
-    return metered and not (at_home and network_type in PASS2_NETWORK_TYPES)
-```
+- `network_type`: from `deviceState.networkType`; it must be `wifi`. The comma's own hotspot is `never-default`, so it never
+  reports `wifi`.
+- `at_home`: the `OnPriorityNetwork` param, written change-only by `network_arbiterd` from `on_priority_network(...)`: **True**
+  iff the active client SSID is a configured `TetheringPriorityNetworks` entry (case-insensitive) **and** its
+  `connection.metered` is not explicitly `yes` (the 2026-09-10 incident). `unknown` still qualifies, and so does a failed cost
+  read with nothing cached.
 
-- `network_type` — from `deviceState.networkType`; `PASS2_NETWORK_TYPES = {NetworkType.wifi}`
-  (`uploader.py:81`) — the comma's own hotspot is `never-default` so it never reports `wifi` while
-  active, meaning "wifi" here structurally excludes the comma's own AP.
-- `metered` — `deviceState.networkMetered` (§2).
-- `at_home` — the `OnPriorityNetwork` param (`params_keys.h:201`, `CLEAR_ON_MANAGER_START, BOOL`),
-  written change-only by `network_arbiterd`'s `on_priority_network(active_ssid, configured_ssids,
-  active_metered)` (`network_arbiter.py:401-423`, `network_arbiterd.py:938-941`): **True** iff the
-  active client SSID is a configured `TetheringPriorityNetworks` entry (case-insensitive) **and** its
-  `connection.metered` is not explicitly `yes`. An explicitly-metered configured network does **not**
-  qualify — membership alone used to authorize uploads over a link the driver had explicitly marked
-  expensive (the 2026-09-10 incident); `unknown` still qualifies, and so does a failed read with
-  nothing cached.
-
-`pass1_allowed = not effective_metered(...)` (`uploader.py:218-245`) gates the small files
-(`qlog`/`qcam`). `pass2_allowed(network_type, metered, at_home, onroad, parked, defer_hd)`
-(`uploader.py:254-300`) gates the large "firehose" files (`FIREHOSE_FILES = {rlog, rlog.zst,
-fcamera.hevc, ecamera.hevc}`, `uploader.py:31`):
-
-```
-if network_type not in PASS2_NETWORK_TYPES: return False
-if metered and not at_home: return False
-return True
-```
-
-`onroad`/`parked` are accepted as parameters but **no longer consulted** — `uploadanywifi2pnw`
-(commit `6ad65ca264`, driver spec 2026-09-05, verbatim: *"nothing should be blocked when on a wifi that
-is (1) either GPS preferred location or (2) on unmetered wifi … car running or not should not play a
-role"*) removed the onroad/parked gate entirely; pass 2 now runs **while driving** whenever WiFi
-qualifies. This is a stated **accepted risk** (`uploader.py:287-295`): full HD video while driving has
-never been measured for the `commIssue`/`selfdrivedLagging` regression the original onroad gate existed
-to prevent; only the rlog-only shape (with `DeferHDVideoUpload` on) has been measured safe (8-10
-uploads/min, 23 min, zero lag events). If that regression returns, the documented mitigation is turning
-`DeferHDVideoUpload` **ON**, not restoring the onroad gate.
+Pass 1 = small files (`qlog`/`qcam`), pass 2 = `FIREHOSE_FILES` (rlog, fcamera, ecamera). The NM metered bit and the motion state
+are not consulted. **Accepted risk:** full HD video while driving was never measured for the `commIssue`/`selfdrivedLagging`
+regression; only the rlog-only shape (`DeferHDVideoUpload` on) was. If it returns, turn `DeferHDVideoUpload` **ON**.
 
 **`DeferHDVideoUpload`** (`params_keys.h:190`, default OFF) holds `fcamera`/`ecamera`/`dcamera` in
 *either* pass (`HD_VIDEO_FILES`, `uploader.py:36`) while `qlog`/`rlog`/`qcam` keep flowing — a
@@ -676,8 +646,8 @@ not something the code intentionally does.
   `POLICE_RESUME_SPEED_MS`, `location_servicesd.py:145`). No `NetworkMetered`/WiFi check anywhere in
   this file (confirmed by grep) — it runs on LTE or WiFi indifferently once the speed gate is armed.
 - **athena** (`system/athena/athenad.py`) — comma's own remote-control/telemetry websocket to
-  `ATHENA_HOST` (`athenad.py:45`, default `wss://athena.comma.ai`), independent of the arbiter and the
-  `uploader.py` gates entirely. Its own file-upload handler aborts an in-flight transfer if the
+  `ATHENA_HOST` (`athenad.py:45`, default `wss://athena.comma.ai`), independent of the arbiter; its file
+  uploads and swaglog forward follow the uploader's rule (`uploadpref2pnw`). Its own file-upload handler aborts an in-flight transfer if the
   connection becomes metered mid-upload and honors a per-request `allow_cellular` flag
   (`athenad.py:253-291`) — this is comma's stock mechanism, not a PNW gate. Disabled entirely when
   `ConnectBackend=Offline` (index 3, `network.py:176-181`).
@@ -686,13 +656,13 @@ not something the code intentionally does.
 
 | | Comma's own hotspot (WiFi radio, up while tethering + nothing better) | Saved client WiFi, unmetered | Saved client WiFi, metered, **not** a priority network | Saved client WiFi, metered, **is** a priority (`OnPriorityNetwork=1`) | LTE |
 |---|---|---|---|---|---|
-| Uploader pass 1 (qlog/qcam) | n/a (device is on the hotspot's uplink = LTE, see below) | ✅ | ❌ | ✅ | ❌ (unless `NetworkMetered` somehow reads False) |
-| Uploader pass 2 (rlog/HD video) | n/a | ✅ | ❌ | ✅ | ❌ |
+| Uploader pass 1 (qlog/qcam) | n/a (device is on the hotspot's uplink = LTE, see below) | only if preferred | ❌ | ✅ | ❌ |
+| Uploader pass 2 (rlog/HD video) | n/a | only if preferred | ❌ | ✅ | ❌ |
 | Updater code fetch | ✅ (device traffic rides the hotspot's own uplink = LTE) | ✅ | ✅ | ✅ | ✅ (always, metered or not) |
 | mapd whole-state download | ✅ | ✅ | ✅ | ✅ | ✅ (always, metered or not; also leaks onto LTE via IPv6 even from WiFi, see above) |
 | Locator ping (~1 KB/300 s) | ✅ | ✅ | ✅ | ✅ | ✅ (always) |
 | Police proxy | ✅ | ✅ | ✅ | ✅ | ✅ (speed-gated only, not network-gated) |
-| Athena (comma's own channel) | per-request `allow_cellular` | ✅ | per-request | ✅ | per-request |
+| Athena file uploads | per-request `allow_cellular` | only if preferred, else per-request | per-request | per-request | per-request |
 
 *("The comma's own hotspot" column describes what the **device itself** does while its radio is in AP
 mode — its own uplink in that state is whatever NM's default route is, normally LTE, since the AP
@@ -780,17 +750,15 @@ or reboot (`CLEAR_ON_MANAGER_START`).
 
 **Why did uploads stop on a network I'm connected to?**
 Check, in order: (1) is `TetheringEnabled`/the network actually your active WiFi connection (uploads
-never run on LTE or the comma's own hotspot for pass 1/2, §5); (2) is the network's `connection.metered`
-set to `metered`, and is it a `TetheringPriorityNetworks` member (`OnPriorityNetwork`) — if metered and
-**not** a priority member, both passes are blocked outright; (3) check the `LastUploadError` param
+never run on LTE or the comma's own hotspot for pass 1/2, §5); (2) is it a
+`TetheringPriorityNetworks` member that is not marked `metered` (`OnPriorityNetwork`): if not, both passes wait; (3) check the `LastUploadError` param
 (`params_keys.h:229`) for a recent HTTP-status upload failure — pure connection drops are not surfaced
 there by design (`uploader.py:411-422`), only actionable server-side errors; (4) a just-failed file
 serves a 15-minute cooldown (`RETRY_COOLDOWN_S = 900.0`, `uploader.py:101`) before it's retried again.
 
 **What happens when driving away from home?**
-`OnPriorityNetwork` drops False the moment the WLAN disassociates from the priority SSID, immediately
-stopping pass-1/2 upload eligibility on that basis (pass 2 can still run if some *other* WiFi that
-happens to be unmetered comes into range, per §5's independent-qualifiers gate). If you had **not**
+`OnPriorityNetwork` drops False the moment the WLAN disassociates from the priority SSID, which
+stops pass-1/2 uploads until the next preferred Wi-Fi (`uploadpref2pnw`). If you had **not**
 manually pinned anything, the arbiter's cost ladder simply keeps looking for the next-cheapest saved
 network in range as you drive, geo-gated scanning re-arms once you're off any client WiFi
 (`on_client_wifi=False` → scan never suppressed, §3), and it falls back to the comma's own hotspot/LTE

@@ -36,6 +36,7 @@ from openpilot.common.utils import CallbackReader, get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.system.hardware import HARDWARE, PC
+from openpilot.system.loggerd.uploader import upload_pause_reason
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.version import get_build_metadata
@@ -254,13 +255,19 @@ def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = Tr
         break
 
 
+def upload_metered(sm: messaging.SubMaster) -> bool:
+  # uploadpref2pnw: a link that is not a preferred Wi-Fi counts as metered, the same rule as the uploader's
+  ds = sm['deviceState']
+  return ds.networkMetered or upload_pause_reason(ds.networkType.raw, Params().get_bool("OnPriorityNetwork")) is not None
+
+
 def cb(sm, item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
   # Abort transfer if connection changed to metered after starting upload
   # or if athenad is shutting down to re-connect the websocket
   if not item.allow_cellular:
     if (time.monotonic() - sm.recv_time['deviceState']) > DEVICE_STATE_UPDATE_INTERVAL:
       sm.update(0)
-      if sm['deviceState'].networkMetered:
+      if upload_metered(sm):
         raise AbortTransferException
 
   if end_event.is_set():
@@ -291,7 +298,7 @@ def upload_handler(end_event: threading.Event) -> None:
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      metered = sm['deviceState'].networkMetered
+      metered = upload_metered(sm)
       network_type = sm['deviceState'].networkType.raw
       if metered and (not item.allow_cellular):
         retry_upload(tid, end_event, False)
@@ -630,12 +637,14 @@ def log_forward_pause_reason(params: Params) -> str | None:
   deviceState by at most one hardwared loop plus the params write, which is two orders of
   magnitude below the LOG_FORWARD_RECHECK_S granularity this gate acts on.
 
-  WHY THE RAW BIT AND NOT uploader.effective_metered(). effective_metered() relaxes metered->False
-  on a configured, GPS-gated priority WiFi, so pass 1 and pass 2 agree with each other. This gate
-  deliberately does NOT take that relaxation: computing `at_home` needs OnPriorityNetwork AND
-  deviceState.networkType, i.e. exactly the msgq coupling avoided above, and a stricter gate can
+  uploadpref2pnw (owner, 2026-12-26): a link that is not a preferred Wi-Fi counts as metered too, so
+  OnPriorityNetwork must also be set ("not_preferred_wifi").
+
+  WHY THE RAW BIT AS WELL, unlike uploader.upload_pause_reason(). That one also needs
+  deviceState.networkType, i.e. exactly the msgq coupling avoided above; the raw bit covers the case it
+  is there for (LTE primary while the preferred WiFi is still associated), and a stricter gate can
   only ever reduce metered traffic, never increase it -- it cannot violate the driver's rule in the
-  expensive direction. The residual asymmetry is narrow and deliberate: on a priority WiFi that NM
+  expensive direction. The residual asymmetry is narrow and deliberate: on a preferred WiFi that NM
   merely GUESSES is metered, drive files flow while swaglog forwarding stays paused. It costs a
   12 MB/day trickle that resumes within LOG_FORWARD_RECHECK_S of any link NM reports unmetered.
 
@@ -655,7 +664,9 @@ def log_forward_pause_reason(params: Params) -> str | None:
   metered = params.get("NetworkMetered")
   if metered is None:
     return "unknown"
-  return "metered" if metered else None
+  if metered:
+    return "metered"
+  return None if params.get_bool("OnPriorityNetwork") else "not_preferred_wifi"
 
 
 def log_handler(end_event: threading.Event) -> None:

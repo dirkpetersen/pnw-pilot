@@ -441,8 +441,8 @@ def unmetered_to_yield_to(scan_ssids: list[str] | None, saved_connections: list[
 
 
 def on_priority_network(active_ssid: str, configured_ssids: list[str], active_metered: str | None) -> bool:
-  """The OnPriorityNetwork param, which the UPLOADER consumes as `at_home` (uploader.effective_metered):
-  on a qualifying network, a metered link may still carry drive files.
+  """The OnPriorityNetwork param, which the UPLOADER consumes as `at_home` (uploader.upload_pause_reason):
+  drive files go ONLY on a qualifying network (uploadpref2pnw, owner 2026-12-26).
 
   netrank2pnw DEFINITION: the active client network is a configured TetheringPriorityNetworks entry
   (case-insensitive) AND its NM connection.metered is not EXPLICITLY `yes`.

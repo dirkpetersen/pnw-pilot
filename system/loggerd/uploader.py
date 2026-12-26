@@ -33,7 +33,7 @@ UPLOAD_ATTR_VALUE = b'1'
 # them ourselves -- but ONLY over real external WiFi (see PASS2_NETWORK_TYPES).
 FIREHOSE_FILES = {"rlog", "rlog.zst", "fcamera.hevc", "ecamera.hevc"}
 # connect2pnw: the HD-video subset of pass 2, deferrable via the DeferHDVideoUpload toggle (driver
-# req 2026-07-06): on a connection that qualifies as unmetered but is actually precious (RV park
+# req 2026-07-06): on a preferred connection that is actually precious (RV park
 # WiFi, borrowed hotspot), keep uploading logs (qlog/rlog/qcam) but HOLD the big video files.
 # Deferred = skipped-but-kept: never xattr-marked, so they upload normally once the toggle is off.
 HD_VIDEO_FILES = {"fcamera.hevc", "ecamera.hevc", "dcamera.hevc"}
@@ -114,7 +114,8 @@ PNW_LOG_SUFFIX = ".zst"
 # and never choose it -- a silent no-op, the exact failure mode Rule 2 is about).
 PNW_LOG_PREFIXES: tuple[str, ...] = tuple(f"{prefix}/" for _, prefix, _ in PNW_LOG_SOURCES)
 
-# cesarchive2pnw (owner, 2026-09-23): THE ONE METERED EXCEPTION. On a metered link (effective_metered)
+# cesarchive2pnw (owner, 2026-09-23): THE ONE METERED EXCEPTION. On a metered link (every link that is not a
+# preferred Wi-Fi: upload_pause_reason, uploadpref2pnw)
 # no drive file moves -- qlog, qcamera, rlog and video stay blocked exactly as before (the 2026-09-10
 # incident sent 2.6 GB of video over a metered Starlink). Only these small device logs may go, and only
 # until the bytes SENT while metered reach this cap per PACIFIC day. Bytes = what goes on the wire
@@ -276,76 +277,38 @@ MAX_UPLOAD_SIZES = {
 }
 
 
+def upload_pause_reason(network_type: int, at_home: bool) -> str | None:
+  """uploadpref2pnw (owner, 2026-12-26): why drive files must wait on this link, or None if they may go. THE one place
+  that decides it: both passes, the per-file throttle, the athena queue, the swaglog forward and the settings row use it.
+
+  ONLY a Wi-Fi network in the owner's list of preferred networks may upload. Every other link counts as metered,
+  whatever NetworkManager says about its cost, driving or parked. That replaces uploadanywifi2pnw (2026-09-05, "any
+  unmetered Wi-Fi"), under which a phone hotspot taken out of the list still carried 20 Mbit/s of video while driving.
+
+  `at_home` = OnPriorityNetwork (network_arbiterd.on_priority_network): the WLAN is ASSOCIATED with a configured network
+  that is not explicitly `connection.metered = yes`. The owner's explicit mark wins over the list (2026-09-10: 2,642 MB
+  over a metered Starlink that was a configured entry); one that NM only GUESSES is metered may upload.
+
+  Wi-Fi is required too, because "associated" is not "carries our traffic": NM demotes a Wi-Fi without internet and makes
+  the modem primary while the WLAN stays associated, so OnPriorityNetwork is still 1 on networkType=cell. It also limits
+  what a stale 1 can allow: the param is only as fresh as the arbiter's 20 s poll. False is also the value before the
+  arbiter's first poll and after a failed read, so an unknown network does not upload."""
+  if network_type not in PASS2_NETWORK_TYPES:
+    return "not_wifi"
+  return None if at_home else "not_preferred_wifi"
+
+
 def effective_metered(network_type: int, metered: bool, at_home: bool) -> bool:
-  """Does this connection cost us money for DRIVE-FILE traffic? The single notion of cost this
-  module decides with -- uploadgate3pnw (2026-09-10).
-
-  NM's `metered` bit is about the LINK. This is about the POLICY: the driver's spec says a
-  configured, GPS-gated priority network is his to use ("nothing should be blocked when on a wifi
-  that is (1) either GPS preferred location or (2) unmetered"). So on such a network a link NM
-  reports as metered is NOT expensive for our purposes, and everything downstream must agree on that --
-  the pass-1 gate AND the per-file throttle inside list_upload_files, which on a `metered` listing
-  silently drops qcamera.ts and any boot/crash log younger than 12 h.
-
-  netrank2pnw NARROWED WHAT COUNTS AS "SUCH A NETWORK" -- this function did not change, `at_home` did.
-  OnPriorityNetwork is set by network_arbiterd.on_priority_network: a configured entry whose saved NM
-  profile is NOT EXPLICITLY `connection.metered = yes`. An earlier version of this docstring said a
-  priority network qualifies "metered or not"; that is no longer true. The relaxation above now covers
-  a configured network NM merely GUESSES is metered (the device-level `guess-yes` that deviceState's
-  networkMetered reports for a profile nobody marked), and never one the driver explicitly marked
-  metered: that is his statement that the link costs money, and list membership does not override it --
-  the 2026-09-10 incident was 2,642 MB over a metered Starlink that was a configured entry at the time.
-
-  That silent drop is why this is a named function and not an expression in the gate (Fable review
-  2026-09-10). The first cut passed the RAW metered bit to step() while the gate used the relaxed
-  one, so on a metered priority network pass 2 shipped 75 MB of video while pass 1 quietly withheld
-  the 1 MB qcam -- no log line, sidebar still green because qlogs moved. That is precisely the
-  "feature that quietly does nothing" Rule 2 bans, and it is the same two-specs-coexisting defect
-  this commit exists to remove, one layer down.
-
-  THE at_home QUALIFIER REQUIRES WIFI, exactly as it does in pass2_allowed. `at_home`
-  (OnPriorityNetwork) means "the WLAN interface is ASSOCIATED with a configured priority SSID" -- not
-  that the SSID is carrying our traffic. NM demotes a WiFi that fails its connectivity check
-  (obstructed Starlink, unaccepted captive portal, dead router) and makes the modem primary while the
-  wlan stays associated, so deviceState reports networkType=cell with OnPriorityNetwork still 1.
-  Probed on the 3X 2026-09-10: the LTE device reports GENERAL.METERED "yes (guessed)". Without the
-  WiFi requirement that state would upload drive files over the modem -- the most expensive link the
-  device has, and the one the cost ladder in system/networkd exists to stay off. The arbiter's
-  change-only write is also only as fresh as its 20 s poll, and it is `always_run` WITHOUT
-  restart_if_crash, so a dead arbiter freezes OnPriorityNetwork at its last value until a manager
-  restart; the WiFi requirement bounds what a frozen True can authorise.
-  """
+  """Does a DOWNLOAD on this link cost money? Used by curvedb_updated only (the curve table, 36 MB). Uploads are stricter:
+  see upload_pause_reason. A link that NM reports as metered is not expensive on a preferred Wi-Fi (uploadgate3pnw)."""
   return metered and not (at_home and network_type in PASS2_NETWORK_TYPES)
 
 
 def pass1_allowed(network_type: int, metered: bool, at_home: bool) -> bool:
-  # uploadgate2pnw (driver spec 2026-07-13): METERED -> no drive-FILE uploads at all, not even the
-  # small pass-1 files (stock uploads them throttled on metered; the driver wants zero metered file
-  # traffic). Unmetered (WiFi or LTE) -> pass 1 (qlog/qcam) flows. Location services are NOT gated by
-  # this (driver qualification): the CloudWatch device locator gets its own tiny heartbeat below
-  # (LOCATOR_PING_S) that runs on ANY connection, so the device stays findable on metered too.
-  #
-  # uploadgate3pnw (2026-09-10) -- the "metered -> nothing" rule above is now qualified by at_home,
-  # because the two gates disagreed and the disagreement ran the expensive way round. MEASURED ON THE
-  # TRUCK: on SSID "KarlMoik" (a mobile Starlink link, NM connection.metered = yes, and at the time
-  # also a configured priority network so OnPriorityNetwork = 1):
-  #     pass1_allowed(metered=True)                  -> False   1 MB qlogs BLOCKED
-  #     pass2_allowed(metered=True, at_home=True)    -> True    75 MB HD video ALLOWED
-  # 2,642 MB had gone out over that metered link since boot. The device was refusing to send the
-  # small files while sending the large ones over the same connection, which is indefensible under
-  # any reading of either spec.
-  #
-  # The cause was two specs coexisting: pass 2 was updated on 2026-09-05 to "nothing should be
-  # blocked when on a wifi that is (1) either GPS preferred location or (2) unmetered", and pass 1
-  # was left on the older 2026-07-13 rule. Both now decide from effective_metered(), so they cannot
-  # drift apart again: if being on a priority network justifies a 75 MB video burst, it certainly
-  # justifies a 1 MB qlog.
-  #
-  # Note what this does NOT do: it does not open metered NON-priority networks. On the driver's
-  # Starlink (now removed from the priority list, since priority networks are meant to be stationary)
-  # at_home is False and metered is True, so BOTH passes stay blocked -- that link being the
-  # expensive one the cost ladder in system/networkd exists to rank below real WiFi.
-  return not effective_metered(network_type, metered, at_home)
+  # Pass 1 = qlog/qcamera. The same rule as pass 2 (uploadgate3pnw): on 2026-09-10 two different rules sent 75 MB videos
+  # over a link that refused 1 MB qlogs. `metered` is not consulted (uploadpref2pnw); it stays so no call site changes.
+  # The locator ping (LOCATOR_PING_S) is not gated by this: the device stays findable on every link.
+  return upload_pause_reason(network_type, at_home) is None
 
 
 # uploadgate2pnw: device-locator heartbeat period. On a connection where file uploads are blocked
@@ -356,51 +319,16 @@ LOCATOR_PING_S = 300.0
 
 def pass2_allowed(network_type: int, metered: bool, at_home: bool, onroad: bool, parked: bool,
                   defer_hd: bool = False) -> bool:
-  # uploadgate2pnw (driver spec 2026-07-13, replacing the firehose2pnw gate that caused the commIssue
-  # cascade): the FIRST check is the priority (GPS-gated home) WiFi. Pass 2 (rlog + HD video, 75 MB
-  # bursts) runs ONLY when connected to one of the driver's priority networks — NEVER anywhere else,
-  # no matter how unmetered the connection is. Rationale: an on-the-road hotspot may report unmetered,
-  # but background 75 MB uploads saturate it and break the driver's own connectivity.
-  #   at_home  = OnPriorityNetwork param (network_arbiterd, change-only write on SSID match)
-  #   parked   = GearPark param (card, change-only write on gear transitions) — no msgq subscription
-  #              in this process (lesson 2026-07-13: uploader carState subs caused the cascade).
-  # The onroad block stays for the driving case; Park (or offroad) opens it so an EV charging at home
-  # (ignition line on -> onroad True) still uploads. Metered blocks everything, everywhere.
+  # Pass 2 = rlog + HD video. uploadpref2pnw (owner, 2026-12-26): only on a preferred Wi-Fi, see upload_pause_reason.
+  # `metered`, `onroad`, `parked` and `defer_hd` are not consulted; they stay so no call site changes. The motion state
+  # was dropped on 2026-09-05 ("car running or not should not play a role") and that part of the rule still holds.
   #
-  # uploadgate2pnw2 (2026-08-21): the onroad block is RELAXED when defer_hd is set. The gate's stated
-  # rationale is the 75 MB video burst; with DeferHDVideoUpload the pass-2 queue is rlog-only (~10-13 MB),
-  # which is a different animal. Measured on the 3X during a live drive: 8-10 rlog uploads/min sustained
-  # produced ZERO selfdrivedLagging events over 23 min, while a lag spike in the same session traced to
-  # an unrelated CPU hog and coincided with the LOWEST upload rate (1-3/min). Video is still never
-  # uploaded while driving — defer_hd is exactly the condition that holds it back (see HD_VIDEO_FILES in
-  # list_upload_files), so this cannot re-open the case the gate was written for.
-  # uploadanywifi2pnw (driver spec 2026-09-05, SUPERSEDES the onroad/parked condition above):
-  # "nothing should be blocked when on a wifi that is (1) either GPS preferred location or (2) on
-  # unmetered wifi -- car running or not should not play a role."
-  #
-  # So the gate is now exactly two independent qualifiers, and `onroad`/`parked` are no longer
-  # consulted at all (the parameters are kept so no call site changes -- see the note below):
-  #   (1) at_home       -- connected to a GPS-gated priority network the driver configured, OR
-  #   (2) not metered   -- any WiFi the OS reports as unmetered.
-  # WiFi itself is still required: both of the driver's qualifiers are phrased "on a wifi", and
-  # PASS2_NETWORK_TYPES is what enforces that. A METERED, non-priority network is still blocked --
-  # that is the one case neither qualifier covers, and it is the on-the-road-hotspot case the
-  # original gate was written to protect.
-  #
-  # ACCEPTED RISK, recorded deliberately: the onroad block came from the 2026-07-13 commIssue
-  # cascade, where pass-2 traffic while driving broke inter-process comms. The 2026-08-21 relaxation
-  # that preceded this one was measured ONLY for the rlog-only queue (~10-13 MB/file, defer_hd set):
-  # 8-10 uploads/min for 23 min with ZERO selfdrivedLagging. Full HD video while driving (75 MB
-  # bursts) has NEVER been measured, and this change permits exactly that whenever DeferHDVideoUpload
-  # is off. If commIssue / selfdrivedLagging returns, THIS is the first change to revert. The cheap
-  # mitigation, if that happens, is to turn DeferHDVideoUpload ON rather than restoring the gate:
-  # that keeps the driving queue rlog-only (the measured-safe shape) while still uploading video at
-  # home. Driver was told this before the change was made and asked for it anyway.
-  if network_type not in PASS2_NETWORK_TYPES:
-    return False
-  if metered and not at_home:
-    return False
-  return True
+  # ACCEPTED RISK, recorded deliberately: the old onroad block came from the 2026-07-13 commIssue cascade. Only the
+  # rlog-only queue (DeferHDVideoUpload ON) was measured while driving: 8-10 uploads/min for 23 min, ZERO
+  # selfdrivedLagging. Full HD video while driving was not. If commIssue / selfdrivedLagging returns on a preferred
+  # Wi-Fi that travels with the car, turn DeferHDVideoUpload ON.
+  return upload_pause_reason(network_type, at_home) is None
+
 
 allow_sleep = bool(int(os.getenv("UPLOADER_SLEEP", "1")))
 force_wifi = os.getenv("FORCEWIFI") is not None
@@ -917,7 +845,7 @@ class Uploader:
     # left" (Fable 2026-09-16). list_upload_files yields every non-firehose file in a segment,
     # INCLUDING dcamera.hevc -- the driver-facing camera. Stock never picks it because only
     # immediate-priority names are chosen; this tier is the only thing that keeps that true. A
-    # loosening would proactively upload driver-cam video over any unmetered WiFi, and
+    # loosening would proactively upload driver-cam video over a preferred WiFi, and
     # next_file_to_upload would stop ever returning None while a segment had any leftover file, so
     # the idle 60 s backoff would never engage. Both halves are pinned by
     # TestDriveDataStillGoesFirst.
@@ -1119,7 +1047,7 @@ def _firehose_network_guard(uploader: Uploader, exit_event: threading.Event) -> 
   # eligible WiFi window). This daemon watches deviceState on its OWN SubMaster (the main loop is
   # busy) and clears the indicator within ~0.5s of the network leaving WiFi or becoming metered. It
   # only ever CLEARS (never sets) the flag, so it can't make the UI show "uploading" when ineligible;
-  # the uploader still sets it True only under pass2_allowed (real, non-metered WiFi).
+  # the uploader still sets it True only under pass2_allowed (preferred WiFi).
   if force_wifi:
     return
   sm = messaging.SubMaster(['deviceState'])
@@ -1177,6 +1105,7 @@ def main(exit_event: threading.Event | None = None) -> None:
   threading.Thread(target=_firehose_network_guard, args=(uploader, exit_event), daemon=True).start()
 
   backoff = 0.1
+  pause_reason: str | None = ""   # uploadpref2pnw: "" = not logged yet, so the first state is logged too
   last_locator_ping = 0.0   # uploadgate2pnw: standalone CloudWatch locator heartbeat (any connection)
   while not exit_event.is_set():
     sm.update(0)
@@ -1212,22 +1141,24 @@ def main(exit_event: threading.Event | None = None) -> None:
     # pass 2 in the conservative direction, so it is the cheap side to be wrong on.)
     at_home = params.get_bool("OnPriorityNetwork")
 
-    # ONE notion of cost, used by the gate AND by step()'s per-file throttle -- see effective_metered.
-    cost = effective_metered(network_type_raw, metered, at_home)
+    # uploadpref2pnw (Rule 2): say once per change why drive files wait, or that they may go again.
+    reason = upload_pause_reason(network_type_raw, at_home)
+    if reason != pause_reason:
+      cloudlog.event("upload_gate", drive_files="allowed" if reason is None else "waiting for a preferred Wi-Fi",
+                     reason=reason, network_type=network_type_raw, metered=metered)
+      pause_reason = reason
 
     p1 = None
     if pass1_allowed(network_type_raw, metered, at_home):
-      p1 = uploader.step(network_type_raw, cost)                # pass 1 (small files)
+      p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
       uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
     else:
-      # cesarchive2pnw: METERED. No drive file, ever -- only the small device logs, within the
+      # cesarchive2pnw: not a preferred Wi-Fi = METERED. No drive file, ever -- only the small device logs, within the
       # persisted 50 MB/Pacific-day budget. Not shown as pass-1 progress (GREEN means drive files move).
       uploader.set_pass1_active(False)
       p1 = uploader.step_metered(network_type_raw)
 
-    # uploadgate2pnw: PASS 2 (rlog + HD video) ONLY at a priority (home) network — never on other
-    # WiFi/hotspots however unmetered (a background 75 MB burst kills an on-the-road hotspot), never
-    # metered, and only offroad-or-parked (GearPark param from card; no msgq subs in this process).
+    # uploadpref2pnw: PASS 2 (rlog + HD video) ONLY on a preferred Wi-Fi, driving or parked.
     # cesarchive2pnw: pass 2 runs ONLY when pass 1 has nothing eligible left (p1 is None): every log
     # (small logs, qlog, qcamera) precedes any rlog/video. No interleave (owner decision 2026-09-23).
     at_home = params.get_bool("OnPriorityNetwork")   # RE-read: pass 1 above may have taken a while
@@ -1235,11 +1166,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     defer_hd = params.get_bool(DEFER_HD_PARAM)   # uploadgate2pnw2: relaxes the onroad block (rlog-only)
     p2 = None
     if pass2_allowed(network_type_raw, metered, at_home, onroad, parked, defer_hd) and p1 is None:
-      # same `cost` as pass 1: on a qualifying priority network the throttle inside list_upload_files
-      # must not silently withhold files the gate just authorised. (For pass 2 specifically this is a
-      # no-op today -- the throttle only touches qcamera.ts and crash//boot/ folders, none of which
-      # are FIREHOSE_FILES -- but passing the raw bit here would re-create the very drift being fixed.)
-      p2 = uploader.step(network_type_raw, effective_metered(network_type_raw, metered, at_home), pass2=True)
+      p2 = uploader.step(network_type_raw, False, pass2=True)   # False: as in pass 1
 
     # backoff from the combined outcome: None=nothing to do anywhere; True=made progress; False=failure
     results = [r for r in (p1, p2) if r is not None]

@@ -3,11 +3,13 @@ import time
 import threading
 import logging
 import json
+import pytest
 from pathlib import Path
 from openpilot.system.hardware.hw import Paths
 
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.uploader import (main, effective_metered, pass1_allowed, pass2_allowed, PASS2_NETWORK_TYPES,
+                                               upload_pause_reason,
                                                UPLOAD_ATTR_NAME, UPLOAD_ATTR_VALUE, Uploader,
                                                uploadable_firehose_files, FIREHOSE_FILES)
 from cereal import log
@@ -16,74 +18,47 @@ from openpilot.system.loggerd.tests.loggerd_tests_common import UploaderTestCase
 
 WIFI = next(iter(PASS2_NETWORK_TYPES))
 CELL = int(log.DeviceState.NetworkType.cell4G)
+NONE = int(log.DeviceState.NetworkType.none)
+ETHERNET = int(log.DeviceState.NetworkType.ethernet)
 
 
 class TestUploadGate:
-  """uploadanywifi2pnw (driver spec 2026-09-05) SUPERSEDES uploadgate2pnw's pass-2 rule.
+  """uploadpref2pnw (owner, 2026-12-26) SUPERSEDES uploadanywifi2pnw (2026-09-05: "any unmetered Wi-Fi").
 
-  New contract, in the driver's words: "nothing should be blocked when on a wifi that is (1) either
-  GPS preferred location or (2) on unmetered wifi -- car running or not should not play a role."
-  So pass 2 needs WiFi AND (at_home OR not metered). `onroad`/`parked` are NO LONGER consulted.
+  Only a Wi-Fi network in the owner's list of preferred networks (OnPriorityNetwork, `at_home`) may carry drive files,
+  whatever NM says about its cost, driving or parked. The expected values below are written out, not derived."""
 
-  Pass 1 was left on the OLD spec here (metered blocks it unconditionally) and was brought onto
-  the same two qualifiers by uploadgate3pnw -- see TestUploadGate3Pnw at the bottom of this file.
-  The two pass-1 cases below still hold because they pin at_home=False.
+  @pytest.mark.parametrize("onroad,parked", [(True, False), (True, True), (False, True), (False, False)])
+  @pytest.mark.parametrize("metered", [True, False])
+  @pytest.mark.parametrize("network_type,at_home,allowed", [
+    (WIFI, True, True),        # preferred Wi-Fi (metered=True here is NM's guess; an explicit mark makes at_home False)
+    (WIFI, False, False),      # any other Wi-Fi, and a network that is not known yet
+    (CELL, False, False),
+    (CELL, True, False),       # preferred WLAN associated, but the modem carries the traffic
+    (NONE, True, False),
+    (ETHERNET, False, False),
+  ])
+  def test_both_passes(self, network_type, at_home, allowed, metered, onroad, parked):
+    assert pass1_allowed(network_type, metered, at_home) is allowed
+    for defer_hd in (True, False):
+      assert pass2_allowed(network_type, metered, at_home, onroad, parked, defer_hd) is allowed
 
-  The three assertions below that reversed (drive-away, unmetered-not-home, metered-at-home) were
-  the OLD spec and are deliberately kept as reversed cases rather than deleted, so the change of
-  contract is visible in the diff instead of silently disappearing."""
+  def test_unmetered_phone_hotspot_while_driving(self):
+    """2026-12-26: the phone was taken out of the list, NM said "not metered", and 20 Mbit/s of video still went out."""
+    assert not pass1_allowed(WIFI, metered=False, at_home=False)
+    assert not pass2_allowed(WIFI, metered=False, at_home=False, onroad=True, parked=False)
 
-  # -- pass 1, NOT at home: metered blocks everything; unmetered (wifi or LTE) flows --
-  def test_pass1_metered_blocks(self):
-    assert not pass1_allowed(WIFI, metered=True, at_home=False)
+  def test_the_reason_names_the_blocking_condition(self):
+    assert upload_pause_reason(WIFI, True) is None
+    assert upload_pause_reason(WIFI, False) == "not_preferred_wifi"
+    assert upload_pause_reason(CELL, True) == "not_wifi"
 
-  def test_pass1_unmetered_allows(self):
-    assert pass1_allowed(WIFI, metered=False, at_home=False)
-
-  # -- pass 2: home-first --
-  def test_pass2_home_offroad_allows(self):
-    assert pass2_allowed(WIFI, metered=False, at_home=True, onroad=False, parked=False)
-
-  def test_pass2_home_onroad_parked_allows(self):
-    # EV charging at home: ignition on -> onroad, gear in Park -> allowed
-    assert pass2_allowed(WIFI, metered=False, at_home=True, onroad=True, parked=True)
-
-  def test_pass2_driving_no_longer_blocks(self):
-    """REVERSED 2026-09-05. Was: driving away in home WiFi range must not burst mid-drive.
-    Now: the car's motion state is explicitly not a factor."""
-    assert pass2_allowed(WIFI, metered=False, at_home=True, onroad=True, parked=False)
-
-  def test_pass2_unmetered_wifi_away_from_home_now_allows(self):
-    """REVERSED 2026-09-05. Was: only a priority network qualified. Now unmetered WiFi qualifies on
-    its own -- the driver's qualifier (2)."""
-    assert pass2_allowed(WIFI, metered=False, at_home=False, onroad=False, parked=False)
-    assert pass2_allowed(WIFI, metered=False, at_home=False, onroad=True, parked=False)
-
-  def test_pass2_metered_priority_network_now_allows(self):
-    """REVERSED 2026-09-05. The driver's qualifier (1) stands alone: a GPS-gated priority network
-    qualifies even if the OS reports it metered."""
-    assert pass2_allowed(WIFI, metered=True, at_home=True, onroad=False, parked=True)
-    assert pass2_allowed(WIFI, metered=True, at_home=True, onroad=True, parked=False)
-
-  def test_pass2_metered_and_not_home_is_the_one_remaining_block(self):
-    """The single case neither qualifier covers -- and the on-the-road-hotspot case the original
-    gate existed to protect. This must stay blocked."""
-    assert not pass2_allowed(WIFI, metered=True, at_home=False, onroad=False, parked=True)
-    assert not pass2_allowed(WIFI, metered=True, at_home=False, onroad=True, parked=False)
-
-  def test_pass2_motion_state_is_never_consulted(self):
-    """Whatever the answer is, it must not depend on onroad/parked -- that is the whole request."""
-    for metered in (True, False):
-      for at_home in (True, False):
-        base = pass2_allowed(WIFI, metered=metered, at_home=at_home, onroad=False, parked=False)
-        for onroad in (True, False):
-          for parked in (True, False):
-            assert pass2_allowed(WIFI, metered=metered, at_home=at_home,
-                                 onroad=onroad, parked=parked) is base, \
-              f"motion state changed the answer at metered={metered} at_home={at_home}"
-
-  def test_pass2_non_wifi_blocks_even_at_home(self):
-    assert not pass2_allowed(CELL, metered=False, at_home=True, onroad=False, parked=True)
+  def test_the_curve_table_download_keeps_its_own_rule(self):
+    """effective_metered is the DOWNLOAD rule (curvedb_updated): an unmetered Wi-Fi that is not preferred may still be used."""
+    assert effective_metered(WIFI, metered=False, at_home=False) is False
+    assert effective_metered(WIFI, metered=True, at_home=False) is True
+    assert effective_metered(WIFI, metered=True, at_home=True) is False
+    assert effective_metered(CELL, metered=True, at_home=True) is True
 
 
 class FakeLogHandler(logging.Handler):
@@ -252,6 +227,40 @@ class TestUploader(UploaderTestCase):
     assert log_handler.upload_order == self.gen_sequence([self.seg_num], []), "Files uploaded in wrong order"
     for f_path in exp_order:
       assert os.getxattr(self.local_path(f_path), UPLOAD_ATTR_NAME) == UPLOAD_ATTR_VALUE, f"not marked uploaded: {f_path}"
+
+  def test_other_wifi_uploads_nothing_until_a_preferred_one(self):
+    """uploadpref2pnw: the real main loop on an unmetered Wi-Fi that is not preferred, while driving."""
+    self.params.put_bool("OnPriorityNetwork", False)
+    self.params.put_bool("IsOffroad", False)
+    gates = []
+
+    class H(logging.Handler):
+      def emit(self, r):
+        try:
+          j = json.loads(r.getMessage())
+        except ValueError:
+          return
+        if j.get("event") == "upload_gate":
+          gates.append((j["drive_files"], j["reason"]))
+    h = H()
+    cloudlog.addHandler(h)
+    f_paths = self.gen_files(boot=False)
+    try:
+      self.start_thread()
+      time.sleep(3)
+      assert log_handler.upload_order == []
+      assert all(UPLOAD_ATTR_NAME not in os.listxattr(p) for p in f_paths), "a waiting file must not be marked uploaded"
+      assert gates == [("waiting for a preferred Wi-Fi", "not_preferred_wifi")], "said once per change, not each loop"
+
+      self.params.put_bool("OnPriorityNetwork", True)
+      deadline = time.monotonic() + 10
+      while len(log_handler.upload_order) < 3 and time.monotonic() < deadline:
+        time.sleep(0.1)
+      self.join_thread()
+    finally:
+      cloudlog.removeHandler(h)
+    assert sorted(k.split("/")[-1] for k in log_handler.upload_order) == ["fcamera.hevc", "qlog.zst", "rlog.zst"]
+    assert gates[1:] == [("allowed", None)]
 
   def test_upload_with_wrong_xattr(self):
     self.gen_files(lock=False, xattr=b'0')
@@ -660,82 +669,6 @@ class TestSkipWideFullLoop(UploaderTestCase):
     assert pass2, "no pass-2 uploads happened at all"
     assert pass2[0].endswith(("rlog.zst", "rlog")), \
       f"pass 2 did not start with rlog (got {pass2[0]}) -- priority ordering regressed"
-
-
-class TestUploadGate3Pnw:
-  """uploadgate3pnw — the two passes must agree about what a connection costs.
-
-  MEASURED ON THE TRUCK 2026-09-10, SSID "KarlMoik" (mobile Starlink, NM connection.metered = yes,
-  and at the time also a configured priority network so OnPriorityNetwork = 1):
-
-      pass1_allowed(metered=True)                 -> False    1 MB qlogs BLOCKED
-      pass2_allowed(metered=True, at_home=True)   -> True     75 MB HD video ALLOWED
-
-  2,642 MB had gone out over that metered link since boot. The device refused the small files while
-  sending the large ones over the same connection. The cause was two specs coexisting: pass 2 was
-  updated 2026-09-05 to "priority network OR unmetered", pass 1 was left on the older
-  "metered -> nothing" rule.
-  """
-
-  def test_the_two_gates_agree_on_a_metered_priority_network(self):
-    """THE BUG. Same connection, opposite answers, and the expensive one won."""
-    assert pass1_allowed(WIFI, metered=True, at_home=True) is True
-    assert pass2_allowed(WIFI, True, True, False, True, False) is True
-
-  def test_a_metered_NON_priority_network_still_blocks_BOTH(self):
-    """The protection that must NOT be lost: the driver's Starlink is metered and is no longer a
-    priority network, so nothing should upload there."""
-    assert pass1_allowed(WIFI, metered=True, at_home=False) is False
-    assert pass2_allowed(WIFI, True, False, False, True, False) is False
-
-  def test_unmetered_is_unchanged_on_every_network_type(self):
-    """Unmetered LTE keeps uploading small files -- that is the 2026-07-13 spec and this change must
-    not narrow it."""
-    for network_type in (WIFI, CELL):
-      for at_home in (True, False):
-        assert pass1_allowed(network_type, metered=False, at_home=at_home) is True
-
-  def test_at_home_does_NOT_open_the_modem(self):
-    """THE HOLE THE FIRST CUT OF THIS CHANGE HAD (found by review before it shipped).
-
-    OnPriorityNetwork means "the WLAN interface is associated with a configured priority SSID". It
-    does NOT mean that SSID is carrying our traffic. When priority WiFi is associated but has no
-    working uplink -- obstructed Starlink, unaccepted captive portal, dead router -- NM demotes it,
-    the default route moves to the modem, and deviceState reports networkType=cell while
-    OnPriorityNetwork is still 1. The LTE device on the 3X reports GENERAL.METERED "yes (guessed)".
-    So this exact triple is reachable, and it must NOT upload."""
-    assert pass1_allowed(CELL, metered=True, at_home=True) is False
-    assert pass2_allowed(CELL, True, True, False, True, False) is False
-
-  def test_the_throttle_inside_step_agrees_with_the_gate(self):
-    """Fable review: the gate is not the only thing that reads `metered`. list_upload_files() drops
-    qcamera.ts and any crash//boot/ log younger than 12 h on a `metered` listing. Passing the RAW bit
-    there while the gate used the relaxed one meant pass 2 shipped 75 MB of video on a metered
-    priority network while pass 1 quietly withheld the 1 MB qcam -- no log line, sidebar green.
-    One notion of cost, or the drift this commit removes comes straight back one layer down."""
-    assert effective_metered(WIFI, metered=True, at_home=True) is False    # priority wifi: not costly
-    assert effective_metered(WIFI, metered=True, at_home=False) is True    # someone else's metered wifi
-    assert effective_metered(CELL, metered=True, at_home=True) is True     # the modem is ALWAYS costly
-    assert effective_metered(CELL, metered=False, at_home=False) is False  # unmetered LTE: unchanged
-    # and the gate is exactly its negation -- they cannot drift
-    for network_type in (WIFI, CELL):
-      for metered in (True, False):
-        for at_home in (True, False):
-          assert pass1_allowed(network_type, metered, at_home) is not effective_metered(network_type, metered, at_home)
-
-  def test_small_files_are_never_blocked_where_big_ones_are_allowed(self):
-    """The invariant, stated directly: there must be NO connection on which pass 2 runs and pass 1
-    does not. Exhaustive over every axis either gate reads, network type included."""
-    for network_type in (WIFI, CELL):
-      for metered in (True, False):
-        for at_home in (True, False):
-          for onroad in (True, False):
-            for parked in (True, False):
-              for defer_hd in (True, False):
-                p2 = pass2_allowed(network_type, metered, at_home, onroad, parked, defer_hd)
-                p1 = pass1_allowed(network_type, metered, at_home)
-                assert not (p2 and not p1), \
-                  f"pass2 allowed but pass1 blocked: {network_type=} {metered=} {at_home=} {onroad=} {parked=} {defer_hd=}"
 
 
 class _StatusApi:

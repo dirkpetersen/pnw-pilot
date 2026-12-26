@@ -25,7 +25,7 @@ DESCRIPTION = tr_noop(
 )
 INSTRUCTIONS_INTRO = tr_noop(
   "For maximum effectiveness, bring your device inside and connect to a good USB-C adapter and Wi-Fi weekly.\n\n"
-  + "Firehose Mode can also work while you're driving if connected to a hotspot or unlimited SIM card."
+  + "Firehose Mode also works while you're driving, but only on a Wi-Fi in your list of preferred networks."
 )
 FAQ_HEADER = tr_noop("Frequently Asked Questions")
 FAQ_ITEMS = [
@@ -206,33 +206,20 @@ class FirehoseLayoutBase(Widget):
     return status
 
   def _compute_status(self) -> tuple[str, rl.Color]:
-    # uploadgate2pnw2: report the gate that ACTUALLY runs (uploader.pass2_allowed), not comma's stock
-    # metered-and-connected check. Those disagree on this fork: stock painted a green "ACTIVE" on any
-    # unmetered connection, including a phone hotspot that is not a priority network — where pass 2 is
-    # in fact blocked, so the panel claimed uploads were happening while the rlog queue sat still
-    # (observed 2026-08-20). Reason strings name the specific blocking condition so the panel is
-    # diagnostic rather than merely red.
+    # uploadgate2pnw2: report the gate that ACTUALLY runs (uploader.upload_pause_reason), not comma's stock
+    # metered-and-connected check: that painted a green "ACTIVE" on links where drive files are in fact held.
     network_type = ui_state.sm["deviceState"].networkType
-    network_metered = ui_state.sm["deviceState"].networkMetered
-
     if network_type == 0:
       return tr("INACTIVE: not connected"), self.RED
-    if network_metered:
-      return tr("INACTIVE: connection is metered"), self.RED
 
     try:
-      from openpilot.system.loggerd.uploader import pass2_allowed
-      at_home = self._params.get_bool("OnPriorityNetwork")
-      parked = self._params.get_bool("GearPark")
-      defer_hd = self._params.get_bool("DeferHDVideoUpload")
-      onroad = ui_state.sm["deviceState"].started
-      if not at_home:
-        return tr("INACTIVE: not on a priority network"), self.RED
-      if not pass2_allowed(network_type.raw, network_metered, at_home, onroad, parked, defer_hd):
-        return tr("INACTIVE: paused while driving"), self.RED
+      from openpilot.system.loggerd.uploader import upload_pause_reason
+      if upload_pause_reason(network_type.raw, self._params.get_bool("OnPriorityNetwork")) is not None:
+        return tr("INACTIVE: waits for a preferred Wi-Fi (one not marked as metered)"), self.RED
     except Exception:
-      # never let the settings panel raise; fall back to the stock (looser) reading
+      # never let the settings panel raise, and never call an unknown state active
       cloudlog.exception("firehose status check failed")
+      return tr("UNKNOWN: status check failed"), self.RED
 
     return tr("ACTIVE"), self.GREEN
 
