@@ -1240,6 +1240,9 @@ class TogglesLayout(Widget):
     if param == "JetlinkDrive" and state and not confirmed:
       self._confirm_jetlink_drive()
       return
+    if param == "Jetlink" and not state:   # jlswitch2pnw: so that the big model never drives again without the confirmation
+      self._params.put_bool("JetlinkDrive", False)
+      self._toggles["JetlinkDrive"].action_item.set_state(False)
     self._params.put_bool(param, state)
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same

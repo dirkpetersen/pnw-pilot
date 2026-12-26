@@ -161,17 +161,25 @@ def tell_drives(big: bool) -> None:
 
 def tell_refused(why: str) -> None:
   """modeld: it will not drive now, for the JL mark and the settings row. Empty: it may again."""
-  if why:
-    _write(REFUSED, why)
-  else:
-    REFUSED.unlink(missing_ok=True)
+  _write(REFUSED, f"{_process(os.getpid())}\n{why}")
 
 
-def refused() -> str:
+def _process(pid: int) -> str:
+  """Its number and start time, or an empty string when it is gone or a zombie."""
   try:
-    return REFUSED.read_text()
-  except FileNotFoundError:
+    stat = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()   # the name before it can hold blanks
+  except (FileNotFoundError, ProcessLookupError):
     return ""
+  return "" if stat[0] == "Z" else f"{pid} {stat[19]}"
+
+
+def refused() -> str | None:
+  """tell_refused() of the modeld that runs now, or None: that has not told anything yet, or it is dead."""
+  try:
+    who, _, why = REFUSED.read_text().partition("\n")
+  except FileNotFoundError:
+    return None
+  return why if _process(int(who.split()[0])) == who else None
 
 
 def drives() -> bool:
@@ -480,7 +488,12 @@ def drive_text(started: bool, params) -> str:
     return "THE BIG MODEL DRIVES"
   if why := refused():
     return f"the small model drives: {why}"
-  return "the small model drives, " + ("waiting for good answers" if link_is_up() else "no link to the computer")
+  if not link_is_up():
+    return "the small model drives, no link to the computer"
+  if why is None:
+    return "modeld is starting, or it is dead"
+  text = READY.read_text()
+  return "the small model drives, " + ("waiting for good answers" if text.startswith(RUNS) else text)
 
 
 def ui_text(started: bool, params) -> str:

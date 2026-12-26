@@ -41,7 +41,7 @@ def rebuild(frames, answers, warp_ms, measured=False):
     t, frame, rtt, history, longest = j[0], j[1], j[2], j[7], j[17]
     values = np.array([j[10], j[11]])
     if j[4]:   # dropped, or the link lost: its own time
-      made[frame + 0.5] = (t, S.Answer(frame, int(t * 1e9), j[4], history, "", 0.0, 0.0, False))
+      made[frame + 0.5] = (t, S.Answer(frame, int(t * 1e9), j[4], history, "", 0.0, 0.0, False, 0))
       last = None
       continue
     group = [frame]
@@ -63,7 +63,7 @@ def rebuild(frames, answers, warp_ms, measured=False):
       at = eof + (sent + (longest if n == 0 else rtt) + OVERHEAD_MS) * 1e-3
       if measured:
         at = eof + float(np.interp(rng.random(), ARRIVED, ARRIVED_MS)) * 1e-3
-      made[f] = at, S.Answer(f, int(at * 1e9), "", max(0, history - (len(group) - 1 - n)), "", float(val[0]), float(val[1]), frames[f][9])
+      made[f] = at, S.Answer(f, int(at * 1e9), "", max(0, history - (len(group) - 1 - n)), "", float(val[0]), float(val[1]), frames[f][9], int(eof * 1e9))
     last = frame, values, j[5]
   return made, skipped
 
@@ -91,6 +91,7 @@ def main():
     clock[0] = queue[0][0]
     practice = S.Practice()
   for f, m in frames.items():
+    earlier: list = []
     now, eof = m[0] + 0.0015, m[0] - m[4] * 1e-3
     if choice.ready and args.same_frame is not None and now < eof + S.WAIT_UNTIL_S:   # ModeldSwitch.wait()
       until = min(max(now, made[f][0]) if f in made else math.inf, eof + S.WAIT_UNTIL_S)
@@ -104,15 +105,17 @@ def main():
         if not practice.apply(r):
           continue
         a = a._replace(practice=r.practice, curvature=r.bigCurvature, acceleration=r.bigAcceleration)
+      if newest is not None:
+        earlier.append(newest)   # the one of the frame before is known, step() leaves it out
       newest = a
     v, small = speed(now), (m[1], m[2], m[9])
     was, rail = choice.big, choice.held
     start = now if start is None else start
-    choice.step(newest, f, int(now * 1e9), v, small, False, True, int(eof * 1e9) if args.same_frame is not None else 0)
+    choice.step(newest, f, int(now * 1e9), v, small, False, True, int(eof * 1e9) if args.same_frame is not None else 0, earlier=earlier)
     why[choice.reason or "BIG"] += 1
     ages[f - newest.frame_id if choice.big else None] += 1
     source = choice.source   # inside the rails
-    if newest is not None and not S.refuse(newest, not choice.big and choice.gap > 0, v):
+    if newest is not None and not S.unfit(newest, v) and (choice.big or not choice.gap):
       far.append((abs(newest.curvature - small[0]) * v * v, newest.acceleration - small[1], v))
     held[choice.held if choice.big else ""] += choice.big
     beside.append((abs(choice.out[0] - small[0]) * v * v, choice.out[1] - small[1], choice.big))
@@ -123,12 +126,12 @@ def main():
       falls.append(f"  {now - start:5.0f} s, {v * 2.237:4.1f} mph: {choice.reason}; rail before: {rail or 'none'}; " + ("" if not far else
                    f"lateral {far[-1][0]:.2f}, acceleration {far[-1][1]:+.2f}"))
       if choice.reason == S.GAVE_UP:
-        falls[-1] += f"; what it was: {S.refuse(newest, choice.gap > 0, v) or 'a rail or too many gaps'}"
+        falls[-1] += f"; what it was: {S.refuse(newest, f, choice.gap > 0, v) or 'a rail or too many gaps'}"
     if choice.big != was:
       jumps.append((*np.abs(choice.jump), choice.big, choice.since_good_ms, bool(newest.practice)))
     if last is not None and v > 3:
-      steps.append((abs(choice.out[0] - last[0]) * v * v, abs(small[0] - last[1]) * v * v))
-    last = choice.out[0], small[0]
+      steps.append((abs(choice.out[0] - last[0]) * v * v, abs(small[0] - last[1]) * v * v, choice.out[1] - last[2], small[1] - last[3]))
+    last = choice.out[0], small[0], choice.out[1], small[1]
   j, st = np.array(jumps, float).reshape(-1, 7), np.array(steps)
   back = j[j[:, 4] == 0]
   print(f"{len(frames)} frames, {skipped} skipped in the drive, {len(made)} answers")
@@ -153,7 +156,8 @@ def main():
   print("frames of the big model by rail:", dict(held), "| published against small, big drives: lateral max " +
         f"{beside[beside[:, 2] == 1, 0].max():.3f}, acceleration {beside[beside[:, 2] == 1, 1].min():.2f} to {beside[beside[:, 2] == 1, 1].max():.2f}")
   print(f"braking later than the source: {late_brake} frames; shouldStop not the source's: {late_stop} frames")
-  print(f"lateral step frame to frame, over 3 m/s: 99 % {np.percentile(st, 99, 0).round(3)}, max {st.max(0).round(3)} (blended, small alone)")
+  print(f"lateral step frame to frame, over 3 m/s: 99 % {np.percentile(st, 99, 0)[:2].round(3)}, max {st.max(0)[:2].round(3)} (blended, small alone)")
+  print(f"acceleration step frame to frame, over 3 m/s: up {st.max(0)[2:].round(3)}, down {st.min(0)[2:].round(3)} (blended, small alone)")
 
 
 if __name__ == "__main__":

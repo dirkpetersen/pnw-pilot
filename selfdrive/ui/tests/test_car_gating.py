@@ -230,6 +230,23 @@ def test_the_big_model_drives_only_after_a_confirmation(monkeypatch, answer, lat
     assert params.writes[-2:] == [("JetlinkDrive", False), ("OnroadCycleRequested", True)] and len(dialogs) == 1, "OFF asks nothing"
 
 
+def test_jetlink_off_also_ends_the_big_models_drive(monkeypatch):
+  """jlswitch2pnw: else Jetlink ON would let it drive without the confirmation."""
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, "lightning")
+  me._toggle_defs["Jetlink"] = (None, None, None, True)
+  me._toggles["JetlinkDrive"].state = True
+  T.TogglesLayout._toggle_callback(me, True, "Jetlink")
+  assert me._toggles["JetlinkDrive"].state is True and "JetlinkDrive" not in dict(params.writes)
+  monkeypatch.setattr(ui_state, "sm", ui_sm(op=True))
+  T.TogglesLayout._toggle_callback(me, False, "Jetlink")
+  assert "JetlinkDrive" not in dict(params.writes), "the lock comes first"
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  T.TogglesLayout._toggle_callback(me, False, "Jetlink")
+  assert params.writes[-3:] == [("JetlinkDrive", False), ("Jetlink", False), ("OnroadCycleRequested", True)]
+  assert me._toggles["JetlinkDrive"].state is False
+
+
 def test_any_error_of_jetlink_leaves_the_ui_alive_and_is_logged_once(monkeypatch):
   lines = []
   monkeypatch.setattr(T, "cloudlog", SimpleNamespace(exception=lines.append))

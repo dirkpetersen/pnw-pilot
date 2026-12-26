@@ -242,6 +242,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   bigShouldStop @17 :Bool;        # jlswitch2pnw
   practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
   fillMs @19 :Float32;            # jlswitch2pnw: the time to fill this answer's modelV2, on the comma
+  timestampEof @20 :UInt64;       # jlswitch2pnw: of the same camera frame, modeld counts the answer's age from it
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on
@@ -255,6 +256,7 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
   skipped @6 :UInt32;
   smallCurvature @7 :Float32;
   smallAcceleration @8 :Float32;
+  timestampEof @9 :UInt64;        # jlswitch2pnw: the camera's end of this frame, ns
 }
 
 # mapd2pnw: official pfeiferj mapd v2.0.6 cereal types, copied VERBATIM (same @IDs) from

@@ -50,7 +50,8 @@ class Shadow:
     """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
     from jetlink.protocol import NotFinite
     msg = messaging.new_message("customReserved15", valid=True)
-    self.seen = {"frameId": f.frameId, "modeldSkipped": f.skipped, "smallCurvature": f.smallCurvature, "smallAcceleration": f.smallAcceleration}
+    self.seen = {"frameId": f.frameId, "timestampEof": f.timestampEof, "modeldSkipped": f.skipped,
+                 "smallCurvature": f.smallCurvature, "smallAcceleration": f.smallAcceleration}
     msg.customReserved15 = self.seen
     out = msg.customReserved15
     gap = max(0, f.frameId - self.last_id - 1) if self.last_id is not None else 0
@@ -84,7 +85,7 @@ class Shadow:
       out.dropReason = "not finite"
       self.history = 0
       self.bad += 1
-    msg.logMonoTime = time.monotonic_ns()   # the answer is complete now; modeld counts its age from here
+    msg.logMonoTime = time.monotonic_ns()   # the answer is complete now
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg
@@ -142,7 +143,7 @@ def send(shadow: Shadow, pm, msg) -> None:
   """To modeld first, when it chooses."""
   if shadow.whole:
     both = messaging.new_message(ANSWERS, valid=True)
-    both.logMonoTime = msg.logMonoTime   # the age of the answer
+    both.logMonoTime = msg.logMonoTime   # when the answer was complete
     both.customReserved7.answer = msg.customReserved15
     both.customReserved7.model = shadow.model
     pm.send(ANSWERS, both)

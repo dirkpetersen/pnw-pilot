@@ -20,26 +20,42 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 1. The small model runs on every frame, first, and its history stays warm.
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
    frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
-   useless: frame not handed over early, turn signal, link lost, practice fault.
-3. An answer that is late: the last one is used again, for up to 4 frames in a row. The 5th in a row is a loss, and so are more than 20 of them in 10 s, or one in the
+   useless: frame not handed over early, turn signal, link lost, practice fault. When it waited, the messages get a new stamp right before they go out.
+3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 20 of them in 10 s, or one in the
    first 20 frames after a change to the big model. These are Jetlink's own rules and numbers (see [Where the rules come from](#where-the-rules-come-from)). Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
 4. The big model starts to drive with a good answer to the current frame, after 40 good ones without a gap (2 s): finite, inside plain limits, with a history of 100 frames.
    On that way nobody waits, so an answer that came within the 46 ms counts also when it was after `modelV2`. Else the small model drives, at this same frame.
+   modeld reads **every** answer, in order, not only the newest. Each one is compared with the small model of its own frame. One that is missing, late, outside the limits or on a
+   rail starts the 2 s from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
 5. One model fills the whole `modelV2`, as in comma's modeld. What always stays with the small model is in [Which parts](#which-parts-come-from-the-big-model).
-6. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes.
+6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
+   answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
+   camerad has started again and modeld forgets the answers.
+7. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes.
 
 | Limit (`switch.py`) | Value | Why |
 |---|---|---|
 | lateral acceleration, curvature | 6 m/s2, 0.2 1/m | the largest that openpilot's own limits allow |
 | acceleration | -10 to +3 m/s2 | only garbage. If a real emergency stop were refused, the change could let go of the brake |
-| fade of the curvature | 0.5 s, longer when it would pass 3 m/s3 (3 m/s2 takes 1 s) | only the difference of the two models at the same frame fades. The new model's own steps pass at once |
-| fade of the acceleration | the same, 3 m/s3 | extra braking of the big model fades in and out. **Braking of the small model is never late.** What is left of the big one's is not added to it: no harder than the harder of the two. `shouldStop` is always the new source's |
+| fade of the curvature | 0.5 s, longer when it would pass 3 m/s3 (3 m/s2 takes 1 s) | see [The fade](#the-fade) |
+| fade of the acceleration | the same, 3 m/s3 | extra braking of the big model fades in and out. **Braking of the small model is never late.** `shouldStop` is always the new source's |
 
 The rails, the lane change rule and "too far" (see [The big model drives](#the-big-model-drives)) work in the dry run too, so its log shows them.
 Any error, or 20 frames in one minute where the choice takes over 2 ms, ends the switch for the drive with one line in the log. The shadow and modeld go on.
 
-The wait ends later than 47 ms after the camera more than 5 times in a minute: no more waiting in this drive, with a line in the log.
+The wait ends later than 47 ms after the camera more than 5 times in a minute, or the early hand-over ends for this drive: then no answer can come in time any more. The switch ends
+for the drive too, with the fade and one line in the log. In the driving mode the sign, the tone, the orange mark and the Status line tell the driver.
+
+### The fade
+
+At a change the output is `new + w x (old - new)`, and w goes from 1 to 0. So it is always between the two models.
+
+- `old` is what the other model wants **at this frame**, inside its rails. When it has no usable value (lost, late, refused, not finite) it stays at its last one until the end of the fade: a
+  value that comes back in would be a step. A change in the middle of a fade, and the first good frame after the small model was out, start from what was sent last.
+- The acceleration never goes up faster than 3 m/s3 in a fade, and is never over both models. When both let go of the brake at the same time, this limit wins: the output is
+  below both for a moment, and the limit goes on until the driving model's value is reached.
+- To the side the rail wins: what was sent last may be outside the rail around the small model of now.
 
 ## Where the rules come from
 
@@ -52,6 +68,7 @@ Read on 2026-12-25 after a fetch:
 
 Where we differ from comma, and why:
 
+- A frame number for each answer: comma's and Jetlink's model run inside modeld, so an answer cannot belong to another frame. Ours come from another process.
 - 46 ms instead of up to 3 s: our small model has its answer already, so a longer wait only makes `modelV2` late.
 - No soft disable and no frame without `modelV2` at a change: comma's small model starts cold, ours is warm.
 - `cameraOdometry` and the leads always come from the small model: calibration and the collision warning must not change their source while driving.
@@ -110,6 +127,7 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `jumpLatAccel` / `fadedLatAccel`, `jumpAccel` / `fadedAccel` | the step at a change, without and with the fade |
 | `sinceGoodMs` | last new good answer to the change: 50 ms, or 250 when answers did not come |
 | `switchMs` | time the choice takes from modeld. 0.26 ms (50 %), 0.35 ms (99 %) on the comma in Park, before the whole message was copied |
+| `reason` "gave up: ..." | too many changes (it tries again); too slow, no more frames, frames too late, wait too late (for the rest of the drive) |
 | `waitMs` | the part of it before `modelV2`, without the wait for the answer |
 | `answerWaitMs`, `waitEndMs`, `waits` | the wait for the answer, the longest since the message before; its latest end after the camera's end of frame; false: it ended too late too often |
 | `reused`, `heldByAge` | how many frames used the last answer again, and how old it was: 1, 2, 3 or 4 frames |
@@ -132,20 +150,21 @@ signals are not in it. For 25 % of the drive the link was lost.
 | Warp ready at | Big model drives | Real losses | of them: late answer or link, too far (acceleration) | Changes at low speed that are no loss | Held frames, age 1 / 2 / 3 / 4 |
 |---|---|---|---|---|---|
 | late copy | 0 % | 0 | | | |
-| 15 ms | 56.8 % | 9 | 9, 0 | 11 | 162 / 1 / 1 / 1 |
-| 12 ms | 60.0 % | 7 | 4, 3 | 12 | 35 / 4 / 2 / 2 |
-| 8 ms | 64.0 % | 6 | 3, 3 | 12 | 8 / 4 / 2 / 2 |
-| **as measured in Park** (`--measured`) | **56 %** (6 draws: 56 to 61 %, and one 18 %) | 10 (6 to 10) | 8, 2 | 9 | 101 / 1 / 1 / 1 |
+| 15 ms | 19.4 %, without the pause 58.2 % | 6 (13) | 6, 0 | 10 | 39 / 1 / 1 / 1 |
+| 12 ms | 62.8 % | 7 | 4, 3 | 12 | 40 / 4 / 2 / 2 |
+| 8 ms | 64.4 % | 6 | 3, 3 | 12 | 8 / 4 / 2 / 2 |
+| **as measured in Park** (`--measured`), 6 draws | **63 to 64 % in 4 draws, 21 and 23 % in 2**; without the pause 62 to 64 % | 6 to 9 (13) | first draw: 6, 1 | 7 | 45 / 1 / 1 / 1 |
 
-- The last row takes the arrival times from [Measured in Park](#measured-in-park). Without the 10 minute pause it is 59 % (56 to 61 %). Only 75 % of the frames have an answer at all,
+- The last row takes the arrival times from [Measured in Park](#measured-in-park). Only 75 % of the frames have an answer at all,
   because of the lost link. **Assumed:** the road is like the Park; late answers come alone, by chance; the link is lost as often as on 2026-12-25; between two logged answers
   the values are a straight line; the path test and the turn signal are not in it.
-- With fixed times (the first rows) it never gives up: there were not 5 real losses in 5 minutes. With the measured times it does in 2 of the 6 draws. While the big model was cut to the lateral rail and not refused, the drive had 8 or 9 losses, the 5th after 3 minutes,
+- The 10 minute pause decides: 5 real losses in the first 3 minutes, and the big model drives for a fifth of the time. That happens in the 15 ms row and in 2 of the 6 draws. While the big model was cut to the lateral rail and not refused, the drive had 8 or 9 losses, the 5th after 3 minutes,
   and the 10 minute pause cost more than half of the time (25 to 29 % in place of 65 to 71 %).
 - The path (`orientationRate`) is not in this data, so its test is not in the table. See "How much of its steering arrives".
-- The largest step at a change, without / with the fade: 0.44 / 0.13 m/s2 to the side, 1.08 / 0.31 m/s2 of acceleration.
+- The largest step at a change, without / with the fade: 0.44 / 0.07 m/s2 to the side (before the crossfade 0.13), 1.08 / 0.32 m/s2 of acceleration (0.31;
+  this is braking, up it is 0.15 at most, before 0.17).
 - The wait: 0 to 1.6 ms (median), 1.5 to 6 ms (99 %), 7.5 ms at most.
-- Braking later than the model's that drives: 1 to 5 frames, each while the big model's extra braking fades in. The small model's braking is never late.
+- Less braking than the model that drives: 45 to 79 frames, each while the big model's extra braking fades in (0.5 s, before the crossfade 0.1 s for a small difference). The small model's braking is never late.
 
 The "too far" losses, all on the acceleration rail, against what the truck did 0.5 s later:
 
@@ -224,6 +243,8 @@ Same rules as the first shadow drive. 30 minutes, known road, daylight. Nothing 
 Toggle "Jetlink: Big Model Drives (Test)", param `JetlinkDrive`, default OFF, Lightning only, with a confirmation, only in Park with openpilot off. It needs `Jetlink`
 ON: without it the row is grey, with the reason. Owner decision of 2026-12-25. Never run on a comma yet. The row has its own Status line: who drives, and why the small
 model does. When the big model refuses (too slow, an error, too many changes), the JL mark is orange.
+**`Jetlink` OFF also switches `JetlinkDrive` OFF**, so it never drives again without a new confirmation. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
+time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, or it is dead", and without frames "no frames, modeld is too late or gave up".
 
 Panda, controls and all limits are unchanged.
 
@@ -266,7 +287,7 @@ Slower than that the rail only holds. But the big model never takes over while a
 
 - After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
 - Never while a turn signal is on (hazard lights too), in a lane change, or when `carState` is missing. The small model drives for that time; that is no loss and no
-  sign. After it the 2 s of good answers start from zero.
+  sign, also when the answer to that frame is not there yet, because nobody waits for it. After it the 2 s of good answers start from zero.
 - When the small model gives a bad frame (not finite), modeld sends its last output again for 21 frames, as always. The big model is out from the first of them, nothing is
   handed over early, and the loss is told after 0.5 s. It comes back when the small model's history is full (36 good frames), plus the 2 s.
 - 5 real changes back within 5 minutes: it gives up, the small model drives. After 10 minutes it may try again, at most twice in a drive, after 2 s of good
@@ -347,6 +368,5 @@ than once in 5 minutes; any openpilot alert that is not normal; the mark is fill
 - Under 0.3 m/s the big model repeats its own last curvature, not the wheel's. The rail holds it within 0.02 1/m of the small model's.
 - Values that are wrong but inside the rails pass.
 - The path does not fade at a change, only the action does. The largest step from it in the command was 0.13 m/s2 (see above).
-- With `JetlinkDrive` left ON and `Jetlink` OFF, switching `Jetlink` ON lets the big model drive again without a new confirmation.
 - `jetlink_shadowd` takes the real-time priority away from Jetlink's USB reader, made for a shadow. Now a late answer matters.
 - The computer's heat, power and bursts.

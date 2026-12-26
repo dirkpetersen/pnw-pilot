@@ -52,7 +52,7 @@ class FrameTap:
     self.slow = 0
     self.given_up = 0   # copies; each frame sent takes one off, so only more than half of them can reach the limit
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
-    self.eof = 0.0
+    self.eof, self.eof_ns = 0.0, 0
     self.delay = float("inf")
     if self.sock is not None:
       self.start_switch()
@@ -85,7 +85,7 @@ class FrameTap:
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that
     waited for modeld counts from its real arrival and not from now."""
-    self.eof = timestamp_eof * 1e-9
+    self.eof, self.eof_ns = timestamp_eof * 1e-9, timestamp_eof
     self.delay = min(self.delay, time.monotonic() - self.eof)
 
   def age(self) -> float:
@@ -96,13 +96,18 @@ class FrameTap:
     if self.early is not None:
       self.early.before(model, inputs, frame_id, v_ego)
 
-  def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> None:
+  def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> bool:
     """Right before modeld publishes the frame. Never raises. With JetlinkDrive it may put the big model's values into model_v2, and nothing else ever.
-    good_run: the small model's good frames in a row."""
-    if self.switch is not None:
+    good_run: the small model's good frames in a row. True: it waited for the big model, so the messages need a new stamp."""
+    if self.switch is None:
+      return False
+    try:
       cs = sm["carState"]
       signal = cs.leftBlinker or cs.rightBlinker or not (sm.alive["carState"] and sm.valid["carState"])   # not known: as if it were on
-      self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof if self.early.done == frame_id else None)
+      return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0)
+    except Exception as e:
+      self.switch.failed = e   # send() ends the choice and tells it. model_v2 is still the small model's
+      return False
 
   def bad_frame(self, frame_id: int, v_ego: float) -> None:
     """After modeld has sent its last messages again, because the small model's frame is bad or not settled. Never raises."""
@@ -161,6 +166,7 @@ class FrameTap:
     msg = log.Event.new_message()
     msg.valid, msg.logMonoTime = True, time.monotonic_ns()
     s = msg.init(SERVICE)
+    s.timestampEof = self.eof_ns
     s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, bytes(self.frame)   # 2.1.0 takes no memoryview
     s.desire, s.trafficConvention, s.actionT = (inputs[k].tolist() for k in ("desire_pulse", "traffic_convention", "action_t"))
     small = (float("nan"),) * 2 if action is None else (action.desiredCurvature, action.desiredAcceleration)   # early: not known yet

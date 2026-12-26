@@ -1,4 +1,5 @@
 """jetlink2pnw: the start lock, the toggle OFF, the missing submodule, the download rule. No car, no USB, no network."""
+import os
 import subprocess
 import sys
 import time
@@ -292,7 +293,11 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   params.put_bool("JetlinkDrive", True)
   assert text() == "the small model drives, no link to the computer"
   J.beat("the big model runs, 31 ms")
+  assert text() == "modeld is starting, or it is dead"
+  J.tell_refused("")
   assert text() == "the small model drives, waiting for good answers"
+  J.beat("no frames, modeld is too late or gave up")
+  assert text() == "the small model drives, no frames, modeld is too late or gave up"
   J.tell_refused("gave up: too many changes")
   assert text() == "the small model drives: gave up: too many changes"
   J.tell_refused("")
@@ -301,6 +306,33 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   assert J.drive_text(False, params) == "the small model drives: waiting for the car to start"
   params.put_bool("Jetlink", False)
   assert text() == "does nothing, Jetlink is OFF"
+
+
+@pytest.mark.parametrize("ended", ["dead", "zombie", "same number, later"])
+def test_a_refusal_ends_with_its_modeld(world, monkeypatch, ended):
+  """Carbon 7: it showed in the next drive, and a dead modeld was "waiting for good answers"."""
+  params, _ = world
+  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
+  params.put_bool("JetlinkDrive", True)
+  p = subprocess.Popen(["sleep", "60"])
+  try:
+    with monkeypatch.context() as m:
+      m.setattr(J.os, "getpid", lambda: p.pid)
+      J.tell_refused("gave up: too many changes")
+    J.beat("the big model runs, 31 ms")
+    assert J.refused() == "gave up: too many changes" and J.drive_text(True, params) == "the small model drives: gave up: too many changes"
+    if ended == "same number, later":
+      who, _, why = J.REFUSED.read_text().partition("\n")
+      J.REFUSED.write_text(f"{p.pid} {int(who.split()[1]) - 1}\n{why}")
+    else:
+      p.kill()
+      os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)   # a zombie from here on
+      if ended == "dead":
+        p.wait()
+    assert J.refused() is None and J.drive_text(True, params) == "modeld is starting, or it is dead"
+  finally:
+    p.kill()
+    p.wait()
 
 
 # -- the download rule ----------------------------------------------------------------
