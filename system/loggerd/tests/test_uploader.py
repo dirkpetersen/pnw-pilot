@@ -853,7 +853,9 @@ class TestUploadAuthPnw(UploaderTestCase):
     end_event = threading.Event()
     t = threading.Thread(target=main, args=[end_event], daemon=True)
     t.start()
-    time.sleep(0.4)
+    deadline = time.monotonic() + 10.0
+    while not pings and time.monotonic() < deadline:
+      time.sleep(0.02)
     end_event.set()
     t.join()
     assert pings, "locator ping was gated on the clock"

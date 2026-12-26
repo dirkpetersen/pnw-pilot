@@ -7,6 +7,7 @@ import socket
 import time
 import urllib.error
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -248,16 +249,22 @@ class TestRefresh:
     u = cp.PriceUpdater(cache_dir=str(tmp_path), clock_valid=lambda t: t > 1790000000.0)
     assert u.src == {"tesla": "cache", "extra": "cache"} and u.fetched_at is None
 
-  def test_unexpected_error_does_not_kill_the_thread(self, tmp_path):
+  def test_unexpected_error_does_not_kill_the_thread(self, tmp_path, monkeypatch):
+    class Stop(Exception):
+      pass
+
+    def stop(sec):
+      raise Stop
+
     def boom(req):
       raise RuntimeError("not a URLError")
     u = cp.PriceUpdater(cache_dir=str(tmp_path), opener=boom)
     u.enabled.set()
-    u.start()
-    t0 = time.monotonic()
-    while u.err == "" and time.monotonic() - t0 < 3.0:
-      time.sleep(0.01)
-    assert u.err == "RuntimeError" and u.is_alive()
+    # run() in this thread: a started one never ends and leaks into later tests. Reaching the sleep = it survived.
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=time.monotonic, sleep=stop))
+    with pytest.raises(Stop):
+      u.run()
+    assert u.err == "RuntimeError"
 
   def test_corrupt_cache_falls_back_to_bundled(self, tmp_path):
     (tmp_path / "tesla.json").write_text("{garbage")

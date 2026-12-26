@@ -17,11 +17,15 @@ revision of this branch. Adapted from the review harness.
 """
 import json
 import subprocess
+import threading
+import time
 
 import pytest
 
 import openpilot.system.networkd.network_arbiterd as d
 from openpilot.system.networkd.network_arbiter import PIN_JOIN_WINDOW_S
+
+_REAL_SLEEP = time.sleep
 
 PHONE, STAR, HOME = "Dirk's iPhone 13", "KarlMoik", "Hannelore"
 HOTSPOT = "Hotspot"
@@ -171,7 +175,11 @@ def run_loop(monkeypatch, nm, ticks=8, near_home=True, hooks=(), priority=(HOME,
 
   monkeypatch.setattr(d, "Params", lambda *a, **k: P())
 
+  test_thread = threading.current_thread()
+
   def fake_sleep(sec):
+    if threading.current_thread() is not test_thread:   # time.sleep is global: another test's thread must not eat ticks
+      return _REAL_SLEEP(sec)
     nm.t += sec
     state["n"] += 1
     for h in hooks:
