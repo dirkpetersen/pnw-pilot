@@ -249,6 +249,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
   timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame (customReserved16), modeld counts the answer's age from it
   bigConfidence @20 :Float32 = nan;  # jlball2pnw: the confidence ball's value from the big model's own meta, 0 to 1. NaN: not known
+  bigAccelerationRaw @21 :Float32 = nan;  # jlswitch2pnw: bigAcceleration before the smoothing over 0.3 s, what bigShouldStop is made from. NaN: not known
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on

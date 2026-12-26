@@ -117,6 +117,8 @@ class Shadow:
     self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
+    if "action" in outputs:   # as get_action_from_model(). Else it stays NaN, and there is no start by the small model
+      out.bigAccelerationRaw = float(outputs["action"][0, 1])
     out.bigConfidence = confidence(outputs["meta"][0])
     if self.path:
       out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()

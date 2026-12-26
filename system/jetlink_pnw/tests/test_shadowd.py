@@ -151,6 +151,30 @@ def test_a_confidence_that_is_not_known_is_nan(meta):
   assert np.isnan(shadowd.confidence(meta))
 
 
+def test_the_raw_wish_is_what_the_stop_is_made_from():
+  """jlswitch2pnw: the start from a standstill tells braking from bias with it. Before the smoothing, also after a skipped frame."""
+  client = Client()
+  shadow, smoothed = shadowd.Shadow(client, SPEC, J.adapter().model_face()), 0.
+  for i, wish in ((1, .4), (2, -.35), (4, -1.5), (5, .12)):
+    raw = raw_output(BIG)
+    raw[SPEC.output_slices["action"]][:2] = 0., wish
+    client.infer = lambda *a, raw=raw, **kw: raw
+    f = frame(i)
+    f.vEgo = 0.
+    got = shadow.run(f).customReserved15
+    smoothed += (1 - np.exp(-.05 / .3)) * (wish - smoothed)
+    assert got.bigAccelerationRaw == pytest.approx(wish) and got.bigAcceleration == pytest.approx(smoothed, abs=1e-6)
+    assert got.bigShouldStop is (wish < .1)
+
+
+def test_a_model_without_an_action_has_no_raw_wish():
+  raw, client = raw_output(BIG), Client()
+  client.infer = lambda *a, **kw: raw
+  spec = dataclasses.replace(SPEC, output_slices={k: v for k, v in SPEC.output_slices.items() if k != "action"})
+  got = shadowd.Shadow(client, spec, J.adapter().model_face()).run(frame(1)).customReserved15
+  assert got.dropReason == "" and np.isnan(got.bigAccelerationRaw)
+
+
 def test_no_answer_has_no_confidence():
   client = Client()
   client.infer = lambda *a, **kw: raw_output(float("nan"))

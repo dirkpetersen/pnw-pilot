@@ -85,7 +85,8 @@ disjoint key space (below), and only the wire changes.
   - `CustomReserved15` (service `customReserved15`, jetlink2pnw, 2026-12-25) = @0 to @16: `jetlink_shadowd`'s log of what the
     big model would do, beside the small model. `CustomReserved16` (service `customReserved16`, not logged) = @0 to @9: the frame from
     modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 to @19 to
-    `CustomReserved15` and @9 and @10 to `CustomReserved16`. jlball2pnw added @20 `bigConfidence` to `CustomReserved15`.
+    `CustomReserved15` and @9 and @10 to `CustomReserved16`. jlball2pnw added @20 `bigConfidence` to `CustomReserved15`,
+    jlswitch2pnw @21 `bigAccelerationRaw`.
   - `CustomReserved6` (service `customReserved6`, not logged, jlball2pnw) = @0 to @2: modeld says right before each `modelV2` whose
     action is in it, and the big model's confidence. Only with `JetlinkDrive`.
   - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @41: modeld's log of the choice between the two models.
