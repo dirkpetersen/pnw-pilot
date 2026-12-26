@@ -451,6 +451,35 @@ def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
   i = init.index('"FordSmootherBrakeLights": (')
   block = init[i:init.index("\n      ),", i)]
   assert 'tr("Smoother Brake Lights (Test)")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
+  assert "self._brake_lamp_suffix()" in init
+  if not want:
+    assert T.TogglesLayout._brake_lamp_suffix(me) == ""
+
+
+def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatch):
+  """brakelamp2pnw"""
+  live = {"blOn": True, "mono": 100.}
+  def text(wanted, started=True, live=live, now=101.):
+    return T.brake_lamp_status_text(wanted, started, live, now)
+  assert (text(True, False, None), text(False, False)) == ("on at the next drive", "off")
+  assert (text(True), text(False, live=live | {"blOn": False}), text(False), text(True, live=live | {"blOn": False})) == \
+         ("on", "off", "on, changing", "off, changing")
+  for bad in (None, {}, {"mono": 100.}, live | {"mono": None}, live | {"mono": 97.}, live | {"mono": 102.}):   # {"mono"}: opendbc without the rule
+    assert text(True, live=bad) == "error no live state from the car controller"
+
+  monkeypatch.setattr(ui_state, "started", True, raising=False)
+  mem = live | {"mono": T.time.monotonic()}
+  monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: mem if key == "FordLatStatus" else None))
+  params = _Params({"FordSmootherBrakeLights": True})
+  params.get = params.vals.get
+  me = SimpleNamespace(_grey_reason={}, _brake_lamp_read_at=-1e9, _brake_lamp_text_v="", _params=params, _ford_bit_text={},
+                       _toggle_defs={"FordSmootherBrakeLights": (None, None, None, False)})
+  assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on"
+  T.TogglesLayout._toggle_callback(me, False, "FordSmootherBrakeLights")
+  assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on, changing", "the tap shows at once"
+  del params.vals["FordSmootherBrakeLights"]
+  me._brake_lamp_read_at = -1e9
+  assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: error status unavailable (OSError)"
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

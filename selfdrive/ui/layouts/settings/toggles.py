@@ -160,7 +160,8 @@ DESCRIPTIONS = {
     "Test only: openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
     "weak. The brake lights then flash less. Slowing down lightly shows no brake lights to the cars behind, and the brakes are not " +
     "already on before a stronger braking: be ready to brake. It changes within about a second, also while driving; during a " +
-    "slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
+    "slowdown it can wait until the brakes are not affected. Not tested above 95 % charge or with a battery colder than 8 C (46 F): " +
+    "keep it OFF then. F-150 Lightning with Alpha Long only."
   ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
@@ -414,6 +415,16 @@ FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FAL
 FORD_SAFETY_LANE_CHANGE_UI = 0x4000  # lanechgui2pnw: opendbc FordSafetyFlags.LANE_CHANGE_UI
 
 
+def brake_lamp_status_text(wanted: bool, started: bool, live, now: float) -> str:
+  """brakelamp2pnw: the live line under Smoother Brake Lights. live = the Ford carcontroller's FordLatStatus, now = time.monotonic()."""
+  if not started:
+    return "on at the next drive" if wanted else "off"
+  on = live.get("blOn") if isinstance(live, dict) else None
+  if on is None or not 0. <= now - (live.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
+    return "error no live state from the car controller"
+  return ("on" if on else "off") + (", changing" if on != wanted else "")
+
+
 def lka_fallback_status(toggle_on: bool, started: bool, panda_states, bit: int = FORD_SAFETY_LKA_FALLBACK) -> tuple[str, str]:
   """lkafwd2pnw: (title word, Status line) from what the RUNNING panda has, against the toggle. The bit is set at car init
   (opendbc ford/interface.py) and the truck stays on while parked and charging, so a changed toggle can wait a long time:
@@ -482,6 +493,8 @@ class TogglesLayout(Widget):
     self._ford_bit_text: dict[str, tuple[float, tuple[str, str]]] = {}  # lkafwd2pnw / lanechgui2pnw: param -> (read at, status)
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: throttle for the status line
     self._smooth_p_text_v = ""
+    self._brake_lamp_read_at = -1e9  # brakelamp2pnw: throttle for the status line
+    self._brake_lamp_text_v = ""
     self._jetlink_read_at = -1e9  # jetlink2pnw: throttle for the status line
     self._jetlink_text_v = "", ""  # of the rows Jetlink and JetlinkDrive
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
@@ -936,6 +949,10 @@ class TogglesLayout(Widget):
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._smooth_p_suffix()
                                + self._grey_suffix("DisableSmoothSpeedControl"))
 
+      if param == "FordSmootherBrakeLights":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._brake_lamp_suffix()
+                               + self._grey_suffix("FordSmootherBrakeLights"))
+
       # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
       if param == "AllowFordLkaFallback":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
@@ -1044,6 +1061,25 @@ class TogglesLayout(Widget):
           cloudlog.exception("toggles: no status for DisableSmoothSpeedControl")
         self._smooth_p_text_v = text
     return "\n\nStatus: " + self._smooth_p_text_v
+
+  def _brake_lamp_suffix(self) -> str:
+    """Status under Smoother Brake Lights, re-read at most every 2 s. A greyed row has no status."""
+    if self._grey_reason.get("FordSmootherBrakeLights"):
+      return ""
+    now = time.monotonic()
+    if now - self._brake_lamp_read_at > 2.0:
+      self._brake_lamp_read_at = now
+      try:
+        if (wanted := self._params.get("FordSmootherBrakeLights")) is None:
+          raise OSError("toggle file missing or empty")
+        self._brake_lamp_text_v = brake_lamp_status_text(wanted, ui_state.started, Params("/dev/shm/params").get("FordLatStatus"),
+                                                         time.monotonic())
+      except Exception as e:  # the status line must not take the UI down
+        text = f"error status unavailable ({type(e).__name__})"
+        if text != self._brake_lamp_text_v:
+          cloudlog.exception("toggles: no status for FordSmootherBrakeLights")
+        self._brake_lamp_text_v = text
+    return "\n\nStatus: " + self._brake_lamp_text_v
 
   def _jetlink_text(self, drive: bool = False) -> str:
     """Status under the Jetlink toggle, re-read at most every 2 s."""
@@ -1266,6 +1302,7 @@ class TogglesLayout(Widget):
     self._params.put_bool(param, state)
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same
+    self._brake_lamp_read_at = -1e9  # brakelamp2pnw: the same
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

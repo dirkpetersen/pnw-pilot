@@ -5151,12 +5151,13 @@ class CESController:
     # brakelamp2pnw: logging only. Absent on every car but the Lightning; a status older than 3 s is not shown (it is written at 4 Hz).
     try:
       fl = self.mem_params.get("FordLatStatus", return_default=True)
-      live = isinstance(fl, dict) and 0. <= time.monotonic() - fl.get("mono", -1e9) < 3.
+      live = isinstance(fl, dict) and 0. <= time.monotonic() - (fl.get("mono") or -1e9) < 3.
       self._brake_lamp_tele = {k: fl.get(k) if live else None for k in BRAKE_LAMP_TELE_KEYS}
     except Exception:
       self._brake_lamp_tele = {}
-      if not getattr(self, "_brake_lamp_err_logged", False):
-        self._brake_lamp_err_logged = True
+      now_bl = time.monotonic()
+      if now_bl - (getattr(self, "_brake_lamp_err_t", None) or -1e9) > 60.0:
+        self._brake_lamp_err_t = now_bl
         cloudlog.exception("brakelamp2pnw: FordLatStatus read failed, no brake lamp telemetry")
     # lanecenter2pnw telemetry: lane-centering trim status — logging only (see _event_record).
     # Same cross-process read as VTSCStatus just above: controlsd (100 Hz) publishes to
