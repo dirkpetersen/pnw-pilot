@@ -395,7 +395,7 @@ class LongitudinalPlanner:
     # SET: read the setting now and start at its T, also when it changed just before
     just_set = enabled and not self._truck_gap_enabled
     self._truck_gap_enabled = enabled
-    parked = sm['carState'].gearShifter == car.CarState.GearShifter.park
+    parked = sm.alive['carState'] and sm['carState'].gearShifter == car.CarState.GearShifter.park
     t_follow_override = self.veh.truck_gap_t_follow(
       self._read_truck_gap(enabled, parked, at_once=just_set), personality,
       # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)

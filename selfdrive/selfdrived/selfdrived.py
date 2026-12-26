@@ -856,6 +856,10 @@ class SelfdriveD:
     except Exception:
       cloudlog.exception("madsquiet: applying the chime decision failed -- stock chimes this frame")
     self.AM.add_many(self.sm.frame, alerts)
+    # fordgap2pnw: steering alone (MADS) keeps warnings alive, so an old gap text would come back after SET. A pending text is added again then.
+    gap_alert = self.AM.alerts.get("personalityChanged/warning")
+    if self.truck_gap_owner and not self.active and gap_alert is not None:
+      gap_alert.end_frame = -1
     self.AM.process_alerts(self.sm.frame, clear_event_types)
     if self.truck_gap_pending and self.AM.current_alert.alert_text_1 == self.truck_gap_pending:
       self.truck_gap_shown_n += 1

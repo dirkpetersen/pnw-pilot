@@ -25,10 +25,10 @@ from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import STOPGO_TELE_KEYS
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
-from openpilot.selfdrive.selfdrived.events import ET
+from openpilot.selfdrive.selfdrived.events import ET, EventNamePnw
 from openpilot.selfdrive.selfdrived import selfdrived as sdm
 from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
-from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
+from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant, _PlantSubMaster
 
 EventName = log.OnroadEvent.EventName
 LIGHTNING = "FORD_F_150_LIGHTNING_MK1"
@@ -335,6 +335,16 @@ def test_the_planner_takes_park_from_the_gear(clock, logs):
       pl.step(0.0)
       clock.t += DT
     assert len(logs("error")) == errors
+
+
+def test_a_car_state_that_stopped_in_park_does_not_hide_the_fault(clock, logs, monkeypatch):
+  pl, _ = plant(lightning_cp(), 0.0, 60.0, None)
+  pl.planner.gear = "park"
+  monkeypatch.setattr(_PlantSubMaster, "alive", property(lambda sm: collections.defaultdict(bool, {k: k != "carState" for k in sm})))
+  for _ in range(240):
+    pl.step(0.0)
+    clock.t += DT
+  assert len(logs("error")) == 1
 
 
 def test_other_cars_never_read_it(clock):
@@ -877,6 +887,76 @@ def test_a_change_while_only_the_steering_is_on_is_not_shown(sd, clock):
   drive(sd, clock, 1)
   sd.active, sd.test_lateral_only, sd.latstat_mem.gap = False, True, 2
   assert drive(sd, clock, 5) == []
+
+
+def steering_only(sd, clock, seconds):
+  """The brake: MADS keeps steering, with its own alert on the screen; then SET."""
+  sd.active, sd.test_lateral_only = False, True
+  assert drive(sd, clock, seconds, also=[EventNamePnw.madsLateralOnly]) == []
+  assert sd.AM.current_alert.alert_type == "madsLateralOnly/permanent"
+  sd.active, sd.test_lateral_only = True, False
+
+
+def until_a_text(sd, clock, presses=()):
+  for _ in range(700):
+    if shown := drive(sd, clock, 0.01, presses):
+      return texts(shown)
+    presses = ()
+  raise AssertionError("no text")
+
+
+@pytest.mark.parametrize("seconds", [0.27, 0.35, 0.49])
+def test_an_old_number_does_not_come_back_after_set(sd, clock, seconds):
+  """Neon 2026-12-26: 3 to 4 engaged, the brake 0.1 s later, 4 to 1 with the steering alone, SET: the screen said "Gap 4 of 4"."""
+  drive(sd, clock, 1)
+  sd.latstat_mem.gap = 4
+  assert until_a_text(sd, clock) == ["Gap 4 of 4"]
+  drive(sd, clock, 0.1)
+  sd.latstat_mem.gap = 1
+  steering_only(sd, clock, seconds)
+  assert drive(sd, clock, 10) == []
+
+
+def test_a_change_in_the_frame_of_the_brake_does_not_come_back_after_set(sd, clock):
+  """update_events still sees active; the state machine then goes to steering only."""
+  drive(sd, clock, 1)
+  sd.latstat_mem.gap = 4
+  assert sd.test_frame % 25 == 0 and sd.active
+  sd.test_active_after, sd.test_lateral_only = False, True
+  assert drive(sd, clock, 0.01) == []
+  del sd.test_active_after
+  steering_only(sd, clock, 0.3)
+  assert drive(sd, clock, 10) == []
+
+
+def test_no_change_does_not_come_back_after_set(sd, clock):
+  drive(sd, clock, 1)
+  drive(sd, clock, 0.5, (0.1,))
+  assert until_a_text(sd, clock, (0.0,)) == ["Gap Button: No Change"]
+  drive(sd, clock, 0.3)
+  steering_only(sd, clock, 0.3)
+  assert drive(sd, clock, 10) == []
+
+
+@pytest.mark.parametrize("gap,after", [(1, "Gap 1 of 4"), (None, UNKNOWN)])
+@pytest.mark.parametrize("seconds", [0.27, 0.35, 0.49])
+def test_after_unknown_only_the_text_of_now_comes_after_set(sd, clock, gap, after, seconds):
+  sd.latstat_mem.gap = 1
+  drive(sd, clock, 1)
+  sd.latstat_mem.gap = None
+  assert until_a_text(sd, clock) == [UNKNOWN]
+  drive(sd, clock, 0.3)
+  sd.latstat_mem.gap = gap
+  steering_only(sd, clock, seconds)
+  assert texts(drive(sd, clock, 10)) == [after]
+
+
+def test_another_car_keeps_the_personality_text_with_the_steering_alone(sd, clock):
+  sd.truck_gap_owner = False
+  assert texts(drive(sd, clock, 0.02, also=[EventName.personalityChanged])) != []
+  sd.active, sd.test_lateral_only = False, True
+  drive(sd, clock, 0.5)
+  assert sd.AM.current_alert.alert_type == "personalityChanged/warning"
 
 
 def test_no_change_does_not_make_the_next_setting_a_text_that_must_be_seen(sd, clock):
