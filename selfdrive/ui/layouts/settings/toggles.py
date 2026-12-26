@@ -41,6 +41,12 @@ DESCRIPTIONS = {
     "In relaxed mode openpilot will stay further away from lead cars. On supported cars, you can cycle through these personalities with " +
     "your steering wheel distance button."
   ),
+  # fordgap2pnw: shown instead where the car's own gap setting is the following distance (PnwVehicle.truck_gap)
+  "LongitudinalPersonalityTruckGap": tr_noop(
+    "On this truck the gap button on the steering wheel sets the following distance (1 to 4 bars, shown on the truck's display). " +
+    "This setting does not change the distance. It only changes how smoothly openpilot uses the gas and brake with 3 or 4 bars: " +
+    "Aggressive reacts faster, Standard and Relaxed are smoother. With 1 or 2 bars openpilot always reacts fast."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
@@ -726,9 +732,10 @@ class TogglesLayout(Widget):
       ),
     }
 
+    self._truck_gap = False   # fordgap2pnw: set in _update_toggles
     self._long_personality_setting = multiple_button_item(
       lambda: tr("Driving Personality"),
-      lambda: tr(DESCRIPTIONS["LongitudinalPersonality"]),
+      lambda: tr(DESCRIPTIONS["LongitudinalPersonalityTruckGap" if self._truck_gap else "LongitudinalPersonality"]),
       buttons=[lambda: tr("Aggressive"), lambda: tr("Standard"), lambda: tr("Relaxed")],
       button_width=255,
       callback=self._set_longitudinal_personality,
@@ -1036,6 +1043,7 @@ class TogglesLayout(Widget):
     # op-long, or ICBM via stock-ACC buttons (capability view, not fingerprint checks — pnw_vehicle).
     # live_op_long: persistent CP lags a session behind the Alpha Long toggle (see pnw_vehicle)
     veh = PnwVehicle(ui_state.CP, live_op_long=ui_state.has_longitudinal_control)
+    self._truck_gap = veh.truck_gap
     if "CESMode" in self._toggles:
       self._toggles["CESMode"].action_item.set_enabled(ces_long_ok or veh.ces_shadow)
     # speedadjust2pnw: acts via the longitudinal planner cap, so it only has EFFECT under op-long

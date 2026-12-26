@@ -4,6 +4,7 @@ import time
 import numpy as np
 
 import cereal.messaging as messaging
+from cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -16,7 +17,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCController  # vtsc
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle  # standstillsoft2pnw
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, truck_gap_from_status  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
@@ -55,6 +56,7 @@ LEADLOSS_ERR_LOG_S = 60.0
 # stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
 STOPGO_ERR_LOG_S = 60.0
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
+TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
 
 # Lookup table for turns
 _A_TOTAL_MAX_V = [1.7, 3.2]
@@ -120,6 +122,11 @@ class LongitudinalPlanner:
     except Exception:
       cloudlog.exception("stopgo2pnw: cannot open the mem-param store -- StopGoStatus telemetry will NOT be recorded (control unaffected)")
       self._stopgo_mem = None
+
+    self.truck_gap: int | None = None      # fordgap2pnw: last valid gap setting of the truck (1 to 4)
+    self.truck_gap_ok: bool | None = None  # a valid value at the last read; None = not read yet
+    self._truck_gap_tick = 0
+    self.t_follow: float | None = None     # the T_FOLLOW given to the MPC, for the log
 
     self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -208,9 +215,32 @@ class LongitudinalPlanner:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
-        "ssa": self.ssa.status()})
+        "ssa": self.ssa.status(), "gapSet": self.truck_gap, "gapOk": self.truck_gap_ok,
+        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
+
+  def _read_truck_gap(self) -> int | None:
+    """fordgap2pnw: the truck's gap setting (opendbc ford carcontroller, FordLatStatus), read at 5 Hz. No valid value: the last
+    one of this drive, or None = today's gap. Every change of state or value is logged."""
+    self._truck_gap_tick += 1
+    if not self.veh.truck_gap or self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1:
+      return self.truck_gap
+    gap, why = None, "no valid value from the truck"
+    try:
+      gap = truck_gap_from_status(self._stopgo_mem.get("FordLatStatus"), time.time())  # noqa: TID251 -- carcontroller stamps wall time
+    except Exception as e:
+      why = f"read failed: {type(e).__name__}: {e}"
+    if gap is None:
+      if self.truck_gap_ok is not False:
+        cloudlog.error(f"fordgap2pnw: gap setting unknown ({why}), keeping " +
+                       ("the gap of the driving personality" if self.truck_gap is None else f"setting {self.truck_gap}"))
+    elif gap != self.truck_gap or not self.truck_gap_ok:
+      cloudlog.warning(f"fordgap2pnw: truck gap setting {gap} (was {self.truck_gap})")
+    self.truck_gap_ok = gap is not None
+    if gap is not None:
+      self.truck_gap = gap
+    return self.truck_gap
 
   def _model_lead_disabled_now(self) -> bool:
     # lead2pnw: a read failure keeps the LAST value, not the default (TOGGLE-CONVENTIONS step 5 says default): a
@@ -339,15 +369,15 @@ class LongitudinalPlanner:
     if force_slow_decel:
       v_cruise = 0.0
 
-    self.mpc.set_weights(prev_accel_constraint, personality=sm['selfdriveState'].personality)
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
     # tightfollow2pnw v2: None on every car/personality except the Lightning's Aggressive — see
     # PnwVehicle.aggressive_t_follow (capability-gated, the shared upstream T_FOLLOW is untouched).
     # v2 is lead-stability-gated and slewed, so it needs the live lead + v_ego + the personality's
     # own baseline each tick. leadOne is the lead the MPC itself follows.
     personality = sm['selfdriveState'].personality
-    t_follow_override = self.veh.aggressive_t_follow(
-      personality,
+    # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
+    t_follow_override = self.veh.truck_gap_t_follow(
+      self._read_truck_gap(), personality,
       # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
       # lead frozen in place and the gate would hold the tightened target on stale data until the
       # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
@@ -357,6 +387,11 @@ class LongitudinalPlanner:
       baseline=get_T_FOLLOW(personality),
       dt=self.dt,
     )
+    self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
+    # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
+    # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
+    fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
+    self.mpc.set_weights(prev_accel_constraint, personality=log.LongitudinalPersonality.aggressive if fast else personality)
     # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
     # A dead or invalid modelV2 is never fused (radar-only), and each switch is logged.
     model_v2 = None

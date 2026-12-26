@@ -5,6 +5,7 @@ TogglesLayout needs a raylib window to construct, so `_update_toggles` is run un
 recording fakes; `car_gate` (pure) is tested directly with real PnwVehicle objects built from minimal CarParams stand-ins."""
 from types import SimpleNamespace
 
+import inspect
 import pytest
 
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
@@ -543,3 +544,14 @@ def test_set_speed_assist_row_follows_a_switched_alpha_long(monkeypatch):
     assert me._grey_reason["DisableSetSpeedAssist"] == (None if op_long else "openpilot longitudinal control only")
   assert "self._update_toggles()" in inspect.getsource(T.TogglesLayout.show_event)
   assert "ui_state.update_params()" in inspect.getsource(T.TogglesLayout._update_toggles)
+
+
+@pytest.mark.parametrize("car,op_long,truck_gap", [("lightning", True, True), ("lightning", False, False), ("tesla", True, False)])
+def test_personality_text_says_that_the_trucks_gap_button_sets_the_distance(monkeypatch, car, op_long, truck_gap):
+  """fordgap2pnw: on the Lightning with Alpha Long the personality no longer sets the following distance."""
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, _ = run_update(monkeypatch, car, op_long=op_long)
+  assert me._truck_gap is truck_gap
+  src = inspect.getsource(T.TogglesLayout.__init__)
+  assert 'DESCRIPTIONS["LongitudinalPersonalityTruckGap" if self._truck_gap else "LongitudinalPersonality"]' in src
+  assert "does not change the distance" in T.DESCRIPTIONS["LongitudinalPersonalityTruckGap"]

@@ -49,6 +49,22 @@ _TIGHT_LEAD_JUMP_M = 8.0
 _TIGHT_SLEW_S_PER_S = 0.05
 _TIGHT_DT_DEFAULT = 0.05             # planner tick (DT_MDL) when the caller doesn't pass one
 
+# fordgap2pnw: T_FOLLOW (s) of the truck's own gap setting; the MPC adds 6 m. Setting 1 is aggressive_t_follow (1.25, slowly to
+# 1.15 behind a calm lead), so setting 2 is that function's upper end: never shorter than setting 1, and of the values that hold
+# this the nearest to Ford's measured 1.39 s (docs/pnw/FORDGAP2PNW.md).
+_TRUCK_GAP_T_FOLLOW = {2: _TIGHT_AGGRESSIVE_BASELINE, 3: 1.60, 4: 2.10}
+_TRUCK_GAP_SLEW_S_PER_S = 0.2
+_TRUCK_GAP_STALE_S = 5.0             # FordLatStatus is published at ~4 Hz
+
+
+def truck_gap_from_status(status, now_wall: float) -> int | None:
+  """fordgap2pnw: the truck's gap setting (1 to 4) from the FordLatStatus mem-param, None = no valid fresh value."""
+  # abs: the publisher rounds ts to 0.01 s, so a new one can be up to 5 ms in the future
+  if not isinstance(status, dict) or not abs(now_wall - float(status.get("ts", 0.0))) < _TRUCK_GAP_STALE_S:
+    return None
+  gap = status.get("gap")
+  return gap if gap in (1, 2, 3, 4) else None
+
 # standstillsoft2pnw: the launch accel ramp rises to this ceiling by launch_v (slightly above the stock
 # ~2.0 m/s^2 max so the cap never binds the normal accel envelope at/after launch_v).
 _LAUNCH_TOP = 2.5
@@ -1037,6 +1053,10 @@ class PnwVehicle:
     # CP.radarUnavailable: this is the DRIVER's preference for this truck, not a physics property,
     # and radarUnavailable would silently opt in any future radarless car nobody asked for.
     self.tight_aggressive_follow: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+    # fordgap2pnw: with openpilot longitudinal the truck's own gap setting (1 to 4) is the following distance, and the gap
+    # button steps nothing in openpilot. Mirrors opendbc/car/pnw_vehicle.py truck_gap.
+    self.truck_gap: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
+    self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
     # slew/stability state for aggressive_t_follow (reset whenever the override is not applicable)
     self._tight_stable_s: float = 0.0
     self._tight_prev_drel: float | None = None
@@ -1519,3 +1539,20 @@ class PnwVehicle:
     if abs(cur - base) < 1e-3:
       return None
     return cur
+
+  def truck_gap_t_follow(self, gap: int | None, personality, lead, v_ego: float, baseline: float, dt: float) -> float | None:
+    """fordgap2pnw: T_FOLLOW (s) of the truck's gap setting, the same with every personality. gap None (no valid value yet, or
+    another car) = aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S."""
+    if gap is None or not self.truck_gap:
+      t = self.aggressive_t_follow(personality, lead=lead, v_ego=v_ego, baseline=baseline, dt=dt)
+      self._truck_gap_t = baseline if t is None else t
+      return t
+    # always stepped, so its calm-lead clock is right when the driver changes to setting 1
+    closest = self.aggressive_t_follow(log.LongitudinalPersonality.aggressive, lead=lead, v_ego=v_ego, dt=dt)
+    if closest is None:
+      closest = _TIGHT_AGGRESSIVE_BASELINE
+    target = _TRUCK_GAP_T_FOLLOW.get(gap, closest)
+    cur = target if self._truck_gap_t is None else self._truck_gap_t
+    step = _TRUCK_GAP_SLEW_S_PER_S * dt
+    self._truck_gap_t = _clamp(target, cur - step, cur + step)
+    return self._truck_gap_t

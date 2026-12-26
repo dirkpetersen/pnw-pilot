@@ -1,0 +1,87 @@
+---
+updated: 2026-12-25
+status: branch fordgap2pnw, not pushed, never run in the truck
+---
+
+# fordgap2pnw: the truck's gap button works with Alpha Long
+
+**What it does.** With openpilot longitudinal (Alpha Long) the Lightning keeps the distance of the truck's own gap setting, 1 to 4 bars.
+The truck's display shows its own bars again. The truck remembers the setting; openpilot stores nothing.
+Stock ACC, the Tesla and every other car drive as before.
+
+**Why it is possible.** On 2026-12-25 at 21:39 PT the gap button was pressed 26 times with Alpha Long engaged, the truck standing in Drive.
+The camera's own setting (`ACCDATA_3`, `AccTGap_D_Dsply`, bus 2) followed about 60 ms after each press: 1, 4, 3, 2, 1. The first press only shows the bars.
+Before this change openpilot stepped its own 3 personalities at the same time and showed that number on the truck's display.
+
+## The four gaps
+
+The planner keeps `T x speed + 6 m`. The gaps are from the simulation (`test_fordgap_pnw.py`) and agree with this formula within 0.05 s.
+
+| Setting | T | Gap at 45 / 62 / 74 mph | Ford stock ACC (measured, median) |
+|---|---|---|---|
+| 1 | 1.25 s, slowly to 1.15 s behind a calm lead (today's Aggressive) | 1.45 / 1.37 / 1.33 s | 1.28 s, 1.03 s above 63 mph |
+| 2 | 1.25 s | 1.55 / 1.47 / 1.43 s | 1.39 s |
+| 3 | 1.60 s | 1.90 / 1.82 / 1.78 s | 1.76 s |
+| 4 | 2.10 s | 2.40 / 2.32 / 2.28 s | 2.30 s |
+
+- **Setting 2 is 1.25 s and not 1.20 s.** Setting 1 is 1.25 s until the lead was calm for 5 s. With 1.20 s setting 2 would be shorter than
+  setting 1 in that time. 1.25 s is the upper end of setting 1, so setting 2 is never shorter, and it is the nearest to Ford's value that holds
+  this. While the lead is not calm, settings 1 and 2 are the same.
+- A new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds and brakes with at most 0.3 m/s2 (simulation at 62 mph).
+
+## The personality setting
+
+The distance of the gap button applies with every personality. The personality then only changes how smoothly openpilot uses gas and brake,
+and only with setting 3 or 4. With setting 1 or 2 openpilot always uses the fast reaction of Aggressive. Reason: with the slow reaction, setting 1
+ended about 2 m closer behind a hard-braking lead than today's Aggressive. The text of the settings row says this on the truck.
+
+## Hard braking (simulation, not the road)
+
+The lead brakes with 3.5 m/s2 to a stop; openpilot may also use 3.5 at most. Smallest distance at 45 / 62 / 74 mph, slowest personality:
+
+| Setting | Brakes act at once | Brakes act after 0.4 s |
+|---|---|---|
+| 1 (the same as today's Aggressive) | 3.9 / 3.4 / 2.7 m | 1.2 m / contact / contact |
+| 2 | 4.2 / 3.8 / 3.3 m | 2.6 m / contact / contact |
+| 3 | 4.6 / 4.2 / 4.1 m | 5.2 / 4.1 / 1.8 m |
+| 4 | 5.3 / 5.2 / 5.2 m | 8.3 / 8.5 / 8.6 m |
+
+So with setting 1 or 2 at highway speed the driver must brake for a hard stop in front. This is not new: today's gap gives the same result.
+
+## How it works
+
+1. opendbc `ford/carstate.py` reads the setting. Only 1 to 4, not older than 2 s; else no value. The message was already read, so `carState` cannot get
+   invalid because of it.
+2. `ford/carcontroller.py` publishes it as `gap` in the memory param `FordLatStatus`, 4 times per second. No new param key, no capnp change.
+3. `longitudinal_planner.py` reads it 5 times per second; `PnwVehicle.truck_gap_t_follow` gives the T.
+4. `fordcan.py` / `fordcan_pnw.py` keep the camera's `AccTGap_D_Dsply` and `AccTGap_B_Dsply`. Nothing else in the frame depends on them: the
+   checksum `HaDsply_No_Cs` covers only the counter and the TJA warning.
+5. `selfdrived.py` does not step the personality. When the setting changes while engaged, the comma shows `Gap 3 of 4` for 1.5 s (the existing personality alert).
+
+Only cars with the capability `truck_gap` do this: the Lightning with openpilot longitudinal. Panda safety is not changed.
+
+**No value.** None yet: the gap of the personality, as before. Lost in a drive: the last setting stays. Both are logged once per change (`fordgap2pnw:`).
+
+**Log.** `ces_events` has `gapSet` (1 to 4), `gapOk` (valid now) and `gapT` (T in force, seconds; also on the Tesla, there `gapSet` is null).
+
+## How others do it (code read 2026-12-25, after a fetch)
+
+- **BluePilot** `bp-dev` `420764e17a`: steps its own personality, 5 levels since `66f0d55910` (2026-12-11), 1.45 s down to 0.75 s, and shows 5 bars. It does not read
+  the truck's setting, has no longer gap, and changed `log.capnp`. Not used.
+- **zoompilot** `develop` `10c075371` (Mazda): the dash is the one setting and the button steps nothing in openpilot (`selfdrived_zp.py`, `3c955b79e`), with four
+  measured gaps (`stock_follow.py`). This is our design. It also gives back 2 m of the 6 m stop distance when radar and camera agree (`stock_gap.py`). Not used:
+  the Lightning gives openpilot no radar tracks.
+
+## Check in the truck
+
+1. Ignition on, Alpha Long on. Press the gap button: the truck shows its own four bars.
+2. On a quiet straight road, engaged behind a steady car at 45 mph or more: press through 4, 3, 2, 1 and wait 15 s at each. Keep a foot ready.
+   The comma shows `Gap n of 4`, the same number as the truck, and the distance gets shorter each time.
+3. `grep -h fordgap2pnw /data/log/swaglog.*` shows each setting. A line `gap setting unknown` in the drive is a fault to look at.
+4. Switch to stock ACC: the button works as before.
+
+## Not checked
+
+- The real gap on the road. On 2026-12-24 it was longer than the formula in a few short stretches.
+- Whether the camera also follows the button while driving fast with Alpha Long. The proof is from standing in Drive.
+- The behavior with `radarfuse2pnw`. Do not ship both in one push.

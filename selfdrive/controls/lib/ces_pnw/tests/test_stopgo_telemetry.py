@@ -12,7 +12,8 @@ from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw as m
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields import _record
 
 BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": False, "stopHand": True, "stopHandWhy": "handoff", "junk": 1,
-        "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}}}   # ssashadow2pnw: nested, must arrive whole
+        "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}},   # ssashadow2pnw: nested, must arrive whole
+        "gapSet": 3, "gapOk": True, "gapT": 1.6}   # fordgap2pnw
 
 
 class _Mem:
