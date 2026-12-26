@@ -327,6 +327,7 @@ class UploadLink:
     self._lock = threading.RLock()
     self._wifi_ip: str | None = None   # where the param was last seen at 1; "" = it was 0 since, None = never looked
     self._settled_at = 0.0
+    self._ip_failed = False
     self._checked = float("-inf")
     self._reason: str | None = None
 
@@ -338,10 +339,17 @@ class UploadLink:
       reason = upload_pause_reason(network_type, at_home)
       if not at_home:
         self._wifi_ip, self._settled_at = "", now
-      elif reason is None and (ip := _get_local_ip()):   # no address = a failed read, not another network
-        if self._wifi_ip not in ("", ip):
-          self._settled_at = now + LINK_SETTLE_S
-        self._wifi_ip = ip
+      elif reason is None:
+        ip = _get_local_ip()
+        if self._ip_failed != (not ip):   # Rule 2: without an address a change of network is not seen; say so once per change
+          self._ip_failed = not ip
+          cloudlog.event("upload_link_address", readable=bool(ip))
+        if ip:
+          if self._wifi_ip not in ("", ip):
+            self._settled_at = now + LINK_SETTLE_S
+          self._wifi_ip = ip
+        elif self._wifi_ip is None:   # no address seen since the start: wait for one. Later it is a failed read, not another network
+          reason = "link_settling"
       if reason is None and now < self._settled_at:
         reason = "link_settling"
       self._checked, self._reason = now, reason
@@ -1197,6 +1205,7 @@ def main(exit_event: threading.Event | None = None) -> None:
       if reason is None and p1 is None and link.pause_reason() is None:
         p2 = uploader.step(network_type_raw, False, pass2=True)   # False: as in pass 1
     except UploadLinkLost:   # so pass 2 does not run before pass 1 is empty, and no 60 s sleep with a file waiting
+      uploader.set_pass1_active(False)
       if allow_sleep:
         time.sleep(5)
       continue
@@ -1211,7 +1220,7 @@ def main(exit_event: threading.Event | None = None) -> None:
       success = False
 
     if success is None:
-      backoff = 60 if offroad and link.lost() is None else 5   # uploadpref2pnw: look again soon while the link holds files
+      backoff = 60 if offroad and reason is None and link.lost() is None else 5   # uploadpref2pnw: look again soon while the link holds files
     elif success:
       backoff = 0.1
     else:

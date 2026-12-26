@@ -172,9 +172,10 @@ class UploadQueueCache:
   @staticmethod
   def cache(upload_queue: Queue[UploadItem]) -> None:
     try:
-      # uploadpref2pnw: with the items in work, or a restart loses them. The queue is read before and after them because a held
-      # item moves between the two all the time.
-      queue: list[UploadItem | None] = [*upload_queue.queue, *list(cur_upload_items.values()), *upload_queue.queue]
+      # uploadpref2pnw: with the items in work, or a restart loses them. next_upload() moves an item under the same mutex, and
+      # retry_upload() puts it back before it clears it here, so an item is always in one of the two.
+      with upload_queue.mutex:
+        queue: list[UploadItem | None] = [*list(cur_upload_items.values()), *upload_queue.queue]
       unique = {(i.id, i.url): i for i in queue if i is not None and (i.id not in cancelled_uploads)}
       items = [asdict(replace(i, current=False, progress=0)) for i in unique.values()]
       Params().put("AthenadUploadQueue", items)
@@ -283,6 +284,15 @@ def cb(item, tid, end_event: threading.Event, sz: int, cur: int) -> None:
   cur_upload_items[tid] = replace(item, progress=cur / sz if sz else 1)
 
 
+def next_upload(tid: int) -> UploadItem:
+  # uploadpref2pnw: upload_queue.get(timeout=1), but the item is noted as in work before the queue's mutex is released
+  with upload_queue.not_empty:
+    if not upload_queue.not_empty.wait_for(upload_queue._qsize, timeout=1):
+      raise queue.Empty
+    cur_upload_items[tid] = item = replace(upload_queue._get(), current=True)
+    return item
+
+
 def upload_handler(end_event: threading.Event) -> None:
   sm = messaging.SubMaster(['deviceState'])
   tid = threading.get_ident()
@@ -291,7 +301,7 @@ def upload_handler(end_event: threading.Event) -> None:
     cur_upload_items[tid] = None
 
     try:
-      cur_upload_items[tid] = item = replace(upload_queue.get(timeout=1), current=True)
+      item = next_upload(tid)
 
       if item.id in cancelled_uploads:
         cancelled_uploads.remove(item.id)

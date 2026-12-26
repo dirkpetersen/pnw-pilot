@@ -297,12 +297,38 @@ class TestUploader(UploaderTestCase):
     assert ran == ["pass1", "pass1", "pass2"]
     assert slept[0] == 5
 
-  @pytest.mark.parametrize("reason,longest", [("not_preferred_wifi", 10), ("link_settling", 10), (None, 120)])
-  def test_offroad_the_link_is_looked_at_again_soon(self, monkeypatch, reason, longest):
+  def test_a_lost_link_clears_the_uploading_mark(self, monkeypatch):
+    """After it the loop can wait on `none` for a long time and does not reach the pass-1 lines."""
+    import openpilot.system.loggerd.uploader as upl
+    end_event, mark, at_sleep = threading.Event(), [False], []
+
+    def step(self, network_type, metered, pass2=False):
+      if mark[0]:
+        raise UploadLinkLost("not_wifi")
+      return True
+
+    def sleep(s):
+      if s == 5:
+        at_sleep.append(mark[0])
+        end_event.set()
+    monkeypatch.setattr(upl, "allow_sleep", True)
+    monkeypatch.setattr(upl.UploadLink, "pause_reason", lambda link: None)
+    monkeypatch.setattr(upl, "_firehose_network_guard", lambda *a: None)
+    monkeypatch.setattr(upl.Uploader, "step", step)
+    monkeypatch.setattr(upl.Uploader, "set_pass1_active", lambda self, active: mark.__setitem__(0, active))
+    monkeypatch.setattr(upl.time, "sleep", sleep)
+    main(end_event)
+    assert at_sleep == [False]
+
+  # the third: good again only after the loop looked, so no pass ran
+  @pytest.mark.parametrize("reason,lost,longest", [("not_preferred_wifi", "not_preferred_wifi", 10), ("link_settling", "link_settling", 10),
+                                                   ("not_preferred_wifi", None, 10), (None, "not_wifi", 10), (None, None, 120)])
+  def test_offroad_the_link_is_looked_at_again_soon(self, monkeypatch, reason, lost, longest):
     import openpilot.system.loggerd.uploader as upl
     end_event, slept = threading.Event(), []
     monkeypatch.setattr(upl, "allow_sleep", True)
     monkeypatch.setattr(upl.UploadLink, "pause_reason", lambda link: reason)
+    monkeypatch.setattr(upl.UploadLink, "lost", lambda link: lost)
     monkeypatch.setattr(upl, "_firehose_network_guard", lambda *a: None)
     monkeypatch.setattr(upl.Uploader, "step", lambda *a, **kw: None)
     monkeypatch.setattr(upl.Uploader, "step_metered", lambda *a: None)
@@ -759,6 +785,21 @@ class TestUploadLink(UploaderTestCase):
     assert link.pause_reason() is None
     self.ip = "192.168.1.5"
     assert link.pause_reason() is None
+
+  def test_no_address_at_the_start_waits_and_says_so_once(self, monkeypatch):
+    import openpilot.system.loggerd.uploader as upl
+    said = []
+    monkeypatch.setattr(upl.cloudlog, "event", lambda name, **kw: said.append((name, kw)))
+    self.ip = ""
+    link = UploadLink()
+    for _ in range(3):
+      assert link.pause_reason() == "link_settling"
+      self.now += 90
+    self.ip = "192.168.1.5"
+    assert link.pause_reason() == "link_settling", "the 90 s start at the first address"
+    self.now += 90
+    assert link.pause_reason() is None
+    assert said == [("upload_link_address", {"readable": False}), ("upload_link_address", {"readable": True})]
 
   @pytest.mark.parametrize("uploader_first", [True, False])   # or the arbiter's poll comes before this process looks
   def test_arriving_at_home_needs_no_wait(self, uploader_first):

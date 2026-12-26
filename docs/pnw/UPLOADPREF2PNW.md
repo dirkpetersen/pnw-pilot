@@ -19,6 +19,8 @@ video over it while driving.
   still describe the network before. There is no wait once the param was seen at 0, so none on arrival at home, and none after a
   short drop to mobile data and back to the same address. The small device logs wait too, so home does not use the metered budget.
   Cost: 90 s once when the uploader or athenad starts with the param already at 1, and on a change between two preferred networks.
+  When no address could be read since the start, drive files wait until one is read, and then 90 s. A failed read is logged once per
+  change (`upload_link_address`). After the first address a failed read does not stop uploads.
 - A running drive file checks the link once per second and stops when it is lost (`upload_stopped` in the log). That is not a failed
   upload: no 15 minute wait. The loop starts again after 5 s, with pass 1. Small device logs are not stopped.
 - While the link holds files, or there is no network, the uploader looks again after 5 to 10 s, also offroad (it was 60 to 120 s).

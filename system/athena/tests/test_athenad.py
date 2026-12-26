@@ -97,6 +97,7 @@ class TestAthenadMethods:
 
   def setup_method(self):
     uploader.LINK_SETTLE_S = 0.0   # uploadpref2pnw: no wait after the first look at the link
+    uploader._get_local_ip = lambda: "192.0.2.1"   # also when the test machine has no network
     uploader.force_wifi = False    # the uploader tests set it and leave it
     athenad.upload_link = uploader.UploadLink()
     athenad.hold_reason = None
@@ -332,6 +333,23 @@ class TestAthenadMethods:
     athenad.upload_queue.put_nowait(a)                                     # put back, not cleared yet: only once
     athenad.UploadQueueCache.cache(athenad.upload_queue)
     assert len(self.params.get("AthenadUploadQueue")) == 2
+
+  def test_an_item_is_never_missing_while_a_thread_takes_it(self, mocker):
+    item = athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id="a")
+    athenad.upload_queue.put_nowait(item)
+    writer = threading.Thread(target=athenad.UploadQueueCache.cache, args=(athenad.upload_queue,))
+
+    def slow_replace(i, **kw):
+      if kw.get("current"):       # out of the queue, not noted yet: another thread writes the queue now
+        writer.start()
+        writer.join(0.5)
+      return replace(i, **kw)
+    mocker.patch.object(athenad, 'replace', slow_replace)
+    assert athenad.next_upload(1) == replace(item, current=True)
+    writer.join(5)
+    assert self.params.get("AthenadUploadQueue") == [asdict(item)]
+    with pytest.raises(queue.Empty):
+      athenad.next_upload(1)
 
   def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
     mocker.patch.object(athenad.upload_link, 'lost', return_value="not_wifi")
