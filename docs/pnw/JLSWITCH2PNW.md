@@ -21,7 +21,7 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
    frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
    useless: frame not handed over early, turn signal, link lost, practice fault. When it waited, the messages get a new stamp right before they go out.
-3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 40 of them in 10 s, or 3 in a row in the
+3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 80 of them in 10 s, or 3 in a row in the
    first 20 frames after a change to the big model. Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
    in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
@@ -75,7 +75,7 @@ Read on 2026-12-25 after a fetch:
 | Part | From | What |
 |---|---|---|
 | wait for the answer, `drivingModelData` made from the message that drives, small model on any error | `commaai/openpilot` master `8acf04083f`, `selfdrive/modeld/modeld.py`, `run()` and the publish part | used, with the differences below |
-| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used, but 40 in 10 s, and 2 in a row are held in the frames of proof |
+| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used, but 80 in 10 s, and 2 in a row are held in the frames of proof |
 
 Where we differ from comma, and why:
 
@@ -245,7 +245,12 @@ with the early hand-over.
 First dry run on the road, 13 min, with the rules before (one late answer in the first 20 frames is a loss, 40 good ones in a row): an answer was there 41.5 ms (50 %), 45.3 (90 %) and
 54.2 (99 %) after the camera, and 2 to 18 % of them in a minute after 46 ms. The big model would have driven about a fifth of the time without the pause, over 5 m/s only 2 %. The first 5 losses came
 within 20 s, each by one late answer 0.2 to 0.7 s after the change. The Impala is not the cause: its round trip was 24.0 ms (50 %) and 28.2 (95 %), Fairy Tale's on 2026-12-25 23.2 and 27.9.
-So the rules for late answers changed: up to 2 in a row are held right after a change, one late answer takes 4 off the count of 40, and 40 held ones in 10 s are allowed.
+So the rules for late answers changed: up to 2 in a row are held right after a change, one late answer takes 4 off the count of 40, and 40 held ones in 10 s were allowed (80 since the drives below).
+
+First two drives with `JetlinkDrive` ON, 2026-12-26: it gave up after 3.5 and 2 minutes. The limit of 40 held ones in 10 s ended six of the stretches (7 to 59 mph). In the last 200 frames before,
+20 to 22 % of the frames held an answer in four of them, 26 and 36 % in the two shorter ones; in the last 100 frames 21 to 36 %. All were one frame old, and it was the rate and not a gap that
+ended it. `jetlink_shadowd` had 5 to 22 % of those answers after 46 ms, and 15 to 30 % after 45 ms: modeld sees them about 1 ms later. From that log (every 5th answer, so rough), over
+5 m/s, in drive: 60 of 200 would have been passed in 11 % and 1 % of the 10 s windows of the two drives, 80 in 4 % and none. So the limit is 80.
 
 ## On the road
 

@@ -140,10 +140,10 @@ def test_jetlinks_rule_four_frames_may_use_the_last_answer(gap):
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
 
 
-def test_more_than_40_held_in_10_s_are_a_loss():
+def test_more_than_80_held_in_10_s_are_a_loss():
   r = Road().to_big().go(S.PROVING_FRAMES)
-  for _ in range(100):   # exactly 40 of 200, for ever
-    r.go(4).go(age=None)
+  for _ in range(100):   # exactly 80 of 200, for ever
+    r.go(3).go(2, age=None)
   assert r.c.big and r.c.changes == 0
   assert r.go().go(age=None).c.reason == S.TOO_MANY_HELD and r.c.changes == 1
 
@@ -151,7 +151,7 @@ def test_more_than_40_held_in_10_s_are_a_loss():
 @pytest.mark.parametrize("before", [0, 5, S.PROVING_FRAMES - 4])
 def test_two_in_a_row_are_held_right_after_the_change_and_three_are_a_loss(before):
   """The first drive in the truck: 5 losses in 20 s, each by one late answer 0.2 to 0.7 s after the change."""
-  assert (S.HOLDS, S.HOLDS_MAX, S.HOLDS_FRAMES * DT_MDL, S.PROVING_FRAMES) == (4, 40, 10., 20)
+  assert (S.HOLDS, S.HOLDS_MAX, S.HOLDS_FRAMES * DT_MDL, S.PROVING_FRAMES) == (4, 80, 10., 20)
   r = Road().to_big().go(before)
   assert r.go(2, age=None).c.big and not r.go(age=None).c.big and r.c.changes == 1 and r.c.reason == S.LATE
   r = Road().to_big().go(before)
@@ -3050,7 +3050,7 @@ class Drives:
     rng, seen = self.rng, self.seen
     quick = rng.random() < .8   # it comes back so soon that a fade turns round
     for name, value in dict(GOOD_FRAMES=rng.choice((2, 4, 8)) if quick else 40, GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
-                            HOLDS_MAX=200 if quick else 40).items():
+                            HOLDS_MAX=200 if quick else 80).items():
       self.monkeypatch.setattr(S, name, value)
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()

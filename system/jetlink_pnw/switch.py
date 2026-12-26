@@ -21,8 +21,9 @@ WAIT_STEP_S = 0.0005    # asleep in between: dmonitoringmodeld needs this core t
 MAX_AGE_NS = 100_000_000   # the camera's end of the answer's frame was less than this ago, 50 ms more for each frame that it is held
 HOLDS = 4               # the answer to a frame at most so many before this one may be used again, inside the rails around the small model's
                         # values of now
-HOLDS_MAX, HOLDS_FRAMES = 40, 200   # more of them in 10 s are a loss. Jetlink: 20. On 2026-12-26 up to 18 % of the answers in a minute came too late.
-                        # This only says that the link is poor: each held answer has to be inside the rails around the small model of now
+HOLDS_MAX, HOLDS_FRAMES = 80, 200   # more of them in 10 s are a loss. Jetlink: 20. On 2026-12-26 it was 40, and 20 to 36 % of the frames before the
+                        # losses held one, always one frame old. This only says that the link is poor: each held answer has to be inside the rails
+                        # around the small model of now
 PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change to the big model more than 2 in a row are one. Jetlink: none is allowed
 WAIT_LATE_S, WAIT_LATE_MAX = 0.047, 5   # a wait that ended after this, more often than this in a minute: no more waiting in this drive
 HISTORY = 100           # frames the big model must have seen without a reset
