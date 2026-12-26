@@ -160,8 +160,8 @@ DESCRIPTIONS = {
     "Test only: openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
     "weak. The brake lights then flash less. Slowing down lightly shows no brake lights to the cars behind, and the brakes are not " +
     "already on before a stronger braking: be ready to brake. It changes within about a second, also while driving; during a " +
-    "slowdown it can wait until the brakes are not affected. Not tested above 95 % charge or with a battery colder than 8 C (46 F): " +
-    "keep it OFF then. F-150 Lightning with Alpha Long only."
+    "slowdown it can wait until the brakes are not affected. Keep it OFF above 95 % charge, with a battery colder than 8 C " +
+    "(46 F), when towing or with a heavy load, and on snow or ice: not tested there. F-150 Lightning with Alpha Long only."
   ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
