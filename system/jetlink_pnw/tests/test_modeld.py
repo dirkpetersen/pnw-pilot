@@ -162,10 +162,38 @@ def test_a_late_frame_is_not_copied_and_counts_from_its_arrival(frame_tap):
   assert got.frame == model.input_queues["new_img"].numpy().tobytes() and got.skipped == 0
   send(model_s=tap.LATE_S + .001)
   assert len(sent) == 1 and t.skipped == 1
-  send(model_s=.030, waited=.006)   # not late by the time in modeld alone
+  send(model_s=.040, waited=.006)   # not late by the time in modeld alone
   assert len(sent) == 1 and t.skipped == 2
-  # the copy at the last allowed moment leaves dmonitoringmodeld its part of the 50 ms on this core
-  assert tap.LATE_S + tap.COPY_S <= .040 + 1e-9
+  # the next frame arrives after 50 ms: 3 ms stay for the last piece and the message, which cannot be stopped halfway
+  assert tap.LATE_S + tap.COPY_S <= .047 + 1e-9
+
+
+def test_the_frames_of_the_real_comma_are_sent(frame_tap):
+  """In ms after the camera's time, measured parked on 2026-12-25: arrival 0.4 to 2.4, modelV2 out after 36.8 / 37.8 / 41.0."""
+  t, sent, send, _, _ = frame_tap
+  frames = [(arrival, out) for arrival in (.4, 1., 2.4) for out in (35., 36.8, 37.8, 41.)]
+  for arrival, out in frames:
+    send(model_s=(out - arrival) * 1e-3, waited=arrival * 1e-3)
+  assert len(sent) == len(frames) and t.skipped == 0
+
+
+def test_frames_that_are_always_late_are_in_the_log_once(frame_tap, monkeypatch):
+  _, sent, send, _, _ = frame_tap
+  lines = []
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lines.append))
+
+  def late(n):
+    for _ in range(n):
+      send(model_s=.045)
+  late(99)
+  send()
+  late(99)
+  assert lines == [] and len(sent) == 1, "a frame that is sent starts the count again"
+  late(200)
+  assert len(lines) == 1 and "100 frames" in lines[0] and "45.0 ms" in lines[0]
+  send()
+  late(100)
+  assert len(lines) == 2 and len(sent) == 2
 
 
 def test_a_slow_copy_is_given_up_halfway_and_five_end_the_shadow(frame_tap, monkeypatch):

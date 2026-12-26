@@ -10,8 +10,11 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.system.jetlink_pnw import adapter as J
 
 SERVICE = "customReserved16"
-# A camera frame is 50 ms, and dmonitoringmodeld needs its share of this core too. A frame that is already this old is not copied
-LATE_S = 0.035
+# A frame that is already this old is not copied. Measured on the comma (parked, 2026-12-25): modelV2 goes out 36.8 / 37.8 / 41.0 ms (min /
+# median / max) after the camera's time, and the frame arrives 0.4 to 2.4 ms after it. So 0.035 skipped every frame. With COPY_S the tap
+# ends by 47 ms of the 50 ms of a camera frame. More would take time from the next frame
+LATE_S = 0.042
+LATE_WARN = 100       # frames in a row too old to copy, 5 s: then the log says it
 # For the whole send(). The copy reads GPU memory that the CPU does not cache: about 3 ms by Jetlink's measurement, not measured on our
 # comma. It is given up between two chunks; the rest, which cannot be stopped halfway, counts against SLOW_MAX
 COPY_S = 0.005
@@ -37,6 +40,7 @@ class FrameTap:
       reserve_queue()
       self.sock = messaging.pub_sock(SERVICE)
     self.skipped = 0
+    self.late = 0   # in a row
     self.slow = 0
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
     self.eof = 0.0
@@ -55,8 +59,12 @@ class FrameTap:
     """After modeld has published the frame. Never raises."""
     if self.sock is None or not J.link_is_up():
       return
-    if self.age() > LATE_S:
+    age = self.age()
+    if age > LATE_S:
       self.skipped += 1
+      self.late += 1
+      if self.late == LATE_WARN:
+        cloudlog.warning(f"jetlink: {self.late} frames in a row not copied, modeld is too late: {age * 1e3:.1f} ms, the limit is {LATE_S * 1e3:.0f}")
       return
     start = time.monotonic()
     try:
@@ -73,6 +81,7 @@ class FrameTap:
         if 3 * (len(dat) + 16) > SERVICE_LIST[SERVICE].queue_size:   # msgq asserts this, which would kill modeld
           raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
         self.sock.send(dat)
+        self.late = 0
       if time.monotonic() - start > COPY_S:
         self.slow += 1
         if self.slow >= SLOW_MAX:
