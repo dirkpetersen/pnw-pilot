@@ -189,6 +189,67 @@ def test_late_answers_on_the_way_back_count_once_each_with_a_real_clock(monkeypa
   assert not w.t.choice.big
 
 
+BAD_LATE = {"lateral": dict(bigCurvature=.01), "acceleration": dict(bigAcceleration=-3.), "path": dict(path=[.05] * S.PATH_POINTS),
+            "not finite": dict(bigCurvature=math.nan), "out of limits": dict(bigAcceleration=-20.), "history": dict(history=S.HISTORY - 1),
+            "wrong clock": dict(of=-.02)}
+
+
+@pytest.mark.parametrize("early", [True, False])
+@pytest.mark.parametrize("bad", BAD_LATE)
+def test_a_late_answer_that_is_bad_too_costs_all(monkeypatch, bad, early):
+  """Carbon on 94ce29601: only lateness costs four. early False: the frame was handed over late, so its answer is late too."""
+  w = Waiting(monkeypatch).go(30, ms=42.).go(ms=48., early=early, **BAD_LATE[bad]).go(ms=42.)
+  assert w.t.choice.good <= 1
+  w = Waiting(monkeypatch).go(30, ms=42.).go(ms=48., early=early).go(ms=42.)
+  assert w.t.choice.good >= 30 - 2 * S.LATE_COST, "the same one, but good"
+
+
+@pytest.mark.parametrize("bad", [dict(bigCurvature=.5), dict(bigCurvature=math.nan), dict(dropReason="link lost: x")])
+def test_a_bad_answer_in_time_and_then_none_costs_all(monkeypatch, bad):
+  """Neon on 94ce29601: the reason of the next frame was "no answer in time" and hid it."""
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 1, ms=42.)
+  w.t.choice.big, w.t.choice.good = False, S.GOOD_FRAMES - 1
+  w.go(ms=42., **bad).go(ms=None)
+  assert w.t.choice.good == 0 and not w.t.choice.big and w.t.choice.reason != S.LATE
+
+
+def test_no_second_wait_after_one_in_vain(monkeypatch):
+  """Neon 5: that frame cannot drive any more."""
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 1, ms=42.)
+  assert w.t.choice.ready and w.go(ms=None).naps and not w.t.choice.ready
+  assert not w.go(ms=None).naps
+
+
+def test_every_sixth_answer_late_and_outside_of_the_rail_never_drives(monkeypatch):
+  w = Waiting(monkeypatch)
+  for _ in range(100):
+    w.go(5, ms=42.).go(ms=48., bigCurvature=.01)
+    assert not w.t.choice.big and w.t.choice.good <= 6
+
+
+def test_an_answer_that_is_two_frames_late_cannot_be_tested_and_costs_all(monkeypatch):
+  w = Waiting(monkeypatch).go(30, ms=42.).go(ms=100.)
+  assert w.go(ms=42.).t.choice.good > 20, "missing"
+  assert w.go(ms=42.).t.choice.good <= 1, "here it is"
+
+
+@pytest.mark.parametrize("bad", [dict(made_ns=10**15), dict(made_ns=1), dict(eof_ns=1)])
+def test_answers_to_this_frame_that_are_far_too_old_cost_all(bad):
+  """They came to the current frame, so nothing called them late: 100 of them cost nothing."""
+  r = Road().go(S.GOOD_FRAMES - 1).go(**bad)
+  assert r.c.new and r.c.reason == S.LATE and r.c.good == 0
+  assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
+
+
+@pytest.mark.parametrize("what", ["signal", "small model"])
+def test_what_a_late_answer_hides_costs_all(what):
+  r = Road().go(30).go(age=None)
+  a = r.answer._replace(frame_id=r.frame, eof_ns=r.c.asked[1], made_ns=r.c.asked[1] + 50_000_000)
+  now = (r.frame + 1) * FRAME_NS
+  r.c.step(a, r.frame + 1, now, r.v, r.small, what == "signal", what != "small model", now - 40_000_000)
+  assert r.c.reason == (S.LATE if what == "signal" else S.SMALL_NEW) and r.c.good == 0
+
+
 def test_the_change_needs_an_answer_to_the_current_frame():
   r = Road().go(S.GOOD_FRAMES - 1).go(age=None)
   assert not r.c.big
@@ -2858,7 +2919,7 @@ class Drives:
 
   def __init__(self, monkeypatch, seed):
     self.rng, self.now, self.queue = random.Random(seed), 1000., []
-    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round"), 0)
+    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round", "unfair"), 0)
     monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9), sleep=self.sleep))
     monkeypatch.setattr(S, "tap", SimpleNamespace(reserve_queue=lambda service: None))
     monkeypatch.setattr(S, "messaging", SimpleNamespace(sub_sock=lambda s: self, pub_sock=lambda s: self, log_from_bytes=messaging.log_from_bytes))
@@ -2866,6 +2927,7 @@ class Drives:
     for name in ("tell_drives", "tell_refused", "tell_lost"):
       monkeypatch.setattr(J, name, lambda *a: None)
     self.monkeypatch, self.answers = monkeypatch, {}
+    self.got: list = []   # answers that modeld has read in this frame
 
   def sleep(self, s):
     self.now += s + 1e-6   # a real one is never shorter
@@ -2874,15 +2936,29 @@ class Drives:
     pass
 
   def receive(self, non_blocking):
-    return self.queue.pop(0)[1] if self.queue and self.queue[0][0] <= self.now else None
+    if not (self.queue and self.queue[0][0] <= self.now):
+      return None
+    dat = self.queue.pop(0)[1]
+    self.got.append(messaging.log_from_bytes(dat).customReserved7.answer)
+    return dat
 
-  def ask(self, frame, eof, big, delay):
+  def ask(self, frame, eof, big, delay, fault=""):
     m = log.Event.new_message()
     m.logMonoTime = round((eof + delay) * 1e9)
     a = m.init(S.ANSWERS)
     r = a.answer
     r.frameId, r.history, r.timestampEof, r.bigCurvature, r.bigAcceleration, r.bigShouldStop = frame, 500, round(eof * 1e9), big[0], big[1], big[2]
     a.path = big[3:]
+    if fault == "history":
+      r.history = 5
+    elif fault == "not finite":
+      r.bigCurvature = math.nan
+    elif fault == "out of limits":
+      r.bigAcceleration = -20.
+    elif fault == "link lost":
+      r.dropReason = "link lost: x"
+    elif fault == "clock":
+      m.logMonoTime = r.timestampEof - 1
     self.queue.append((eof + delay, m.to_bytes()))
     self.queue.sort(key=lambda x: x[0])
 
@@ -2899,6 +2975,7 @@ class Drives:
     speed_up, ramp, small_a, big_a = 0., 0., 0., 0.
     outage = gap = blink = 0
     last = start = small = None
+    fair, smalls, faulty = 0, {}, {}   # frames since anything that was wrong and not only late; the small model by frame
     known, was_unknown = 0, False   # frames since one without a speed
     was, count, gone = False, 0, []   # gone: the big model's values that were good since the last change, any of them may be held
     for _ in range(frames):
@@ -2928,12 +3005,15 @@ class Drives:
       gap = gap - 1 if gap else rng.randint(1, 12) if rng.random() < .04 else 0
       if not gap:
         self.answers[frame] = big
-        self.ask(frame, eof, big, .1 if rng.random() < .02 else rng.uniform(.03, .045))
+        self.ask(frame, eof, big, .1 if rng.random() < .02 else rng.uniform(.0465, .08) if rng.random() < .1 else rng.uniform(.03, .045),
+                 fault := rng.choice(("history", "not finite", "out of limits", "link lost", "clock")) if rng.random() < .01 else "")
+        faulty[frame] = fault
       blink = blink - 1 if blink else rng.randint(1, 30) if rng.random() < .008 else 0
       outage = outage - 1 if outage else rng.randint(1, 25) if rng.random() < .006 else 0
       if outage:
         t.bad_frame(frame, v, None)
-        count, good_run = 0, 20
+        count, good_run, fair = 0, 20, 0
+        self.got.clear()
         seen["outages"] += 1
         assert not t.choice.big and not t.dead
         continue
@@ -2945,6 +3025,16 @@ class Drives:
       m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=SimpleNamespace(**vars(action)), meta=SimpleNamespace(laneChangeState="off"))
       t.choose(m, frame, math.nan if no_speed else v, action, blink > 0, good_run, round(eof * 1e9))
       t.report(frame, None)
+      smalls[frame], fair = (round(eof * 1e9), small, kv), fair + 1
+      for a in self.got:
+        ours = smalls.get(a.frameId)
+        if a.frameId < frame - 1 or ours is None or faulty[a.frameId] or ours[0] == a.timestampEof and \
+           any(abs(b - s) > room * 1.01 for b, s, room in self.sides(self.answers[a.frameId], *ours[1:])):
+          fair = 0
+          seen["unfair"] += 1
+      self.got.clear()
+      fair = 0 if blink or good_run < S.FULL_FRAMES else fair
+      assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
       assert not t.dead and t.failed is None and z[10:] == [7.] * 23
       out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
       is_big, seen["frames"] = t.choice.big, seen["frames"] + 1
