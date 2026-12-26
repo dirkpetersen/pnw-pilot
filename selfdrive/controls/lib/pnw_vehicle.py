@@ -64,6 +64,7 @@ _STOP_BONUS_RATE = 1.0               # m/s: never a step in the plan
 _STOP_BONUS_MIN_ACCEL = -1.0         # m/s2: while braking harder it does not grow, so a hard stop keeps all its room (zoompilot 6c3b4ce39)
 _STOP_BONUS_MOVING_V = 0.3           # m/s: below this it never grows, so the truck does not move off for it
 _STOP_BONUS_LEAD_STOPPED_V = 0.5     # m/s
+_STOP_BONUS_NEW_LEAD_M = 1.5          # m: the lead is this much nearer than a tick before = another car (camera noise is less)
 _STOP_BONUS_CLOSE_GAIN = 2.0         # m less per m that the lead is nearer than the wanted stop distance
 
 
@@ -1105,7 +1106,8 @@ class PnwVehicle:
     # brakelamp2pnw: the motor slows alone while it can (toggle FordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
     self.motor_first_braking: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
-    self._stop_bonus: float = 0.0            # stopgap2pnw: m
+    self._stop_base = self._stop_bonus = 0.0   # stopgap2pnw: m
+    self._stop_lead_d = math.inf
     # slew/stability state for aggressive_t_follow (reset whenever the override is not applicable)
     self._tight_stable_s: float = 0.0
     self._tight_prev_drel: float | None = None
@@ -1606,24 +1608,35 @@ class PnwVehicle:
     self._truck_gap_t = _clamp(target, cur - step, cur + step)
     return self._truck_gap_t
 
-  def truck_gap_stop_bonus(self, gap: int | None, leads, v_ego: float, a_target: float, stop_distance: float, dt: float) -> float:
+  def truck_gap_stop_bonus(self, gap: int | None, leads, v_ego: float, a_target: float, stop_distance: float, dt: float, active: bool) -> float:
     """stopgap2pnw: how much closer (m) than stop_distance to stop behind a lead with this gap setting. gap None = unknown = 0.
-    0 on every other car."""
-    if not self.truck_gap:
+    0 on every other car and while openpilot is off (active). stop_distance - _stop_base is the stop distance in force: it moves slowly,
+    so no press of the gap button, lost setting or new lead is a step."""
+    if not (self.truck_gap and active):
+      self._stop_base = self._stop_bonus = 0.0
+      self._stop_lead_d = math.inf
       return 0.0
-    cur, step = self._stop_bonus, _STOP_BONUS_RATE * dt
+    base, last, step = self._stop_base, self._stop_bonus, _STOP_BONUS_RATE * dt
     lo, hi = _STOP_BONUS_BP
-    stop = _TRUCK_GAP_STOP_M.get(gap, stop_distance)
-    target = (stop_distance - stop) * _clamp((hi - v_ego) / (hi - lo), 0.0, 1.0)
-    if v_ego < _STOP_BONUS_MOVING_V or a_target < _STOP_BONUS_MIN_ACCEL:
-      target = min(target, cur)
-    bonus = _clamp(target, cur - step, cur + step)
     near = min((lead for lead in leads if lead.status), key=lambda lead: lead.dRel, default=None)
+    target = 0.0
     if near is not None:
-      if near.dRel < stop:       # already nearer than wanted (a cut-in): at once back to the plan of before
-        bonus = _clamp(stop_distance - stop - _STOP_BONUS_CLOSE_GAIN * (stop - near.dRel), 0.0, bonus)
-      if v_ego < _STOP_BONUS_MOVING_V and near.vLead < _STOP_BONUS_LEAD_STOPPED_V:
-        # standing behind a stopped lead: where the truck stopped is the stop distance, else it creeps up later
-        bonus = _clamp(stop_distance - near.dRel, 0.0, bonus)
-    self._stop_bonus = bonus
+      target = (stop_distance - _TRUCK_GAP_STOP_M.get(gap, stop_distance)) * _clamp((hi - v_ego) / (hi - lo), 0.0, 1.0)
+      if near.dRel < self._stop_lead_d - _STOP_BONUS_NEW_LEAD_M:   # another car: all the room of before, at once
+        base = last = 0.0
+      self._stop_lead_d = near.dRel
+    if v_ego < _STOP_BONUS_MOVING_V or not a_target >= _STOP_BONUS_MIN_ACCEL:
+      target = min(target, base)
+    base = _clamp(target, base - step, base + step)
+    stopped = [lead.dRel for lead in leads if lead.status and lead.vLead < _STOP_BONUS_LEAD_STOPPED_V]
+    if stopped and v_ego < _STOP_BONUS_MOVING_V:
+      # standing behind a stopped lead: where the truck stopped is the stop distance, else it creeps up later
+      base = _clamp(stop_distance - min(stopped), 0.0, base)
+    bonus = base
+    if near is not None:   # already nearer than the stop distance in force: at once toward the plan of before
+      bonus -= _STOP_BONUS_CLOSE_GAIN * max(0.0, stop_distance - base - near.dRel)
+    bonus = _clamp(bonus, 0.0, last + step)
+    if not (math.isfinite(base) and math.isfinite(bonus)):   # a NaN would stay in it for ever. The MPC logs the bad input itself
+      base = bonus = 0.0
+    self._stop_base, self._stop_bonus = base, bonus
     return bonus

@@ -415,8 +415,9 @@ class LongitudinalPlanner:
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # stopgap2pnw: a shorter gap setting also stops closer behind a lead. An unknown setting is None here: 6 m
     radar = sm['radarState']
-    self.stop_bonus = self.veh.truck_gap_stop_bonus(self.truck_gap.last if self.truck_gap_ok else None, (radar.leadOne, radar.leadTwo),
-                                                    sm['carState'].vEgo, self.output_a_target, STOP_DISTANCE, self.dt)
+    leads = (radar.leadOne, radar.leadTwo) if sm.alive['radarState'] else ()
+    self.stop_bonus = self.veh.truck_gap_stop_bonus(self.truck_gap.last if self.truck_gap_ok else None, leads, sm['carState'].vEgo,
+                                                    self.output_a_target, STOP_DISTANCE, self.dt, enabled and not just_set)
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)

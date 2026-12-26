@@ -2,6 +2,7 @@
 
 "today" is the same planner with truck_gap_stop_bonus forced to 0, the code of before.
 """
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,12 +23,20 @@ def leads(d=30.0, v=0.0, status=True):
   return (SimpleNamespace(status=status, dRel=d, vLead=v),) * 2
 
 
-def bonus(veh, gap, v, a=0.0, lead=None, ticks=100):
-  return [veh.truck_gap_stop_bonus(gap, lead or leads(), v, a, STOP_DISTANCE, DT) for _ in range(ticks)]
+def bonus(veh, gap, v, a=0.0, lead=None, ticks=100, active=True):
+  return [veh.truck_gap_stop_bonus(gap, leads() if lead is None else lead, v, a, STOP_DISTANCE, DT, active) for _ in range(ticks)]
+
+
+def rolling(d=30.0, gap=1):
+  """The whole bonus of this setting, behind a lead d metres ahead."""
+  veh = PnwVehicle(lightning_cp())
+  assert bonus(veh, gap, 1.0, lead=leads(d))[-1] == pytest.approx(STOP_DISTANCE - STOP[gap])
+  return veh
 
 
 class Drive:
-  """The longitudinal plant with the real planner. v_lead per step; gap_at = {step: setting}; noise = seed for the lead's distance."""
+  """The longitudinal plant with the real planner. v_lead per step; gap_at = {step: setting}; clock = the fake one, else a lost setting is
+  never old; noise = seed for the lead's distance."""
   def __init__(self, gap, v, distance, today=False, cp=None, delay=0, noise=None):
     self.pl, self.planner = plant(cp or lightning_cp(), v, distance, gap, delay=delay)
     if today:
@@ -42,8 +51,10 @@ class Drive:
         update(sm)
       self.pl.planner.update = noisy
 
-  def run(self, v_lead, gap_at=None, **step):
+  def run(self, v_lead, gap_at=None, clock=None, **step):  # noqa: F811
     for i, vl in enumerate(v_lead):
+      if clock:
+        clock.t += DT
       if gap_at and i in gap_at:
         self.planner._stopgo_mem.gap = gap_at[i]
       out = self.pl.step(float(vl), **step)
@@ -110,12 +121,79 @@ def test_the_following_gap_grows_with_speed_and_stays_above_fords_shortest():
 def test_standing_behind_a_stopped_lead_the_place_is_kept():
   veh = PnwVehicle(lightning_cp())
   assert bonus(veh, 1, 0.0)[-1] == 0.0                              # never grows at a standstill
-  bonus(veh, 1, 1.0)
+  veh = rolling(4.5)
   assert bonus(veh, 1, 0.0, lead=leads(4.5))[-1] == pytest.approx(1.5)
-  assert bonus(veh, 1, 0.0, lead=leads(4.0))[-1] == pytest.approx(1.5)
+  assert bonus(veh, 1, 0.0, lead=leads(4.0))[-1] == pytest.approx(0.5)              # nearer than it stopped: more room, not less
   assert bonus(veh, 1, 0.0, lead=leads(9.0, v=2.0))[-1] == pytest.approx(1.5)    # it drives away: start as today
-  assert bonus(veh, 1, 0.0, lead=leads(status=False))[-1] == pytest.approx(1.5)
   assert bonus(veh, 1, 0.0, lead=leads(9.0))[-1] == 0.0
+
+
+def test_a_moving_car_beside_does_not_hide_the_stopped_lead():
+  veh = rolling(5.0)
+  both = (leads(5.0)[0], leads(4.5, v=1.5)[0])
+  assert bonus(veh, 1, 0.0, lead=both)[-1] <= 1.0
+
+
+@pytest.mark.parametrize("b,to", [(4, 0.0), (None, 0.0), (3, 0.0), (2, 4 / 3)])
+@pytest.mark.parametrize("d", [4.7, 5.3, 5.9, 6.3])
+def test_a_longer_setting_near_the_lead_is_no_step(d, b, to):
+  """Neon 1: 1 to 4 at 5.3 m took all 2 m away in one tick."""
+  veh = rolling(d)
+  out = [2.0, *bonus(veh, b, 1.0, lead=leads(d))]
+  assert min(np.diff(out)) >= -3.0 * DT - 1e-9 and max(np.diff(out)) <= 1e-9
+  assert out[-1] == pytest.approx(max(0.0, (6 - STOP[b or 4]) - 2 * max(0.0, STOP[b or 4] - d)), abs=1e-6) and out[-1] <= max(to, 2 / 3) + 1e-6
+
+
+@pytest.mark.parametrize("v", [1.0, 2.0, 3.0, 3.5])
+@pytest.mark.parametrize("d", [3.0, 4.5, 6.0])
+def test_a_cut_in_starts_with_the_plan_of_before(d, v):
+  """Neon 2 A: at 3 m/s a car at 3.6 m took nothing away."""
+  veh = PnwVehicle(lightning_cp())
+  assert bonus(veh, 1, v, lead=leads(12.0))[-1] > 0.0
+  out = bonus(veh, 1, v, lead=leads(d))
+  assert out[0] <= DT + 1e-9 and max(np.diff(out)) <= DT + 1e-9
+  assert bonus(PnwVehicle(lightning_cp()), 1, 3.0, lead=leads(12.0), ticks=100)[-1] == pytest.approx(1.0)
+
+
+def test_a_lead_that_comes_near_slowly_is_trimmed_from_the_distance_in_force():
+  veh = PnwVehicle(lightning_cp())
+  for d in np.arange(12.0, 4.66, -0.15):
+    out = bonus(veh, 1, 3.0, lead=leads(d), ticks=1)[0]
+  assert 0.0 < out == pytest.approx(1.0 - 2 * (5.0 - d)) and out < 0.7
+
+
+def test_a_free_road_gives_nothing_for_a_lead_that_appears():
+  """Neon 2 B"""
+  veh = PnwVehicle(lightning_cp())
+  assert set(bonus(veh, 1, 2.0, lead=leads(status=False))) == {0.0}
+  assert bonus(veh, 1, 2.0, lead=leads(4.5), ticks=1)[0] <= DT and bonus(veh, 1, 2.0, a=-1.5, lead=leads(4.5))[-1] <= DT
+
+
+def test_a_lead_lost_for_a_moment_costs_little():
+  veh = rolling(8.0)
+  assert bonus(veh, 1, 1.0, lead=leads(status=False), ticks=4)[-1] == pytest.approx(1.8)
+  assert bonus(veh, 1, 1.0, lead=leads(7.8), ticks=4)[-1] == pytest.approx(2.0)
+  assert bonus(veh, 1, 1.0, lead=())[-1] == 0.0                     # radard is dead
+
+
+def test_openpilot_off_has_none_and_set_starts_with_none():
+  """Neon 3"""
+  veh = rolling()
+  assert set(bonus(veh, 1, 1.0, active=False)) == {0.0}
+  assert bonus(veh, 1, 1.0, ticks=1) == pytest.approx([DT])
+  drive = Drive(1, 1.0, 7.0)
+  drive.pl.planner.engaged = False
+  assert set(drive.run(np.ones(40)).b) == {0.0}
+  drive.pl.planner.engaged = True
+  assert drive.run([1.0]).b[-1] == 0.0
+
+
+@pytest.mark.parametrize("v,a,d", [(math.nan, 0.0, 8.0), (0.0, 0.0, math.nan), (1.0, 0.0, math.nan), (1.0, math.nan, 8.0)])
+def test_a_nan_does_not_stay(v, a, d):
+  veh = rolling(8.0)
+  assert all(math.isfinite(x) for x in bonus(veh, 1, v, a=a, lead=leads(d), ticks=5))
+  assert bonus(veh, 1, 1.0, lead=leads(8.0))[-1] == pytest.approx(2.0)
+  assert bonus(PnwVehicle(lightning_cp()), 1, 1.0, a=math.nan)[-1] == 0.0
 
 
 @pytest.mark.parametrize("cp", [tesla_cp(), lightning_cp(alpha_long=False), None])
@@ -185,10 +263,11 @@ def test_a_noisy_distance(seed):
 
 
 @pytest.mark.parametrize("a,b", [(4, 1), (1, 4), (3, 2), (1, None)])
-def test_a_gap_change_at_a_standstill_moves_nothing(a, b):
+def test_a_gap_change_at_a_standstill_moves_nothing(a, b, clock):  # noqa: F811
   drive = approach(a, 10)
   at = drive.d[-1]
-  drive.run(np.zeros(600), gap_at={0: b, 200: a, 400: b})
+  drive.run(np.zeros(600), gap_at={0: b, 200: a, 400: b}, clock=clock)
+  assert drive.planner.truck_gap_ok is (b is not None)
   assert drive.d[-1] == at and set(drive.v[-600:]) == {0.0}
 
 
@@ -196,17 +275,22 @@ def test_a_gap_change_at_a_standstill_moves_nothing(a, b):
 def test_after_the_model_stopped_the_truck_at_6_m_it_stays_there(d):
   """Experimental ends the stop far out with the room already given, then Chill takes over at the standstill."""
   drives = [Drive(1, 0.0, d, today=t) for t in (False, True)]
-  drives[0].planner.veh._stop_bonus = 2.0
+  for x in drives:
+    x.run([0.0])                   # SET: starts with nothing
+  drives[0].planner.veh._stop_base = drives[0].planner.veh._stop_bonus = 2.0
   now, today = (x.run(np.zeros(400)) for x in drives)
   assert now.trace == today.trace
 
 
 @pytest.mark.parametrize("a,b", [(4, 1), (1, 4), (2, 4), (1, None)])
 @pytest.mark.parametrize("v_change", [4.0, 2.0, 1.0])
-def test_a_gap_change_while_stopping(a, b, v_change):
+def test_a_gap_change_while_stopping(a, b, v_change, clock):  # noqa: F811
   before = approach(a, 10)
   at = int(np.argmax(np.array(before.v) < v_change))
-  now = Drive(a, 10, 3.0 * 10 + 100 / 3 + 10).run(np.zeros(900), gap_at={at: b})
+  now = Drive(a, 10, 3.0 * 10 + 100 / 3 + 10).run(np.zeros(900), gap_at={at - (100 if b is None else 0): b}, clock=clock)   # lost = unknown after 5 s
+  assert now.planner.truck_gap_ok is (b is not None)
+  steps = np.diff(now.b)[np.array(now.v[:-1]) >= 0.3]      # below it the place of the stop becomes the stop distance
+  assert min(steps) >= -3.0 * DT - 1e-9 and max(steps) <= DT + 1e-9
   print(f"{a}->{b} at {v_change} m/s: stop {now.d[-1]:.2f} m, brake after it {min(now.a[at:]):.2f} ({min(before.a[at:]):.2f})")
   assert now.v[-1] == 0.0 and max(now.a[at:]) < 0.1
   assert min(now.a[at:]) > -1.6 and STOP[min(a, b or 4)] - 0.4 < now.d[-1] < 6.4
@@ -228,12 +312,11 @@ def test_following_above_4_mps_is_bit_identical(gap, v):
 
 
 def test_without_a_lead_nothing_changes():
-  """prob 0: also the fake lead the MPC then uses must not move."""
   now, today = (Drive(1, 0.0, 6.0, today=t) for t in (False, True))
   for x in (now, today):
     x.pl.speed = 1.0
     x.run(np.zeros(400), prob_lead=0.0, v_cruise=25.0)
-  assert max(now.b) > 1.0 and now.trace == today.trace
+  assert set(now.b) == {0.0} and now.trace == today.trace
 
 
 def test_fcw_sees_the_real_distance():

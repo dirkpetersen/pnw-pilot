@@ -27,9 +27,10 @@ stops for a light or a stop line. `ces_events` shows who made the stop: `e2eStop
 
 1. **Speed.** All of it below 2 m/s, nothing above 4 m/s, a straight line between. Above 4 m/s the plan is bit-identical to before. 2 to 6 m/s gave the
    same stops in simulation, but 0.1 to 0.25 m less room at a cut-in.
-2. **Never a step.** It changes with at most 1 m per second, also after a press of the gap button.
-3. **Hard braking.** While openpilot brakes harder than 1 m/s2 it does not grow. A hard stop keeps the full room.
-4. **Too near.** When the lead is nearer than the new stop distance (a cut-in), the change goes away at once, 2 m per metre: at 3 m the plan is the old one.
+2. **Never a step.** The stop distance moves with at most 1 m per second, also after a press of the gap button or a lost setting. It starts at 6 m when
+   openpilot is switched on, goes back to 6 m without a lead, and starts at 6 m behind another car (the lead is 1.5 m nearer than 0.05 s before).
+3. **Hard braking.** While openpilot brakes harder than 1 m/s2 it does not grow. A stop that is hard from the start keeps the full room.
+4. **Too near.** When the lead is nearer than the stop distance in force, the change goes away, 2 m per metre: with setting 1 at 3 m the plan is the old one.
 5. **Standstill.** Below 0.3 m/s it never grows. Behind a stopped car the place where the truck stands is then the stop distance.
    So the truck does not creep up when it stopped at 6 m, and a press of the gap button at a standstill moves nothing. The new setting
    counts from the next time the truck rolls. A short gas press at a standstill makes the truck roll: it can then close up to the new distance.
@@ -40,14 +41,16 @@ stops for a light or a stop line. `ces_events` shows who made the stop: `e2eStop
 
 ## Safety room
 
-- **Danger limit of the solver:** 0.75 of the wanted distance. At a standstill it now starts at 2.5 m real distance with setting 1 (before 4.5 m).
-  The room between the stop and this limit is the same 1.5 m.
+- **Danger limit of the solver:** 0.75 of the wanted distance. At a standstill it now starts at 3.5 m real distance with setting 1 (before 4.5 m):
+  rule 4 is already at work there. The room between the stop and this limit is 0.5 m (before 1.5 m).
 - **Collision warning:** it uses the real distance, not the moved one. It comes at 0.25 m, so 3.75 m are left at setting 1 (before 5.75 m).
 - **Camera error.** The Lightning's lead comes from the camera only. A camera that reads 1 m too far leaves 3 m at setting 1, 2 m too far leaves 2 m.
 - **Camera position (not measured).** openpilot takes 1.52 m from the camera to the front bumper on every car (`RADAR_TO_CAMERA`). On this truck it is
   probably more. Each 0.5 m more makes the real gap 0.5 m smaller than the numbers here, today too. Measure it once with a tape at the first stop.
 
 ## Simulation (`test_stopgap_pnw.py`, no road test)
+
+**The numbers are from the first version (07815ba55). After the review fixes of rules 2 and 4 they are not measured again yet.**
 
 Stop behind a standing car, brakes act at once. In brackets: before.
 
