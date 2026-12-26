@@ -28,7 +28,12 @@ struct CustomReserved4 @0x80ae746ee2596b11 {
 struct CustomReserved5 @0xa5cd762cd951a455 {
 }
 
+# jlswitch2pnw: modeld -> UI (confidence ball) and plannerd (Set Speed Assist), never logged: which model's values are in the modelV2 of this frame.
+# Sent right before it, at every frame, only with JetlinkDrive
 struct CustomReserved6 @0xf98d843bfd7004a3 {
+  frameId @0 :UInt32;               # modelV2.frameId of that frame
+  big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
+  confidence @2 :Float32 = nan;     # with big: CustomReserved15.bigConfidence of the answer in use. NaN: not known
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
@@ -243,6 +248,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   bigShouldStop @17 :Bool;        # jlswitch2pnw
   practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
   timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame (customReserved16), modeld counts the answer's age from it
+  bigConfidence @20 :Float32 = nan;  # jlball2pnw: the confidence ball's value from the big model's own meta, 0 to 1. NaN: not known
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on

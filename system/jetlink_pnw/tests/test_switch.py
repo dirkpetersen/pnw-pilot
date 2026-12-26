@@ -18,6 +18,7 @@ from cereal import car, log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.selfdrive.modeld import modeld as M
 from openpilot.selfdrive.modeld.constants import Plan
@@ -1146,6 +1147,18 @@ def logged(monkeypatch):
   return got
 
 
+def sources(monkeypatch):
+  """jlball2pnw: each customReserved6, with the clock when it went out."""
+  got, real = [], S.ModeldSwitch.__init__
+
+  def init(self, drives):
+    real(self, drives)
+    if drives:
+      self.source_pub = SimpleNamespace(send=lambda dat: got.append((time.monotonic(), messaging.log_from_bytes(dat).customReserved6)))
+  monkeypatch.setattr(S.ModeldSwitch, "__init__", init)
+  return got
+
+
 @pytest.mark.parametrize("fault", ["none", "close", "nan", "practice"])
 @pytest.mark.parametrize("hand_over", ["early", "late"])
 def test_modelv2_is_the_same_bytes_with_the_test_on(monkeypatch, tmp_path, gpu, real_clock, no_rails, fault, hand_over):
@@ -1199,7 +1212,7 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   Params().put_bool("Jetlink", True)
   Params().put_bool("JetlinkDrive", True)
   Params().put_bool("JetlinkSwitchTest", both)
-  seen = logged(monkeypatch)
+  seen, said = logged(monkeypatch), sources(monkeypatch)
   server = Server(fault=lambda frame_id, s: fault if s.frames in (80, 81) and fault != "none" else None)
   with RealPub(monkeypatch, server, tmp_path) as shadow:
     on = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model, pace=.012).run()
@@ -1216,6 +1229,13 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   assert all(max(z) - min(z) < 1e-6 for z in near) and {SMALL, BIG} <= {round(z[0], 3) for z in near}, "and the values of the fades"
   assert all(m.drives for m in seen) and any(m.big for m in seen)
   assert not any(m.practice for m in seen) and not any(m.practice for m in shadow.messages)
+  # jlball2pnw: the meta is the small model's (without_the_big_model), and the big one's confidence goes beside each modelV2, before it
+  models = on.of("modelV2")
+  assert [s.frameId for _, s in said] == [m.frameId for _, m, _ in models] and all(a[0] < b[0] for a, b in zip(said, models, strict=True))
+  conf = {plan: (1 - 1 / (1 + math.exp(-plan))) ** 2 for plan in (SMALL, BIG)}
+  assert any(s.big for _, s in said) and {round(s.confidence, 5) for _, s in said if s.big} == {round(conf[BIG], 5)}
+  assert all(math.isnan(s.confidence) for _, s in said if not s.big)
+  assert {round(model_confidence(m.meta.disengagePredictions), 5) for _, m, _ in models} == {round(conf[SMALL], 5)}
 
 
 def without_the_big_model(d):
@@ -2479,6 +2499,55 @@ def test_only_the_toggle_puts_the_result_into_the_message(monkeypatch, drives):
   known = {m.frameId - n: bool(m.drove >> n & 1) for m in got for n in range(min(4, m.frameId))}
   assert [known[i] for i in range(1, 98)] == [40 <= i <= 84 for i in range(1, 98)]
   assert J.lost()[1] is True, "the sign without PRACTICE"
+
+
+def test_the_source_says_at_each_frame_whose_speed_it_is(monkeypatch):
+  """jlball2pnw: with the frame number of modelV2, the confidence of the answer in use, and as the JL mark: a start by the small model is not the big one."""
+  said = sources(monkeypatch)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  frames(t, pm, 60, bigConfidence=.75)
+  one(t, 61)   # held: the same answer again
+  answer(pm, 62)
+  one(t, 62)
+  monkeypatch.setattr(t.choice, "step", lambda *a: setattr(t.choice, "reason", S.START))
+  one(t, 63)
+  assert t.choice.big and [s.frameId for _, s in said] == list(range(1, 64))
+  assert [s.big for _, s in said] == [False] * (S.GOOD_FRAMES - 1) + [True] * (62 - S.GOOD_FRAMES + 1) + [False]
+  assert [s.confidence for _, s in said if s.big] == pytest.approx([.75] * (61 - S.GOOD_FRAMES + 1) + [math.nan], nan_ok=True)
+
+
+def test_the_source_message_costs_next_to_nothing():
+  """It goes out before modelV2, inside CHOOSE_S."""
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  frames(t, pm, 60, bigConfidence=.75)
+  took = []
+  for i in range(2000):
+    start = time.perf_counter()
+    t.tell_source(i, True)
+    took.append(time.perf_counter() - start)
+  print(f"customReserved6: median {np.median(took) * 1e6:.0f} us, 99 % {np.percentile(took, 99) * 1e6:.0f} us")
+  assert np.median(took) < S.CHOOSE_S / 5
+
+
+def test_a_dry_run_sends_no_source(monkeypatch):
+  opened = []
+  real = S.messaging.pub_sock
+  monkeypatch.setattr(S.messaging, "pub_sock", lambda s: opened.append(s) or real(s))
+  S.ModeldSwitch(False)
+  assert opened == [S.SERVICE]
+
+
+def test_what_cannot_say_that_it_drives_does_not_drive(monkeypatch):
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  frames(t, pm, 60, bigAcceleration=.4)
+  assert t.choice.big
+  t.source_pub = SimpleNamespace(send=lambda dat: 1 / 0)
+  answer(pm, 61, bigAcceleration=.4)
+  assert one(t, 61) == (ACTION.desiredCurvature, ACTION.desiredAcceleration, False) and t.dead and not J.drives()
+  said = []
+  t.source_pub = SimpleNamespace(send=lambda dat: said.append(messaging.log_from_bytes(dat).customReserved6))
+  one(t, 62)
+  assert [(s.frameId, s.big) for s in said] == [(62, False)], "a choice that has ended goes on to say: the small model"
 
 
 def test_a_practice_fault_never_drives():
@@ -3827,6 +3896,13 @@ def test_jetlink_shadowd_sends_each_answer_only_for_the_choice(monkeypatch, tmp_
   assert [m.frameId for m in bus.sent] == list(range(1, 41, 1 if on else 4))
   assert [m.frameId for m in bus.sent if len(m.bigX)] == list(range(1, 41, 4)) and all(m.bigAcceleration > 0 for m in bus.sent)
   assert "the big model runs" in J.READY.read_text()
+
+
+def test_who_reads_the_source():
+  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought."""
+  found = subprocess.run(["git", "grep", "-lE", r"customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR, capture_output=True, text=True, check=True)
+  assert {f for f in found.stdout.split() if "/tests/" not in f} == {
+    "cereal/services.py", "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py"}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():

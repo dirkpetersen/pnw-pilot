@@ -113,6 +113,7 @@ _services: dict[str, tuple] = {
   "customReserved15": (True, 5., 5),  # jetlink2pnw: jetlink_shadowd, every 4th answer of the big model, only while the link is up
   "customReserved8": (True, 5., 1),  # jlswitch2pnw: modeld, which model drives, or WOULD drive; only with JetlinkDrive or JetlinkSwitchTest
   "customReserved7": (False, 20.),  # jlswitch2pnw: jetlink_shadowd's answers for modeld, never logged
+  "customReserved6": (False, 20.),  # jlball2pnw: modeld, whose values are in this modelV2 and the big model's confidence; only with JetlinkDrive
   "customReserved16": (False, 20., None, QueueSize.MEDIUM),  # jetlink2pnw: modeld's warped frame for jetlink_shadowd, never logged
   "radarStatePnw": (True, 20., 5),  # radarvision2pnw: radard's debounced vision-only state, beside radarState
   # mapd2pnw: official pfeiferj mapd v2.0.6 services. Queue size MUST be MEDIUM (2MB) to match the

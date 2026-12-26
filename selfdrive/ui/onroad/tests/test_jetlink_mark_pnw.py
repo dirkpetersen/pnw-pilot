@@ -239,6 +239,7 @@ def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
 
   ball = confidence_ball.ConfidenceBallRenderer()   # its lowest place
   monkeypatch.setattr(ui_state, "started", True)
+  ball._radius = confidence_ball.BIG_RADIUS
   others += drawn(monkeypatch, confidence_ball, ball, screen)
 
   alerts = alert_renderer.AlertRenderer()
@@ -270,15 +271,17 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert, car
   me.close = lambda: None   # for __del__
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
                "jetlink_mark_renderer", "location_services_renderer", "jetlink_lost_renderer", "alert_renderer", "driver_state_renderer"):
-    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), stack_height=stack, box_height=card, police_drawn=False,
-                                      lift=lift, get_alert=lambda sm: alert, warning_active=lambda: False, active=lambda: False))
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), drives=False, stack_height=stack, box_height=card,
+                                      police_drawn=False, lift=lift, get_alert=lambda sm: alert, warning_active=lambda: False, active=lambda: False))
   me._pm = SimpleNamespace(send=lambda *args: None)
   for name in ("_switch_stream_if_needed", "_update_calibration", "_draw_border"):
     monkeypatch.setattr(me, name, lambda *args: None, raising=False)
   monkeypatch.setattr(view.CameraView, "_render", lambda self, rect: None)
   monkeypatch.setattr(view, "rl", SimpleNamespace(Rectangle=rl.Rectangle, begin_scissor_mode=lambda *args: None, end_scissor_mode=lambda: None))
   monkeypatch.setattr(ui_state, "started", True)
+  me.jetlink_mark_renderer.drives = True
   me._render(rl.Rectangle(0, 0, 2160, 1080))
+  assert me.confidence_ball_renderer.big_drives is True, "jlball2pnw: the ball asks the mark"
   assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None) and me.jetlink_mark_renderer.crowded is crowded
   assert {n: 1050 - b for n, b in bottoms.items() if b != 1050} == ({"ces_status_renderer": lift, "everdrive_status_renderer": lift} if lift else {})
   assert order.index("jetlink_mark_renderer") < order.index("alert_renderer")

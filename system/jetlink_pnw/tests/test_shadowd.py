@@ -10,9 +10,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from cereal import messaging
+from cereal import log, messaging
 from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.modeld.fill_model_msg import PublishState, fill_model_msg
+from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.system.jetlink_pnw import adapter as J, shadowd
 from openpilot.system.jetlink_pnw.tests.loopback import BIG, SLACK, SMALL, SPEC, Done, Drive, Server, ShadowProcess, raw_output, wait_for
 
@@ -126,6 +129,33 @@ def frame(frame_id, desire=0, pixels=b""):
   msg.customReserved16 = {"frameId": frame_id, "desire": [float(i == desire and i > 0) for i in range(8)], "trafficConvention": [0., 1.],
                           "actionT": [.3, .4], "vEgo": 20., "frame": pixels}
   return msg.customReserved16
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_the_confidence_is_the_formula_of_the_ball_on_the_big_models_own_meta(seed):
+  """jlball2pnw: against what the ball makes of modeld's modelV2 for the same meta. SLICES is byte for byte what Impala v1.3's ONNX file says."""
+  raw = raw_output(BIG)
+  raw[SPEC.output_slices["meta"]] = np.random.default_rng(seed).normal(-3, 2, 55)
+  small = messaging.new_message("modelV2")
+  fill_model_msg(small, Parser().parse_outputs({k: raw[np.newaxis, v] for k, v in SPEC.output_slices.items()}), log.ModelDataV2.Action(), PublishState(),
+                 1, 1, 1, 0., 0, 0., True)
+  client = Client()
+  client.infer = lambda *a, **kw: raw
+  got = shadowd.Shadow(client, SPEC, J.adapter().model_face()).run(frame(1)).customReserved15
+  assert got.dropReason == "" and got.bigConfidence == pytest.approx(model_confidence(small.modelV2.meta.disengagePredictions), abs=1e-6)
+  assert 0 < got.bigConfidence < 1
+
+
+@pytest.mark.parametrize("meta", [np.zeros(2), np.zeros(20), np.full(55, np.nan), np.full(55, 1.5)])
+def test_a_confidence_that_is_not_known_is_nan(meta):
+  assert np.isnan(shadowd.confidence(meta))
+
+
+def test_no_answer_has_no_confidence():
+  client = Client()
+  client.infer = lambda *a, **kw: raw_output(float("nan"))
+  got = shadowd.Shadow(client, SPEC, J.adapter().model_face()).run(frame(1)).customReserved15
+  assert got.dropReason and np.isnan(got.bigConfidence)
 
 
 def message(frame_id):

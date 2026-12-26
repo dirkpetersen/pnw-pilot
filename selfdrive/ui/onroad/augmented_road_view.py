@@ -100,6 +100,7 @@ class AugmentedRoadView(CameraView):
     # Draw all UI overlays
     self.model_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
+    self.confidence_ball_renderer.big_drives = self.jetlink_mark_renderer.drives  # jlball2pnw
     self.confidence_ball_renderer.render(self._content_rect)  # ball2pnw (right edge, BEHIND ces_status)
     self.speed_limit_renderer.render(self._content_rect)  # mapd2xnor
     # everdrive2pnw: the EverDrive box sits directly BELOW the CES box, so lift CES by its height

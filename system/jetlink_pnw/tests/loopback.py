@@ -40,6 +40,7 @@ def raw_output(plan: float) -> np.ndarray:
   out = np.zeros(18452, np.float32)
   out[SLICES['plan']][:495] = plan
   out[SLICES['action']][:2] = plan
+  out[SLICES['meta']] = plan   # so that each model has its own
   return out
 
 

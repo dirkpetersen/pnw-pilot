@@ -43,6 +43,10 @@ class JetlinkMarkRenderer(Widget):
     self._font = gui_app.font(FontWeight.BOLD)
 
   @property
+  def drives(self) -> bool:
+    return self._filled   # for the confidence ball, so that the two agree
+
+  @property
   def lift(self) -> int:
     return LIFT if self._color is not None and not self.crowded else 0
 

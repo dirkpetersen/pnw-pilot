@@ -4,6 +4,7 @@ It publishes customReserved15 for the log and customReserved7 for modeld's choic
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import os
 import time
+from types import SimpleNamespace
 
 import capnp
 import numpy as np
@@ -11,7 +12,8 @@ import numpy as np
 from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.constants import Plan
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
+from openpilot.selfdrive.modeld.constants import Meta, ModelConstants, Plan
 from openpilot.system.hardware import PC
 from openpilot.system.jetlink_pnw import adapter as J
 from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
@@ -28,6 +30,15 @@ FRAME_TIMEOUT_MS = 1000
 # first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
 ANSWER_S = 2.0
 NO_FRAMES = "no frames, modeld is too late or gave up"
+
+
+def confidence(meta: np.ndarray) -> float:
+  """The confidence ball's value, from the big model's parsed `meta`. NaN: not known, also when the slices do not fit this model."""
+  brake, steer = meta[Meta.BRAKE_DISENGAGE].tolist(), meta[Meta.STEER_OVERRIDE].tolist()
+  if not len(brake) == len(steer) == len(ModelConstants.META_T_IDXS):
+    return float("nan")
+  value = model_confidence(SimpleNamespace(brakeDisengageProbs=brake, steerOverrideProbs=steer))
+  return float("nan") if value is None else value
 
 
 class Shadow:
@@ -106,6 +117,7 @@ class Shadow:
     self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
+    out.bigConfidence = confidence(outputs["meta"][0])
     if self.path:
       out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
     return True

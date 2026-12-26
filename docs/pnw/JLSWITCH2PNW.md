@@ -378,6 +378,7 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
 | CES, set speed logic | read `shouldStop` |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
 | collision warning, leads | the small model's, always. No restart of it is needed |
+| confidence ball | jlball2pnw: while the JL mark is filled it shows the big model's confidence (`customReserved6`, from its own `meta`) and is bigger, 30 px and not 24. A value that is missing, not finite or older than 0.5 s: the small model's, at the old size, with one log line. `modelV2.meta` stays the small model's |
 
 ### How much of its steering arrives
 

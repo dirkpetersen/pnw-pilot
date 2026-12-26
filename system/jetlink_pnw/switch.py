@@ -1,6 +1,6 @@
 """jlswitch2pnw: which model drives, the big one (Jetlink) or the small one. The same code for the dry run (JetlinkSwitchTest: only
 customReserved8, a log, comes out of it) and for the big model that drives (JetlinkDrive: ModeldSwitch.choose() also writes the result into
-modelV2, the only place that does). docs/pnw/JLSWITCH2PNW.md"""
+modelV2, the only place that does, and says so in customReserved6). docs/pnw/JLSWITCH2PNW.md"""
 import math
 import time
 from collections import deque
@@ -15,6 +15,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
 from openpilot.system.jetlink_pnw import adapter as J, tap
 
 SERVICE, ANSWERS = "customReserved8", "customReserved7"
+SOURCE = "customReserved6"   # jlball2pnw: for the confidence ball and Set Speed Assist
 # Jetlink's rules for an answer that is late (jetlink_repo/jetlink/openpilot/model_state.py, HOLD_FRAME to PROVING_FRAMES and _note_hold())
 WAIT_UNTIL_S = 0.046    # wait for the big model until this after the camera's end of frame. The small model's answer is there already
 WAIT_STEP_S = 0.0005    # asleep in between: dmonitoringmodeld needs this core too
@@ -110,6 +111,7 @@ class Answer(NamedTuple):
   eof_ns: int   # the camera's end of its frame
   path: float = 0.0   # path_difference() to the small model's frame before, when it is the answer to that one
   rates: Sequence[float] = ()   # near_rate()
+  confidence: float = math.nan   # of the big model in itself. Nothing here chooses by it
 
 
 def in_time(a: Answer, frame_id: int, now_ns: int) -> bool:
@@ -531,10 +533,11 @@ class ModeldSwitch:
   """modeld's side: read the newest answer, run Choice, log it. `drives`: write its result into modelV2. Never raises. It waits only in wait()."""
   def __init__(self, drives: bool):
     self.drives = drives
-    for service in (SERVICE, ANSWERS):
+    for service in (SERVICE, ANSWERS, *([SOURCE] if drives else [])):
       tap.reserve_queue(service)
     self.sock = messaging.sub_sock(ANSWERS)   # all of them, in order: one that is not seen can hide a bad one
     self.pub = messaging.pub_sock(SERVICE)
+    self.source_pub = messaging.pub_sock(SOURCE) if drives else None
     self.choice, self.loss = Choice(), Loss()
     self.free = self.choice if drives else Choice(gives_up=False)   # what a dry run would do without the pause of RETRY_FRAMES
     self.answer: Answer | None = None   # the newest
@@ -577,6 +580,7 @@ class ModeldSwitch:
     self.asleep = self.awake = 0.0
     self.parked = parked
     if self.dead or self.failed is not None:
+      self.tell_source(frame_id, False)
       return False
     rate = None
     try:
@@ -601,6 +605,7 @@ class ModeldSwitch:
           z[i] = x
         out = model_v2.action
         out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
+        self.tell_source(frame_id, self.choice.big and not self.choice.reason)   # with a reason it only steers, as for the JL mark
       self.waited = time.monotonic() - start - self.asleep
     except Exception as e:
       self.fail(e)
@@ -609,6 +614,18 @@ class ModeldSwitch:
         for i, s in enumerate(rate or ()):   # half of each model is worse than either
           model_v2.orientationRate.z[i] = s
     return self.asleep > 0
+
+  def tell_source(self, frame_id: int, big: bool) -> None:
+    """Before modelV2, so its readers have it with the same frame. An error is one of the choice: what cannot say that it drives does not drive."""
+    if self.source_pub is None:
+      return
+    msg = log.Event.new_message()   # as in log()
+    msg.valid, msg.logMonoTime = True, time.monotonic_ns()
+    s = msg.init(SOURCE)
+    s.frameId, s.big = frame_id, big
+    if big:
+      s.confidence = self.answer.confidence
+    self.source_pub.send(msg.to_bytes())
 
   def fail(self, error: Exception) -> None:
     """The small model drives at this frame, and report() ends the choice."""
@@ -661,7 +678,7 @@ class ModeldSwitch:
       if rates and self.asked is not None and self.asked[0] == r.frameId:
         path = path_difference(rates, *self.asked[1:])
       self.answer = Answer(r.frameId, event.logMonoTime, drop, r.history, practice, r.bigCurvature, r.bigAcceleration, r.bigShouldStop,
-                           r.timestampEof, path, rates)
+                           r.timestampEof, path, rates, r.bigConfidence)
       self.fresh.append(self.answer)
 
   def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:
