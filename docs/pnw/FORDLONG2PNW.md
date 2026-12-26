@@ -1,11 +1,17 @@
 ---
-updated: 2026-07-13          # git-derived; bump when you edit this file
-status: unreviewed     # current | drifted | superseded | unreviewed
+updated: 2026-12-25          # git-derived; bump when you edit this file
+status: superseded     # current | drifted | superseded | unreviewed
 ---
 
 # FORDLONG2PNW — BluePilot highway follow control (LongitudinalExt) on the Lightning
 
-**Status: DEPLOYED on `3devpnw`** (opendbc `master-pnw` `45d5b19c`, pin `e8f35e3e32`; city-hop fix
+**Status: REMOVED on 2026-12-25 by `hwybrake2pnw` (opendbc `2bc8cca8`). The text below is history.** Above 50 mph without a lead the
+follow path stopped all braking: it set a request weaker than -0.75 to 0, and the 3.5 m/s3 rate limit in `carcontroller.py` started
+again from that 0 at each step, so a request of -3.5 sent 0 with the brake bit off. So "genuine braking passes through" (point 1
+below) was wrong. It was active only with openpilot longitudinal and curvature steering, never with angle steering. The Lightning
+now sends one ACC message at every speed.
+
+**Old status:** deployed on `3devpnw` (opendbc `master-pnw` `45d5b19c`, pin `e8f35e3e32`; city-hop fix
 `1fb73dce`, pin `2ce441fb40` — 2026-07-11/12). **Inert until Alpha Longitudinal is ON** (proven by
 test); with Alpha Long OFF the Lightning runs stock ACC + ICBM (see `docs/ICBM2PNW.md` — the
 Alpha-Long toggle is the op-long vs ICBM A/B switch). Attribution: mechanism by **alan-polk**

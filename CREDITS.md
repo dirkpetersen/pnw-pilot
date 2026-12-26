@@ -79,8 +79,7 @@ wherever available.
 - **[@alan-polk](https://github.com/alan-polk)** (BluePilot) — author of `longitudinal_ext.py`
   (lead classification gaining/pacing/trailing, per-state gas/accel shaping, split
   brake/precharge hysteresis, highway speed deadband), ported to PNW as
-  `longitudinal_ext_pnw.py` (fordlong2pnw) with three PNW-specific integration fixes noted
-  in that file.
+  `longitudinal_ext_pnw.py` (fordlong2pnw). No longer in the tree since 2026-12-25 (`hwybrake2pnw`).
 
 ### Conditional Experimental Mode (the concept PNW's CES derives from)
 - **[@FrogAi](https://github.com/FrogAi)** (James, "frogsgomoo") — invented Conditional

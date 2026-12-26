@@ -82,10 +82,8 @@ commaai/openpilot          upstream
 
 ### Ford F-150 Lightning — longitudinal
 
-- **LongitudinalExt highway follow control** — BluePilot's lead-follow shaping (classifies the lead
-  as gaining / pacing / trailing and shapes gas and brake per state, with highway speed deadband).
-  Ships in the tree but is **dormant until the Alpha Longitudinal toggle is on**; with it off the
-  truck keeps stock behavior.
+- **One brake and motor message at every speed** with the Alpha Longitudinal toggle on; with it off the truck keeps stock
+  behavior. (The earlier BluePilot highway follow path was removed on 2026-12-25: it could stop the braking above 50 mph.)
 
 ### Cluster & HUD
 

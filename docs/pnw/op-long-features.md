@@ -71,7 +71,6 @@ fingerprint (ignition cycle).
 | `tight_aggressive_follow` | False | **False (reverted 07-16)** | False | 1.0 s Aggressive T_FOLLOW — disabled on data, plumbing kept |
 | `four_signal_lat` (opendbc) | False | True | True | BP 4-signal lateral (lateral is independent of Alpha Long) |
 | `pc_blend` / `ht_reset` (opendbc) | False | True | True | Ford lateral refinements (embedded in the 4-signal path) |
-| `bp_long_follow` (opendbc) | False | **True** | False | BP LongitudinalExt highway follow shaping (op-long only) |
 
 ---
 
@@ -98,7 +97,7 @@ Rows marked **[long-independent]** behave the same regardless of Alpha Long.
 | **Rain mode** (`RainMode` 0/1/2, ~3/5 mph, `/data/pnw/rain.json`) | ✅ subtracted from VTSC curve targets — **same reduction both cars** | ✅ VTSC path | ✅ ICBM path (tier pushed live ~1 Hz, mid-drive changes work) |
 | **Red-light stop-hold guards / standstill latch / stop-intent fast path / evidence-gated pull-away** | ✅ (these fixed the Tesla red-light lurch) | ✅ | 👻 decisions logged only — stock ACC handles stops natively |
 | **Gentle standstill launch** (standstillsoft, 0.6→2.5 m/s² ramp to 9 mph) | ➖ (`gentle_launch=False`; Tesla launches smoothly) | ✅ planner accel-clip + output bind (rolling-stop jolt fix incl.) | ➖ code lives in the planner path; stock ACC launches itself |
-| **Ford highway follow — BP LongitudinalExt** (gaining/pacing/trailing, >50 mph, `bp_long_used`-gated builder) | ➖ | ✅ actuating with a lead at highway speed; stock builder otherwise (city-hop fix) | ➖ inert (proven by test) |
+| **Ford highway follow, BP LongitudinalExt** (REMOVED 2026-12-25, `hwybrake2pnw`: it stopped braking above 50 mph without a lead) | ➖ | ➖ one ACC message at every speed | ➖ |
 | **fordregen Fix A (long PID damping) + Fix B (regen-bite gas compensation)** | ➖ | ✅ deployed via opendbc pins `1ea6638d`/`3f6fd4b0` — ⚠️ `FORDREGEN2PNW.md` header still says "design only"; the pins supersede it; **live validation pending** | ➖ (op-long actuation-layer only) |
 | **tightfollow (1.0 s Aggressive T_FOLLOW)** | ➖ never applied | ➖ **REVERTED 07-16 on data** (gap got *looser* 1.84→1.92 s, hunting 1.2–3.8 s, aEgo σ 0.221→0.347); flag False, plumbing kept for v2 (~1.15 s, stability-gated, post-filter) | ➖ |
 | **radarless2pnw — VisionLeadFilter (KF on vision lead vLead/aLeadK)** | (present but leads come from radar; vision path is only the dropout fallback — unchanged in normal operation) | ✅ filters the truck's **only** lead path into the MPC — **just shipped 07-18, NOT yet road-validated** | runs, but its lead feeds telemetry/shadow only (Ford ACC uses its own radar) |
@@ -159,7 +158,7 @@ Rows marked **[long-independent]** behave the same regardless of Alpha Long.
 
 **Pros**
 - Everything the Tesla gets: CES mode switching, VTSC/MTSC curve braking with real decel authority,
-  speedadjust, stop-hold/standstill guards, gentle launch, plus BP highway follow shaping and the
+  speedadjust, stop-hold/standstill guards, gentle launch, plus the
   regen Fix A/B damping.
 - The only Lightning mode with **openpilot stop-and-go** and Experimental (e2e) driving.
 - Curve handling is the complete envelope: regen-coast early slowdowns, friction escalation on
@@ -261,7 +260,7 @@ Alpha-Long switch and cannot coexist** —
 | Red-light stop-and-go / standstill guards | ✅ only here | ➖ (stock ACC stops) | Ford radar |
 | Gentle standstill launch | ✅ only here | ➖ (moot) | — |
 | speedadjust (police/limit auto-reduce) | ✅ only here | ➖ (returns unchanged) | no |
-| BP highway follow shaping / fordregen A+B | ✅ only here | ➖ | — |
+| fordregen A+B | ✅ only here | ➖ | — |
 | radarless2pnw vision-lead KF | ✅ (the lead source) | (telemetry only) | replaces radar |
 | tightfollow (T_FOLLOW) | ✅ | ➖ | — |
 | **Stock radar ACC following (1.43 s gap)** | ➖ **destroyed** | ✅ **only here** | **Ford radar** |

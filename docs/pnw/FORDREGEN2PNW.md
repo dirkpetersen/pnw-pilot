@@ -1,5 +1,5 @@
 ---
-updated: 2026-07-18          # git-derived; bump when you edit this file
+updated: 2026-12-25          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
@@ -8,6 +8,10 @@ status: unreviewed     # current | drifted | superseded | unreviewed
 **Status: DESIGN ONLY (2026-07-13). Nothing built, nothing deployed, device untouched.**
 Ford-Lightning-only. Safety envelope (ACCEL_MIN/MAX, MIN_GAS, panda ACCDATA checks) must stay
 unchanged in every option below.
+
+**Correction 2026-12-25:** the BluePilot follow path (`longitudinal_ext_pnw.py`, `bp_long_follow`, `bp_long_used`, the BP
+`create_acc_msg`) that sections 2, 3 and the options describe was removed by `hwybrake2pnw` (opendbc `2bc8cca8`). One ACC message
+(`fordcan.create_acc_msg`) is now sent at every speed. Read those parts as history.
 
 Scope: the *actuation-layer* longitudinal jerk when op-long (Alpha Long ON) follows a lead on the
 highway. This is the highway sibling of the city "hopping like a horse" incident already documented
