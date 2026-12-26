@@ -128,7 +128,7 @@ class Recorder:
     self.boxes = []
 
   def __getattr__(self, name):
-    if name in ("draw_rectangle_rounded", "draw_rectangle_rec"):
+    if name in ("draw_rectangle_rounded", "draw_rectangle_rec", "draw_rectangle_rounded_lines_ex"):
       return lambda rect, *args: self.boxes.append(rect)
     if name == "draw_circle_gradient":
       return lambda x, y, r, *args: self.boxes.append(rl.Rectangle(x - r, y - r, 2 * r, 2 * r))
@@ -146,47 +146,57 @@ def drawn(monkeypatch, module, widget, screen):
 
 @pytest.mark.parametrize("screen", SCREENS)
 def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
+  assert world.mark.lift == 0, "no mark yet: the boxes stay where they are without it"
   color(world)
-  [mark] = drawn(monkeypatch, M, world.mark, screen)
+  [mark, line] = drawn(monkeypatch, M, world.mark, screen)
+  assert (mark.width, mark.height) == (88, 60) and rl.check_collision_recs(mark, line)
+  boxes = rl.Rectangle(screen.x, screen.y, screen.width, screen.height - world.mark.lift)
 
   others = []
   ed = everdrive_status.EverDriveStatusRenderer()
   ed._cached_layout, ed._cached_lines = ("10.8kw", 400.0, 350.0), [("10.8kw", 350.0)]
   ed._cached_banner = ("Generator OFF", 400.0, 350.0, rl.WHITE)
-  others += drawn(monkeypatch, everdrive_status, ed, screen)
+  others += drawn(monkeypatch, everdrive_status, ed, boxes)
 
   for name in ("_cached_layout", "_radar_layout", "_card_layout"):
     for lift in (0.0, ed.stack_height):   # EverDrive hidden, and shown
       ces = ces_status.CesStatusRenderer()
       ces._bottom_offset = lift
       setattr(ces, name, ([], 700.0, 400.0, 100.0, 300.0, 100.0, 300.0) if name == "_card_layout" else ([], 700.0, 200.0, 64, 80))
-      others += drawn(monkeypatch, ces_status, ces, screen)
+      others += drawn(monkeypatch, ces_status, ces, boxes)
 
   ball = confidence_ball.ConfidenceBallRenderer()   # its lowest place
   monkeypatch.setattr(ui_state, "started", True)
   others += drawn(monkeypatch, confidence_ball, ball, screen)
 
   alerts = alert_renderer.AlertRenderer()
-  others += [alerts._get_alert_rect(screen, size) for size in (alert_renderer.AlertSize.small, alert_renderer.AlertSize.mid)]
+  shown = [alerts._get_alert_rect(screen, size) for size in (alert_renderer.AlertSize.small, alert_renderer.AlertSize.mid)]
+  world.mark.small = True
+  small = drawn(monkeypatch, M, world.mark, screen)[0]
 
-  assert len(others) == 2 + 6 + 2 + 2
-  for other in others:
-    assert not rl.check_collision_recs(mark, other), (other.x, other.y, other.width, other.height)
+  assert len(others) == 2 + 6 + 2
+  for box, other in [(mark, o) for o in others] + [(small, o) for o in others + shown]:
+    assert not rl.check_collision_recs(box, other), (other.x, other.y, other.width, other.height)
   # inside the coloured border, whose inner corner is round (AugmentedRoadView._draw_border)
   r = 0.12 * screen.height / 2
   dx, dy = mark.x + mark.width - (screen.x + screen.width - r), mark.y + mark.height - (screen.y + screen.height - r)
-  assert dx > 0 and dy > 0 and dx ** 2 + dy ** 2 < r ** 2
+  assert dy > 0 and max(dx, 0) ** 2 + dy ** 2 < r ** 2
 
 
-def test_the_view_draws_the_mark_before_the_alerts(monkeypatch):
-  """A full-screen alert covers it, and it does not depend on the CES box."""
-  order = []
+@pytest.mark.parametrize("lift, alert", [(0, None), (30, None), (30, "an alert")])
+def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert):
+  """A full-screen alert covers it, it does not depend on the CES box, and only the two boxes make room for it."""
+  order, bottoms = [], {}
+
+  def drawn_in(rect, name):
+    order.append(name)
+    bottoms[name] = rect.y + rect.height
   me = object.__new__(view.AugmentedRoadView)
   me.close = lambda: None   # for __del__
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
                "jetlink_mark_renderer", "location_services_renderer", "jetlink_lost_renderer", "alert_renderer", "driver_state_renderer"):
-    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: order.append(name), stack_height=0.0, police_drawn=False,
-                                      warning_active=lambda: False, active=lambda: False))
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), stack_height=0.0, police_drawn=False,
+                                      lift=lift, get_alert=lambda sm: alert, warning_active=lambda: False, active=lambda: False))
   me._pm = SimpleNamespace(send=lambda *args: None)
   for name in ("_switch_stream_if_needed", "_update_calibration", "_draw_border"):
     monkeypatch.setattr(me, name, lambda *args: None, raising=False)
@@ -194,5 +204,6 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch):
   monkeypatch.setattr(view, "rl", SimpleNamespace(Rectangle=rl.Rectangle, begin_scissor_mode=lambda *args: None, end_scissor_mode=lambda: None))
   monkeypatch.setattr(ui_state, "started", True)
   me._render(rl.Rectangle(0, 0, 2160, 1080))
-  assert order.count("jetlink_mark_renderer") == 1
+  assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None)
+  assert {n: 1050 - b for n, b in bottoms.items() if b != 1050} == ({"ces_status_renderer": lift, "everdrive_status_renderer": lift} if lift else {})
   assert order.index("jetlink_mark_renderer") < order.index("alert_renderer")

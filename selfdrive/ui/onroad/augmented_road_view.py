@@ -108,8 +108,11 @@ class AugmentedRoadView(CameraView):
     # today. Set before the CES draw; the ED box itself draws after it, in the same z-band as CES so an
     # openpilot alert covers it the same way it already covers the CES box.
     self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
-    self.ces_status_renderer.render(self._content_rect)  # ces2xnor
-    self.everdrive_status_renderer.render(self._content_rect)  # everdrive2pnw (lower-right, below CES)
+    # jlmark2pnw: lift is 0 without the "JL" mark (always on the Tesla), so both boxes are then where they were
+    boxes = rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, self._content_rect.height - self.jetlink_mark_renderer.lift)
+    self.ces_status_renderer.render(boxes)  # ces2xnor
+    self.everdrive_status_renderer.render(boxes)  # everdrive2pnw (lower-right, below CES)
+    self.jetlink_mark_renderer.small = self.alert_renderer.get_alert(ui_state.sm) is not None
     self.jetlink_mark_renderer.render(self._content_rect)  # jlmark2pnw (before the alerts: a full-screen one covers it)
     # juiceprice2pnw: the green price banner yields to the red speed-limit warning (drawn above, so read it here)
     self.location_services_renderer.speed_warning_active = self.speed_limit_renderer.warning_active()

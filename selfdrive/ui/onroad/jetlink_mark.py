@@ -1,7 +1,7 @@
-"""jlmark2pnw: a tiny "JL" at the bottom right of the driving screen, with the state of Jetlink (docs/pnw/JETLINK2PNW.md).
+"""jlmark2pnw: a "JL" at the bottom right of the driving screen, with the state of Jetlink (docs/pnw/JETLINK2PNW.md).
 
-It stays in the _MARGIN (40 px) that the CES box, the EverDrive box and the alerts leave free at the bottom, so it needs no
-knowledge of them. A full-screen alert is drawn after it and covers it. Display only: it takes no touches."""
+The view draws the CES box and the EverDrive box `lift` px higher while the mark is there. An alert leaves only _MARGIN (40 px) free at the bottom:
+then the mark is small. A full-screen alert is drawn after it and covers it. Display only: it takes no touches."""
 import time
 
 import pyray as rl
@@ -15,10 +15,10 @@ from openpilot.system.ui.widgets import Widget
 
 REFRESH_S = 1.0
 TEXT = "JL"
-FONT_SIZE = 24   # the CES box uses 48 and 64
-W, H = 44, 30
-RIGHT = 48       # inside the round corner of the coloured border, which covers the square corner
+FONT_SIZE, W, H, LINE = 48, 88, 60, 5   # all halved while an alert is up
+RIGHT = 72       # left of the confidence ball
 BOTTOM = 4
+LIFT = BOTTOM + H + 6 - 40   # 6 px between it and the boxes, which keep 40 px free themselves
 BG = rl.Color(0, 0, 0, 140)   # as the CES box
 COLORS = {
   "runs": rl.Color(60, 230, 90, 255),
@@ -32,8 +32,13 @@ class JetlinkMarkRenderer(Widget):
     super().__init__()
     self._read_at = -1e9
     self._color: rl.Color | None = None   # None: draw nothing
+    self.small = False   # set by augmented_road_view: an alert is up
     self._logged = ""
     self._font = gui_app.font(FontWeight.BOLD)
+
+  @property
+  def lift(self) -> int:
+    return LIFT if self._color is not None else 0
 
   def _update_state(self):
     now = time.monotonic()
@@ -53,7 +58,10 @@ class JetlinkMarkRenderer(Widget):
   def _render(self, rect: rl.Rectangle):
     if self._color is None:
       return
-    box = rl.Rectangle(rect.x + rect.width - RIGHT - W, rect.y + rect.height - BOTTOM - H, W, H)
+    font_size, w, h, line = (n // 2 if self.small else n for n in (FONT_SIZE, W, H, LINE))
+    box = rl.Rectangle(rect.x + rect.width - RIGHT - w, rect.y + rect.height - BOTTOM - h, w, h)
     rl.draw_rectangle_rounded(box, 0.4, 6, BG)
-    size = measure_text_cached(self._font, TEXT, FONT_SIZE)
-    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (W - size.x) / 2, box.y + (H - size.y) / 2), FONT_SIZE, 0, self._color)
+    inner = rl.Rectangle(box.x + line, box.y + line, w - 2 * line, h - 2 * line)   # raylib draws the line outside of it
+    rl.draw_rectangle_rounded_lines_ex(inner, 0.4, 6, line, self._color)
+    size = measure_text_cached(self._font, TEXT, font_size)
+    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, self._color)
