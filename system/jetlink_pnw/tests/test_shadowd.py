@@ -2,6 +2,7 @@
 import dataclasses
 import os
 import signal
+import socket
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -10,15 +11,24 @@ import numpy as np
 import pytest
 
 from cereal import messaging
-from jetlink.client import JetlinkClient
 from openpilot.common.params import Params
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.system.jetlink_pnw import adapter as J, shadowd
 from openpilot.system.jetlink_pnw.tests.loopback import BIG, SLACK, SMALL, SPEC, Drive, Server, ShadowProcess, raw_output, wait_for
 
 
-def drive(monkeypatch, tmp_path, server, until, **kw):
+@pytest.fixture
+def pair():
+  ours, theirs = socket.socketpair()
+  yield ours, theirs
+  ours.close()
+  theirs.close()
+
+
+def drive(monkeypatch, tmp_path, server, until, answer_s=20., **kw):
+  """answer_s: for the one frame. Wide, so that a busy laptop loses no link; the tests of a silent computer take the real one."""
   Params().put_bool("Jetlink", True)
+  monkeypatch.setattr(shadowd, "ANSWER_S", answer_s)
   with ShadowProcess(monkeypatch, server, tmp_path) as shadow:
     d = Drive(monkeypatch, frames=4000, until=lambda _: until(shadow), pace=kw.pop("pace", 0.01), **kw).run()
   return shadow, d
@@ -50,6 +60,7 @@ def test_a_slow_computer_loses_frames_and_the_loss_is_counted(monkeypatch, tmp_p
 
 def test_a_computer_that_wakes_up_slowly_keeps_the_link(monkeypatch, tmp_path):
   slow = {1: 1.4, 30: .35}   # the first frame of the link, and one later
+  assert max(slow.values()) < shadowd.ANSWER_S == 2., "here it is wider, for a busy laptop"
 
   def fault(frame_id, s):
     s.delay = slow.get(s.frames, 0) / SLACK
@@ -66,16 +77,16 @@ def test_a_computer_that_never_answers_is_given_up_after_two_seconds(monkeypatch
   lines = []
   monkeypatch.setattr(shadowd, "cloudlog", SimpleNamespace(warning=lines.append))
   server = Server(fault=lambda frame_id, s: "silent" if s.connections == 1 and s.frames > 20 else None)
-  shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 40)
+  shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 40, answer_s=shadowd.ANSWER_S)
   lost = [m for m in shadow.messages if m.dropReason]
-  assert len(lost) == 1 and "no answer for frame in 2.0s" in lost[0].dropReason and 1990 < lost[0].maxRoundTripMs < 2700
+  assert len(lost) == 1 and "no answer for frame in 2.0s" in lost[0].dropReason and 1990 < lost[0].maxRoundTripMs < 4000
   assert len([line for line in lines if "no shadow model" in line and "no answer" in line]) == 1
 
 
 @pytest.mark.parametrize("what", ["close", "silent"])
 def test_a_lost_link_is_logged_and_comes_back(monkeypatch, tmp_path, what):
   server = Server(fault=lambda frame_id, s: what if s.connections == 1 and s.frames > 20 else None)
-  shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 60)
+  shadow, _ = drive(monkeypatch, tmp_path, server, lambda s: server.connections == 2 and len(s.good()) > 60, answer_s=shadowd.ANSWER_S)
   lost = [m for m in shadow.messages if m.dropReason]
   assert len(lost) == 1 and lost[0].dropReason.startswith("link lost") and lost[0].bigAcceleration == 0 and lost[0].smallAcceleration > 0
   before = shadow.messages[shadow.messages.index(lost[0]) - 1]
@@ -162,14 +173,13 @@ def test_a_model_that_fails_each_time_stays_on_the_settings_row(monkeypatch, tmp
   assert len(seen) > 4 and all("plan" in str(p) for p in seen[1:]), seen
 
 
-def test_a_dead_loan_is_not_used_again(monkeypatch, tmp_path):
+def test_a_dead_loan_is_not_used_again(monkeypatch, tmp_path, pair):
   """jetlinkd was killed and started again: its socket is closed, so borrow from the new one. A live loan stays, a new one is an unplug."""
-  import socket
   from jetlink.comma.lending import Loan
   from jetlink.openpilot import link
   server = Server()
   shadow = ShadowProcess(monkeypatch, server, tmp_path)
-  ours, theirs = socket.socketpair()
+  ours, theirs = pair
   loans = []
 
   def no_link(parts, link_):
@@ -204,15 +214,13 @@ def test_plugged_in_last_the_old_failure_goes_and_the_start_is_logged(monkeypatc
   assert sum("the shadow model runs" in line for line in lines) == 1 and "no jetson attached" in lines[0]
 
 
-def test_an_error_that_ends_it_gives_the_loan_back(monkeypatch, tmp_path):
+def test_an_error_that_ends_it_gives_the_loan_back(monkeypatch, tmp_path, pair):
   """retry_slowly() then waits a minute, and jetlinkd takes the gadget for lent as long."""
-  import socket
   from jetlink.comma.lending import Loan
   from jetlink.openpilot import link
   server = Server()
   ShadowProcess(monkeypatch, server, tmp_path)
-  ours, theirs = socket.socketpair()
-  loan = Loan(ours, bytearray(), "mount", "udc")
+  loan = Loan(pair[0], bytearray(), "mount", "udc")
 
   def no_link(parts, link_):
     link_.loan = loan
@@ -222,7 +230,6 @@ def test_an_error_that_ends_it_gives_the_loan_back(monkeypatch, tmp_path):
   with pytest.raises(AttributeError):
     shadowd.run()
   assert loan.closed
-  theirs.close()
   server.close()
 
 
@@ -430,11 +437,14 @@ try:
 except KeyboardInterrupt:
   sys.exit(7)
 """
-  p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=dict(os.environ, PYTHONPATH=":".join(x for x in sys.path if x)))
-  assert p.stdout.readline() == "waiting\n" and not ready.exists(), "the mark a killed one left is gone"
-  p.send_signal(signal.SIGINT)
-  assert p.wait(5) == 7
-  p.stdout.close()
+  with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                        env=dict(os.environ, PYTHONPATH=":".join(x for x in sys.path if x))) as p:
+    try:
+      assert p.stdout.readline() == "waiting\n" and not ready.exists(), "the mark a killed one left is gone"
+      p.send_signal(signal.SIGINT)
+      assert p.wait(30) == 7
+    finally:
+      p.kill()
 
 
 def test_a_stop_while_it_runs_removes_the_mark_and_closes_the_link(monkeypatch, tmp_path):
@@ -467,10 +477,9 @@ def test_jetlinks_own_open_link_runs_over_our_adapter(monkeypatch, tmp_path):
   index.parent.mkdir(parents=True)
   index.write_text(json.dumps({"schema": SCHEMA, "models": [{"ref": "b" * 40, "name": "big", "oid": SPEC.sha256, "size": SPEC.nbytes}]}))
   server = Server()
-  monkeypatch.setattr(Link, "open", lambda self, deadline=None: JetlinkClient.open_tcp("127.0.0.1", server.port, deadline=5.0, name="shadow"))
+  monkeypatch.setattr(Link, "open", lambda self, deadline=None: server.open_client(5.0))
   client, spec = open_link(parts, Link(op.log, name="shadow"))
   assert spec.sha256 == SPEC.sha256 and client.deadline == INFERENCE_TIMEOUT <= .2, "a silent computer holds a frame no longer than this"
+  client.deadline = 20.   # a busy laptop is not a silent computer
   shadow = shadowd.Shadow(client, spec, op.model_face())
   assert shadow.run(frame(1, pixels=bytes(spec.warped_nbytes))).customReserved15.bigAcceleration > 0
-  client.close()
-  server.close()

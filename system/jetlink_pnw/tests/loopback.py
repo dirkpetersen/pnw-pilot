@@ -46,6 +46,7 @@ def raw_output(plan: float) -> np.ndarray:
 class Server:
   """One connection after another. `fault(frame_id, server)` may say what to do with a frame: None answers it, 'late' answers
   after `delay` (x SLACK), 'silent' never, 'close' drops the link, 'nan' and 'not_finite' answer badly."""
+  running: list['Server'] = []   # not closed yet: conftest.py does it when a test failed
   def __init__(self, spec=SPEC, fault=lambda frame_id, server: None, delay=0.1):
     self.spec, self.fault, self.delay = spec, fault, delay
     self.clients = []
@@ -54,8 +55,12 @@ class Server:
     self.connections, self.frames, self.resets, self.desires, self.images = 0, 0, 0, [], []
     self.thread = threading.Thread(target=self._serve, daemon=True)
     self.thread.start()
+    self.running.append(self)
 
   def close(self):
+    if self not in self.running:
+      return
+    self.running.remove(self)
     self.listener.shutdown(socket.SHUT_RDWR)   # wakes the accept, which a close alone does not
     self.listener.close()
     # and both ends of every connection: the garbage collector reports an open one in the middle of a later test, which then fails
@@ -120,9 +125,13 @@ class Server:
     link.send(P.Msg.INFER_RESP, msg.seq, (P.pack_infer_resp(frame_id, status, 0, 0, 15000), body))
     return True
 
-  def connect(self, should_stop=None):
-    client = JetlinkClient.open_tcp('127.0.0.1', self.port, deadline=INFERENCE_TIMEOUT * SLACK, name='test')
+  def open_client(self, deadline):
+    client = JetlinkClient.open_tcp('127.0.0.1', self.port, deadline=deadline, name='test')
     self.clients.append(client)
+    return client
+
+  def connect(self, should_stop=None):
+    client = self.open_client(INFERENCE_TIMEOUT * SLACK)
     client.hello(timeout=2.0)
     return client, client.ensure_engine(self.spec.sha256, self.spec.nbytes)
 
@@ -290,7 +299,11 @@ class ShadowProcess:
 
   def __enter__(self):
     self.thread.start()
-    wait_for(self.ready.exists)
+    try:
+      wait_for(self.ready.exists)
+    except AssertionError:
+      self.__exit__()   # `with` does not when this fails
+      raise
     return self
 
   def __exit__(self, *exc):
