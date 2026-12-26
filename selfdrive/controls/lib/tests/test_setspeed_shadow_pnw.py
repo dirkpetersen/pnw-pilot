@@ -758,7 +758,7 @@ def test_a_disengagement_is_red_until_the_ball_is_out_of_it_again(way):
   no_lift(s, "disengaged", 60, 1.)
   assert s.red
   no_lift(s, way, 22, .35)
-  assert drive(s, 1, build_sm(conf=.24))[0] == 0. and c.CONF_RED < s.conf.x < c.CONF_RED_END
+  assert not drive(s, 5, build_sm(conf=.24)).any() and c.CONF_RED < s.conf.x < c.CONF_RED_END and s.why == "confidence"
 
 
 @WAYS
@@ -769,7 +769,7 @@ def test_red_while_the_assist_rests_is_not_forgotten(way, hand_over):
   drive(s, 200, big_sm())
   no_lift(s, way, 1 if hand_over else 40, .05, big=not hand_over)
   s.conf.x = .22
-  assert drive(s, 1, big_sm(not hand_over, .22, .22))[0] == 0. and s.red
+  assert not drive(s, 5, big_sm(not hand_over, .22, .22)).any() and s.why == "confidence"
 
 
 @WAYS
@@ -780,7 +780,7 @@ def test_green_while_the_assist_rests_ends_red(way):
   assert s.red
   no_lift(s, way, 60, .95)
   s.conf.x = .24
-  assert drive(s, 1, build_sm(conf=.24))[0] > 0. and not s.red
+  assert drive(s, 5, build_sm(conf=.24))[1:].all() and s.why == "", "the first frame after a rest is always the model's own"
 
 
 @pytest.mark.parametrize("sm_kw, kw, step", [
