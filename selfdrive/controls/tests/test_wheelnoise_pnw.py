@@ -1,6 +1,7 @@
 """wheelnoise2pnw: the smoothed P term of longcontrol on the Lightning (docs/pnw/WHEELNOISE2PNW.md)."""
 import collections
 import json
+import time
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -301,6 +302,13 @@ def test_the_telemetry_is_valid_json_with_a_value_that_is_not_finite(a_target, a
   lc.update(True, cs(a_ego), a_target, False, LIM)
   tele = json.loads(json.dumps(lc.smooth_p_tele(), allow_nan=False))
   assert tele["lpRaw"] is None and tele["lpUsed"] is None and tele["lpOn"] is True
+
+
+def test_the_stamp_is_never_in_the_future():
+  lc = LongControl(make_cp())
+  for _ in range(5000):
+    mono = json.loads(json.dumps(lc.smooth_p_tele()))["lpMono"]
+    assert 0. <= time.monotonic() - mono < 1.
 
 
 def test_the_toggle_acts_at_once_while_the_controller_is_off():

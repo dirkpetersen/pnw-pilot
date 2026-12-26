@@ -340,7 +340,9 @@ def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_
   monkeypatch.setattr(ui_state, "started", True, raising=False)
   mem = {"lpOn": True, "lpMono": T.time.monotonic()}
   monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: mem if key == "SteerLimitStatus" else None))
-  me = SimpleNamespace(_grey_reason={}, _smooth_p_read_at=-1e9, _smooth_p_text_v="", _params=_Params(), _ford_bit_text={},
+  params = _Params({"DisableSmoothSpeedControl": False})
+  params.get = params.vals.get
+  me = SimpleNamespace(_grey_reason={}, _smooth_p_read_at=-1e9, _smooth_p_text_v="", _params=params, _ford_bit_text={},
                        _toggle_defs={"DisableSmoothSpeedControl": (None, None, None, False)})
   for alive, want in ((True, "on"), (False, "error no live state from controlsd")):
     monkeypatch.setattr(ui_state, "sm", SimpleNamespace(alive={"controlsState": alive}))
@@ -349,6 +351,9 @@ def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_
   monkeypatch.setattr(ui_state, "sm", SimpleNamespace(alive={"controlsState": True}))
   T.TogglesLayout._toggle_callback(me, True, "DisableSmoothSpeedControl")
   assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: on, changing", "the tap shows at once"
+  del params.vals["DisableSmoothSpeedControl"]   # a missing or empty file
+  me._smooth_p_read_at = -1e9
+  assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: error status unavailable (OSError)"
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

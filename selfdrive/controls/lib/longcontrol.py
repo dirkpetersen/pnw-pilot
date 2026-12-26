@@ -95,7 +95,7 @@ class LongControl:
   def smooth_p_tele(self) -> dict:
     """wheelnoise2pnw: for SteerLimitStatus. None = not finite, which is no valid JSON. lpMono: the settings row must know how old this is."""
     raw, used = (round(float(p), 4) if math.isfinite(p) else None for p in (self.p_raw, self.pid.p))
-    return {"lpOn": bool(self.smooth_p_on), "lpRaw": raw, "lpUsed": used, "lpMono": round(time.monotonic(), 2)}
+    return {"lpOn": bool(self.smooth_p_on), "lpRaw": raw, "lpUsed": used, "lpMono": time.monotonic()}   # not rounded: never in the future
 
   def update(self, active, CS, a_target, should_stop, accel_limits):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""

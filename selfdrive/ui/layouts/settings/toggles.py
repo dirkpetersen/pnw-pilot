@@ -994,7 +994,9 @@ class TogglesLayout(Widget):
     if now - self._smooth_p_read_at > 2.0:
       self._smooth_p_read_at = now
       try:
-        self._smooth_p_text_v = smooth_p_status_text(self._params.get_bool("DisableSmoothSpeedControl"), ui_state.started,
+        if (disabled := self._params.get("DisableSmoothSpeedControl")) is None:
+          raise OSError("toggle file missing or empty")
+        self._smooth_p_text_v = smooth_p_status_text(disabled, ui_state.started,
                                                      ui_state.sm.alive["controlsState"],
                                                      Params("/dev/shm/params").get("SteerLimitStatus"), time.monotonic())
       except Exception as e:  # the status line must not take the UI down
