@@ -26,7 +26,9 @@ USB_DEVICES = Path("/sys/bus/usb/devices")
 PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0xddcc)} | {(0x0483, 0xdf11)})
 
 READY = Path("/dev/shm/pnw_jetlink_shadow")   # beat() of jetlink_shadowd while it has a link: modeld copies no frame without it
-BEAT_S = 3.0           # longer than one wait for a frame and one ping; older, and its writer is dead or hangs
+BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
+# policy_engine's and the USB controller's switch that keep the comma a USB device, as jetlink-root.sh names them
+USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Path("/sys/devices/platform/soc/a600000.ssusb/usb_compliance_mode")]
 RUNS = "the big model runs"   # the start of the beat() text while answers come and are good; ui_mark() looks for it
 DRAW_CUT = Path("/dev/shm/pnw_jetlink_draw_cut")   # there while the USB-C port's current limit is 0. tmpfs, so gone at a reboot, like the limit
 RETRY_S = 60.0         # after a process of ours failed: manager starts it again at once, twice a second
@@ -262,9 +264,9 @@ def _owner_class():
       if self.why is not None:
         return
       if self.tuned is None:
-        if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT):
-          _log().error("jetlink: `udc apply` failed. Always so on AGNOS 20.8, for ipc_logging/f_fs/log_disable: a debug log switch, the link " +
-                       "does not need it. Only usb_compliance_mode matters to it: `jetlink-root.sh check` must say \"kept a device Y/1\"")
+        # on AGNOS 20.8 it always fails, for a debug log switch that the link does not need. These two are what the link needs
+        if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT) and (kept := [gadget.read(p) for p in USB_KEPT]) != ["Y", "1"]:
+          _log().error("jetlink: `udc apply` failed, the link can come up late or not at all: usb_compliance_mode reads %s, not ['Y', '1']", kept)
         # Jetlink does this and `vm apply` at the end of its step. Not `vm`: it moves openpilot's memory use nearer to its alert
         self.tuned = "usb"
       super().step()

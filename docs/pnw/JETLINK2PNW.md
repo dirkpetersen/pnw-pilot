@@ -28,7 +28,7 @@ Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used
 
 - modeld never reads from the link. msgq has no back pressure: a reader that hangs loses frames.
 - The copy comes after the three messages of the frame. It is skipped when the frame arrived more than 41.5 ms ago (`LATE_S`), and when
-  there is no live `jetlink_shadowd` (its heartbeat file is older than 3 s).
+  there is no live `jetlink_shadowd` (its heartbeat file is older than 4 s).
 - "Arrived" is the camera's time plus the shortest delay seen, so a frame that waited for modeld is already late.
 - The copy goes in pieces of 32 KB, into memory that is used again, and is given up after 5 ms (`COPY_S`), or when the frame is 44 ms old
   (`END_S`), whichever comes first. So 6 ms stay for the message before the next frame at 50 ms. The message (3.1 ms at most
@@ -36,7 +36,7 @@ Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used
 - The whole `send()` is timed. Five frames with more than 5 ms for a copy that was given up, or more than 6 ms for copy and message
   (`SEND_S`), or one error, end the copies until modeld starts again, with one line in the log. A frame starts at 41.5 ms at the latest, so
   each end after 47.5 ms counts. One very slow message can still make modeld late for the next frame: this limit only stops it from going on.
-- 100 copies given up with no frame sent between them end the copies too: near the 44 ms a slow copy is stopped before its 5 ms, so it does
+- When 100 more copies were given up than sent, the copies end too: near the 44 ms a slow copy is stopped before its 5 ms, so it does
   not count above, but it costs time on core 7 at each frame. A frame that is only too old to start costs nothing and never ends the copies.
 - 100 frames in a row (5 s) that are not copied in time give one warning in the log, with the age. A frame that is sent, or a lost link,
   ends the episode.
@@ -117,7 +117,7 @@ A tiny "JL" at the bottom right (comma 3X layout), read once a second (`ui_mark(
 | none | the toggle is off, the car has no Jetlink (Tesla), or the car is not identified yet |
 | green | the link is up and the big model answers. The small model still drives |
 | orange | the link is up, but there are no good answers (dropped, or no frame yet), or the state cannot be read (then one line in the log) |
-| grey | no link: no computer, Jetlink refuses to run, or the last heartbeat is older than 3 s |
+| grey | no link: no computer, Jetlink refuses to run, or the last heartbeat is older than 4 s |
 
 Green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 
@@ -205,7 +205,7 @@ without the correction (tests in `system/jetlink_pnw/tests/`, number 2 in `selfd
 | 4 | 43 + 7 ms was the whole camera frame, counted from the wrong moment; a full `/dev/shm` was a SIGBUS | 35 + 5 ms from the arrival (since the first parked run: start by 41.5, end of the copy by 44 ms), the copy can stop halfway, the memory is taken at the start | `test_a_late_frame...`, `test_a_slow_copy...`, `test_the_queue_has_its_memory...` |
 | 5 | A metered link could carry the download | No model download at all; the list only with `metered=no`, asked before each request | `test_only_a_network_whose_profile...`, `test_the_computer_is_never_asked...` |
 | 6 | The current limit came late, and the gadget was never removed | See "plug in last". The limit stays on purpose | `test_the_current_is_cut_before...`, `test_no_link_unless...`, `test_a_stop_closes_the_link...` |
-| 7 | The ready mark of a killed process stayed | A heartbeat, 3 s | `test_no_copy_without_a_live_shadowd` |
+| 7 | The ready mark of a killed process stayed | A heartbeat, 4 s | `test_no_copy_without_a_live_shadowd` |
 | 8 | manager built `PnwVehicle` four times a second | Once per `CarParams` | `test_the_car_is_looked_at_once...` |
 
 ## The Neon review of 2026-12-25 (of `cdeb711e9`)
@@ -261,7 +261,7 @@ Jetlink v0.11.2 server runs, the model is on it. **Its cable is out.** Read a st
 4. Plug in. The comma must stay on. Within about a minute the row must say "shadow, the small model drives: the big model runs, .. ms".
    Leave it for 10 minutes.
 5. Pull the cable: one `link lost` message, `modelV2` goes on without a gap. Plug in again: back within about a minute.
-6. Kill `jetlink_shadowd` once: `modeldSkipped` and `modelV2` do not change, the row stops saying "runs" within 3 s, and it comes back.
+6. Kill `jetlink_shadowd` once: `modeldSkipped` and `modelV2` do not change, the row stops saying "runs" within 4 s, and it comes back.
 7. Toggle OFF with the cable in: the row says off and "Restart the comma ...", both processes end, `/sys/kernel/config/usb_gadget/jetlink`
    is gone, `/dev/shm/pnw_jetlink_draw_cut` is still there, no `commIssue`, and the comma stays on. Pull the cable.
 8. Only now, once, with the comma's data saved: cable in, reboot. The row must refuse until the cable was out. Note if the comma loses power.

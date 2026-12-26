@@ -20,6 +20,7 @@ FRAME_TIMEOUT_MS = 1000
 # For one frame, send and answer. Jetlink's 0.2 s is for a model that drives. A computer that was idle for some seconds takes 0.2 to 1.4 s for its
 # first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
 ANSWER_S = 2.0
+NO_FRAMES = "no frames, modeld is too late or gave up"
 
 
 class Shadow:
@@ -120,11 +121,12 @@ def answer(shadow: Shadow, sock, pm) -> None:
     dat = sock.receive()
     if dat is None:
       # modeld copies nothing: stopped, always late, or it gave up. Find a dead link now, not at its next frame
-      J.beat("no frames, modeld is too late or gave up")
+      J.beat(NO_FRAMES)
       if not silent:
         cloudlog.warning("jetlink: no frames from modeld")
       silent = True
       shadow.client.ping(timeout=2.0)
+      J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
       continue
     with log.Event.from_bytes(dat) as event:
       msg = shadow.run(event.customReserved16)

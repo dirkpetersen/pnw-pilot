@@ -185,16 +185,21 @@ def test_a_second_jetlinkd_waits_and_says_so(world):
   assert done == []
 
 
-def test_a_failed_udc_apply_is_in_the_drive_log(world, monkeypatch):
+@pytest.mark.parametrize("policy, controller, loud", [("Y", "1", False), ("N", "1", True), ("Y", "0", True), ("Y", None, True)])
+def test_a_failed_udc_apply_is_in_the_drive_log_when_the_link_needs_it(world, monkeypatch, tmp_path, policy, controller, loud):
   from jetlink.comma import root
   o, now, done, _ = world
   now.fails.add("udc apply")
+  monkeypatch.setattr(J, "USB_KEPT", [tmp_path / "policy", tmp_path / "controller"])
+  for path, value in zip(J.USB_KEPT, (policy, controller), strict=True):
+    if value is not None:   # None: it cannot be read
+      path.write_text(value + "\n")
   lines, timeouts, run = [], [], root.run
   monkeypatch.setattr(J, "_log", lambda: SimpleNamespace(warning=lambda *a: None, error=lambda *a: lines.append(a[0])))
   monkeypatch.setattr(root, "run", lambda *a, timeout=root.TIMEOUT: timeouts.append(timeout) or run(*a, timeout=timeout))
   o.step()
   o.step()
-  assert len(lines) == 1 and "udc apply" in lines[0] and done.count("udc apply") == 1 and o.transport is not None
+  assert len(lines) == loud and all("udc apply" in line for line in lines) and done.count("udc apply") == 1 and o.transport is not None
   assert timeouts[done.index("udc apply")] == root.PORT_TIMEOUT, "a stop has 5 s"
 
 

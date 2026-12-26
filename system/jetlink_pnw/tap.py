@@ -21,7 +21,7 @@ SEND_S = 0.006        # copy and message. More counts against SLOW_MAX, so every
 LATE_WARN = 100       # frames in a row not copied in time, 5 s: then the log says it
 CHUNK = 1 << 15       # about 0.15 ms of it
 SLOW_MAX = 5          # frames over COPY_S or SEND_S, then no more shadow frames in this drive
-GIVEN_UP_MAX = 100    # the same for copies given up with no frame sent between them: at END_S they are under COPY_S, and cost core 7 time too
+GIVEN_UP_MAX = 100    # the same when so many more copies were given up than sent: at END_S they are under COPY_S, and cost core 7 time too
 
 
 def reserve_queue() -> None:
@@ -44,7 +44,7 @@ class FrameTap:
     self.skipped = 0
     self.late = 0   # in a row
     self.slow = 0
-    self.given_up = 0   # copies, since the last frame that was sent
+    self.given_up = 0   # copies; each frame sent takes one off, so only more than half of them can reach the limit
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
     self.eof = 0.0
     self.delay = float("inf")
@@ -88,13 +88,13 @@ class FrameTap:
         if 3 * (len(dat) + 16) > SERVICE_LIST[SERVICE].queue_size:   # msgq asserts this, which would kill modeld
           raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
         self.sock.send(dat)
-        self.late = self.given_up = 0
+        self.late, self.given_up = 0, max(0, self.given_up - 1)
       if time.monotonic() - start > limit:
         self.slow += 1
       if self.slow >= SLOW_MAX or self.given_up >= GIVEN_UP_MAX:
         self.sock = None
         cloudlog.error(f"jetlink: {self.slow} frames took over {COPY_S * 1e3:.0f} ms to copy or {SEND_S * 1e3:.0f} to send, " +
-                       f"{self.given_up} copies given up since the last frame sent: no shadow frames this drive")
+                       f"{self.given_up} more copies given up than sent: no shadow frames this drive")
     except Exception:
       self.sock = None
       try:

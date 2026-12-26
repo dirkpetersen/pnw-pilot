@@ -70,7 +70,6 @@ def test_a_computer_that_never_answers_is_given_up_after_two_seconds(monkeypatch
   lost = [m for m in shadow.messages if m.dropReason]
   assert len(lost) == 1 and "no answer for frame in 2.0s" in lost[0].dropReason and 1990 < lost[0].maxRoundTripMs < 2700
   assert len([line for line in lines if "no shadow model" in line and "no answer" in line]) == 1
-  assert shadowd.ANSWER_S < J.BEAT_S, "modeld sees the link as up while a slow frame is out"
 
 
 @pytest.mark.parametrize("what", ["close", "silent"])
@@ -367,6 +366,18 @@ def test_no_frames_from_modeld_is_said_and_not_shown_as_running(monkeypatch, tmp
   monkeypatch.setattr(shadowd, "cloudlog", type("Log", (), {"warning": staticmethod(lines.append)}))
   serve(monkeypatch, tmp_path, [message(1), None, None, None], client)
   assert "no frames" in J.READY.read_text() and J.link_is_up() and len(lines) == 1
+
+
+def test_the_mark_stays_fresh_through_a_ping_and_a_slow_frame(monkeypatch, tmp_path):
+  """The longest time with no beat, and half a second for a busy comma."""
+  assert shadowd.FRAME_TIMEOUT_MS / 1000 + shadowd.ANSWER_S + .5 <= J.BEAT_S
+  done, client = [], Client()
+  client.ping = lambda timeout: done.append("ping")
+  beat = J.beat
+  monkeypatch.setattr(J, "beat", lambda text: (done.append("beat"), beat(text)))
+  serve(monkeypatch, tmp_path, [message(1), None, message(2)], client)
+  assert done[done.index("ping") + 1] == "beat"
+  assert done.count("beat") == 4, "a frame, before and after the ping, a frame"
 
 
 def test_the_usb_reader_keeps_its_cores_and_gets_no_real_time_priority(monkeypatch, tmp_path):

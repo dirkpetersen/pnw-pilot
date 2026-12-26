@@ -247,7 +247,8 @@ def test_the_count_of_late_frames_starts_again_with_the_link(frame_tap, monkeypa
     J.beat("test")
 
 
-def test_only_copies_given_up_in_a_row_end_the_shadow(frame_tap, monkeypatch):
+@pytest.mark.parametrize("given_up, ends", [(9, True), (2, False)])   # of 10 frames
+def test_a_shadow_that_gives_up_most_copies_ends(frame_tap, monkeypatch, given_up, ends):
   """Frames too old to start cost nothing, and a drive has seconds of them."""
   t, sent, send, _, clock = frame_tap
   lines = []
@@ -258,14 +259,16 @@ def test_only_copies_given_up_in_a_row_end_the_shadow(frame_tap, monkeypatch):
     for _ in range(n):
       send(model_s=model_s)
   frames(1000, 1.8, model_s=.045)
-  frames(tap.GIVEN_UP_MAX - 1, 4.9)
-  assert sent == [] and t.sock is not None
-  frames(1, 1.8)
-  frames(tap.GIVEN_UP_MAX - 1, 4.9)
-  assert len(sent) == 1 and t.sock is not None and lines == []
-  frames(10, 1.8, model_s=.045)   # they do not start the count again
-  frames(1, 4.9)
-  assert t.sock is None and t.slow == 0 and len(lines) == 1 and "100 copies given up" in lines[0]
+  assert t.sock is not None and t.given_up == 0
+  for _ in range(1000):   # 8 minutes
+    frames(given_up, 4.9)
+    if t.sock is None:
+      break
+    frames(10 - given_up, 1.8)
+    frames(1, 1.8, model_s=.045)   # it does not start the count again
+  assert (t.sock is None) == ends and t.slow == 0 and len(lines) == ends
+  if ends:
+    assert len(sent) < 20 and "100 more copies given up than sent" in lines[0]
 
 
 def test_frames_that_are_always_late_are_in_the_log_once(frame_tap, monkeypatch):
