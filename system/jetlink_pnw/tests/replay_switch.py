@@ -1,5 +1,5 @@
 """jlswitch2pnw: the choice of switch.py over a recorded shadow drive. Not a test: the data is not in git.
-  replay_switch.py extract.z [--same-frame W] [--practice] [--never-give-up]
+  replay_switch.py extract.z [--same-frame W | --measured] [--practice] [--never-give-up]
 extract.z: zlib(pickle({segment: dict})) of drives/2026-12-25/truck-jetlink-first-drive; only every 4th answer is in it, so:
 - which frames were skipped between two logged answers is taken from the times (the latest ones), their NUMBER is in the log;
 - the big model's values between two logged answers are a straight line; its shouldStop is not in the log, the small model's is used;
@@ -16,6 +16,9 @@ from openpilot.system.jetlink_pnw import switch as S
 
 SENT_MS = 1.5 + 2.4   # from the stamp of modelV2 to the end of the late copy's message
 OVERHEAD_MS = 1.0     # jetlink_shadowd's own work, not measured
+# --measured: ms after the camera's end of frame -> share of the answers that modeld has by then. Truck in Park, quiet laptop, 45 s, 2026-12-25: 880 frames,
+# without the 10 of a practice fault. Each frame is drawn alone, so misses in a row are as rare as chance makes them
+ARRIVED_MS, ARRIVED = (37.0, 38.0, 40.0, 42.0, 44.0, 46.0, 50.0), (0.0, 0.068, 0.799, 0.940, 0.985, 0.991, 1.0)
 
 
 def load(path):
@@ -30,9 +33,10 @@ def load(path):
   return dict(sorted(frames.items())), sorted(answers), lambda at: max(0.0, float(np.interp(at, t, v)))
 
 
-def rebuild(frames, answers, warp_ms):
+def rebuild(frames, answers, warp_ms, measured=False):
   """frame number -> (made at, s; Answer), and the count of skipped frames."""
   made, skipped, last = {}, 0, None
+  rng = np.random.default_rng(0)
   for j in answers:
     t, frame, rtt, history, longest = j[0], j[1], j[2], j[7], j[17]
     values = np.array([j[10], j[11]])
@@ -57,6 +61,8 @@ def rebuild(frames, answers, warp_ms):
       eof = frames[f][0] - frames[f][4] * 1e-3
       sent = frames[f][4] + SENT_MS if warp_ms is None else warp_ms + 2.4
       at = eof + (sent + (longest if n == 0 else rtt) + OVERHEAD_MS) * 1e-3
+      if measured:
+        at = eof + float(np.interp(rng.random(), ARRIVED, ARRIVED_MS)) * 1e-3
       made[f] = at, S.Answer(f, int(at * 1e9), "", max(0, history - (len(group) - 1 - n)), "", float(val[0]), float(val[1]), frames[f][9])
     last = frame, values, j[5]
   return made, skipped
@@ -66,11 +72,14 @@ def main():
   p = argparse.ArgumentParser()
   p.add_argument("extract")
   p.add_argument("--same-frame", type=float, metavar="W", help="early hand-over, the warp ready W ms after the camera's end of frame")
+  p.add_argument("--measured", action="store_true", help="early hand-over, with the arrival times of ARRIVED")
   p.add_argument("--practice", action="store_true")
   p.add_argument("--never-give-up", action="store_true")
   args = p.parse_args()
   frames, answers, speed = load(args.extract)
-  made, skipped = rebuild(frames, answers, args.same_frame)
+  if args.measured:
+    args.same_frame = 0.0   # only "early" from here on
+  made, skipped = rebuild(frames, answers, args.same_frame, args.measured)
   queue = sorted(made.values(), key=lambda x: x[0])
   choice, newest, n = S.Choice(gives_up=not args.never_give_up), None, 0
   why, jumps, ages, late_brake, late_stop, steps, last = Counter(), [], Counter(), 0, 0, [], None

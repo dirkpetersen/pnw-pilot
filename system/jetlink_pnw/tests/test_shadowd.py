@@ -299,7 +299,8 @@ class Bus:
     return None if f is None else f.to_bytes()
 
   def send(self, service, msg):
-    self.sent.append(msg.as_reader().customReserved15)
+    if service == "customReserved15":
+      self.sent.append(msg.as_reader().customReserved15)
 
 
 def serve(monkeypatch, tmp_path, frames, client):

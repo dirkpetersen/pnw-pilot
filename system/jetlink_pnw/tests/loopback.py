@@ -274,10 +274,10 @@ class ShadowProcess:
 
     class Pub:
       def __init__(self, services):
-        assert services == ['customReserved15']
+        assert services == ['customReserved7', 'customReserved15']
 
       def send(_, service, msg):
-        if not self.stopping:   # the end of the test is a lost link too
+        if not self.stopping and service == 'customReserved15':   # the end of the test is a lost link too
           self.messages.append(msg.as_reader().customReserved15)
     monkeypatch.setattr(shadowd, 'messaging', SimpleNamespace(new_message=messaging.new_message, sub_sock=messaging.sub_sock, PubMaster=Pub,
                                                               drain_sock_raw=messaging.drain_sock_raw))

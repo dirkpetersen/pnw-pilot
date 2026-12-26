@@ -70,11 +70,11 @@ def test_modeld_publishes_the_same_bytes_with_any_link(monkeypatch, tmp_path, fa
 
 
 def test_nothing_that_drives_reads_the_shadow_message():
-  """customReserved15 and 16 are named in the shadow's own files and the message definitions, nowhere else in the tree."""
-  found = subprocess.run(["git", "grep", "-lE", "customReserved1[56]", "--", "*.py", "*.cc", "*.h", "*.capnp"], cwd=BASEDIR,
+  """customReserved7, 15 and 16 are named in the shadow's own files and the message definitions, nowhere else in the tree."""
+  found = subprocess.run(["git", "grep", "-lE", "customReserved(7|15|16)", "--", "*.py", "*.cc", "*.h", "*.capnp"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True).stdout.split()
   allowed = {"cereal/log.capnp", "cereal/custom.capnp", "cereal/services.py", "system/jetlink_pnw/shadowd.py", "system/jetlink_pnw/tap.py",
-             "system/jetlink_pnw/switch.py"}   # jlswitch2pnw: with JetlinkDrive only, see test_switch.py
+             "system/jetlink_pnw/measure_early.py", "system/jetlink_pnw/switch.py"}   # jlswitch2pnw: with JetlinkDrive only, see test_switch.py
   assert "cereal/log.capnp" in found and {f for f in found if "/jetlink_pnw/tests/" not in f} <= allowed
   # and what may come back to modeld is only tap.choose(), into the message (test_switch.py)
   assert re.findall(r"\btap\b.*", Path(M.__file__).read_text()) == [
@@ -88,7 +88,7 @@ def test_nothing_that_drives_reads_the_shadow_message():
 
 
 def test_the_frames_are_not_logged_and_the_answers_are():
-  assert SERVICE_LIST["customReserved16"].should_log is False and SERVICE_LIST["customReserved15"].should_log is True
+  assert [SERVICE_LIST[f"customReserved{n}"].should_log for n in (7, 16, 15)] == [False, False, True]
 
 
 def test_off_imports_nothing(monkeypatch):

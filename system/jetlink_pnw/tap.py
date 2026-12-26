@@ -97,7 +97,7 @@ class FrameTap:
       self.early.before(model, inputs, frame_id, v_ego)
 
   def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> None:
-    """Right before modeld publishes the frame. Never raises. Changes model_v2.action with JetlinkDrive, and nothing else ever.
+    """Right before modeld publishes the frame. Never raises. With JetlinkDrive it may put the big model's values into model_v2, and nothing else ever.
     good_run: the small model's good frames in a row."""
     if self.switch is not None:
       cs = sm["carState"]

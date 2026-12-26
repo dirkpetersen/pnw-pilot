@@ -58,6 +58,8 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       got["ids"].append(m.frameId)
     if sm.updated["driverStateV2"]:
       got["dm"].append(sm["driverStateV2"].modelExecutionTime * 1e3)
+    if sm.updated["customReserved15"] and not sm["customReserved15"].dropReason:
+      got["fill"].append(sm["customReserved15"].fillMs)
     if sm.updated["customReserved8"]:
       s = sm["customReserved8"]
       got["choice"].append(s.switchMs)
@@ -91,6 +93,7 @@ def report(name, got) -> None:
   print(line("driver monitoring, execution", got["dm"]))
   print(line("the choice, longest of 4 frames", got["choice"]))
   print(line("... its part before modelV2", got["wait"]))
+  print(line("the big model's modelV2, time to fill it in jetlink_shadowd", got["fill"]))
   print(line("wait for the answer, longest of 4 frames", got["answer wait"]))
   print(line("... its end after the camera's end of frame", got["wait end"]))
   for title, key in (("small model started, age", "submit"), ("warp seen ready, age", "warp"),
@@ -107,14 +110,14 @@ def main() -> int:
   p.add_argument("--block", type=float, default=30.0)
   p.add_argument("--blocks", type=int, default=8)
   args = p.parse_args()
-  sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8"])
+  sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8", "customReserved15"])
   end = time.monotonic() + START_WAIT_S
   while not all(sm.seen.values()) and time.monotonic() < end:
     sm.update(100)
   if not all(sm.seen.values()):
     print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, and is the truck on?")
     return 1
-  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "same frame", "in time", "submit", "warp", "copy", "handed")
+  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "fill", "same frame", "in time", "submit", "warp", "copy", "handed")
   results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
   why = None
   try:

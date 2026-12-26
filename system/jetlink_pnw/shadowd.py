@@ -1,7 +1,7 @@
 """jetlink2pnw: jetlink_shadowd sends modeld's frames to the big model on the computer and logs what it would have done.
 
-It publishes customReserved15, which only modeld's choice between the two models reads (switch.py). It is its own process, so a slow, lost or broken link
-costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
+It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py). It is its own process,
+so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import time
 
 import capnp
@@ -11,8 +11,9 @@ from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.modeld.fill_model_msg import PublishState, fill_model_msg
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.switch import Practice
+from openpilot.system.jetlink_pnw.switch import ANSWERS, Practice
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
@@ -40,6 +41,9 @@ class Shadow:
     self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
     self.path = True     # put the path into the log
+    self.whole = False   # jlswitch2pnw: fill a modelV2 for modeld, into model
+    self.model = b""
+    self.publish_state = PublishState()
     self.longest = 0.0   # round trip in ms, since the last message that was logged
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
@@ -64,7 +68,7 @@ class Shadow:
     self.inputs["action_t"][:] = list(f.actionT)
     if self.history == 0:
       self.prev_action = log.ModelDataV2.Action()
-    raw, start = None, time.perf_counter()
+    raw, start, self.model = None, time.perf_counter(), b""
     try:
       raw = self.client.infer(f.frame, self.packed, f.frameId, reset=self.history == 0)
     except NotFinite:
@@ -95,8 +99,21 @@ class Shadow:
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
+    if self.whole and not self.fill(out, outputs, action, f.frameId):
+      return False
     if self.path:
       out.bigX, out.bigY, out.bigV = path.T.tolist()
+    return True
+
+  def fill(self, out, outputs, action, frame_id: int) -> bool:
+    """The big model's own modelV2, with modeld's code. modeld puts in what belongs to its frame (switch.whole())."""
+    start = time.perf_counter()
+    if not all(np.isfinite(v).all() for k, v in outputs.items() if k != "hidden_state"):
+      return False
+    msg = messaging.new_message("modelV2")
+    fill_model_msg(msg, outputs, action, self.publish_state, frame_id, frame_id, frame_id, 0., 0, 0., True)
+    self.model = msg.to_bytes()
+    out.fillMs = (time.perf_counter() - start) * 1e3
     return True
 
 
@@ -117,14 +134,25 @@ def serve(shadow: Shadow, sock, pm) -> None:
     lost = messaging.new_message("customReserved15", valid=True)
     lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
                              "bad": shadow.bad, "maxRoundTripMs": shadow.longest}
-    pm.send("customReserved15", lost)
+    send(shadow, pm, lost)
     raise
+
+
+def send(shadow: Shadow, pm, msg) -> None:
+  """To modeld first, when it chooses."""
+  if shadow.whole:
+    both = messaging.new_message(ANSWERS, valid=True)
+    both.logMonoTime = msg.logMonoTime   # the age of the answer
+    both.customReserved7.answer = msg.customReserved15
+    both.customReserved7.model = shadow.model
+    pm.send(ANSWERS, both)
+  pm.send("customReserved15", msg)
 
 
 def answer(shadow: Shadow, sock, pm) -> None:
   params = Params()   # jlswitch2pnw
   drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
-  every = drives or test   # modeld needs each answer
+  every = shadow.whole = drives or test   # modeld needs each answer
   practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
   answers, said, silent = 0, None, False
   while True:
@@ -145,7 +173,7 @@ def answer(shadow: Shadow, sock, pm) -> None:
     r = msg.customReserved15
     if every or answers % LOG_EVERY == 0 or r.dropReason != said:
       if practice is None or practice.apply(r):
-        pm.send("customReserved15", msg)
+        send(shadow, pm, msg)
       said, shadow.longest = r.dropReason, 0.0
     answers += 1
     J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")
@@ -163,7 +191,7 @@ def run() -> None:
   link = Link(op.log, name="shadow")
   face = op.model_face()
   sock = messaging.sub_sock("customReserved16", conflate=True, timeout=FRAME_TIMEOUT_MS)
-  pm = messaging.PubMaster(["customReserved15"])
+  pm = messaging.PubMaster([ANSWERS, "customReserved15"])
   parts.progress.clear()
   delay, said, told = RETRY_MIN_S, None, False
   try:
