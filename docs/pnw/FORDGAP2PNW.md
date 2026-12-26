@@ -30,7 +30,8 @@ The planner keeps `T x speed + 6 m`. The gaps are from the simulation (`test_for
 - While openpilot is engaged, a new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds. Simulation at 45, 62 and
   74 mph: 1 to 4 brakes with at most 0.30 m/s2, 4 to 1 accelerates with at most 0.36 m/s2, 4 to 2 with at most 0.34 m/s2; largest jerk 0.16 m/s3,
   also at 1.45 s, where the reaction changes.
-- While openpilot is not engaged, the new setting counts at once. So SET never starts with the shorter gap of before. A short gas press while
+- While openpilot is not engaged, the new setting counts at once. SET reads the setting again at that moment, so it never
+  starts with the shorter gap of before, also when the button was pressed just before. A short gas press while
   engaged keeps the slow change.
 
 ## The personality setting
@@ -69,11 +70,15 @@ Only cars with the capability `truck_gap` do this: the Lightning with openpilot 
 **No value.** The last setting stays for 5 seconds. Then the setting is unknown: openpilot uses setting 3, or 4 when the last one was 4, never a shorter gap.
 It comes in slowly. The comma shows it once per loss and the log has one error line. When the value comes back, it counts again, and the comma shows `Gap n of 4`. At the start the 5 seconds
 begin when the car controller publishes for the first time, or when openpilot is engaged, so a normal start has no error line.
+In Park the camera can sleep, for example while the truck charges with the ignition on. Then the log has one info line. The error line comes only when
+there is still no value 5 seconds after Park.
 
 **The button does nothing.** The first press only shows the bars. When a second press within 3 s does not change the setting in 1 s, the comma shows
 `Gap Button: No Change` and the log has an error line. This is judged only while openpilot is engaged.
 
 A more important alert (for example "Take Control") can cover these texts. They then come again until they were on the screen for 1 second.
+When the driver saw the "unknown" text even for a moment, `Gap n of 4` also comes until it was seen for 1 second. While only the steering is on (MADS),
+there is no text.
 
 **Log.** `ces_events` has `gapSet` (last valid setting, 1 to 4), `gapOk` (false = unknown, null = none seen yet) and `gapT` (T in force, seconds; also on the
 Tesla, there `gapSet` is null). opendbc logs an invalid raw value with its number and a stale frame, at most one line per 10 s;

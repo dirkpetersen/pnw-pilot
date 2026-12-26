@@ -247,13 +247,13 @@ def test_every_other_car_and_stock_acc_are_unchanged(cp):
 @pytest.fixture
 def logs(mocker):
   """fordgap2pnw log lines per level, from both processes."""
-  log = {lv: mocker.patch.object(lp.cloudlog, lv) for lv in ("exception", "error", "warning")}
+  log = {lv: mocker.patch.object(lp.cloudlog, lv) for lv in ("exception", "error", "warning", "info")}
   return lambda level: [c.args[0] for c in log[level].call_args_list if "fordgap2pnw" in str(c.args[0])]
 
 
-def reads(planner, clock, seconds, enabled=False):
+def reads(planner, clock, seconds, enabled=False, parked=False):
   for _ in range(round(seconds * 20)):
-    setting = planner._read_truck_gap(enabled)
+    setting = planner._read_truck_gap(enabled, parked, at_once=False)
     clock.t += DT
   return setting
 
@@ -294,6 +294,49 @@ def test_a_dead_publisher_is_a_lost_value(clock, logs):
   assert reads(planner, clock, 20) == 4 and planner.truck_gap_ok is False and "setting 4" in logs("error")[0]
 
 
+def test_a_silent_camera_in_park_is_no_fault(clock, logs):
+  """Parked and charging: the ignition is on and the car controller publishes, but the camera sleeps."""
+  planner = lp.LongitudinalPlanner(lightning_cp())
+  planner._stopgo_mem = mem = Mem(None)
+  assert reads(planner, clock, 600, parked=True) == 3
+  assert logs("error") == [] and len(logs("info")) == 1
+  reads(planner, clock, 4)                               # out of Park: the camera gets 5 s to wake up
+  mem.gap = 1
+  assert reads(planner, clock, 60) == 1 and logs("error") == []
+  mem.gap = None
+  reads(planner, clock, 20)                              # a loss while driving
+  assert len(logs("error")) == 1 and len(logs("info")) == 1
+  reads(planner, clock, 60, parked=True)                 # the same loss: nothing new
+  assert len(logs("error")) == 1 and len(logs("info")) == 1
+  mem.gap = 2
+  reads(planner, clock, 10)
+  mem.gap = None
+  reads(planner, clock, 20)                              # the next loss
+  assert len(logs("error")) == 2 and len(logs("info")) == 1
+
+
+def test_a_silent_camera_is_a_fault_5_s_after_park(clock, logs):
+  planner = lp.LongitudinalPlanner(lightning_cp())
+  planner._stopgo_mem = Mem(None)
+  reads(planner, clock, 60, parked=True)
+  reads(planner, clock, 4.7)
+  assert logs("error") == []
+  reads(planner, clock, 0.6)
+  assert len(logs("error")) == 1
+  reads(planner, clock, 60)
+  assert len(logs("error")) == 1
+
+
+def test_the_planner_takes_park_from_the_gear(clock, logs):
+  pl, _ = plant(lightning_cp(), 0.0, 60.0, None)
+  for gear, errors in (("park", 0), ("drive", 1)):
+    pl.planner.gear = gear
+    for _ in range(240):
+      pl.step(0.0)
+      clock.t += DT
+    assert len(logs("error")) == errors
+
+
 def test_other_cars_never_read_it(clock):
   planner = lp.LongitudinalPlanner(tesla_cp())
   planner._stopgo_mem = mem = Mem(gap="fail")
@@ -326,9 +369,11 @@ class DelayedBrakes:
   Plant does not set (its own `enabled` is longControlState: off while the driver presses the gas)."""
   def __init__(self, planner, delay):
     self.planner, self.queue, self.engaged = planner, collections.deque([0.0] * delay), True
+    self.gear = "drive"
 
   def update(self, sm):
     sm["selfdriveState"].enabled = self.engaged
+    sm["carState"].gearShifter = self.gear
     self.planner.update(sm)
     self.queue.append(self.planner.output_a_target)
     self.output_a_target = self.queue.popleft()
@@ -429,19 +474,28 @@ def test_from_setting_4_to_a_short_one_makes_no_throttle_step(b, personality, mp
   assert at > 20 and 0.05 < accel.max() < 0.7 and np.abs(jerk).max() < 0.7 and near < 0.5
 
 
+@pytest.mark.parametrize("ticks", [1, 2, 3, 6])
+@pytest.mark.parametrize("phase", range(4))
 @pytest.mark.parametrize("gap", [4, 3])
-def test_set_inside_the_gap_of_the_truck_gives_no_throttle(gap):
-  """Not engaged with setting 1, the driver changes to 4 and presses SET 0.3 s later, 1.38 s + 6 m behind a steady lead."""
+def test_set_inside_the_gap_of_the_truck_gives_no_throttle(gap, phase, ticks):
+  """Not engaged with setting 1, the driver changes to 4 and presses SET 50 to 300 ms later, 1.38 s + 6 m behind a steady lead."""
   v = 65 * MPH
   pl, planner = plant(lightning_cp(), v, 1.38 * v + 6, 1)
   pl.enabled = pl.planner.engaged = False
-  distance_after(pl, v, 40)
+  distance_after(pl, v, 40 + phase)
+  assert planner._stopgo_mem.gets <= 11   # 5 Hz while not engaged
   planner._stopgo_mem.gap = gap
-  distance_after(pl, v, 6)
+  for _ in range(ticks - 1):
+    pl.step(v)
   pl.enabled = pl.planner.engaged = True
   pl.distance_lead, pl.distance, pl.speed, pl.acceleration = 1.38 * v + 6, 0.0, v, 0.0
-  accel = [pl.step(v)["acceleration"] for _ in range(40)]
+  accel = [pl.step(v)["acceleration"]]
+  assert planner.t_follow == pytest.approx(T[gap])
+  accel += [pl.step(v)["acceleration"] for _ in range(39)]
   assert max(accel) < 0.02 and planner.t_follow == pytest.approx(T[gap])
+  planner._stopgo_mem.gap = 1            # from now on slowly
+  distance_after(pl, v, 10)
+  assert planner.t_follow > T[gap] - 0.2 * 10 * DT - 1e-6
 
 
 @pytest.mark.parametrize("a,b", [(1, 4), (4, 1)])
@@ -584,7 +638,7 @@ def run_presses(cp, alpha_long, frozen=False):
       ci.CS.gap_setting = 1
     ci.apply(structs.CarControl().as_reader(), int((t + 1) * 1e9))
     if i % 5 == 0:
-      planner_saw.append(planner._read_truck_gap(True))
+      planner_saw.append(planner._read_truck_gap(True, False, at_once=False))
     text = shown_text(sd, i, [{"pressed": bool(be.pressed), "type": str(be.type)} for be in cs.buttonEvents])
     if text is not None:
       texts.append((t, text))
@@ -773,6 +827,64 @@ def test_a_text_that_is_covered_after_a_moment_comes_again(sd, clock):
   drive(sd, clock, 0.3)
   drive(sd, clock, 5, also=[EventName.steerSaturated])
   assert texts(drive(sd, clock, 15)) == [UNKNOWN]
+
+
+def run_until_unknown_is_shown_for(sd, clock, seconds):
+  sd.latstat_mem.gap = 1
+  drive(sd, clock, 1)
+  sd.latstat_mem.gap = None
+  while drive(sd, clock, 0.01) == []:
+    pass
+  drive(sd, clock, seconds - 0.01)
+
+
+@pytest.mark.parametrize("seconds", [0.01, 0.8])
+def test_a_short_look_at_unknown_is_enough_to_show_its_end(sd, clock, seconds):
+  """Neon 2026-12-25, scenario A: covered by "Take Control" before 1 s, and the value returns behind it."""
+  run_until_unknown_is_shown_for(sd, clock, seconds)
+  sd.latstat_mem.gap = 1
+  drive(sd, clock, 4, also=[EventName.steerSaturated])
+  assert texts(drive(sd, clock, 10)) == ["Gap 1 of 4"]
+  sd.latstat_mem.gap = 2                                  # told: a later change is an ordinary one again
+  sd.active = False
+  assert drive(sd, clock, 2) == []
+  sd.active = True
+  assert drive(sd, clock, 5) == []
+
+
+def test_a_short_look_at_unknown_and_a_return_while_not_engaged(sd, clock):
+  """Scenario B: the brake after 0.8 s, the value returns, SET."""
+  run_until_unknown_is_shown_for(sd, clock, 0.8)
+  sd.active, sd.latstat_mem.gap = False, 1
+  assert drive(sd, clock, 1) == []
+  sd.active = True
+  assert texts(drive(sd, clock, 10)) == ["Gap 1 of 4"]
+
+
+def test_the_end_of_unknown_comes_until_it_was_shown_for_1_s(sd, clock):
+  run_until_unknown_is_shown_for(sd, clock, 2)
+  sd.latstat_mem.gap = 1
+  while drive(sd, clock, 0.01) == []:
+    pass
+  drive(sd, clock, 0.3)
+  sd.active, sd.latstat_mem.gap = False, 2
+  drive(sd, clock, 2)
+  sd.active = True
+  assert texts(drive(sd, clock, 10)) == ["Gap 2 of 4"]
+
+
+def test_a_change_while_only_the_steering_is_on_is_not_shown(sd, clock):
+  drive(sd, clock, 1)
+  sd.active, sd.test_lateral_only, sd.latstat_mem.gap = False, True, 2
+  assert drive(sd, clock, 5) == []
+
+
+def test_no_change_does_not_make_the_next_setting_a_text_that_must_be_seen(sd, clock):
+  drive(sd, clock, 1)
+  assert texts(drive(sd, clock, 6, (1.0, 2.0))) == ["Gap Button: No Change"]
+  sd.latstat_mem.gap = 4
+  drive(sd, clock, 5, also=[EventName.steerSaturated])
+  assert drive(sd, clock, 10) == []
 
 
 def test_the_second_text_also_comes_again_when_it_is_covered(sd, clock):

@@ -859,9 +859,11 @@ class SelfdriveD:
     self.AM.process_alerts(self.sm.frame, clear_event_types)
     if self.truck_gap_pending and self.AM.current_alert.alert_text_1 == self.truck_gap_pending:
       self.truck_gap_shown_n += 1
+      if self.truck_gap.unknown:
+        self.truck_gap_told_unknown = True   # one frame of "unknown" is enough: its end must then be shown too
       if self.truck_gap_shown_n >= TRUCK_GAP_SHOWN_FRAMES:
         if self.truck_gap_pending != TRUCK_GAP_NO_CHANGE:
-          self.truck_gap_told_unknown = self.truck_gap.unknown
+          self.truck_gap_told_unknown = self.truck_gap.unknown   # False: "Gap n of 4" was on the screen for 1 s
         self.truck_gap_pending = ""
 
   def publish_selfdriveState(self, CS):
@@ -1166,7 +1168,7 @@ class SelfdriveD:
                      f"{'unknown' if gap.unknown else 'valid'})")
     if pending != self.truck_gap_pending:
       self.truck_gap_pending, self.truck_gap_shown_n = pending, 0
-    text = text or (pending if self.active else "")
+    text = (text or pending) if self.active else ""   # not with the steering alone (MADS): it would come up after SET
     if text:
       self.truck_gap_text = text
       self.events.add(EventName.personalityChanged)

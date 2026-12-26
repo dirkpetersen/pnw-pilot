@@ -4,7 +4,7 @@ import time
 import numpy as np
 
 import cereal.messaging as messaging
-from cereal import log
+from cereal import car, log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -17,7 +17,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCController  # vtsc
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap  # standstillsoft2pnw
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
@@ -126,6 +126,9 @@ class LongitudinalPlanner:
 
     self.truck_gap = TruckGap(time.monotonic())   # fordgap2pnw: the truck's own gap setting (1 to 4)
     self._truck_gap_tick = 0
+    self._truck_gap_enabled = False          # enabled at the last tick
+    self._truck_gap_park_t = -math.inf       # last read in Park
+    self._truck_gap_fault: str | None = None  # how this loss was logged: "info" (Park) or "error"
     self.t_follow: float | None = None     # the T_FOLLOW given to the MPC, for the log
 
     self.a_desired = init_a
@@ -225,20 +228,32 @@ class LongitudinalPlanner:
     """fordgap2pnw: False = the truck's setting is unknown, None = none seen yet (start, or another car)."""
     return False if self.truck_gap.unknown else None if self.truck_gap.last is None else True
 
-  def _read_truck_gap(self, enabled: bool) -> int | None:
-    """fordgap2pnw: the gap setting in force, read at 5 Hz; None on every other car. Every change is logged."""
+  def _read_truck_gap(self, enabled: bool, parked: bool, at_once: bool) -> int | None:
+    """fordgap2pnw: the gap setting in force, read at 5 Hz (at_once: now); None on every other car. Every change is logged.
+    In Park the camera can sleep (charging with the ignition on): no value is a fault only after _TRUCK_GAP_LOST_S out of Park."""
     if not self.veh.truck_gap:
       return None
     self._truck_gap_tick += 1
     gap = self.truck_gap
-    if self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1:
+    if self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1 and not at_once:
       return gap.setting
     before = (gap.last, gap.unknown)
     gap.read(self._stopgo_mem, started=enabled)
-    if (gap.last, gap.unknown) != before:
-      if gap.unknown:
-        cloudlog.error(f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}")
-      else:
+    now = time.monotonic()
+    if parked:
+      self._truck_gap_park_t = now
+    if gap.unknown:
+      fault = "error" if now - self._truck_gap_park_t >= _TRUCK_GAP_LOST_S else "info"
+      if self._truck_gap_fault not in (fault, "error"):
+        self._truck_gap_fault = fault
+        text = f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}"
+        if fault == "error":
+          cloudlog.error(text)
+        else:
+          cloudlog.info(f"{text}; in Park or just out of it, no fault yet")
+    else:
+      self._truck_gap_fault = None
+      if (gap.last, gap.unknown) != before:
         cloudlog.warning(f"fordgap2pnw: truck gap setting {gap.last} (was {f'unknown, last one {before[0]}' if before[1] else before[0]})")
     return gap.setting
 
@@ -377,8 +392,12 @@ class LongitudinalPlanner:
     personality = sm['selfdriveState'].personality
     # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
     enabled = bool(sm['selfdriveState'].enabled)
+    # SET: read the setting now and start at its T, also when it changed just before
+    just_set = enabled and not self._truck_gap_enabled
+    self._truck_gap_enabled = enabled
+    parked = sm['carState'].gearShifter == car.CarState.GearShifter.park
     t_follow_override = self.veh.truck_gap_t_follow(
-      self._read_truck_gap(enabled), personality,
+      self._read_truck_gap(enabled, parked, at_once=just_set), personality,
       # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
       # lead frozen in place and the gate would hold the tightened target on stale data until the
       # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
@@ -388,7 +407,7 @@ class LongitudinalPlanner:
       baseline=get_T_FOLLOW(personality),
       dt=self.dt,
       # enabled, not longActive: a short gas press must not let a new setting jump
-      active=enabled,
+      active=enabled and not just_set,
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
