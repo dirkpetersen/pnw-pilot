@@ -17,9 +17,11 @@ brake: see `JLSWITCH2PNW.md`. All on this page is about the shadow.
 
 1. modeld runs the small model and publishes, as before. Then `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
    frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work, no wait.
-2. `jetlink_shadowd` (`shadowd.py`), its own process on cores 0 to 3 without real-time priority, takes the newest frame, sends it over
+2. `jetlink_shadowd` (`shadowd.py`), its own process on core 5 without real-time priority, takes the newest frame, sends it over
    the link, waits at most 2 s (`ANSWER_S`), and logs `customReserved15`. Jetlink's own limit of 0.2 s is for a model that drives: a computer that was
    idle takes 0.2 to 1.4 s for its first frame, so after one loss the shadow never came back (in the truck, 2026-12-25).
+   Core 5 (`take_core()`, since 2026-12-26) is faster than 0 to 3 and has only plannerd and radard, at real-time priority, mostly after `modelV2`. It is checked with the
+   first answer and once a minute, for all threads. When the core is offline or the call fails, an error line says so and it uses cores 0 to 3.
 3. `jetlinkd` (`adapter.py`) holds the USB port and its current limit. Only `adapter.py`, `shadowd.py` and the tests import Jetlink.
 
 Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used: they run one model per frame, not two. Nothing in
@@ -203,7 +205,7 @@ without the correction (tests in `system/jetlink_pnw/tests/`, number 2 in `selfd
 
 | # | What was wrong | Now | Test |
 |---|----------------|-----|------|
-| 1 | The shadow's USB reader gave itself `SCHED_FIFO` 51 on all cores, above `dmonitoringmodeld` | `keep_the_reader_down()`: it stays on cores 0 to 3, normal priority | `test_the_usb_reader_keeps_its_cores...` (the real `FfsTransport`) |
+| 1 | The shadow's USB reader gave itself `SCHED_FIFO` 51 on all cores, above `dmonitoringmodeld` | `keep_the_reader_down()`: it stays on the process's cores, normal priority | `test_the_usb_reader_keeps_its_cores...` (the real `FfsTransport`) |
 | 2 | The toggle read `started` from a message that may never have come | `deviceState` must be alive, and the car at standstill | `test_jetlink_restarts_openpilot_only_in_park...` |
 | 3 | A stop in a drive held manager for up to 10 s, and a USB device that left looked like a panda | `JetlinkProcess` never waits; a device that is gone is skipped | `test_manager_never_waits...`, `test_a_device_that_leaves...` |
 | 4 | 43 + 7 ms was the whole camera frame, counted from the wrong moment; a full `/dev/shm` was a SIGBUS | 35 + 5 ms from the arrival (since the first parked run: start by 41.5, end of the copy by 44 ms), the copy can stop halfway, the memory is taken at the start | `test_a_late_frame...`, `test_a_slow_copy...`, `test_the_queue_has_its_memory...` |

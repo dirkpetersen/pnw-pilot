@@ -419,6 +419,39 @@ def test_the_usb_reader_keeps_its_cores_and_gets_no_real_time_priority(monkeypat
     os.sched_setaffinity(0, before)
 
 
+@pytest.mark.parametrize("fault", ["", "offline", "does nothing"])
+def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fault):
+  lines, masks = [], {t: set(range(8)) for t in map(int, os.listdir("/proc/self/task"))}
+
+  def put(thread, wanted):
+    if wanted == {shadowd.CORE} and fault == "offline":
+      raise OSError(22, "Invalid argument")
+    if wanted != {shadowd.CORE} or not fault:
+      masks[thread] = wanted
+  monkeypatch.setattr(shadowd, "PC", False)
+  monkeypatch.setattr(shadowd, "os", SimpleNamespace(listdir=lambda path: [str(t) for t in masks], sched_setaffinity=put, sched_getaffinity=masks.get))
+  monkeypatch.setattr(shadowd, "cloudlog", SimpleNamespace(warning=lambda x: lines.append(("ok", x)), error=lambda x: lines.append(("bad", x))))
+  shadowd.take_core()
+  assert set(map(frozenset, masks.values())) == {frozenset(shadowd.SLOW_CORES if fault else {shadowd.CORE})}
+  assert [kind for kind, _ in lines] == ["bad" if fault else "ok"]
+  shadowd.take_core()
+  assert len(lines) == (2 if fault else 1), "it tries again, and says nothing when all is well"
+  masks[-1] = set(range(8))   # a new thread, or the core was offline
+  shadowd.take_core()
+  assert masks[-1] == (shadowd.SLOW_CORES if fault else {shadowd.CORE}), "each thread"
+  fault = ""   # the core is there now
+  shadowd.take_core()
+  assert set(map(frozenset, masks.values())) == {frozenset({shadowd.CORE})}
+
+
+def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):
+  taken = []
+  monkeypatch.setattr(shadowd, "take_core", lambda: taken.append(1))
+  monkeypatch.setattr(shadowd, "CORE_EVERY", 2)
+  serve(monkeypatch, tmp_path, [message(n) for n in range(1, 6)], Client())
+  assert len(taken) == 3, "answers 1, 3 and 5"
+
+
 def test_sigint_ends_it_and_removes_the_mark(tmp_path):
   """manager's stop. It waits for a computer that is not there."""
   ready = tmp_path / "ready"

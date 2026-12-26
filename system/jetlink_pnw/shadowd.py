@@ -2,6 +2,7 @@
 
 It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py). It is its own process,
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
+import os
 import time
 
 import capnp
@@ -9,15 +10,18 @@ import numpy as np
 
 from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
-from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.modeld.constants import Plan
+from openpilot.system.hardware import PC
 from openpilot.system.jetlink_pnw import adapter as J
 from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
 LOG_EVERY = 4       # answers: 5 Hz
+CORE = 5            # a fast one. plannerd and radard have it at real-time priority, but mostly after modelV2, when no frame is on the link
+SLOW_CORES = {0, 1, 2, 3}   # else. Never modeld's 7 or camerad's 6
+CORE_EVERY = 1200   # answers: about a minute
 FRAME_MS = 50.0
 FRAME_TIMEOUT_MS = 1000
 # For one frame, send and answer. Jetlink's 0.2 s is for a model that drives. A computer that was idle for some seconds takes 0.2 to 1.4 s for its
@@ -107,6 +111,40 @@ class Shadow:
     return True
 
 
+def cores(wanted: set[int] | None = None) -> set[int]:
+  """Those that any thread of this process may use, after they all got `wanted`."""
+  found = set()
+  for thread in map(int, os.listdir("/proc/self/task")):
+    try:
+      if wanted:
+        os.sched_setaffinity(thread, wanted)
+      found |= os.sched_getaffinity(thread)
+    except ProcessLookupError:
+      pass   # this thread has just ended
+  return found
+
+
+def take_core() -> None:
+  """All threads on CORE. It can be offline at the start, and when it goes offline the kernel gives them every core, so this is checked again and again."""
+  if PC:
+    return
+  why = ""
+  try:
+    if cores() == {CORE}:
+      return
+    if (now := cores({CORE})) == {CORE}:
+      cloudlog.warning(f"jetlink: jetlink_shadowd and its USB reader are on core {CORE}")
+      return
+    why = f"it reads back {sorted(now)}"
+  except OSError as e:
+    why = str(e)
+  try:
+    now = sorted(cores(SLOW_CORES))
+  except OSError as e:
+    now = f"unknown ({e})"
+  cloudlog.error(f"jetlink: core {CORE} cannot be used ({why}). jetlink_shadowd may use cores {now}: more answers will be late")
+
+
 def keep_the_reader_down() -> None:
   """Jetlink's USB reader thread gives itself SCHED_FIFO 51 on every core, made for a model that drives. That is above dmonitoringmodeld
   (5) and equal to plannerd. Here it keeps this process's cores and no real-time priority: a late answer only makes the log worse."""
@@ -165,13 +203,15 @@ def answer(shadow: Shadow, sock, pm) -> None:
       if practice is None or practice.apply(r):
         send(shadow, pm, msg)
       said, shadow.longest = r.dropReason, 0.0
+    if answers % CORE_EVERY == 0:
+      take_core()   # with the first answer too: now the USB reader is there
     answers += 1
     J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")
 
 
 def run() -> None:
   J.READY.unlink(missing_ok=True)   # a killed one leaves it
-  set_core_affinity([0, 1, 2, 3])   # off modeld's core
+  take_core()
   keep_the_reader_down()
   from jetlink.comma import lending
   from jetlink.openpilot.link import Link, open_link
