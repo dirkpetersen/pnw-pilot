@@ -26,13 +26,17 @@ Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used
 ### Why the link cannot hold modeld back
 
 - modeld never reads from the link. msgq has no back pressure: a reader that hangs loses frames.
-- The copy comes after the three messages of the frame. It is skipped when the frame arrived more than 42 ms ago (`LATE_S`), and when
+- The copy comes after the three messages of the frame. It is skipped when the frame arrived more than 41.5 ms ago (`LATE_S`), and when
   there is no live `jetlink_shadowd` (its heartbeat file is older than 3 s).
 - "Arrived" is the camera's time plus the shortest delay seen, so a frame that waited for modeld is already late.
-- The copy goes in pieces of 32 KB, into memory that is used again, and is given up after 5 ms (`COPY_S`). What follows it (the message,
-  about 0.5 ms on the laptop) cannot be stopped halfway. The whole `send()` is timed: five frames over 5 ms, or one error, end the copies
-  until modeld starts again, with one line in the log. 42 + 5 = 47 of the 50 ms of a camera frame.
-- 100 frames in a row (5 s) that are too old to copy give one warning in the log, with the age. A frame that is sent ends the episode.
+- The copy goes in pieces of 32 KB, into memory that is used again, and is given up after 5 ms (`COPY_S`), or when the frame is 44 ms old
+  (`END_S`), whichever comes first. So 6 ms stay for the message before the next frame at 50 ms. The message (3.1 ms at most
+  on the comma, parked) cannot be stopped halfway.
+- The whole `send()` is timed. Five frames with more than 5 ms for a copy that was given up, or more than 6 ms for copy and message
+  (`SEND_S`), or one error, end the copies until modeld starts again, with one line in the log. A frame starts at 41.5 ms at the latest, so
+  each end after 47.5 ms counts. One very slow message can still make modeld late for the next frame: this limit only stops it from going on.
+- 100 frames in a row (5 s) that are not copied in time give one warning in the log, with the age. A frame that is sent, or a lost link,
+  ends the episode.
 - A frame that does not fit the queue ends the copies too. msgq would abort modeld.
 - The queue's 2 MB in `/dev/shm` are taken at the start. If they are not there, there is no tap, and the log says so.
 
@@ -48,15 +52,22 @@ Measured onroad in Park, 160 to 240 frames each:
 | `driverStateV2` execution time, at 20 Hz | | 27.7 ms | 29.1 ms |
 
 No frame was dropped. `LATE_S` was 35 ms from the arrival, and the small model alone needs about that. So the tap skipped **every** frame,
-and the log did not say so. Now the limit is 42 ms: the longest time above is 40.6 ms from the arrival. The log now says it when frames are
-skipped for 5 s. **The copy itself has still not run on the comma**, so its time and its effect on `driverStateV2` are not measured.
+and the log did not say so. Now a copy may start until 41.5 ms and must end by 44 ms: the longest time above is 40.6 ms from the arrival.
+
+The copy alone was measured the same day, parked, on core 7 at normal priority (384 KB from GPU memory, in pieces of 32 KB): shortest 1.66,
+median 1.79, 90 % under 1.97, longest 2.54 ms. The message (build and
+write to `/dev/shm`, 150 times, the same conditions): shortest 0.40, median 0.64, 90 % under 0.89, 99 % under 1.30, longest 3.08 ms.
+
+The longest measured times together end the tap at 40.6 + 2.5 + 3.1 = 46.2 ms. A copy that ends just in time, with the longest message, ends it
+at 44 + 3.1 = 47.1 ms. **Not measured:** while driving with the recorder on, a hot comma, all of it inside modeld, and the effect on
+`driverStateV2`.
 
 ### Cost
 
 | What | Laptop (i7-1360P), 2026-12-25 | Comma |
 |------|-------------------------------|-------|
 | `tap.send()` in modeld, no link | 2 to 4 us | to measure |
-| `tap.send()` in modeld, one frame | median 0.1 to 1 ms, 99 % under 2 ms | **estimate 3 to 4 ms** on core 7: 2.9 ms is Jetlink's own measurement of reading this frame from the GPU's uncached memory on this chip |
+| `tap.send()` in modeld, one frame | median 0.1 to 1 ms, 99 % under 2 ms | parked: the copy median 1.8 ms, longest 2.5; the message median 0.6 ms, longest 3.1 |
 | `jetlink_shadowd` | 3 to 5 % of one core, 77 MB (over TCP, not USB) | to measure |
 | `jetlinkd` | 47 MB after its imports | to measure |
 | `/dev/shm` | 2.3 MB (frame queue 2 MB, log queue 0.25 MB) | the same |
@@ -184,7 +195,7 @@ without the correction (tests in `system/jetlink_pnw/tests/`, number 2 in `selfd
 | 1 | The shadow's USB reader gave itself `SCHED_FIFO` 51 on all cores, above `dmonitoringmodeld` | `keep_the_reader_down()`: it stays on cores 0 to 3, normal priority | `test_the_usb_reader_keeps_its_cores...` (the real `FfsTransport`) |
 | 2 | The toggle read `started` from a message that may never have come | `deviceState` must be alive, and the car at standstill | `test_jetlink_restarts_openpilot_only_in_park...` |
 | 3 | A stop in a drive held manager for up to 10 s, and a USB device that left looked like a panda | `JetlinkProcess` never waits; a device that is gone is skipped | `test_manager_never_waits...`, `test_a_device_that_leaves...` |
-| 4 | 43 + 7 ms was the whole camera frame, counted from the wrong moment; a full `/dev/shm` was a SIGBUS | 35 + 5 ms from the arrival (42 + 5 since the first parked run), the copy can stop halfway, the memory is taken at the start | `test_a_late_frame...`, `test_a_slow_copy...`, `test_the_queue_has_its_memory...` |
+| 4 | 43 + 7 ms was the whole camera frame, counted from the wrong moment; a full `/dev/shm` was a SIGBUS | 35 + 5 ms from the arrival (since the first parked run: start by 41.5, end of the copy by 44 ms), the copy can stop halfway, the memory is taken at the start | `test_a_late_frame...`, `test_a_slow_copy...`, `test_the_queue_has_its_memory...` |
 | 5 | A metered link could carry the download | No model download at all; the list only with `metered=no`, asked before each request | `test_only_a_network_whose_profile...`, `test_the_computer_is_never_asked...` |
 | 6 | The current limit came late, and the gadget was never removed | See "plug in last". The limit stays on purpose | `test_the_current_is_cut_before...`, `test_no_link_unless...`, `test_a_stop_closes_the_link...` |
 | 7 | The ready mark of a killed process stayed | A heartbeat, 3 s | `test_no_copy_without_a_live_shadowd` |
@@ -261,8 +272,8 @@ Compare the ON log with the reference log. **Pass** is all of these:
 | `deviceState` CPU of each core, temperature, memory | temperature state not worse, memory not more than 3 points up |
 | `roundTripMs` median and 99 %, `missed`, `late` | write down. On USB 2 the frame alone takes about 11 ms |
 
-If `modeldSkipped` is high, the uncached copy is slower than Jetlink measured. Do not raise the limits again: 42 + 5 ms leaves only 3 ms
-before the next frame. Look at the times first.
+If `modeldSkipped` is high, modeld or the copy is slower than in the first parked run. Do not raise the limits again: only 6 ms
+are left for the message before the next frame. Look at the times first.
 
 ## First shadow drive
 

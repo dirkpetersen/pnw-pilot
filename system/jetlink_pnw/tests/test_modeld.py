@@ -164,17 +164,97 @@ def test_a_late_frame_is_not_copied_and_counts_from_its_arrival(frame_tap):
   assert len(sent) == 1 and t.skipped == 1
   send(model_s=.040, waited=.006)   # not late by the time in modeld alone
   assert len(sent) == 1 and t.skipped == 2
-  # the next frame arrives after 50 ms: 3 ms stay for the last piece and the message, which cannot be stopped halfway
-  assert tap.LATE_S + tap.COPY_S <= .047 + 1e-9
+  # the next frame arrives at 50 ms: 6 ms stay for the message, which cannot be stopped halfway, and any end after 48 ms counts as slow
+  assert tap.END_S <= .044 + 1e-9 and tap.LATE_S + tap.SEND_S <= .048 + 1e-9
 
 
-def test_the_frames_of_the_real_comma_are_sent(frame_tap):
-  """In ms after the camera's time, measured parked on 2026-12-25: arrival 0.4 to 2.4, modelV2 out after 36.8 / 37.8 / 41.0."""
-  t, sent, send, _, _ = frame_tap
-  frames = [(arrival, out) for arrival in (.4, 1., 2.4) for out in (35., 36.8, 37.8, 41.)]
-  for arrival, out in frames:
-    send(model_s=(out - arrival) * 1e-3, waited=arrival * 1e-3)
-  assert len(sent) == len(frames) and t.skipped == 0
+def takes(t, sent, clock, copy_ms, tail_ms):
+  """The copy and the message take this long."""
+  size = int(np.prod(FRAME))
+
+  class Timed(bytearray):
+    def __setitem__(self, at, piece):
+      super().__setitem__(at, piece)
+      clock.now += copy_ms * 1e-3 / -(-size // tap.CHUNK)
+
+  def tail(dat):
+    sent.append(dat)
+    clock.now += tail_ms * 1e-3
+  t.frame, t.sock = Timed(size), SimpleNamespace(send=tail)
+
+
+def test_the_frames_of_the_real_comma_are_sent_and_end_in_time(frame_tap):
+  """Measured parked on 2026-12-25, in ms: ages to 40.6, the copy 1.66 / 1.79 / 2.54 (min / median / max), the message .40 / .64 / 3.08."""
+  t, sent, send, _, clock = frame_tap
+  frames = [(age, copy, tail) for age in (35., 36.4, 37.4, 38.6, 40.6, 41.) for copy in (1.7, 1.8, 2., 2.6) for tail in (.4, .64, 1.3, 3.1)]
+  for age, copy, tail in frames:
+    takes(t, sent, clock, copy, tail)
+    send(model_s=age * 1e-3)
+    assert t.age() < .048
+  assert len(sent) == len(frames) and t.skipped == t.slow == 0
+
+
+def test_a_copy_that_would_end_too_late_for_the_next_frame_is_given_up(frame_tap):
+  """4.9 ms is under COPY_S, but not at this age."""
+  t, sent, send, _, clock = frame_tap
+  takes(t, sent, clock, 4.9, 3.)
+  send(model_s=.036)
+  assert len(sent) == 1
+  send(model_s=.041)
+  assert len(sent) == 1 and t.skipped == 1 and t.age() < tap.END_S + .0005
+
+
+def test_a_message_that_ends_near_the_next_frame_five_times_ends_the_shadow(frame_tap, monkeypatch):
+  t, sent, send, _, clock = frame_tap
+  lines = []
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(error=lines.append))
+  takes(t, sent, clock, 1.8, 5.3)   # it ends at 48.1 ms
+  for _ in range(20):
+    send(model_s=.041)
+  assert len(sent) == tap.SLOW_MAX and t.sock is None and len(lines) == 1
+
+
+@pytest.mark.parametrize("where", ["late", "slow", "copy", "link"])
+def test_a_broken_log_does_not_stop_modeld(frame_tap, monkeypatch, where):
+  t, _, send, model, clock = frame_tap
+  asked = []
+
+  def broken(line):
+    asked.append(line)
+    raise OSError("no log")
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=broken, error=broken, exception=broken))
+  if where == "slow":
+    clock.step = .001
+  elif where == "copy":
+    model.input_queues = {}
+  elif where == "link":
+    monkeypatch.setattr(J, "link_is_up", lambda: 1 / 0)
+  for _ in range(tap.LATE_WARN):
+    send(model_s=.045 if where == "late" else 0.)
+  assert asked and t.sock is None
+
+
+def test_the_count_of_late_frames_starts_again_with_the_link(frame_tap, monkeypatch):
+  _, _, send, _, _ = frame_tap
+  lines = []
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lines.append))
+  for expected in (1, 2):   # a new link is a new episode
+    for _ in range(150):
+      send(model_s=.045)
+    assert len(lines) == expected
+    J.READY.unlink()
+    send(model_s=.045)
+    J.beat("test")
+
+
+def test_copies_that_are_always_given_up_are_in_the_log(frame_tap, monkeypatch):
+  t, sent, send, _, clock = frame_tap
+  lines = []
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lines.append))
+  takes(t, sent, clock, 4.9, 0.)
+  for _ in range(150):
+    send(model_s=.041)
+  assert sent == [] and len(lines) == 1
 
 
 def test_frames_that_are_always_late_are_in_the_log_once(frame_tap, monkeypatch):
@@ -215,7 +295,7 @@ def test_all_of_the_send_counts_against_the_limit(frame_tap, monkeypatch, where)
   monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(error=lines.append))
 
   def slow(result):
-    clock.now += tap.COPY_S + .001
+    clock.now += tap.SEND_S + .001
     return result
   if where == "the socket":
     t.sock = SimpleNamespace(send=lambda dat: slow(sent.append(dat)))
@@ -268,7 +348,8 @@ def test_a_frame_too_large_for_the_queue_ends_the_tap_and_not_modeld(frame_tap, 
 
 def test_the_largest_frame_we_allow_is_one_msgq_takes(monkeypatch, tmp_path):
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
-  monkeypatch.setattr(tap, "COPY_S", 10.)
+  for limit in ("LATE_S", "END_S", "COPY_S", "SEND_S"):
+    monkeypatch.setattr(tap, limit, 10.)
   J.beat("test")
   t = tap.FrameTap(LIGHTNING.as_reader())
   sock = messaging.sub_sock(tap.SERVICE, conflate=True, timeout=1000)
@@ -344,8 +425,8 @@ def test_a_reader_that_hangs_does_not_hold_the_copy(monkeypatch, tmp_path):
   J.beat("test")
   sock = messaging.sub_sock(tap.SERVICE, conflate=True, timeout=100)
   t = tap.FrameTap(LIGHTNING.as_reader())
-  monkeypatch.setattr(tap, "COPY_S", 10.)
-  monkeypatch.setattr(tap, "LATE_S", 10.)
+  for limit in ("LATE_S", "END_S", "COPY_S", "SEND_S"):
+    monkeypatch.setattr(tap, limit, 10.)
   model = SimpleNamespace(input_queues={"new_img": Tensor(np.zeros(FRAME, np.uint8), device="CPU").realize()})
   inputs = {"desire_pulse": np.zeros(8), "traffic_convention": np.zeros(2), "action_t": np.zeros(2)}
   action = SimpleNamespace(desiredCurvature=0., desiredAcceleration=0.)

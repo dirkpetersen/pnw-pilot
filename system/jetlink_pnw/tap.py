@@ -10,16 +10,16 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.system.jetlink_pnw import adapter as J
 
 SERVICE = "customReserved16"
-# A frame that is already this old is not copied. Measured on the comma (parked, 2026-12-25): modelV2 goes out 36.8 / 37.8 / 41.0 ms (min /
-# median / max) after the camera's time, and the frame arrives 0.4 to 2.4 ms after it. So 0.035 skipped every frame. With COPY_S the tap
-# ends by 47 ms of the 50 ms of a camera frame. More would take time from the next frame
-LATE_S = 0.042
-LATE_WARN = 100       # frames in a row too old to copy, 5 s: then the log says it
-# For the whole send(). The copy reads GPU memory that the CPU does not cache: about 3 ms by Jetlink's measurement, not measured on our
-# comma. It is given up between two chunks; the rest, which cannot be stopped halfway, counts against SLOW_MAX
-COPY_S = 0.005
-CHUNK = 1 << 15       # about 0.25 ms of it
-SLOW_MAX = 5          # frames over COPY_S, then no more shadow frames in this drive
+# Ages count from the frame's on-time arrival; the next frame comes at 50 ms, and dmonitoringmodeld needs its share of this core too.
+# Measured on the comma (parked, 2026-12-25): modelV2 is out at an age of 40.6 ms at most, the copy takes 1.8 ms (median), 2.5 at
+# most, and the message 0.6, 3.1 at most
+LATE_S = 0.0415       # older than this: not started, the copy could not end by END_S
+END_S = 0.044         # the copy has ended by this age or is given up. The rest is for the message, which cannot be stopped
+COPY_S = 0.005        # and it never takes longer than this. It is given up between two chunks
+SEND_S = 0.006        # copy and message. More counts against SLOW_MAX, so every end after LATE_S + SEND_S = 47.5 ms does
+LATE_WARN = 100       # frames in a row not copied in time, 5 s: then the log says it
+CHUNK = 1 << 15       # about 0.15 ms of it
+SLOW_MAX = 5          # frames over COPY_S or SEND_S, then no more shadow frames in this drive
 
 
 def reserve_queue() -> None:
@@ -57,18 +57,21 @@ class FrameTap:
 
   def send(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
     """After modeld has published the frame. Never raises."""
-    if self.sock is None or not J.link_is_up():
+    if self.sock is None:
       return
-    age = self.age()
-    if age > LATE_S:
-      self.skipped += 1
-      self.late += 1
-      if self.late == LATE_WARN:
-        cloudlog.warning(f"jetlink: {self.late} frames in a row not copied, modeld is too late: {age * 1e3:.1f} ms, the limit is {LATE_S * 1e3:.0f}")
-      return
-    start = time.monotonic()
     try:
-      if self.copy(model.input_queues["new_img"]._buffer().as_memoryview(allow_zero_copy=True).cast("B"), start):
+      if not J.link_is_up():
+        self.late = 0
+        return
+      start, limit = time.monotonic(), COPY_S
+      if self.age() > LATE_S:
+        self.skip()
+        return
+      deadline = min(start + COPY_S, self.eof + self.delay + END_S)
+      if not self.copy(model.input_queues["new_img"]._buffer().as_memoryview(allow_zero_copy=True).cast("B"), deadline):
+        self.skip()
+      else:
+        limit = SEND_S
         # field by field: new_message(**kwargs) of pycapnp 2.2.2 leaves reference cycles, and modeld has the garbage collector off.
         # The comma's 2.1.0 leaves none
         msg = log.Event.new_message()
@@ -82,26 +85,34 @@ class FrameTap:
           raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
         self.sock.send(dat)
         self.late = 0
-      if time.monotonic() - start > COPY_S:
+      if time.monotonic() - start > limit:
         self.slow += 1
         if self.slow >= SLOW_MAX:
-          cloudlog.error(f"jetlink: {self.slow} frames took over {COPY_S * 1e3:.0f} ms to copy, no shadow frames this drive")
           self.sock = None
+          cloudlog.error(f"jetlink: {self.slow} frames took over {COPY_S * 1e3:.0f} ms to copy or {SEND_S * 1e3:.0f} to send, " +
+                         "no shadow frames this drive")
     except Exception:
-      cloudlog.exception("jetlink: the frame copy failed, no shadow frames this drive")
       self.sock = None
+      try:
+        cloudlog.exception("jetlink: the frame copy failed, no shadow frames this drive")
+      except Exception:
+        pass   # the log itself is broken, and modeld must live. jetlink_shadowd then logs "no frames from modeld"
 
-  def copy(self, frame: memoryview, start: float) -> bool:
-    """The frame into self.frame, or False when it took too long."""
+  def skip(self) -> None:
+    self.skipped += 1
+    self.late += 1
+    if self.late == LATE_WARN:
+      cloudlog.warning(f"jetlink: {self.late} frames in a row not copied, modeld or the copy is too late: {self.age() * 1e3:.1f} ms, " +
+                       f"the limits are {LATE_S * 1e3:.1f} to start and {END_S * 1e3:.0f} to end")
+
+  def copy(self, frame: memoryview, deadline: float) -> bool:
+    """The frame into self.frame, or False when it was not done by the deadline."""
     if 3 * (len(frame) + 1024) > SERVICE_LIST[SERVICE].queue_size:   # as in send(), before any work
       raise ValueError(f"a frame of {len(frame)} bytes does not fit the queue")
     if len(self.frame) != len(frame):
       self.frame = bytearray(len(frame))
     for at in range(0, len(frame), CHUNK):
-      if time.monotonic() - start > COPY_S:
+      if time.monotonic() > deadline:
         break
       self.frame[at:at + CHUNK] = frame[at:at + CHUNK]
-    if time.monotonic() - start <= COPY_S:
-      return True
-    self.skipped += 1
-    return False
+    return time.monotonic() <= deadline

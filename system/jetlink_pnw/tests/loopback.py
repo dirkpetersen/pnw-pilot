@@ -236,8 +236,8 @@ class ShadowProcess:
     monkeypatch.setattr(J, 'READY', ready)
     monkeypatch.setattr(shadowd, 'LOG_EVERY', 1)
     monkeypatch.setattr(shadowd, 'FRAME_TIMEOUT_MS', 100)
-    monkeypatch.setattr(tap, 'LATE_S', 10.)   # a busy laptop is not a slow comma
-    monkeypatch.setattr(tap, 'COPY_S', 10.)
+    for limit in ('LATE_S', 'END_S', 'COPY_S', 'SEND_S'):
+      monkeypatch.setattr(tap, limit, 10.)   # a busy laptop is not a slow comma
 
     def open_link(parts, link_):
       if self.stopping:
