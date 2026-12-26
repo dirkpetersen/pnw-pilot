@@ -1158,6 +1158,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     offroad = params.get_bool("IsOffroad")
     network_type = sm['deviceState'].networkType if not force_wifi else NetworkType.wifi
     if network_type == NetworkType.none:
+      uploader.set_pass1_active(False)
       if allow_sleep:
         time.sleep(5)   # uploadpref2pnw: also offroad (was 60): the time at home before the power goes off is short
       continue

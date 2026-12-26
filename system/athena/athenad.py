@@ -158,6 +158,7 @@ class AbortTransferException(Exception):
 
 
 class UploadQueueCache:
+  _write_lock = threading.Lock()   # uploadpref2pnw: or an older snapshot can be written over a newer one. Taken before the queue's mutex
 
   @staticmethod
   def initialize(upload_queue: Queue[UploadItem]) -> None:
@@ -174,11 +175,12 @@ class UploadQueueCache:
     try:
       # uploadpref2pnw: with the items in work, or a restart loses them. next_upload() moves an item under the same mutex, and
       # retry_upload() puts it back before it clears it here, so an item is always in one of the two.
-      with upload_queue.mutex:
-        queue: list[UploadItem | None] = [*list(cur_upload_items.values()), *upload_queue.queue]
-      unique = {(i.id, i.url): i for i in queue if i is not None and (i.id not in cancelled_uploads)}
-      items = [asdict(replace(i, current=False, progress=0)) for i in unique.values()]
-      Params().put("AthenadUploadQueue", items)
+      with UploadQueueCache._write_lock:
+        with upload_queue.mutex:
+          queue: list[UploadItem | None] = [*list(cur_upload_items.values()), *upload_queue.queue]
+          unique = {(i.id, i.url): i for i in queue if i is not None and (i.id not in cancelled_uploads)}
+        items = [asdict(replace(i, current=False, progress=0)) for i in unique.values()]
+        Params().put("AthenadUploadQueue", items)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
 
@@ -289,7 +291,11 @@ def next_upload(tid: int) -> UploadItem:
   with upload_queue.not_empty:
     if not upload_queue.not_empty.wait_for(upload_queue._qsize, timeout=1):
       raise queue.Empty
-    cur_upload_items[tid] = item = replace(upload_queue._get(), current=True)
+    item = replace(upload_queue._get(), current=True)
+    if item.id in cancelled_uploads:   # drop it here: never in work, so never written again
+      cancelled_uploads.remove(item.id)
+      raise queue.Empty
+    cur_upload_items[tid] = item
     return item
 
 
@@ -302,10 +308,6 @@ def upload_handler(end_event: threading.Event) -> None:
 
     try:
       item = next_upload(tid)
-
-      if item.id in cancelled_uploads:
-        cancelled_uploads.remove(item.id)
-        continue
 
       # Remove item if too old
       age = datetime.now() - datetime.fromtimestamp(item.created_at / 1000)

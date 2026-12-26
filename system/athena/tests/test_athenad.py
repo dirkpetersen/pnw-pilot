@@ -351,6 +351,42 @@ class TestAthenadMethods:
     with pytest.raises(queue.Empty):
       athenad.next_upload(1)
 
+  def test_an_older_snapshot_is_never_written_over_a_newer_one(self, mocker):
+    item = athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id="a")
+    written = []
+
+    def add_an_item():
+      athenad.upload_queue.put_nowait(item)
+      athenad.UploadQueueCache.cache(athenad.upload_queue)
+    other = threading.Thread(target=add_an_item)
+
+    def slow_put(key, items):
+      if not items:              # the empty snapshot: another thread adds an item before it is written
+        other.start()
+        other.join(0.5)
+      written.append(items)
+    mocker.patch.object(athenad, 'Params').return_value.put = slow_put
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    other.join(5)
+    assert written == [[], [asdict(item)]]
+
+  def test_a_cancelled_item_is_never_in_work(self, mocker):
+    class Cancelled(set):        # a look without the mutex can come after next_upload() has dropped the id
+      def __contains__(self, i):
+        assert athenad.upload_queue.mutex.locked()
+        return super().__contains__(i)
+    mocker.patch.object(athenad, 'cancelled_uploads', Cancelled("a"))
+    a, b = (athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id=i) for i in "ab")
+    athenad.upload_queue.put_nowait(a)
+    athenad.upload_queue.put_nowait(b)
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    assert self.params.get("AthenadUploadQueue") == [asdict(b)]
+    with pytest.raises(queue.Empty):
+      athenad.next_upload(1)
+    assert athenad.cur_upload_items.get(1) is None
+    assert len(athenad.cancelled_uploads) == 0
+    assert athenad.next_upload(1).id == "b"
+
   def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
     mocker.patch.object(athenad.upload_link, 'lost', return_value="not_wifi")
     item = athenad.UploadItem(path="", url="", headers={}, created_at=0, id='', allow_cellular=False)

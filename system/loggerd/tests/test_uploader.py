@@ -297,14 +297,17 @@ class TestUploader(UploaderTestCase):
     assert ran == ["pass1", "pass1", "pass2"]
     assert slept[0] == 5
 
-  def test_a_lost_link_clears_the_uploading_mark(self, monkeypatch):
-    """After it the loop can wait on `none` for a long time and does not reach the pass-1 lines."""
+  @pytest.mark.parametrize("no_network", [False, True])   # lost during a file, or between two files
+  def test_a_lost_link_clears_the_uploading_mark(self, monkeypatch, no_network):
+    """The loop can wait on `none` for a long time and does not reach the pass-1 lines."""
     import openpilot.system.loggerd.uploader as upl
     end_event, mark, at_sleep = threading.Event(), [False], []
 
     def step(self, network_type, metered, pass2=False):
       if mark[0]:
         raise UploadLinkLost("not_wifi")
+      if no_network:
+        monkeypatch.setattr(upl, "force_wifi", False)   # deviceState has no publisher here, so networkType is none
       return True
 
     def sleep(s):
