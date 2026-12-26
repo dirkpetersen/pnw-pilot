@@ -25,6 +25,11 @@ from tinygrad.tensor import Tensor
 FRAME_NS = 50_000_000
 
 
+@pytest.fixture(autouse=True)
+def lost_file(tmp_path, monkeypatch):
+  monkeypatch.setattr(J, "LOST", tmp_path / "lost")
+
+
 class Road:
   """Choice at 20 Hz. Each frame's answer is for the frame `age` before it, or none. rows = (out, source)."""
   def __init__(self, v=20.0, big=(0.0, 0.0, False), small=(0.0, 0.0, False)):
@@ -142,6 +147,88 @@ def test_practice_faults_do_not_count_as_flapping():
     r.to_big().go(practice="held back 0.5 s")   # still good
     assert r.c.big and not r.go(age=None).c.big and r.answer.practice
   assert not r.c.gave_up and r.c.changes == 0
+
+
+# -- telling the driver -----------------------------------------------------------------------
+
+class Told(Road):
+  """Road with the rule for the sign and the tone. told = the frames at which the driver is told."""
+  def __init__(self):
+    super().__init__()
+    self.loss, self.told = S.Loss(), []
+
+  def go(self, n=1, age=1, **bad):
+    for _ in range(n):
+      super().go(1, age, **bad)
+      if self.loss.step(self.c, self.answer, self.frame * DT_MDL):
+        self.told.append(self.frame)
+    return self
+
+
+def test_a_loss_is_told_once_after_half_a_second():
+  r = Told().go(200, age=None)
+  assert r.told == [], "it never drove"
+  r.to_big()
+  at = r.frame
+  r.go(1000, age=None)
+  assert r.told == [at + S.LOST_FRAMES + 1]
+
+
+def test_a_short_gap_is_only_logged_but_many_of_them_are_told():
+  r = Told().to_big().go(S.LOST_FRAMES, age=None).go(200)
+  assert r.told == [] and r.c.big
+  r.go(age=None)
+  for _ in range(20):
+    r.go(5).go(age=None)   # never back
+  assert len(r.told) == 1
+
+
+def test_a_real_loss_is_told_at_most_every_30_s_and_not_forgotten():
+  r = Told().to_big().go(20, age=None).to_big().go(age=None)
+  r.go(int(S.TELL_S / DT_MDL), age=None)
+  assert len(r.told) == 2 and (r.told[1] - r.told[0]) * DT_MDL == pytest.approx(S.TELL_S, abs=.06), "still lost then: told"
+  r.go(2000).go(20, age=None)
+  assert len(r.told) == 3
+
+
+def test_practice_is_told_every_5_minutes_and_never_hides_a_real_loss():
+  def practice(r, frames=61):
+    return r.go(practice="held back 3 s").go(frames, age=None)
+  r = practice(Told().to_big()).to_big()
+  assert len(r.told) == 1
+  r.go(int(2 * S.TELL_S / DT_MDL))
+  practice(r).to_big()
+  assert len(r.told) == 1, "too soon"
+  practice(r, 200).to_big()
+  assert len(r.told) == 2, "it lasts longer than any practice fault: real"
+  r.go(int(S.TELL_PRACTICE_S / DT_MDL))
+  assert len(practice(r).told) == 3
+  r.to_big().go(20, age=None)
+  assert len(r.told) == 4, "a real one right after practice"
+
+
+def test_giving_up_is_told_at_once():
+  r = Told()
+  for _ in range(S.GIVE_UP):
+    r.to_big().go(age=None)
+  assert r.c.gave_up and r.told == [r.frame]
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_the_file_for_the_sign_and_the_tone(monkeypatch, error):
+  monkeypatch.setattr(S, "HISTORY", 1)
+  monkeypatch.setattr(S, "GOOD_FRAMES", 3)
+  t = S.SwitchTest()
+  small = SimpleNamespace(desiredCurvature=0., desiredAcceleration=0., shouldStop=False)
+  for frame in range(1, 40):
+    m = messaging.new_message("customReserved15", valid=True)
+    m.customReserved15.frameId, m.customReserved15.history = frame, 50
+    if frame == 10:
+      assert t.choice.big and J.lost() is None
+      if error:
+        monkeypatch.setattr(t, "log", lambda *a: 1 / 0)
+    t.look(m.to_bytes() if frame < 10 or error else None, frame, 20., small, None)
+  assert J.lost() is not None and J.lost()[1] is False and t.dead == error
 
 
 # -- the fade ------------------------------------------------------------------------------

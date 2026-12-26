@@ -65,6 +65,18 @@ camera pixels, and the big model has its own history.
 About once a minute `jetlink_shadowd` makes one fault, in turn: answers held back for 0.1, 0.5 and 3 s, one not finite, one out of limits. The computer still
 calculates, so its history stays full. Each is marked in `practice`. Do not touch the cable while driving.
 
+## The sign and the tone
+
+A black box with a flashing orange border (1.5 Hz, 4 s): "PRACTICE: BIG MODEL LOST / Small model drives as always". One short falling two-tone with it. Orange and
+not red: the driver need not do anything.
+
+- When: more than 0.5 s without a good answer after the big model "drove", or giving up. A shorter gap also changes to the small model, for 2 s, and is only logged.
+- How often: practice faults once in 5 minutes, a real loss once in 30 s; one that comes sooner is told when it still lasts then. The big model's return is told by nothing.
+- Order: an openpilot alert, then the speed-limit warning and the police, then this sign, then the price box. A covered sign waits up to 15 s; one that
+  was never shown is in the log.
+- The tone is silent while an openpilot sound plays, and an openpilot sound ends it. It is as loud as openpilot's own sounds. Any fault in it is logged once and ends the tone only.
+- modeld writes `/dev/shm/pnw_jetlink_lost` (rule: `Loss` in `switch.py`); the screen (`jetlink_lost.py`) and `soundd` read it 5 times a second. Toggle OFF: no file.
+
 ## The log
 
 `customReserved8`, from modeld, at each change and else at 5 Hz (fields: `cereal/custom.capnp`). It is its own message, because `customReserved15` comes from

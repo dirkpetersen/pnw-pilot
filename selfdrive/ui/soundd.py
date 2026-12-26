@@ -13,6 +13,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 
 from openpilot.system import micd
+from openpilot.system.jetlink_pnw import adapter as jetlink
 from openpilot.system.hardware import HARDWARE
 
 SAMPLE_RATE = 48000
@@ -29,6 +30,10 @@ SIREN_FILE = "police_siren.wav"
 SIREN_VOLUME = 0.7
 POLICE_NEAR_MI = 0.5
 POLICE_CHECK_S = 0.5   # how often soundd polls the police mem param
+# jlswitch2pnw: a short falling two-tone when Jetlink's big model is lost, once per loss. Isolated like the siren
+LOST_FILE = "big_model_lost.wav"
+LOST_CHECK_S = 0.2
+LOST_OLD_S = 3.0       # later than this it is not played any more
 SELFDRIVE_STATE_TIMEOUT = 5 # 5 seconds
 FILTER_DT = 1. / (micd.SAMPLE_RATE / micd.FFT_SAMPLES)
 
@@ -101,6 +106,52 @@ class Soundd:
     except Exception:
       cloudlog.exception("soundd: police siren load failed (chirp disabled)")
 
+    self.tone_sound: np.ndarray | None = None
+    self.tone_frame: int | None = None   # None = idle; int = playback position
+    self.tone_id = 0                     # the last loss it was played for, or that was too old
+    self.last_lost_check = 0.0
+    try:
+      with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + LOST_FILE, 'r') as wf:
+        assert wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == SAMPLE_RATE
+        self.tone_sound = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / (2**16/2)
+    except Exception:
+      cloudlog.exception("soundd: the tone for the lost big model cannot be loaded, it will not play")
+
+  def update_tone(self):
+    """jlswitch2pnw. Never raises. While an openpilot sound is active: nothing starts, and a tone that plays is over."""
+    if self.tone_sound is None:
+      return
+    try:
+      if self.current_alert != AudibleAlert.none:
+        self.tone_frame = None
+        return
+      now = time.monotonic()
+      if now - self.last_lost_check < LOST_CHECK_S:
+        return
+      self.last_lost_check = now
+      lost = jetlink.lost()
+      if lost is not None and lost[0] != self.tone_id:
+        self.tone_id = lost[0]
+        if 0 <= now - lost[0] * 1e-9 <= LOST_OLD_S:
+          self.tone_frame = 0
+    except Exception:
+      self.tone_sound = self.tone_frame = None
+      cloudlog.exception("soundd: no more tone for a lost big model")
+
+  def get_tone_data(self, ret):
+    """On the PortAudio thread, where an exception stops ALL sounds. The attributes are read once: update_tone() may change them any time."""
+    try:
+      sound, frame = self.tone_sound, self.tone_frame
+      if sound is not None and frame is not None:
+        part = sound[frame:frame + len(ret)]
+        ret[:len(part)] = part
+        if self.tone_frame == frame:
+          self.tone_frame = frame + len(ret) if frame + len(ret) < len(sound) else None
+    except Exception:
+      self.tone_sound = self.tone_frame = None
+      ret[:] = 0
+      cloudlog.exception("soundd: no more tone for a lost big model")
+
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
 
@@ -148,6 +199,8 @@ class Soundd:
         if self.siren_frame == frame:          # only advance if soundd_thread didn't re-arm mid-callback
           self.siren_frame = None if frame + n >= len(self.siren_sound) else frame + n
         return ret * SIREN_VOLUME
+    else:
+      self.get_tone_data(ret)
 
     return ret * self.current_volume
 
@@ -228,6 +281,8 @@ class Soundd:
               self.siren_near = near
             except Exception:
               pass
+
+        self.update_tone()   # after get_audible_alert(): a new alert goes first
 
         rk.keep_time()
 

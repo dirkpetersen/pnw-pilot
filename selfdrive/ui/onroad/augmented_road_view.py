@@ -14,6 +14,7 @@ from openpilot.selfdrive.ui.onroad.speed_limit import SpeedLimitRenderer  # mapd
 from openpilot.selfdrive.ui.onroad.ces_status import CesStatusRenderer  # ces2xnor
 from openpilot.selfdrive.ui.onroad.location_services_status import LocationServicesStatusRenderer  # location2pnw
 from openpilot.selfdrive.ui.onroad.everdrive_status import EverDriveStatusRenderer  # everdrive2pnw
+from openpilot.selfdrive.ui.onroad.jetlink_lost import JetlinkLostRenderer
 from openpilot.selfdrive.ui.onroad.jetlink_mark import JetlinkMarkRenderer  # jlmark2pnw
 from openpilot.selfdrive.ui.onroad.confidence_ball import ConfidenceBallRenderer  # ball2pnw
 from openpilot.system.ui.lib.application import gui_app
@@ -59,6 +60,7 @@ class AugmentedRoadView(CameraView):
     self.location_services_renderer = LocationServicesStatusRenderer()  # location2pnw (lower-left)
     self.everdrive_status_renderer = EverDriveStatusRenderer()  # everdrive2pnw (lower-right, below CES)
     self.jetlink_mark_renderer = JetlinkMarkRenderer()  # jlmark2pnw (bottom right, below every box)
+    self.jetlink_lost_renderer = JetlinkLostRenderer()  # jlswitch2pnw (the place of the police banner)
     self.confidence_ball_renderer = ConfidenceBallRenderer()  # ball2pnw (right edge, behind CES overlay)
 
     # debug
@@ -111,7 +113,10 @@ class AugmentedRoadView(CameraView):
     self.jetlink_mark_renderer.render(self._content_rect)  # jlmark2pnw (before the alerts: a full-screen one covers it)
     # juiceprice2pnw: the green price banner yields to the red speed-limit warning (drawn above, so read it here)
     self.location_services_renderer.speed_warning_active = self.speed_limit_renderer.warning_active()
+    self.location_services_renderer.jetlink_lost_active = self.jetlink_lost_renderer.active()
     self.location_services_renderer.render(self._content_rect)  # location2pnw (lower-left)
+    self.jetlink_lost_renderer.covered = self.location_services_renderer.speed_warning_active or self.location_services_renderer.police_drawn
+    self.jetlink_lost_renderer.render(self._content_rect)  # jlswitch2pnw (before the alerts, and not at all while one is up)
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)
 

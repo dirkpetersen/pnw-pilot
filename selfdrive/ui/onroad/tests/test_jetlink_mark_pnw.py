@@ -184,8 +184,9 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch):
   me = object.__new__(view.AugmentedRoadView)
   me.close = lambda: None   # for __del__
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
-               "jetlink_mark_renderer", "location_services_renderer", "alert_renderer", "driver_state_renderer"):
-    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: order.append(name), stack_height=0.0, warning_active=lambda: False))
+               "jetlink_mark_renderer", "location_services_renderer", "jetlink_lost_renderer", "alert_renderer", "driver_state_renderer"):
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: order.append(name), stack_height=0.0, police_drawn=False,
+                                      warning_active=lambda: False, active=lambda: False))
   me._pm = SimpleNamespace(send=lambda *args: None)
   for name in ("_switch_stream_if_needed", "_update_calibration", "_draw_border"):
     monkeypatch.setattr(me, name, lambda *args: None, raising=False)

@@ -9,6 +9,7 @@ from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
+from openpilot.system.jetlink_pnw import adapter as J
 
 SERVICE, ANSWERS = "customReserved8", "customReserved15"
 MAX_AGE = 1             # frames: the answer for this camera frame or for the one before it
@@ -22,6 +23,10 @@ FADE_S = 0.5            # the curvature's difference goes to zero in this time, 
 FADE_JERK = 3.0         # m/s3, for the acceleration too, and there only upwards: more braking is never faded
 LOG_EVERY = 4           # frames, 5 Hz
 SLOW_S, SLOW_MAX = 0.002, 20   # the choice took longer than this so often: no more of it in this drive
+# the driver is told about a loss (Loss): the sign on the screen and one tone
+LOST_FRAMES = 10            # more than 0.5 s without a good answer. A gap of one frame changes to the small model too, for 2 s, but is only logged
+PRACTICE_FRAMES = 80        # the longest practice fault is 3 s; after 4 s it is a real one
+TELL_S, TELL_PRACTICE_S = 30.0, 300.0   # not more often
 
 COMING_BACK, GAVE_UP = "good again, not long enough yet", "gave up: too many changes in this drive"
 
@@ -122,12 +127,37 @@ class Choice:
     return curvature + self.offset, acceleration, stop
 
 
+class Loss:
+  """Which changes to the small model the driver is told about, by the sign and the tone. No I/O and no clock."""
+  def __init__(self):
+    self.open = False      # the big model drove, and its loss is not told yet
+    self.bad = 0           # frames without a good answer in this loss
+    self.practice = False
+    self.told = {True: -math.inf, False: -math.inf}   # by practice
+
+  def step(self, choice: Choice, a: Answer | None, now_s: float) -> bool:
+    """One frame, after choice.step(). True: tell it now."""
+    if choice.big:
+      self.open, self.bad, self.practice = True, 0, False
+      return False
+    if not self.open:
+      return False
+    if self.bad == 0:
+      self.practice = bool(a.practice)
+    self.bad += choice.good == 0
+    practice = self.practice and self.bad <= PRACTICE_FRAMES
+    if not (self.bad > LOST_FRAMES or choice.gave_up) or now_s - self.told[practice] < (TELL_PRACTICE_S if practice else TELL_S):
+      return False   # too soon after the last one: told later, if it is still lost then
+    self.open, self.told[practice] = False, now_s
+    return True
+
+
 class SwitchTest:
   """modeld's side: read the newest answer, run Choice, log it. Never raises, never waits."""
   def __init__(self):
     self.sock = messaging.sub_sock(ANSWERS, conflate=True)
     self.pub = messaging.pub_sock(SERVICE)
-    self.choice = Choice()
+    self.choice, self.loss = Choice(), Loss()
     self.answer: Answer | None = None
     self.frames = self.slow = 0
     self.took = self.longest = 0.0
@@ -160,6 +190,8 @@ class SwitchTest:
       if self.choice.gave_up and not gave_up:
         cloudlog.warning(f"jetlink switch test: {GIVE_UP} changes to the small model in {GIVE_UP_FRAMES * DT_MDL / 60:.0f} min, " +
                          "small for the rest of the drive")
+      if self.loss.step(self.choice, self.answer, time.monotonic()):
+        J.tell_lost(drove=False)
       if changed or self.frames % LOG_EVERY == 0:
         self.log(frame_id, small, early)
       self.frames += 1
@@ -175,6 +207,9 @@ class SwitchTest:
     self.dead = True
     try:
       (cloudlog.exception if error else cloudlog.error)(f"jetlink switch test: {why}, no more of it in this drive. The small model drives, as always")
+      if self.loss.open:   # it drove, or its loss was not told yet
+        J.tell_lost(drove=False)
+        self.loss.open = False
     except Exception:
       pass   # the log itself is broken, and modeld must live. customReserved8 stops too, which the log shows
 
