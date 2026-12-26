@@ -1242,7 +1242,8 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   assert [s.frameId for _, s in said] == [m.frameId for _, m, _ in models] and all(a[0] < b[0] for a, b in zip(said, models, strict=True))
   conf = {plan: (1 - 1 / (1 + math.exp(-plan))) ** 2 for plan in (SMALL, BIG)}
   assert any(s.big for _, s in said) and {round(s.confidence, 5) for _, s in said if s.big} == {round(conf[BIG], 5)}
-  assert all(math.isnan(s.confidence) for _, s in said if not s.big)
+  waits = [s.confidence for _, s in said if not s.big]   # its own value also then, or not known
+  assert math.isnan(waits[0]) and {round(x, 5) for x in waits if not math.isnan(x)} == {round(conf[BIG], 5)}
   assert {round(model_confidence(m.meta.disengagePredictions), 5) for _, m, _ in models} == {round(conf[SMALL], 5)}
 
 
@@ -2546,17 +2547,72 @@ def test_a_dry_run_sends_no_source(monkeypatch):
   assert opened == [S.SERVICE]
 
 
-def test_what_cannot_say_that_it_drives_does_not_drive(monkeypatch):
+class Broken:
+  def __init__(self):
+    self.tried = 0
+
+  def send(self, dat):
+    self.tried += 1
+    raise OSError("no more")
+
+
+SMALL_DRIVES = ACTION.desiredCurvature, ACTION.desiredAcceleration, False
+
+
+@pytest.mark.parametrize("log_works", [True, False])
+def test_what_cannot_say_that_it_drives_does_not_drive(monkeypatch, log_works):
+  """The publisher stays broken for the rest of the drive: no frame of modeld may raise."""
+  lines = []
+  monkeypatch.setattr(S.cloudlog, "exception", lambda line: lines.append(line) if log_works else 1 / 0)
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
   frames(t, pm, 60, bigAcceleration=.4)
   assert t.choice.big
-  t.source_pub = SimpleNamespace(send=lambda dat: 1 / 0)
-  answer(pm, 61, bigAcceleration=.4)
-  assert one(t, 61) == (ACTION.desiredCurvature, ACTION.desiredAcceleration, False) and t.dead and not J.drives()
-  said = []
-  t.source_pub = SimpleNamespace(send=lambda dat: said.append(messaging.log_from_bytes(dat).customReserved6))
-  one(t, 62)
-  assert [(s.frameId, s.big) for s in said] == [(62, False)], "a choice that has ended goes on to say: the small model"
+  t.source_pub = broken = Broken()
+  for i in range(61, 200):
+    answer(pm, i, bigAcceleration=.4)
+    assert one(t, i) == SMALL_DRIVES and t.dead
+  t.bad_frame(200, 20., None)
+  assert not J.drives() and broken.tried == 1 and len(lines) == log_works
+
+
+def test_it_does_not_drive_after_a_send_that_failed_in_a_bad_frame_or_when_dead(monkeypatch):
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  t.source_pub = Broken()
+  t.bad_frame(1, 20., None)
+  frames(t, pm, 60, 2, bigAcceleration=.4)
+  assert t.dead and not J.drives()
+  t.source_pub = broken = Broken()
+  monkeypatch.setattr(S.cloudlog, "exception", lambda line: 1 / 0)   # and the log too
+  assert one(t, 63) == one(t, 64) == SMALL_DRIVES and broken.tried == 1
+
+
+def test_an_error_of_the_choice_and_each_frame_after_it_say_the_small_model(monkeypatch):
+  said = sources(monkeypatch)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  frames(t, pm, 60, bigAcceleration=.4)
+  assert said[-1][1].big
+  monkeypatch.setattr(t.choice, "step", lambda *a: 1 / 0)
+  assert one(t, 61) == one(t, 62) == SMALL_DRIVES and t.dead
+  assert [(s.frameId, s.big) for _, s in said[60:]] == [(61, False), (62, False)]
+
+
+def test_a_bad_frame_says_at_once_that_the_big_model_does_not_drive(monkeypatch):
+  said = sources(monkeypatch)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  frames(t, pm, 60)
+  assert said[-1][1].big
+  t.bad_frame(61, 20., None)
+  assert [(s.frameId, s.big) for _, s in said[60:]] == [(61, False)]
+
+
+def test_the_confidence_comes_also_while_the_small_model_drives(monkeypatch):
+  """Set Speed Assist needs it when it misses the message of the take over."""
+  said = sources(monkeypatch)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  one(t, 1)
+  answer(pm, 2, bigConfidence=.25)
+  one(t, 2)
+  assert [(s.big, s.confidence) for _, s in said] == [(False, pytest.approx(math.nan, nan_ok=True)), (False, .25)]
 
 
 def test_a_practice_fault_never_drives():
@@ -4680,7 +4736,7 @@ def test_the_source_is_the_small_model_for_all_of_a_start(monkeypatch):
       w.go(bigAcceleration=a, bigShouldStop=stop, bigConfidence=.75)
       s, c = said[-1][1], w.t.choice
       assert (s.frameId, s.big) == (w.frame, big) and c.big and (c.reason == S.START) is not big
-      assert s.confidence == .75 if big else math.isnan(s.confidence)
+      assert s.confidence == .75, "also while the small model drives"
       assert not big or w.sent.action.desiredAcceleration == pytest.approx(a), "then it is the big model's own"
       for row in w.got[logs:]:
         checked.append(row.big and not row.reason)

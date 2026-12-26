@@ -796,14 +796,37 @@ def test_up_to_3_frames_without_the_message_do_not_end_a_lift(monkeypatch, big, 
   assert not drive(s, 50, big_sm(sent_for=sent_for, **values)).any() and len(lines) == 1
 
 
-def test_a_shifted_message_is_never_held_against_a_change():
+@pytest.mark.parametrize("was_big", [True, False])
+@pytest.mark.parametrize("says_big", [True, False])
+@pytest.mark.parametrize("sent_for", [6, 8])
+@pytest.mark.parametrize("small, last, new", [(.1, .9, .9), (.9, .1, .9), (.9, .9, .1), (.9, .9, .9)])
+def test_without_the_message_of_the_frame_the_lowest_value_counts(was_big, says_big, sent_for, small, last, new):
+  """Neon 1 and Carbon 1: nobody knows then who drives. Both ways to be off, both models, before and in the message."""
   s = green()
-  drive(s, 200, big_sm(small_conf=0.))
-  assert drive(s, 1, big_sm(big=False, small_conf=0., sent_for=8))[0] < 0.4 and s.source == "small" and s.conf.x == 0., "the small model drives: at once"
+  drive(s, 200, big_sm(was_big, last, small))
+  s.conf.x = 1.   # what the other model left in the filter
+  drive(s, 1, big_sm(says_big, new, small, sent_for=sent_for))
+  assert s.conf.x == pytest.approx(min(small, last, new)) and s.source == ("big" if was_big else "small")
+
+
+@pytest.mark.parametrize("was_big, last, says_big, new, lifts", [
+  (True, .9, True, None, False), (True, .9, False, None, False), (True, .9, True, 1.5, False), (False, None, True, .9, False),
+  (False, .9, True, None, False), (False, .9, False, 1.5, False),
+  (False, None, False, None, True)])   # the big model has never answered: a missed frame is no reason to end the small model's lift
+def test_without_the_message_of_the_frame_a_bad_value_is_no_lift(was_big, last, says_big, new, lifts):
   s = green()
-  drive(s, 1, big_sm())   # an old value of the big model is there
-  drive(s, 200, big_sm(big=False))
-  assert drive(s, 1, big_sm(sent_for=8))[0] == 0. and s.source == "unknown", "the big one drives now or in the next frame: not known"
+  assert drive(s, 200, big_sm(was_big, last, .9))[-1] > 0.4
+  assert bool(drive(s, 1, big_sm(says_big, new, .9, sent_for=8))[0] > 0.4) is lifts and (s.source == "unknown") is not lifts
+
+
+def test_not_known_never_lifts_the_filter():
+  """Carbon 4: from its place while openpilot is off, -0.5, a bad frame made it 0, so green came sooner."""
+  s = SetSpeedShadow(DT)
+  drive(s, 1, big_sm(big_conf=None))
+  assert s.conf.x == c.CONF_OFF
+  s.conf.x = .9
+  drive(s, 1, big_sm(big_conf=None))
+  assert s.conf.x == 0.
 
 
 @pytest.mark.parametrize("to_big", [True, False])

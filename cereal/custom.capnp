@@ -33,7 +33,7 @@ struct CustomReserved5 @0xa5cd762cd951a455 {
 struct CustomReserved6 @0xf98d843bfd7004a3 {
   frameId @0 :UInt32;               # modelV2.frameId of that frame
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
-  confidence @2 :Float32 = nan;     # with big: CustomReserved15.bigConfidence of the answer in use. NaN: not known
+  confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model

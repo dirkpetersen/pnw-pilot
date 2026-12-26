@@ -55,6 +55,13 @@ def test_a_value_that_is_not_known_is_the_small_models_and_logged_once_per_chang
   assert math.isfinite(world.ball._filter.x)
 
 
+def test_the_next_drive_of_the_big_model_has_its_own_log_line(world):
+  for n in (1, 2):
+    assert world.show(True, conf=math.nan) == (SMALL, 24) and len(world.lines) == n
+    world.show(False)
+  assert world.show(True) == (.9, 30) and len(world.lines) == 2, "nothing is back: it was not away in this one"
+
+
 def test_never_sent_is_not_known(world):
   world.ui.sm["customReserved6"] = messaging.new_message("customReserved6").customReserved6
   world.ball.big_drives = True

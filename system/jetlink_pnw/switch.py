@@ -617,7 +617,8 @@ class ModeldSwitch:
           z[i] = x
         out = model_v2.action
         out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
-        self.tell_source(frame_id, self.choice.big and not self.choice.reason)   # with a reason it only steers, as for the JL mark
+        if not self.tell_source(frame_id, self.choice.big and not self.choice.reason):   # with a reason it only steers, as for the JL mark
+          raise RuntimeError("nobody can be told who drives")   # what cannot say that it drives does not drive
       self.waited = time.monotonic() - start - self.asleep
     except Exception as e:
       self.fail(e)
@@ -625,19 +626,29 @@ class ModeldSwitch:
         model_v2.action = action
         for i, s in enumerate(rate or ()):   # half of each model is worse than either
           model_v2.orientationRate.z[i] = s
+      self.tell_source(frame_id, False)
     return self.asleep > 0
 
-  def tell_source(self, frame_id: int, big: bool) -> None:
-    """Before modelV2, so its readers have it with the same frame. An error is one of the choice: what cannot say that it drives does not drive."""
+  def tell_source(self, frame_id: int, big: bool) -> bool:
+    """Before modelV2, so its readers have it with the same frame. Never raises. False: not sent, and it is not tried again in this drive."""
     if self.source_pub is None:
-      return
-    msg = log.Event.new_message()   # as in log()
-    msg.valid, msg.logMonoTime = True, time.monotonic_ns()
-    s = msg.init(SOURCE)
-    s.frameId, s.big = frame_id, big
-    if big:
-      s.confidence = self.answer.confidence
-    self.source_pub.send(msg.to_bytes())
+      return False
+    try:
+      msg = log.Event.new_message()   # as in log()
+      msg.valid, msg.logMonoTime = True, time.monotonic_ns()
+      s = msg.init(SOURCE)
+      s.frameId, s.big = frame_id, big
+      if self.answer is not None:   # also while the small model drives: who misses the next message must know what may come
+        s.confidence = self.answer.confidence
+      self.source_pub.send(msg.to_bytes())
+      return True
+    except Exception:
+      self.source_pub = None
+      try:
+        cloudlog.exception(f"jetlink switch: {SOURCE} failed, no more of it in this drive: no big ball, and Set Speed Assist lifts nothing")
+      except Exception:
+        pass   # the log itself is broken, and modeld must live. The missing messages make plannerd log it too
+      return False
 
   def fail(self, error: Exception) -> None:
     """The small model drives at this frame, and report() ends the choice."""
@@ -647,6 +658,7 @@ class ModeldSwitch:
 
   def bad_frame(self, frame_id: int, v_ego: float, early) -> None:
     """The small model's frame is bad or not settled: modeld has sent its last message again. That is no frame of the big model."""
+    self.tell_source(frame_id, False)
     if self.dead or self.failed is not None:
       return
     try:

@@ -13,7 +13,7 @@ from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
-from openpilot.selfdrive.modeld.constants import Meta, ModelConstants, Plan
+from openpilot.selfdrive.modeld.constants import Meta, Plan
 from openpilot.system.hardware import PC
 from openpilot.system.jetlink_pnw import adapter as J
 from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
@@ -33,10 +33,8 @@ NO_FRAMES = "no frames, modeld is too late or gave up"
 
 
 def confidence(meta: np.ndarray) -> float:
-  """The confidence ball's value, from the big model's parsed `meta`. NaN: not known, also when the slices do not fit this model."""
+  """The confidence ball's value, from the big model's parsed `meta`. NaN: not known."""
   brake, steer = meta[Meta.BRAKE_DISENGAGE].tolist(), meta[Meta.STEER_OVERRIDE].tolist()
-  if not len(brake) == len(steer) == len(ModelConstants.META_T_IDXS):
-    return float("nan")
   value = model_confidence(SimpleNamespace(brakeDisengageProbs=brake, steerOverrideProbs=steer))
   return float("nan") if value is None else value
 
@@ -51,6 +49,13 @@ class Shadow:
     for name in spec.extra_inputs or ():
       self.inputs[name][:] = spec.input_values[name]
     self.prev_desire = np.zeros(face.desire_len, np.float32)
+    from openpilot.selfdrive.modeld.modeld import check_meta_slices   # here as in jetlink's stock.py: `face` has loaded it already
+    self.knows_confidence = True
+    try:
+      check_meta_slices(spec.output_slices)
+    except RuntimeError as e:
+      self.knows_confidence = False
+      cloudlog.error(f"jlball2pnw: the big model's confidence is not known on this link, its outputs are not as expected: {e}")
     self.prev_action = log.ModelDataV2.Action()
     self.last_id: int | None = None
     self.seen: dict = {}   # of the last frame, for the log
@@ -119,7 +124,8 @@ class Shadow:
     out.bigShouldStop = action.shouldStop
     if "action" in outputs:   # as get_action_from_model(). Else it stays NaN, and there is no start by the small model
       out.bigAccelerationRaw = float(outputs["action"][0, 1])
-    out.bigConfidence = confidence(outputs["meta"][0])
+    if self.knows_confidence:   # else it stays NaN
+      out.bigConfidence = confidence(outputs["meta"][0])
     if self.path:
       out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
     return True

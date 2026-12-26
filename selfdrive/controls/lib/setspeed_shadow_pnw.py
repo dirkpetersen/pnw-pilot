@@ -58,7 +58,7 @@ CONF_GREEN = 0.5
 CONF_RED = 0.2    # at or under it the ball is red, between the two it is amber
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
 SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, only with JetlinkDrive. Not in INPUTS: it is checked by frameId
-SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift
+SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift by themselves
 INPUTS = ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState')   # dead or invalid: no lift on that frame
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
 
@@ -101,7 +101,7 @@ class SetSpeedShadow:
     self.applied = 0. # m/s^2 handed to the planner this frame
     self.conf = FirstOrderFilter(CONF_OFF, CONF_TAU, dt)
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
-    self.big_conf = math.nan  # the big model's last value
+    self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
     self.missed = 0    # frames in a row without the message of this modelV2
     self.misses = 0    # count: all of them, for the log
     self.t = 0.
@@ -120,7 +120,7 @@ class SetSpeedShadow:
     self.lift = self.add = self.floor = self.fade = self.gain = self.a_model = self.set_gap = 0.
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     if why == "invalid":
-      self.conf.x = 0.    # unknown: the ball has to turn green again first
+      self.conf.x = min(self.conf.x, 0.)   # unknown: the ball has to turn green again first
 
   def _off(self, err: str) -> None:
     self.err = err
@@ -134,28 +134,32 @@ class SetSpeedShadow:
   def _confidence(self, sm, md) -> float | None:
     """Of the model whose acceleration is in this modelV2, as the ball. None: not known, so no lift."""
     conf = model_confidence(md.meta.disengagePredictions)   # the small model's. Not a probability: modelV2 is bad, whoever drives
-    source = "small"
+    if conf is None:
+      return None
+    source, values, same = "small", [conf], True
     if sm.seen[SOURCE]:   # else JetlinkDrive is off
       s = sm[SOURCE]
-      if s.frameId == md.frameId:
-        self.missed = 0
+      same = s.frameId == md.frameId
+      if same:
+        self.missed, self.big_conf = 0, s.confidence
         if s.big:
-          source, self.big_conf = "big", s.confidence
-      else:   # missed or shifted: the last value again, while the model is the same. "The small model drives" counts at once
+          source, values = "big", [s.confidence]
+      else:   # missed or shifted: who drives is not known, so the lowest of all values counts
         self.missed, self.misses = self.missed + 1, self.misses + 1
-        if s.big:
-          source = "big" if self.source == "big" else "unknown"
-      if not sm.valid[SOURCE] or self.missed > SOURCE_HOLD or source == "big" and not 0. <= self.big_conf <= 1.:
+        source = self.source
+        # nan while the small model drives: no good answer of the big one, so it cannot take over in these few frames.
+        # shortcut: a big model whose meta does not fit also says nan. A missed take over then has 3 frames of the small one's value. Before such a model drives
+        values += [x for x in (self.big_conf, s.confidence) if s.big or source == "big" or not math.isnan(x)]
+      if not sm.valid[SOURCE] or self.missed > SOURCE_HOLD or not all(0. <= x <= 1. for x in values):
         source = "unknown"
-    if source != self.source:
-      if "unknown" in (source, self.source):
-        cloudlog.warning(f"jlball2pnw: Set Speed Assist: the confidence is now of: {source}" + (", no lift" if source == "unknown" else ""))
-      self.source = source
-      if conf is not None and source != "unknown":   # a green of the other model does not count for this one
-        self.conf.x = min(self.conf.x, self.big_conf if source == "big" else conf)
-    if conf is None or source == "unknown":
+    if source != self.source and "unknown" in (source, self.source):
+      cloudlog.warning(f"jlball2pnw: Set Speed Assist: the confidence is now of: {source}" + (", no lift" if source == "unknown" else ""))
+    changed, self.source = source != self.source, source
+    if source == "unknown":
       return None
-    return self.big_conf if source == "big" else conf
+    if changed or not same:   # the filter still has the other model's value: never over what the more careful model allows
+      self.conf.x = min(self.conf.x, *values)
+    return min(values)
 
   def lift_step(self, sm, active: bool, on: bool, v_target: float, a_model: float, a_mpc: float) -> float:
     """-> what the planner adds to the model's acceleration, never negative, 0.0 unless `on` (or just switched off). active: Experimental, openpilot

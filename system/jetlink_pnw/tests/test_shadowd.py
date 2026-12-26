@@ -146,7 +146,7 @@ def test_the_confidence_is_the_formula_of_the_ball_on_the_big_models_own_meta(se
   assert 0 < got.bigConfidence < 1
 
 
-@pytest.mark.parametrize("meta", [np.zeros(2), np.zeros(20), np.full(55, np.nan), np.full(55, 1.5)])
+@pytest.mark.parametrize("meta", [np.full(55, np.nan), np.full(55, 1.5)])
 def test_a_confidence_that_is_not_known_is_nan(meta):
   assert np.isnan(shadowd.confidence(meta))
 
@@ -173,6 +173,23 @@ def test_a_model_without_an_action_has_no_raw_wish():
   spec = dataclasses.replace(SPEC, output_slices={k: v for k, v in SPEC.output_slices.items() if k != "action"})
   got = shadowd.Shadow(client, spec, J.adapter().model_face()).run(frame(1)).customReserved15
   assert got.dropReason == "" and np.isnan(got.bigAccelerationRaw)
+
+
+@pytest.mark.parametrize("width", [None, 2, 32, 43, 55])
+def test_a_meta_of_another_form_has_no_confidence_and_the_answer_stays_good(monkeypatch, width):
+  """Carbon 2: 32 values fill the two slices of the ball and still are another model's. One log line per link, not per frame."""
+  lines = []
+  monkeypatch.setattr(shadowd.cloudlog, "error", lines.append)
+  at = SPEC.output_slices["meta"].start
+  slices = {k: v for k, v in SPEC.output_slices.items() if k != "meta"} | ({"meta": slice(at, at + width)} if width else {})
+  face = J.adapter().model_face()
+  if width is None:   # the parser of today refuses it itself, before the confidence
+    face = dataclasses.replace(face, parser=lambda: Parser(ignore_missing=True))
+  shadow = shadowd.Shadow(Client(), dataclasses.replace(SPEC, output_slices=slices), face)
+  for i in range(1, 4):
+    got = shadow.run(frame(i)).customReserved15
+    assert got.dropReason == "" and got.history == i and np.isnan(got.bigConfidence) == (width != 55)
+  assert len(lines) == (width != 55)
 
 
 def test_no_answer_has_no_confidence():
