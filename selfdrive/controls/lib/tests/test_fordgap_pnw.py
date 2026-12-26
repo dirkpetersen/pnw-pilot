@@ -5,16 +5,19 @@ LongitudinalPlanner. The closed loop uses the longitudinal plant with a radard T
 """
 import collections
 import math
+import os
 import sys
 import time
 
 import numpy as np
 import pytest
+from PIL import Image, ImageDraw, ImageFont
 
 from cereal import car, log
 from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.ford.tests.test_fordgap_pnw import PRESSES, interface, replay
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
@@ -279,6 +282,7 @@ def test_a_real_fault_has_one_error_line_at_the_start_and_one_per_loss(bad, cloc
   mem.gap = 1
   assert reads(planner, clock, 1, enabled=True) == 1
   assert len(logs("warning")) == 2                       # the value, and the value again
+  assert all("setting 1 (was unknown" in w for w in logs("warning"))
   assert len(logs("exception")) == (2 if bad == "fail" else 0)      # a failed read is said at once, once per failure
 
 
@@ -318,11 +322,13 @@ def test_a_store_that_does_not_open_is_not_called_harmless(mocker, monkeypatch):
 # ---------------------------------------------------------------- closed loop
 
 class DelayedBrakes:
-  """The real planner, but the car follows its acceleration `delay` planner ticks later."""
+  """The real planner, but the car follows its acceleration `delay` planner ticks later. engaged = selfdriveState.enabled, which
+  Plant does not set (its own `enabled` is longControlState: off while the driver presses the gas)."""
   def __init__(self, planner, delay):
-    self.planner, self.queue = planner, collections.deque([0.0] * delay)
+    self.planner, self.queue, self.engaged = planner, collections.deque([0.0] * delay), True
 
   def update(self, sm):
+    sm["selfdriveState"].enabled = self.engaged
     self.planner.update(sm)
     self.queue.append(self.planner.output_a_target)
     self.output_a_target = self.queue.popleft()
@@ -428,14 +434,57 @@ def test_set_inside_the_gap_of_the_truck_gives_no_throttle(gap):
   """Not engaged with setting 1, the driver changes to 4 and presses SET 0.3 s later, 1.38 s + 6 m behind a steady lead."""
   v = 65 * MPH
   pl, planner = plant(lightning_cp(), v, 1.38 * v + 6, 1)
-  pl.enabled = False
+  pl.enabled = pl.planner.engaged = False
   distance_after(pl, v, 40)
   planner._stopgo_mem.gap = gap
   distance_after(pl, v, 6)
-  pl.enabled = True
+  pl.enabled = pl.planner.engaged = True
   pl.distance_lead, pl.distance, pl.speed, pl.acceleration = 1.38 * v + 6, 0.0, v, 0.0
   accel = [pl.step(v)["acceleration"] for _ in range(40)]
   assert max(accel) < 0.02 and planner.t_follow == pytest.approx(T[gap])
+
+
+@pytest.mark.parametrize("a,b", [(1, 4), (4, 1)])
+def test_a_short_gas_press_while_engaged_keeps_the_slow_change(a, b):
+  """gasPressedOverride switches longControlState off for a moment; openpilot stays enabled."""
+  v = 65 * MPH
+  pl, planner = plant(lightning_cp(), v, T[a] * v + 6, a)
+  distance_after(pl, v, 300)
+  planner._stopgo_mem.gap = b
+  t, accel = [planner.t_follow], []
+  for i in range(300):
+    pl.enabled = i not in (10, 11)
+    accel.append(pl.step(v)["acceleration"])
+    t.append(planner.t_follow)
+  assert np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9 and t[-1] == pytest.approx(T[b])
+  assert min(accel[12:]) > -0.6 and max(accel[12:]) < 0.7
+
+
+@pytest.mark.parametrize("personality", [P.standard, P.relaxed])
+def test_the_reaction_changes_at_the_t_of_standard(personality):
+  pl, planner = plant(lightning_cp(), 25.0, 2.1 * 25 + 6, 4, personality)
+  distance_after(pl, 25.0, 100)
+  given, set_weights = [], planner.mpc.set_weights
+  planner.mpc.set_weights = lambda c, personality: (given.append(raw(personality)), set_weights(c, personality=personality))
+  planner._stopgo_mem.gap = 1
+  t = []
+  for _ in range(120):
+    pl.step(25.0)
+    t.append(planner.t_follow)
+  assert given == [P.aggressive if x < 1.45 else personality for x in t] and 1.44 < t[given.index(P.aggressive)] < 1.45
+
+
+def test_the_planner_knows_from_selfdrived_that_the_car_controller_should_publish(clock, logs):
+  """Nothing is ever published: unknown 5 s after engaging, and the telemetry says so."""
+  pl, planner = plant(lightning_cp(), 25.0, 60.0, "absent")
+  pl.planner.engaged = False
+  for engaged, unknown in ((False, False), (True, True)):
+    pl.planner.engaged = engaged
+    for _ in range(140):
+      pl.step(25.0)
+      clock.t += DT
+    assert planner.truck_gap.unknown is unknown and len(logs("error")) == unknown
+  assert planner._stopgo_mem.put[-1][1]["gapOk"] is False
 
 
 def test_a_lost_value_at_setting_1_opens_the_gap_slowly(clock):
@@ -536,33 +585,39 @@ def run_presses(cp, alpha_long, frozen=False):
     ci.apply(structs.CarControl().as_reader(), int((t + 1) * 1e9))
     if i % 5 == 0:
       planner_saw.append(planner._read_truck_gap(True))
-    text = sd_step(sd, i, [{"pressed": bool(be.pressed), "type": str(be.type)} for be in cs.buttonEvents])
+    text = shown_text(sd, i, [{"pressed": bool(be.pressed), "type": str(be.type)} for be in cs.buttonEvents])
     if text is not None:
       texts.append((t, text))
   return sd, start, texts, planner_saw
 
 
-def sd_step(sd, frame, buttons=()):
-  """One update_events; the text it shows, or None."""
+def sd_step(sd, frame, buttons=(), also=(), repeat=False):
+  """One frame as in SelfdriveD.step: update_events, then the real alert manager. Only the gap events and `also` count, not the
+  missing cameras of the test. repeat = no new carState came, selfdrived takes the last one again. Returns the alert on the screen."""
   sd.sm.frame = frame
+  cs = sd.CS_prev if repeat else car.CarState.new_message(canValid=True, vEgo=0.0, buttonEvents=list(buttons))
   sd.events.clear()
-  sd.update_events(car.CarState.new_message(canValid=True, vEgo=0.0, buttonEvents=list(buttons)))
-  if EventName.personalityChanged not in sd.events.names:
-    return None
-  sd.state_machine.current_alert_types = [ET.WARNING]
-  alert = mocked_alerts(sd)
-  assert alert.audible_alert == car.CarControl.HUDControl.AudibleAlert.none
-  assert alert.duration == round((1.5 if " of 4" in alert.alert_text_1[:10] or "Personality" in alert.alert_text_1 else 3.0) / 0.01)
-  return alert.alert_text_1
+  sd.update_events(cs)
+  mine = EventName.personalityChanged in sd.events.names
+  sd.events.clear()
+  for e in [EventName.personalityChanged] * mine + list(also):
+    sd.events.add(e)
+  sd.active = getattr(sd, "test_active_after", sd.active)     # the state machine runs after update_events
+  sd.state_machine.current_alert_types = [ET.PERMANENT] + [ET.WARNING] * (sd.active or getattr(sd, "test_lateral_only", False))
+  sd.update_alerts(cs)
+  sd.CS_prev = cs
+  return sd.AM.current_alert
 
 
-def mocked_alerts(sd):
-  shown = []
-  sd.AM.add_many = lambda frame, alerts: shown.extend(alerts)
-  sd.AM.process_alerts = lambda *a: None
-  sd.update_alerts(car.CarState.new_message())
-  (alert,) = [a for a in shown if a.alert_type.startswith("personalityChanged")]
-  return alert
+def shown_text(sd, *args, **kw):
+  """The gap or personality text that this frame starts to show, else None."""
+  alert = sd_step(sd, *args, **kw)
+  text = alert.alert_text_1 if alert.alert_type.startswith("personalityChanged") else None
+  before, sd.test_text = getattr(sd, "test_text", None), text
+  if text is not None:
+    assert alert.audible_alert == car.CarControl.HUDControl.AudibleAlert.none
+    assert alert.duration == (300 if text in ("Gap Button: No Change",) or "Unknown" in text else 150)
+  return text if text != before else None
 
 
 def changes(values):
@@ -585,7 +640,7 @@ def test_a_button_without_effect_is_shown_and_logged(logs):
     _, _, texts, _ = run_presses(lightning_cp(), alpha_long=True, frozen=True)
   assert {x for _, x in texts} == {"Gap Button: No Change"}
   assert PRESSES[1][0] + 1.0 <= texts[0][0] <= PRESSES[1][0] + 1.3       # 1 s after the second press
-  assert len(logs("error")) == len(texts) and "did not change" in logs("error")[0]
+  assert len(logs("error")) >= len(texts) and "did not change" in logs("error")[0]
 
 
 def test_26_presses_with_stock_acc_change_nothing_in_openpilot():
@@ -615,12 +670,12 @@ def sd(clock):
 PRESS, RELEASE = ({"pressed": p, "type": "gapAdjustCruise"} for p in (True, False))
 
 
-def drive(sd, clock, seconds, presses=()):
+def drive(sd, clock, seconds, presses=(), also=()):
   """100 Hz from the frame of the last call; presses at these times (s). [(time, text)]"""
   out, start = [], getattr(sd, "test_frame", 0)
   for i in range(round(seconds * 100)):
     buttons = [PRESS] * (i in [round(p * 100) for p in presses]) + [RELEASE] * (i in [round(p * 100) + 15 for p in presses])
-    text = sd_step(sd, start + i, buttons)
+    text = shown_text(sd, start + i, buttons, also)
     if text is not None:
       out.append((i / 100, text))
     clock.t += 0.01
@@ -628,9 +683,13 @@ def drive(sd, clock, seconds, presses=()):
   return out
 
 
+def texts(shown):
+  return [x for _, x in shown]
+
+
 @pytest.mark.parametrize("last,text", [(1, "Gap Setting Unknown, Using 3 of 4"), (3, "Gap Setting Unknown, Using 3 of 4"),
                                        (4, "Gap Setting Unknown, Using 4 of 4")])
-def test_a_lost_value_is_shown_once_per_loss(sd, clock, last, text):
+def test_a_lost_value_is_shown_once_per_loss_and_its_return_too(sd, clock, last, text):
   sd.latstat_mem.gap = last
   assert drive(sd, clock, 2) == []
   for _ in range(2):
@@ -638,7 +697,10 @@ def test_a_lost_value_is_shown_once_per_loss(sd, clock, last, text):
     (t, shown), = drive(sd, clock, 30)
     assert shown == text and 4.7 <= t <= 5.3
     sd.latstat_mem.gap = last
-    assert drive(sd, clock, 2) == []
+    assert texts(drive(sd, clock, 10)) == [f"Gap {last} of 4"]
+
+
+UNKNOWN = "Gap Setting Unknown, Using 3 of 4"
 
 
 def test_never_a_value_is_shown_and_only_while_openpilot_controls_the_speed(sd, clock):
@@ -646,14 +708,117 @@ def test_never_a_value_is_shown_and_only_while_openpilot_controls_the_speed(sd, 
   sd.active = False
   assert drive(sd, clock, 20) == []
   sd.active = True
-  assert [x for _, x in drive(sd, clock, 20)] == ["Gap Setting Unknown, Using 3 of 4"]
+  (t, text), = drive(sd, clock, 20)
+  assert text == UNKNOWN and t < 0.3               # the 5 s are over long ago
+  sd.latstat_mem.gap = 1                           # the first value of the drive, after "Using 3 of 4"
+  assert texts(drive(sd, clock, 5)) == ["Gap 1 of 4"]
+
+
+def test_the_first_value_of_a_normal_start_has_no_text(sd, clock):
+  sd.latstat_mem.gap = "absent"
+  drive(sd, clock, 2)
+  sd.latstat_mem.gap = 1
+  assert drive(sd, clock, 10) == []
+
+
+def test_a_return_while_not_engaged_is_shown_after_engaging(sd, clock):
+  sd.latstat_mem.gap = None
+  assert texts(drive(sd, clock, 10)) == [UNKNOWN]
+  sd.active, sd.latstat_mem.gap = False, 1
+  assert drive(sd, clock, 10) == []
+  sd.latstat_mem.gap = 2
+  assert drive(sd, clock, 10) == []
+  sd.active = True
+  assert texts(drive(sd, clock, 10)) == ["Gap 2 of 4"]
+
+
+def test_a_change_while_not_engaged_is_not_shown_later(sd, clock):
+  drive(sd, clock, 1)
+  sd.active, sd.latstat_mem.gap = False, 1
+  assert drive(sd, clock, 3) == []
+  sd.active = True
+  assert drive(sd, clock, 5) == []
+
+
+def test_a_loss_in_the_frame_of_a_disengage_is_shown_after_the_next_engage(sd, clock):
+  sd.latstat_mem.gap = "absent"
+  while not sd.truck_gap.unknown:                  # until the frame that finds the loss: engaged before it, not after it
+    before = dict(vars(sd))
+    sd.test_active_after = (getattr(sd, "test_frame", 0) % 25 != 0) or clock.t - 1000.0 < 4.9
+    assert drive(sd, clock, 0.01) == []
+  assert before["active"] and not sd.active
+  del sd.test_active_after
+  sd.active = False
+  assert drive(sd, clock, 5) == []
+  sd.active = True
+  assert texts(drive(sd, clock, 10)) == [UNKNOWN]
+
+
+def test_a_text_behind_another_alert_is_shown_after_it(sd, clock):
+  """"Take Control" is more important and stays on the screen; the gap text comes when it is gone."""
+  sd.latstat_mem.gap = "absent"
+  assert drive(sd, clock, 15, also=[EventName.steerSaturated]) == []
+  assert sd.AM.current_alert.alert_text_1.lower() == "take control"
+  assert texts(drive(sd, clock, 15)) == [UNKNOWN]
+  sd.latstat_mem.gap = 3
+  drive(sd, clock, 5)
+  assert drive(sd, clock, 6, (1.0, 2.0), also=[EventName.steerSaturated]) == []
+  assert texts(drive(sd, clock, 15)) == ["Gap Button: No Change"]
+
+
+def test_a_text_that_is_covered_after_a_moment_comes_again(sd, clock):
+  sd.latstat_mem.gap = "absent"
+  while drive(sd, clock, 0.01) == []:
+    pass
+  drive(sd, clock, 0.3)
+  drive(sd, clock, 5, also=[EventName.steerSaturated])
+  assert texts(drive(sd, clock, 15)) == [UNKNOWN]
+
+
+def test_the_second_text_also_comes_again_when_it_is_covered(sd, clock):
+  drive(sd, clock, 1)
+  sd.latstat_mem.gap = None
+  assert texts(drive(sd, clock, 10)) == [UNKNOWN]
+  assert texts(drive(sd, clock, 3.3, (1.0, 2.0))) == ["Gap Button: No Change"]
+  drive(sd, clock, 5, also=[EventName.steerSaturated])
+  assert texts(drive(sd, clock, 10)) == ["Gap Button: No Change"]
+
+
+def test_no_fault_text_while_only_the_steering_is_on(sd, clock):
+  """MADS shows warnings while openpilot steers alone, but then the driver controls the speed."""
+  sd.active, sd.test_lateral_only, sd.latstat_mem.gap = False, True, "absent"
+  assert drive(sd, clock, 10) == []
 
 
 @pytest.mark.parametrize("presses,shown", [
-  ((1.0,), 0), ((1.0, 5.1), 0), ((1.0, 4.9), 1), ((1.0, 1.4), 1), ((1.0, 1.4, 1.8, 2.2), 1), ((1.0, 2.0, 10.0, 20.0, 21.0), 2)])
-def test_two_presses_within_4_s_without_a_change(sd, clock, logs, presses, shown):
-  assert [x for _, x in drive(sd, clock, 30, presses)] == ["Gap Button: No Change"] * shown
+  ((1.0,), 0), ((1.0, 4.1), 0), ((1.0, 3.9), 1), ((1.0, 1.4), 1), ((1.0, 1.4, 1.8, 2.2), 1), ((1.0, 2.0, 10.0, 20.0, 21.0), 2)])
+def test_two_presses_within_3_s_without_a_change(sd, clock, logs, presses, shown):
+  assert texts(drive(sd, clock, 30, presses)) == ["Gap Button: No Change"] * shown
   assert len(logs("error")) == shown
+
+
+def test_the_same_car_state_again_is_not_a_second_press(sd, clock, logs):
+  shown_text(sd, 0)
+  for i in range(1, 400):
+    assert shown_text(sd, i, [PRESS] if i == 3 else (), repeat=4 <= i < 8) is None
+    clock.t += 0.01
+  assert logs("error") == []
+
+
+def test_presses_are_forgotten_at_a_disengage(sd, clock, logs):
+  assert drive(sd, clock, 2.3, (1.0, 2.0)) == []
+  sd.active = False
+  drive(sd, clock, 0.3)
+  sd.active = True
+  assert drive(sd, clock, 10) == [] and logs("error") == []
+
+
+@pytest.mark.parametrize("text", ["Gap 4 of 4", "Gap Setting Unknown, Using 3 of 4", "Gap Button: No Change"])
+def test_the_texts_fit_on_the_screen(text):
+  """The rule of selfdrived/tests/test_alerts.py, which cannot see these texts."""
+  font = ImageFont.truetype(os.path.join(BASEDIR, "selfdrive/assets/fonts/Inter-SemiBold.ttf"), 74)
+  left, _, right, _ = ImageDraw.Draw(Image.new("RGB", (0, 0))).textbbox((0, 0), text, font)
+  assert right - left <= 2160 - 300
 
 
 def test_presses_while_not_engaged_are_not_judged(sd, clock, logs):
@@ -682,3 +847,16 @@ def test_selfdrived_and_plannerd_agree_when_another_feature_fails_to_start(monke
   with OpenpilotPrefix():
     sd = SelfdriveD(CP=lightning_cp())
     assert sd.truck_gap_owner and sd.latstat_mem is not None
+
+
+def test_selfdrived_without_the_store_says_so_and_lives(monkeypatch, clock, logs):
+  def broken(path=""):
+    if path == "/dev/shm/params":
+      raise OSError("no shm")
+    return Params(path) if path else Params()
+  monkeypatch.setattr(sdm, "Params", broken)
+  with OpenpilotPrefix():
+    sd = SelfdriveD(CP=lightning_cp())
+    assert sd.latstat_mem is None and sum("cannot open" in x for x in logs("exception")) == 1
+    sd.initialized = sd.active = True
+    assert texts(drive(sd, clock, 20)) == [UNKNOWN]

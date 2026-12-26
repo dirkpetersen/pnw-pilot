@@ -1576,8 +1576,8 @@ class PnwVehicle:
 
   def truck_gap_t_follow(self, gap: int | None, personality, lead, v_ego: float, baseline: float, dt: float, active: bool) -> float | None:
     """fordgap2pnw: T_FOLLOW (s) of the truck's gap setting (TruckGap.setting), the same with every personality. Another car =
-    aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S while openpilot controls the speed
-    (active); else at once, so that SET never starts with the shorter gap of before."""
+    aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S while openpilot is
+    enabled (active); else at once, so that SET never starts with the shorter gap of before."""
     if not self.truck_gap:
       return self.aggressive_t_follow(personality, lead=lead, v_ego=v_ego, baseline=baseline, dt=dt)
     # always stepped, so its calm-lead clock is right when the driver changes to setting 1

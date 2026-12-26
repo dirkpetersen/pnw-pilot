@@ -97,10 +97,12 @@ def steer_sat_verdict(desired_lat: float, actual_lat: float, saturated: bool, fl
 # system had died rather than been switched off.
 OFF_REQUEST_HOLD_S = 3.0
 
-# fordgap2pnw: the first press only shows the truck's bars, for about 4 s. A second press in that time must change the setting; 1 s
+# fordgap2pnw: the first press only shows the truck's bars, for about 4 s. A second press within 3 s must change the setting; 1 s
 # is long enough to see it (camera 0.1 s, poll 0.25 s).
-TRUCK_GAP_PRESS_FRAMES = 400
+TRUCK_GAP_PRESS_FRAMES = 300
 TRUCK_GAP_CHANGE_FRAMES = 100
+TRUCK_GAP_SHOWN_FRAMES = 100   # a text that must not be missed comes again until it was on the screen for 1 s
+TRUCK_GAP_NO_CHANGE = "Gap Button: No Change"
 STEER_LIMIT_DARK_FRAMES = 100   # pscmtakecontrol2pnw: 1 s of a dead carStatePnw before it counts (and is logged)
 
 # locdebounce2pnw: consecutive livePose frames (20 Hz -> 3 = 150 ms) that must report inputsOK False
@@ -245,7 +247,9 @@ class SelfdriveD:
     self.truck_gap_owner = PnwVehicle(self.CP).truck_gap
     self.truck_gap = TruckGap(time.monotonic())
     self.truck_gap_text = ""                # the text of the next personalityChanged alert
-    self.truck_gap_told = False             # "unknown" was shown for this loss
+    self.truck_gap_pending = ""             # a text that must be seen (a fault, or the end of "unknown"); other alerts can cover it
+    self.truck_gap_shown_n = 0              # frames that it was on the screen
+    self.truck_gap_told_unknown = False     # the driver's last information is "Gap Setting Unknown"
     self.truck_gap_press_frame: int | None = None     # last press while engaged
     self.truck_gap_due_frame: int | None = None       # the setting must have changed by then
     if self.truck_gap_owner:
@@ -853,6 +857,12 @@ class SelfdriveD:
       cloudlog.exception("madsquiet: applying the chime decision failed -- stock chimes this frame")
     self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+    if self.truck_gap_pending and self.AM.current_alert.alert_text_1 == self.truck_gap_pending:
+      self.truck_gap_shown_n += 1
+      if self.truck_gap_shown_n >= TRUCK_GAP_SHOWN_FRAMES:
+        if self.truck_gap_pending != TRUCK_GAP_NO_CHANGE:
+          self.truck_gap_told_unknown = self.truck_gap.unknown
+        self.truck_gap_pending = ""
 
   def publish_selfdriveState(self, CS):
     # selfdriveState
@@ -1124,11 +1134,14 @@ class SelfdriveD:
 
   def _truck_gap_alert_step(self, CS) -> None:
     """fordgap2pnw: the texts of the truck's gap button, through the personalityChanged alert: the new setting, a setting that is
-    unknown (once per loss), and a button that does nothing. Display and log only; plannerd reads the setting itself."""
+    unknown (once per loss) and its return, and a button that does nothing. Display and log only; plannerd reads the setting itself."""
     frame, gap = self.sm.frame, self.truck_gap
     if not self.active:
       self.truck_gap_press_frame = self.truck_gap_due_frame = None
-    elif any(be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
+      if self.truck_gap_pending == TRUCK_GAP_NO_CHANGE:
+        self.truck_gap_pending = ""
+    # CS_prev again = no new carState came: the same press, not a second one
+    elif CS is not self.CS_prev and any(be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
       second = self.truck_gap_press_frame is not None and frame - self.truck_gap_press_frame < TRUCK_GAP_PRESS_FRAMES
       if second and self.truck_gap_due_frame is None:
         self.truck_gap_due_frame = frame + TRUCK_GAP_CHANGE_FRAMES
@@ -1136,22 +1149,24 @@ class SelfdriveD:
 
     if frame % STEER_SAT_MODE_POLL_FRAMES != 0:
       return
-    last, text = gap.last, ""
+    last, was_unknown, pending, text = gap.last, gap.unknown, self.truck_gap_pending, ""
     gap.read(self.latstat_mem, started=True)     # update_events comes here only after selfdriveInitializing
-    if not gap.unknown:
-      self.truck_gap_told = False
     if gap.last != last:
       self.truck_gap_due_frame = None
-      if last is not None:
-        text = f"Gap {gap.last} of 4"
-    elif self.truck_gap_due_frame is not None and frame >= self.truck_gap_due_frame:
+    if gap.unknown:
+      if not was_unknown:
+        pending = f"Gap Setting Unknown, Using {gap.setting} of 4"
+    elif was_unknown or gap.last != last:
+      text = f"Gap {gap.last} of 4" if was_unknown or last is not None else ""
+      pending = text if self.truck_gap_told_unknown else ""    # after "Using 3 of 4" the driver must see that it is over
+    if self.truck_gap_due_frame is not None and frame >= self.truck_gap_due_frame:
       self.truck_gap_due_frame = None
-      text = "Gap Button: No Change"
+      pending = pending or TRUCK_GAP_NO_CHANGE
       cloudlog.error(f"fordgap2pnw: the gap button was pressed twice and the truck's setting did not change (last one: {last}, " +
                      f"{'unknown' if gap.unknown else 'valid'})")
-    elif gap.unknown and self.active and not self.truck_gap_told:
-      self.truck_gap_told = True
-      text = f"Gap Setting Unknown, Using {gap.setting} of 4"
+    if pending != self.truck_gap_pending:
+      self.truck_gap_pending, self.truck_gap_shown_n = pending, 0
+    text = text or (pending if self.active else "")
     if text:
       self.truck_gap_text = text
       self.events.add(EventName.personalityChanged)
