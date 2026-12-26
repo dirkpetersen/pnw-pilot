@@ -275,7 +275,48 @@ def test_a_link_that_loses_every_second_frame_is_told():
   r = Told().go(S.GOOD_FRAMES, age=0)
   r.go(200, age=0, every=2)
   fell = next(n for n, (big, _) in enumerate(r.said) if n > S.GOOD_FRAMES and not big) + 1001
-  assert len(r.told) == 1 and 0 < r.told[0] - fell <= 2 * S.LOST_FRAMES + 2
+  assert len(r.told) == 1 and 0 < (r.told[0] - fell) * DT_MDL <= 5
+
+
+def healthy(r, n):
+  """The early way with a link that is just good enough: every sixth answer comes after modelV2 and is used one frame later."""
+  for _ in range(n):
+    r.go(5, age=0).go(age=None)
+  return r
+
+
+def test_a_short_gap_on_a_link_with_some_late_answers_is_silent():
+  """Review 4, finding 1: a used answer that is not new counted as a lost frame."""
+  for gap in (2, S.LOST_FRAMES):
+    r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10)
+    assert r.c.big
+    r.go(gap, age=None)
+    assert not r.c.big
+    healthy(r, 13)
+    assert r.c.big and r.told == []
+  r.go(S.LOST_FRAMES + 2, age=None)
+  assert len(r.told) == 1, "a full loss: at once"
+
+
+@pytest.mark.parametrize("fault", [{"practice": "not finite", "curvature": math.nan}, {"practice": "held back 0.5 s"}])
+def test_a_practice_loss_does_not_turn_into_a_real_one(fault):
+  """Review 4, finding 1: 60 s after the last practice sign, and good answers right after the fault."""
+  r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10)
+  r.loss.told[True] = r.frame * DT_MDL
+  r.go(age=0, **fault).go(0 if "curvature" in fault else 10, age=None)
+  assert not r.c.big
+  healthy(r, 14)
+  assert r.c.big and r.told == [] and r.c.changes == 0
+
+
+@pytest.mark.parametrize("made_ns", [10**15, 1])
+def test_a_practice_mark_with_a_wrong_time_hides_nothing(made_ns):
+  """Review 4, finding 2."""
+  r = Told().to_big()
+  r.loss.told[True] = r.frame * DT_MDL
+  at = r.frame
+  r.go(practice="held back 0.1 s", made_ns=made_ns).go(30, age=None)
+  assert not r.c.practice and r.c.changes == 1 and r.told == [at + S.LOST_FRAMES + 1]
 
 
 def test_an_answer_from_the_future_is_refused():
@@ -812,13 +853,16 @@ def test_the_early_way_ends_with_the_test(early):
   assert len([line for line in early.logs if "no early hand-over" in line]) == 1
 
 
-def test_the_off_file_written_between_the_two_reads(early, monkeypatch):
-  """Review 3, finding 4."""
+def test_a_file_written_between_the_two_reads(early, monkeypatch):
+  """Review 3, finding 4: the off file, and the heartbeat."""
   def stat():
     early.now += .001
     return SimpleNamespace(st_mtime_ns=int(early.now * 1e9))
   monkeypatch.setattr(E, "OFF", SimpleNamespace(stat=stat))
   assert E.switched_off()
+  monkeypatch.setattr(J, "time", E.time)
+  monkeypatch.setattr(J, "os", SimpleNamespace(stat=lambda path: stat()))
+  assert J.link_is_up()
 
 
 def test_copies_that_are_given_up_end_it(early, monkeypatch):
@@ -980,7 +1024,7 @@ def test_the_late_copy_does_not_make_the_answer_older(monkeypatch):
 
 class ParkedTruck(dict):
   """The messages for measure_early.py. The first customReserved8 comes after `first` updates."""
-  gear, stop_at, first, miss, gone, silent = "park", None, 0, 0, "", ""
+  gear, stop_at, first, miss, gone, silent, deaf = "park", None, 0, 0, "", "", False
 
   def __init__(self, services):
     super().__init__({s: getattr(messaging.new_message(s), s) for s in services})
@@ -1002,7 +1046,7 @@ class ParkedTruck(dict):
     self["modelV2"].frameId += 1
     self.offs.append(E.switched_off())
     r = self["customReserved8"]
-    r.handedMs, r.warpMs = (0, 0) if self.offs[-1] else (11, 9)
+    r.handedMs, r.warpMs = (0, 0) if self.offs[-1] and not self.deaf else (11, 9)
     r.earlyMissed += 0 if self.offs[-1] else self.miss
     r.earlyStopped = self.stop_at is not None and sum(not off for off in self.offs) > self.stop_at
 
@@ -1057,6 +1101,12 @@ def test_the_script_fails_when_a_message_stops_or_gives_no_data(parked, service)
   assert code == 1 and f"FAIL: no more {service}" in out and "Done" not in out
   code, out, _ = parked(silent=service)
   assert code == 1 and "FAIL: no data for LATE" in out and "Done" not in out
+
+
+def test_the_script_fails_when_the_off_file_does_nothing(parked):
+  """Review 4, finding 4: it compared early with early."""
+  code, out, _ = parked(deaf=True)
+  assert code == 1 and "FAIL: an early hand-over in a LATE block" in out and "Done" not in out
 
 
 def test_the_script_fails_without_an_early_block(parked, monkeypatch):

@@ -67,6 +67,8 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       got["same frame"].append(100.0 * (s.answerAge == 0))
       got["in time"].append(100.0 * (0 <= s.answerAge <= 1))
       if s.handedMs > 0:
+        if not early:
+          return f"FAIL: an early hand-over in a LATE block, {OFF} does not switch it off"
         got["submit"].append(s.submitMs)
         got["warp"].append(s.warpMs)
         got["copy"].append(s.handedMs - s.warpMs)

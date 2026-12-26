@@ -74,8 +74,8 @@ real and counts. Do not touch the cable while driving.
 A black box with a flashing orange border (1.5 Hz, 4 s): "PRACTICE: BIG MODEL LOST / Small model drives as always". One short falling two-tone with it. Orange and
 not red: the driver need not do anything.
 
-- When: more than 0.5 s of frames in all without a new good answer after the big model "drove", or giving up. So a link that loses every second frame is told too.
-  A shorter gap also changes to the small model, for 2 s, and is only logged.
+- When: more than 0.5 s in all without a usable answer after the big model "drove", or 4 s of usable answers and it is still not back (a link that loses every
+  second frame), or giving up. A shorter gap also changes to the small model, for 2 s, and is only logged.
 - How often: practice faults once in 5 minutes, a real loss once in 30 s; one that comes sooner is told when it still lasts then. The big model's return is told by nothing.
 - Order: an openpilot alert, then the speed-limit warning and the police, then this sign, then the price box. A covered sign waits up to 15 s; one that
   was never shown is in the log. Nothing of it is on the screen later than 19 s after the loss.

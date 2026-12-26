@@ -163,7 +163,8 @@ def lost() -> tuple[int, bool] | None:
 def link_is_up() -> bool:
   """Is there a live jetlink_shadowd with a link? One stat: modeld asks at every frame."""
   try:
-    return 0 <= time.monotonic_ns() - os.stat(READY).st_mtime_ns < BEAT_S * 1e9
+    written = os.stat(READY).st_mtime_ns   # before the clock: it can be written between the two
+    return 0 <= time.monotonic_ns() - written < BEAT_S * 1e9
   except OSError:
     return False
 

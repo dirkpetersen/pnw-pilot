@@ -165,6 +165,15 @@ def test_a_first_frame_at_the_edge_does_not_flicker(world, before):
   assert world.frames(1000) >= 4 * FPS - 4 and world.lines == []
 
 
+def test_a_new_loss_after_the_settings_gets_all_of_its_time(world):
+  """Review 4, finding 3: 0.2 s of it went to the time away."""
+  J.tell_lost(drove=True)
+  world.frames(10)
+  world.now[0] += 25   # nothing is drawn
+  J.tell_lost(drove=True)
+  assert world.frames(1000) >= 4 * FPS
+
+
 def test_a_new_loss_during_a_sign_starts_again(world):
   J.tell_lost(drove=True)
   world.frames(3 * FPS)

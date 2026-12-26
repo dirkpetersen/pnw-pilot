@@ -64,7 +64,7 @@ class JetlinkLostRenderer(Widget):
       self._id, drove = got
       self._texts = TEXTS[drove]
       self._left = SHOW_S if age <= OLD_S * 1e9 else 0.0   # else from an earlier drive
-      self._started = False
+      self._started, self._drawn_at = False, None
 
   def _render(self, rect: rl.Rectangle):
     if self._left <= 0:

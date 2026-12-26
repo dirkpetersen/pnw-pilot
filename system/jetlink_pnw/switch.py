@@ -26,7 +26,8 @@ FADE_JERK = 3.0         # m/s3, for the acceleration too, and there only upwards
 LOG_EVERY = 4           # frames, 5 Hz
 SLOW_S, SLOW_MAX = 0.002, 20   # the choice took longer than this so often: no more of it in this drive
 # the driver is told about a loss (Loss): the sign on the screen and one tone
-LOST_FRAMES = 10            # more than 0.5 s in all without a new good answer. A gap of one frame changes to the small model too, for 2 s, but is only logged
+LOST_FRAMES = 10            # more than 0.5 s in all without a usable answer. A gap of one frame changes to the small model too, for 2 s, but is only logged
+BACK_FRAMES = 80            # or 4 s of usable answers and still not back: too many of them are old. A link that is good enough is back sooner
 TELL_S, TELL_PRACTICE_S = 30.0, 300.0   # not more often
 
 PRACTICE_SLACK_S = 0.2   # the answers must be back so long after the planned end of a practice fault, else it is a real one
@@ -48,13 +49,17 @@ class Answer(NamedTuple):
   stop: bool
 
 
+def in_time(a: Answer, now_ns: int) -> bool:
+  return 0 <= now_ns - a.made_ns < MAX_AGE_NS
+
+
 def refuse(a: Answer | None, frame_id: int, now_ns: int, v_ego: float) -> str:
   """Why this answer may not be used for this frame, or an empty string."""
   if a is None:
     return "no answer yet"
   if a.drop:
     return a.drop
-  if not 0 <= frame_id - a.frame_id <= MAX_AGE or not 0 <= now_ns - a.made_ns < MAX_AGE_NS:
+  if not 0 <= frame_id - a.frame_id <= MAX_AGE or not in_time(a, now_ns):
     return "no answer in time"
   if not (math.isfinite(a.curvature) and math.isfinite(a.acceleration)):
     return "not finite"
@@ -98,12 +103,13 @@ class Choice:
     self.frame += 1
     before = self.big, self.reason
     self.new = a is not None and (a.frame_id, a.made_ns) != self.seen
+    marked = False
     if self.new:
       self.seen = a.frame_id, a.made_ns
-      held = dict(FAULTS).get(a.practice, 0.0)   # 0: the fault is this one answer
+      marked = a.practice != "" and in_time(a, now_ns)   # a mark with a wrong time could hide a real loss for ever
+      held = dict(FAULTS).get(a.practice, 0.0) if marked else 0.0   # 0: the fault is this one answer
       self.practice_until = a.made_ns + int((held + PRACTICE_SLACK_S) * 1e9) if held else now_ns
-    # the one rule for what is practice, also for Loss and the log
-    self.practice = now_ns < self.practice_until or self.new and a.practice != ""
+    self.practice = marked or now_ns < self.practice_until   # the one rule for what is practice, also for Loss and the log
     why = refuse(a, frame_id, now_ns, v_ego)
     self.missing = bool(why)
     if why:
@@ -163,22 +169,24 @@ class Loss:
   """Which changes to the small model the driver is told about, by the sign and the tone. No I/O and no clock."""
   def __init__(self):
     self.open = False      # the big model drove, and its loss is not told yet
-    self.bad = 0           # frames without a new usable answer in this loss, the practice ones and the real ones apart
+    self.bad = 0           # frames without a usable answer in this loss, the practice ones and the real ones apart
+    self.usable = 0        # frames since the last one of them
     self.practice = False
     self.told = {True: -math.inf, False: -math.inf}   # by practice
 
   def step(self, choice: Choice, now_s: float) -> bool:
     """One frame, after choice.step(). True: tell it now."""
     if choice.big:
-      self.open, self.bad = True, 0
+      self.open, self.bad, self.usable = True, 0, 0
       return False
     if not self.open:
       return False
     practice = choice.practice
     if practice != self.practice:
-      self.practice, self.bad = practice, 0
-    self.bad += choice.missing or not choice.new   # also a link that loses every second frame: it never comes back
-    if not (self.bad > LOST_FRAMES or choice.gave_up) or now_s - self.told[practice] < (TELL_PRACTICE_S if practice else TELL_S):
+      self.practice, self.bad, self.usable = practice, 0, 0
+    self.bad += choice.missing
+    self.usable = 0 if choice.missing else self.usable + 1
+    if not (self.bad > LOST_FRAMES or self.usable > BACK_FRAMES or choice.gave_up) or now_s - self.told[practice] < (TELL_PRACTICE_S if practice else TELL_S):
       return False   # too soon after the last one: told later, if it is still lost then
     self.open, self.told[practice] = False, now_s
     return True
