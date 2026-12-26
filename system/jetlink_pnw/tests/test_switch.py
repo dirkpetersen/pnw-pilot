@@ -143,9 +143,17 @@ def test_jetlinks_rule_four_frames_may_use_the_last_answer(gap):
 def test_more_than_80_held_in_10_s_are_a_loss():
   r = Road().to_big().go(S.PROVING_FRAMES)
   for _ in range(100):   # exactly 80 of 200, for ever
-    r.go(3).go(2, age=None)
+    r.go().go(age=None).go(2).go(age=None)
   assert r.c.big and r.c.changes == 0
-  assert r.go().go(age=None).c.reason == S.TOO_MANY_HELD and r.c.changes == 1
+  assert r.go().go(2, age=None).c.reason == S.TOO_MANY_HELD and r.c.changes == 1
+
+
+def test_four_in_a_row_twice_a_second_are_a_loss_soon():
+  """Neon r9, 5: 80 of 200 too, but the car steers with values that are up to 0.2 s old."""
+  r = Road().to_big().go(S.PROVING_FRAMES)
+  for _ in range(8):
+    assert r.go(6).go(4, age=None).c.big
+  assert r.go(6).go(age=None).c.reason == S.TOO_MANY_HELD
 
 
 @pytest.mark.parametrize("before", [0, 5, S.PROVING_FRAMES - 4])
@@ -256,6 +264,14 @@ def test_a_late_answer_on_a_rail_says_so(monkeypatch, v, reason, next_ms):
     assert (w.t.choice.reason, w.t.choice.held) == (reason, "acceleration") and w.t.choice.path == pytest.approx(.02 * max(5., v))
     assert not w.t.choice.big and not w.t.choice.good
   assert J.refused() == reason
+
+
+def test_the_reason_goes_with_the_speed_of_its_own_frame(monkeypatch):
+  w = Waiting(monkeypatch)
+  w.v = S.RAIL_SPEED + .1
+  w.go(5, ms=42.).go(ms=42., bigAcceleration=.5)
+  w.v = S.RAIL_SPEED - .1
+  assert w.go(ms=42.).t.choice.reason == S.TOO_FAR and w.go(ms=42.).t.choice.reason == S.COMING_BACK
 
 
 def test_a_late_answer_is_checked_at_the_speed_of_its_own_frame():
@@ -455,9 +471,21 @@ def test_losses_in_park_do_not_count():
   r.parked = True
   for _ in range(S.GIVE_UP + 1):
     r.to_big().lose()
-  assert not r.c.changes and not r.c.gave_up
+  assert r.c.changes == S.GIVE_UP + 1 and not r.c.gave_up, "measure_early.py counts them"
   r.parked = False
-  assert flap(r).c.changes == S.GIVE_UP, "the drive has its whole budget"
+  assert flap(r).c.changes == 2 * S.GIVE_UP + 1, "the drive has its whole budget"
+
+
+def test_a_gear_that_is_not_known_counts_and_does_not_end_park():
+  """Neon r9, 1: the camera's bus sleeps while the truck charges."""
+  r = flap(Road(v=0.))
+  r.parked = True
+  r.go(3)
+  r.parked, at = None, r.c.gave_up_at
+  assert not r.go(S.GOOD_FRAMES + 5).c.big and r.c.gave_up and (r.c.gave_up_at, r.c.retries) == (at, 0)
+  r = Road(v=0.)
+  r.parked = None
+  assert flap(r).c.gave_up
 
 
 def test_the_budget_starts_again_when_the_car_leaves_park():
@@ -465,8 +493,10 @@ def test_the_budget_starts_again_when_the_car_leaves_park():
   r.c.retries = S.RETRIES
   r.parked = True
   assert not r.go(S.GOOD_FRAMES + 5).c.big and r.c.gave_up, "not yet"
-  r.parked = False
-  assert r.go().c.big and not r.c.retries and not r.c.falls
+  r.parked, r.small, r.big = False, (S.TURN_CURVATURE * 1.1, 0., False), (S.TURN_CURVATURE * 1.1, 0., False)
+  assert not r.go(S.GOOD_FRAMES + 5).c.big, "not with turned wheels"
+  r.small = r.big = (0., 0., False)
+  assert r.go().c.big and not r.c.retries and not r.c.falls and not r.c.gave_up
   r.lose()
   assert not r.c.gave_up and len(r.c.falls) == 1
 
@@ -479,11 +509,12 @@ def test_leaving_park_does_not_help_a_choice_that_is_too_slow():
   assert not r.go(S.GOOD_FRAMES + 5).c.big and r.c.gave_up == S.TOO_SLOW
 
 
-@pytest.mark.parametrize("gear, alive, valid, parked", [("park", True, True, True), ("park", False, True, False), ("park", True, False, False),
-                                                        ("unknown", True, True, False), ("drive", True, True, False)])
-def test_only_a_known_park_is_park(monkeypatch, gear, alive, valid, parked):
+@pytest.mark.parametrize("gear, alive, valid, still, parked", [("park", True, True, True, True), ("park", False, True, True, None),
+                                                               ("park", True, False, True, None), ("park", True, True, False, None),
+                                                               ("drive", True, True, True, False)])
+def test_only_a_known_park_is_park(monkeypatch, gear, alive, valid, still, parked):
   w = Waiting(monkeypatch)
-  w.cs = Car(alive, valid, gearShifter=getattr(car.CarState.GearShifter, gear))
+  w.cs = Car(alive, valid, gearShifter=getattr(car.CarState.GearShifter, gear), standstill=still)
   w.go(3)
   assert w.t.choice.parked is w.t.parked is parked
 
@@ -495,8 +526,8 @@ def test_the_end_of_the_pause_at_the_end_of_park_is_logged_and_no_refusal_stays(
   w.go(S.REFUSED_FRAMES + 5)
   assert J.refused() == S.GAVE_UP
   w.cs = Car()
-  w.go(5, ms=None)   # and it cannot drive at once
-  assert J.refused() == "" and [x for x in w.lines if "left Park" in x]
+  assert not w.go(S.GOOD_FRAMES - 1).t.choice.big and J.refused() == S.GAVE_UP
+  assert w.go(2).t.choice.big and J.refused() == "" and [x for x in w.lines if "left Park" in x]
 
 
 @pytest.mark.parametrize("v, curvature, lane_change, waits", [(20., .0030, False, True), (20., .0020, False, False), (3., -.015, False, True),
@@ -1136,7 +1167,8 @@ def test_the_test_that_cannot_start_leaves_the_shadow(monkeypatch, test_on):
 class Car(dict):
   """modeld's sm, as far as the switch looks."""
   def __init__(self, alive=True, valid=True, **kw):
-    super().__init__(carState=SimpleNamespace(**{"leftBlinker": False, "rightBlinker": False, "gearShifter": "drive"} | kw),
+    super().__init__(carState=SimpleNamespace(**{"leftBlinker": False, "rightBlinker": False, "gearShifter": "drive",
+                                                 "standstill": True} | kw),
                      carControl=SimpleNamespace(latActive=True), controlsState=SimpleNamespace(curvature=.02))
     self.alive, self.valid = {"carState": alive}, {"carState": valid}
 
@@ -3050,7 +3082,7 @@ class Drives:
     rng, seen = self.rng, self.seen
     quick = rng.random() < .8   # it comes back so soon that a fade turns round
     for name, value in dict(GOOD_FRAMES=rng.choice((2, 4, 8)) if quick else 40, GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
-                            HOLDS_MAX=200 if quick else 80).items():
+                            HOLDS_MAX=1000 if quick else 80).items():
       self.monkeypatch.setattr(S, name, value)
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()
@@ -3305,7 +3337,7 @@ def test_the_clock_of_camerad_is_ahead_when_the_comma_has_slept(monkeypatch, boo
 def test_modeld_waits_only_for_a_frame_that_went_out_early(test_on):
   t, eofs = tap.FrameTap(LIGHTNING.as_reader()), []
   t.arrived(10**9)
-  t.switch.choose = lambda *args: eofs.append(args[-1])
+  t.switch.choose = lambda *args: eofs.append(args[-2])
   t.early.done = 5
   for frame in (5, 6):
     t.choose(None, frame, 20., ACTION, Car(), 100)

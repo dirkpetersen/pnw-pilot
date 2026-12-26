@@ -17,6 +17,7 @@ from openpilot.common.api import Api
 from openpilot.common.utils import get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
+from openpilot.system.hardware import PC
 from openpilot.system.hardware.hw import Paths
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
@@ -1152,10 +1153,11 @@ def main(exit_event: threading.Event | None = None) -> None:
     set_core_affinity([0, 1, 2, 3])
   except Exception:
     cloudlog.exception("failed to set core affinity")
-  try:
-    os.nice(19)   # jlswitch2pnw: never compete with the driving processes for the CPU. Threads started after this inherit it
-  except OSError as e:
-    cloudlog.warning(f"uploader: cannot renice: {e}")
+  if not PC:   # its tests run main() in a thread
+    try:
+      os.nice(19)   # jlswitch2pnw: never compete with the driving processes for the CPU. Threads started after this inherit it
+    except OSError as e:
+      cloudlog.warning(f"uploader: cannot renice: {e}")
 
   clear_locks(Paths.log_root())
 

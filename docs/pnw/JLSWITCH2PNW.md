@@ -21,7 +21,7 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
    frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
    useless: frame not handed over early, turn signal, link lost, practice fault. When it waited, the messages get a new stamp right before they go out.
-3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 80 of them in 10 s, or 3 in a row in the
+3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 80 of them in 10 s (one that is 2, 3 or 4 frames old counts as 2, 3 or 4), or 3 in a row in the
    first 20 frames after a change to the big model. Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
    in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
@@ -38,7 +38,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
    the comma slept, so `tap.py` changes it to the monotonic clock first): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
    camerad has started again and modeld forgets the answers.
 7. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes. A change in Park does not count
-   (gear known to be Park: the cable is put in there and the engine starts), and when the car leaves Park the count, that pause and the two retries start again. With openpilot and
+   (gear Park and standstill: the cable is put in there and the engine starts), but it is in `changes`. When the car leaves Park the count and the two retries start again, and
+   the pause ends as after 10 minutes: after 2 s of good answers and not in a turn. `carState` that is not valid changes nothing: the change counts, and Park is not left. With openpilot and
    MADS off each change counts: it is the only warning before the big model steers. The other reasons to give up last for the drive.
 
 | Limit (`switch.py`) | Value | Why |

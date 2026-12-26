@@ -311,6 +311,7 @@ class Bus:
 
 
 def serve(monkeypatch, tmp_path, frames, client):
+  monkeypatch.setattr(shadowd, "PC", True)   # on the comma take_core() would move pytest
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
   bus = Bus(frames)
   with pytest.raises(StopIteration):
@@ -429,19 +430,21 @@ def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fa
     if wanted != {shadowd.CORE} or not fault:
       masks[thread] = wanted
   monkeypatch.setattr(shadowd, "PC", False)
+  monkeypatch.setattr(shadowd, "slow", None)
   monkeypatch.setattr(shadowd, "os", SimpleNamespace(listdir=lambda path: [str(t) for t in masks], sched_setaffinity=put, sched_getaffinity=masks.get))
   monkeypatch.setattr(shadowd, "cloudlog", SimpleNamespace(warning=lambda x: lines.append(("ok", x)), error=lambda x: lines.append(("bad", x))))
   shadowd.take_core()
   assert set(map(frozenset, masks.values())) == {frozenset(shadowd.SLOW_CORES if fault else {shadowd.CORE})}
   assert [kind for kind, _ in lines] == ["bad" if fault else "ok"]
   shadowd.take_core()
-  assert len(lines) == (2 if fault else 1), "it tries again, and says nothing when all is well"
+  assert len(lines) == 1 and bool(shadowd.slow) is bool(fault), "once, but the settings row goes on to say it"
   masks[-1] = set(range(8))   # a new thread, or the core was offline
   shadowd.take_core()
   assert masks[-1] == (shadowd.SLOW_CORES if fault else {shadowd.CORE}), "each thread"
-  fault = ""   # the core is there now
+  fault_was, fault = fault, ""   # the core is there now
   shadowd.take_core()
   assert set(map(frozenset, masks.values())) == {frozenset({shadowd.CORE})}
+  assert not shadowd.slow and [kind for kind, _ in lines] == (["bad", "ok"] if fault_was else ["ok"])
 
 
 def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):
@@ -449,7 +452,10 @@ def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):
   monkeypatch.setattr(shadowd, "take_core", lambda: taken.append(1))
   monkeypatch.setattr(shadowd, "CORE_EVERY", 2)
   serve(monkeypatch, tmp_path, [message(n) for n in range(1, 6)], Client())
-  assert len(taken) == 3, "answers 1, 3 and 5"
+  monkeypatch.setattr(shadowd, "slow", "Invalid argument")
+  assert len(taken) == 3 and "not on core" not in J.READY.read_text(), "answers 1, 3 and 5"
+  serve(monkeypatch, tmp_path, [message(1)], Client())
+  assert f"not on core {shadowd.CORE}: Invalid argument" in J.READY.read_text()
 
 
 def test_sigint_ends_it_and_removes_the_mark(tmp_path):

@@ -21,7 +21,7 @@ RESET_GAP = 10      # frames missed in a row after which the big model's history
 LOG_EVERY = 4       # answers: 5 Hz
 CORE = 5            # a fast one. plannerd and radard have it at real-time priority, but mostly after modelV2, when no frame is on the link
 SLOW_CORES = {0, 1, 2, 3}   # else. Never modeld's 7 or camerad's 6
-CORE_EVERY = 1200   # answers: about a minute
+CORE_EVERY = 60     # answers, 3 s
 FRAME_MS = 50.0
 FRAME_TIMEOUT_MS = 1000
 # For one frame, send and answer. Jetlink's 0.2 s is for a model that drives. A computer that was idle for some seconds takes 0.2 to 1.4 s for its
@@ -124,25 +124,33 @@ def cores(wanted: set[int] | None = None) -> set[int]:
   return found
 
 
+slow: str | None = None   # why it is not on CORE, for the settings row. None: not tried yet
+
+
 def take_core() -> None:
-  """All threads on CORE. It can be offline at the start, and when it goes offline the kernel gives them every core, so this is checked again and again."""
+  """All threads on CORE. It can be offline at the start, and when it goes offline the kernel gives them every core, so this is checked again and
+  again. Logged at each change."""
+  global slow
   if PC:
     return
   why = ""
   try:
-    if cores() == {CORE}:
-      return
-    if (now := cores({CORE})) == {CORE}:
-      cloudlog.warning(f"jetlink: jetlink_shadowd and its USB reader are on core {CORE}")
-      return
-    why = f"it reads back {sorted(now)}"
+    if cores() != {CORE} and cores({CORE}) != {CORE}:
+      why = "it does not take effect"
   except OSError as e:
     why = str(e)
-  try:
-    now = sorted(cores(SLOW_CORES))
-  except OSError as e:
-    now = f"unknown ({e})"
-  cloudlog.error(f"jetlink: core {CORE} cannot be used ({why}). jetlink_shadowd may use cores {now}: more answers will be late")
+  now = ""
+  if why:
+    try:
+      now = f"cores {sorted(cores(SLOW_CORES))}"
+    except OSError as e:
+      now = f"unknown cores ({e})"
+  if why != slow:
+    slow = why
+    if why:
+      cloudlog.error(f"jetlink: core {CORE} cannot be used ({why}). jetlink_shadowd is on {now}: more answers will be late")
+    else:
+      cloudlog.warning(f"jetlink: jetlink_shadowd and its USB reader are on core {CORE}")
 
 
 def keep_the_reader_down() -> None:
@@ -204,9 +212,10 @@ def answer(shadow: Shadow, sock, pm) -> None:
         send(shadow, pm, msg)
       said, shadow.longest = r.dropReason, 0.0
     if answers % CORE_EVERY == 0:
-      take_core()   # with the first answer too: now the USB reader is there
+      take_core()
     answers += 1
-    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")
+    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
+           (f"; not on core {CORE}: {slow}" if slow else ""))
 
 
 def run() -> None:
@@ -230,6 +239,7 @@ def run() -> None:
       try:
         client, spec = open_link(parts, link)
         client.deadline = ANSWER_S
+        take_core()   # the USB reader is there now
         shadow = Shadow(client, spec, face)
         messaging.drain_sock_raw(sock)   # a frame from before the link came up: modeld sends none until the beat below
         parts.progress.clear()   # the reason of the last failure

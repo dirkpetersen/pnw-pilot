@@ -257,6 +257,7 @@ class ShadowProcess:
     self.copying_for_nothing = False   # modeld was told there is a link while there was none
     ready = tmp_path / 'ready'
     monkeypatch.setattr(J, 'READY', ready)
+    monkeypatch.setattr(shadowd, 'PC', True)   # on the comma take_core() would move pytest
     monkeypatch.setattr(shadowd, 'LOG_EVERY', 1)
     monkeypatch.setattr(shadowd, 'FRAME_TIMEOUT_MS', 100)
     monkeypatch.setattr(shadowd, 'RESET_GAP', 10**6)   # and a gap of 10 frames is normal at this pace. It has its own test

@@ -115,10 +115,12 @@ class FrameTap:
     try:
       cs = sm["carState"]
       known = sm.alive["carState"] and sm.valid["carState"]
-      parked = known and cs.gearShifter == car.CarState.GearShifter.park
+      parked = cs.gearShifter == car.CarState.GearShifter.park if known else None
+      if parked and not cs.standstill:
+        parked = None   # not possible
       signal = cs.leftBlinker or cs.rightBlinker or not known   # not known: as if it were on
       # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
-      signal = signal or self.early.off and parked
+      signal = signal or self.early.off and parked is True
       return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0,
                                 parked)
     except Exception as e:

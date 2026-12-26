@@ -22,8 +22,8 @@ MAX_AGE_NS = 100_000_000   # the camera's end of the answer's frame was less tha
 HOLDS = 4               # the answer to a frame at most so many before this one may be used again, inside the rails around the small model's
                         # values of now
 HOLDS_MAX, HOLDS_FRAMES = 80, 200   # more of them in 10 s are a loss. Jetlink: 20. On 2026-12-26 it was 40, and 20 to 36 % of the frames before the
-                        # losses held one, always one frame old. This only says that the link is poor: each held answer has to be inside the rails
-                        # around the small model of now
+                        # losses held one, always one frame old. Each counts by its age, so 80 single ones pass, and 4 in a row
+                        # only 8 times. This only says that the link is poor: each held answer has to be inside the rails around the small model of now
 PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change to the big model more than 2 in a row are one. Jetlink: none is allowed
 WAIT_LATE_S, WAIT_LATE_MAX = 0.047, 5   # a wait that ended after this, more often than this in a minute: no more waiting in this drive
 HISTORY = 100           # frames the big model must have seen without a reset
@@ -187,7 +187,7 @@ class Choice:
     self.good_ns = 0          # when the last one came
     self.gap = 0              # frames in a row without an answer
     self.drives = 0           # frames in a row that the big model drove
-    self.holds: deque[bool] = deque(maxlen=HOLDS_FRAMES)   # by frame since it drives: an old answer
+    self.holds: deque[int] = deque(maxlen=HOLDS_FRAMES)   # by frame since it drives: the age of its answer in frames
     self.held_by_age = [0] * HOLDS   # count: frames that used an answer to the frame 1, 2, 3 or 4 before
     self.pending = False      # nobody waited for the answer to this frame, and it is not here yet
     self.asked: tuple = (-1, 0, 0.0, None)   # the frame before: its number, the camera's end of it in ns when the big model got it early, speed, small
@@ -205,7 +205,8 @@ class Choice:
     self.changes = 0          # real ones, big to small
     self.gave_up = ""         # why
     self.gave_up_at = self.retries = 0   # frame; how often it tried again
-    self.parked = False
+    self.parked: bool | None = False   # None: not known
+    self.was_parked = False   # when it was known last
     self.source: Values | None = None   # of the model that drives, inside the rails
     self.out: Values = (0.0, 0.0, False)   # the same after the fade
     self.left = 0.0, 0.0      # the part of the model that drove before in it: to the side, acceleration
@@ -217,18 +218,20 @@ class Choice:
     self.since_good_ms = 0.0
 
   def step(self, a: Answer | None, frame_id: int, now_ns: int, v_ego: float, small: Values | None, lane_change: bool = False,
-           full: bool = True, eof_ns: int = 0, path: float = 0.0, earlier: Sequence[Answer] = (), parked: bool = False) -> bool:
+           full: bool = True, eof_ns: int = 0, path: float = 0.0, earlier: Sequence[Answer] = (), parked: bool | None = False) -> bool:
     """One frame. True when the source, the reason or the rail changed. small None: its frame is bad and modeld sends the last message again.
     full: the small model's history is. eof_ns: the camera's end of this frame, 0 when the big model did not get it early.
     path: path_difference() of the answer. earlier: the answers that came before it since the last frame, the oldest first.
-    parked: the gear is known to be Park."""
+    parked: Park and standing still. None: not known."""
     ready = self.ready   # as ModeldSwitch.choose() saw it
-    if self.parked and not parked:   # a new drive. The other reasons to give up stay
+    if self.was_parked and parked is False:   # a new drive. The other reasons to give up stay
       self.falls.clear()
       self.retries = 0
-      if self.gave_up == GAVE_UP:
-        self.gave_up = ""
+      if self.gave_up == GAVE_UP:   # the next try may come now, after 2 good seconds and not in a turn. It is none of RETRIES
+        self.good, self.gave_up_at, self.retries = 0, self.frame - RETRY_FRAMES, -1
     self.parked = parked
+    if parked is not None:
+      self.was_parked = parked
     self.frame += 1
     before, before_path = (self.big, self.reason, self.held), self.path
     fresh = [x for x in (*earlier, a) if x is not None and (self.seen is None or (x.frame_id, x.made_ns) != (self.seen.frame_id, self.seen.made_ns))]
@@ -293,7 +296,7 @@ class Choice:
         self.good, self.good_ns = min(self.good + 1, GOOD_FRAMES), now_ns
     usable = big if self.new and not why and "lateral" not in self.held else None
     if self.big:
-      self.holds.append(self.gap > 0)
+      self.holds.append(self.gap)
     self.far = self.far + 1 if self.held and v_ego >= RAIL_SPEED and not lane_change else 0
     if why:
       pass
@@ -302,7 +305,7 @@ class Choice:
     elif not full:
       why = SMALL_NEW
     elif self.far > FAR_FRAMES or "lateral" in self.held if self.big else self.held:   # to come back it must be inside for all of GOOD_FRAMES
-      why = SLOW_FAR if v_ego < RAIL_SPEED else TOO_FAR
+      why = before_far if before_far and not (self.big or self.new) else SLOW_FAR if v_ego < RAIL_SPEED else TOO_FAR
     elif sum(self.holds) > HOLDS_MAX:
       why = TOO_MANY_HELD
     if why:
@@ -352,10 +355,10 @@ class Choice:
     return self.stale or self.capped or self.left != (0.0, 0.0)
 
   def count(self) -> None:
-    """A real change to the small model. In Park it says nothing about the drive: the cable is put in there and the engine starts."""
-    if self.parked:
-      return
+    """A real change to the small model."""
     self.changes += 1
+    if self.parked:   # it says nothing about the drive: the cable is put in there and the engine starts
+      return
     self.falls.append(self.frame)
     while self.frame - self.falls[0] > GIVE_UP_FRAMES:
       self.falls.popleft()
@@ -500,17 +503,17 @@ class ModeldSwitch:
     self.could_wait = False   # wait() was used since the last message
     self.counted = False      # this frame is in `drove`
     self.dead = False
-    self.parked = False       # the gear is known to be Park
+    self.parked: bool | None = False   # as in Choice
     if drives:
       J.tell_drives(False)    # from a modeld that was killed
 
   def choose(self, model_v2, frame_id: int, v_ego: float, action, signal: bool = False, good_run: int = FULL_FRAMES,
-             eof_ns: int = 0, parked: bool = False) -> bool:
+             eof_ns: int = 0, parked: bool | None = False) -> bool:
     """Before modeld publishes `model_v2`, which holds the small model's `action`. An answer that comes later is late. No file and no log line here.
     True: it waited for the answer.
     signal: a turn signal is on, or that is not known. good_run: the small model's good frames in a row.
     eof_ns: the camera's end of this frame on the monotonic clock, 0 when the big model does not have the frame yet.
-    parked: the gear is known to be Park."""
+    parked: Park and standing still. None: not known."""
     self.asleep = self.awake = 0.0
     self.parked = parked
     if self.dead or self.failed is not None:
@@ -666,8 +669,6 @@ class ModeldSwitch:
   def why_refused(self) -> str:
     """Empty: it drives, or it is not out for long yet."""
     reason = self.choice.reason
-    if self.refusal == GAVE_UP and not self.choice.gave_up:   # the car has left Park
-      self.out_frames, self.refusal = 0, ""
     if self.choice.big:
       self.out_frames, self.refusal = 0, ""
     elif reason not in (NOT_YET, LANE_CHANGE):
