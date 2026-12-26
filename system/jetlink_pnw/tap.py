@@ -12,7 +12,8 @@ from openpilot.system.jetlink_pnw import adapter as J
 SERVICE = "customReserved16"
 # Ages count from the frame's on-time arrival; the next frame comes at 50 ms, and dmonitoringmodeld needs its share of this core too.
 # Measured on the comma (parked, 2026-12-25): modelV2 is out at an age of 40.6 ms at most, the copy takes 1.8 ms (median), 2.5 at
-# most, and the message 0.6, 3.1 at most
+# most, and the message 0.6, 3.1 at most. In a drive the same day modelV2 was out 39.6 ms (median) and 41.2 (max) after the camera's time, and
+# about 20 % of the frames were skipped for some seconds: too old to start is normal, and never a reason to stop
 LATE_S = 0.0415       # older than this: not started, the copy could not end by END_S
 END_S = 0.044         # the copy has ended by this age or is given up. The rest is for the message, which cannot be stopped
 COPY_S = 0.005        # and it never takes longer than this. It is given up between two chunks
@@ -20,6 +21,7 @@ SEND_S = 0.006        # copy and message. More counts against SLOW_MAX, so every
 LATE_WARN = 100       # frames in a row not copied in time, 5 s: then the log says it
 CHUNK = 1 << 15       # about 0.15 ms of it
 SLOW_MAX = 5          # frames over COPY_S or SEND_S, then no more shadow frames in this drive
+GIVEN_UP_MAX = 100    # the same for copies given up with no frame sent between them: at END_S they are under COPY_S, and cost core 7 time too
 
 
 def reserve_queue() -> None:
@@ -42,6 +44,7 @@ class FrameTap:
     self.skipped = 0
     self.late = 0   # in a row
     self.slow = 0
+    self.given_up = 0   # copies, since the last frame that was sent
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
     self.eof = 0.0
     self.delay = float("inf")
@@ -69,6 +72,7 @@ class FrameTap:
         return
       deadline = min(start + COPY_S, self.eof + self.delay + END_S)
       if not self.copy(model.input_queues["new_img"]._buffer().as_memoryview(allow_zero_copy=True).cast("B"), deadline):
+        self.given_up += 1
         self.skip()
       else:
         limit = SEND_S
@@ -84,13 +88,13 @@ class FrameTap:
         if 3 * (len(dat) + 16) > SERVICE_LIST[SERVICE].queue_size:   # msgq asserts this, which would kill modeld
           raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
         self.sock.send(dat)
-        self.late = 0
+        self.late = self.given_up = 0
       if time.monotonic() - start > limit:
         self.slow += 1
-        if self.slow >= SLOW_MAX:
-          self.sock = None
-          cloudlog.error(f"jetlink: {self.slow} frames took over {COPY_S * 1e3:.0f} ms to copy or {SEND_S * 1e3:.0f} to send, " +
-                         "no shadow frames this drive")
+      if self.slow >= SLOW_MAX or self.given_up >= GIVEN_UP_MAX:
+        self.sock = None
+        cloudlog.error(f"jetlink: {self.slow} frames took over {COPY_S * 1e3:.0f} ms to copy or {SEND_S * 1e3:.0f} to send, " +
+                       f"{self.given_up} copies given up since the last frame sent: no shadow frames this drive")
     except Exception:
       self.sock = None
       try:

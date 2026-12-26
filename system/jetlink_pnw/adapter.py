@@ -263,7 +263,8 @@ def _owner_class():
         return
       if self.tuned is None:
         if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT):
-          _log().error("jetlink: `udc apply` failed, the link can come up late or not at all; the reason is in Jetlink's own log")
+          _log().error("jetlink: `udc apply` failed. Always so on AGNOS 20.8, for ipc_logging/f_fs/log_disable: a debug log switch, the link " +
+                       "does not need it. Only usb_compliance_mode matters to it: `jetlink-root.sh check` must say \"kept a device Y/1\"")
         # Jetlink does this and `vm apply` at the end of its step. Not `vm`: it moves openpilot's memory use nearer to its alert
         self.tuned = "usb"
       super().step()

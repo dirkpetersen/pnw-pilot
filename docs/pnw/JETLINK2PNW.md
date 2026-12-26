@@ -5,8 +5,8 @@ status: current
 
 # jetlink2pnw: the big driving model on a computer, shadow only
 
-On `3devpnw` since 2026-12-25, toggle OFF by default. **The big model has not yet had a frame on the comma**: in the first parked test the
-time limit of the tap skipped every frame (see "The first parked run"). Except for that section, everything below is tested on a laptop only.
+On `3devpnw` since 2026-12-25, toggle OFF by default. It runs on the Lightning, parked and in a first drive (see "The first
+runs on the comma"). The steps of the parked test below are not all done, and what has no measurement from the comma is tested on a laptop only.
 
 [Jetlink](https://github.com/dirkpetersen/jetlink) (MIT, submodule `jetlink_repo`, tag v0.11.2) runs a large driving model on a
 computer on the comma's USB-C port. In this stage the big model is a **shadow**: it gets the frames, and its answer is only logged.
@@ -35,12 +35,14 @@ Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used
 - The whole `send()` is timed. Five frames with more than 5 ms for a copy that was given up, or more than 6 ms for copy and message
   (`SEND_S`), or one error, end the copies until modeld starts again, with one line in the log. A frame starts at 41.5 ms at the latest, so
   each end after 47.5 ms counts. One very slow message can still make modeld late for the next frame: this limit only stops it from going on.
+- 100 copies given up with no frame sent between them end the copies too: near the 44 ms a slow copy is stopped before its 5 ms, so it does
+  not count above, but it costs time on core 7 at each frame. A frame that is only too old to start costs nothing and never ends the copies.
 - 100 frames in a row (5 s) that are not copied in time give one warning in the log, with the age. A frame that is sent, or a lost link,
   ends the episode.
 - A frame that does not fit the queue ends the copies too. msgq would abort modeld.
 - The queue's 2 MB in `/dev/shm` are taken at the start. If they are not there, there is no tap, and the log says so.
 
-### The first parked run (Lightning, 2026-12-25)
+### The first runs on the comma (Lightning, 2026-12-25)
 
 Measured onroad in Park, 160 to 240 frames each:
 
@@ -59,8 +61,12 @@ median 1.79, 90 % under 1.97, longest 2.54 ms. The message (build and
 write to `/dev/shm`, 150 times, the same conditions): shortest 0.40, median 0.64, 90 % under 0.89, 99 % under 1.30, longest 3.08 ms.
 
 The longest measured times together end the tap at 40.6 + 2.5 + 3.1 = 46.2 ms. A copy that ends just in time, with the longest message, ends it
-at 44 + 3.1 = 47.1 ms. **Not measured:** while driving with the recorder on, a hot comma, all of it inside modeld, and the effect on
-`driverStateV2`.
+at 44 + 3.1 = 47.1 ms. **Not measured:** the copy and the message while driving with the recorder on, a hot comma, and the
+effect on `driverStateV2`.
+
+With these limits, parked for 60 s: 1199 of 1199 frames sent, round trip 22.9 ms (median), `modelExecutionTime` unchanged. In a drive at 16:38 PT
+the small model was slower: `modelExecutionTime` median 36.1, longest 37.6 ms, and `modelV2` out 39.6 (median) and 41.2 ms (longest) after the
+camera's own time. About 20 % of the frames were skipped for some seconds, and it recovered by itself.
 
 ### Cost
 

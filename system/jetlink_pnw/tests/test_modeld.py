@@ -247,14 +247,25 @@ def test_the_count_of_late_frames_starts_again_with_the_link(frame_tap, monkeypa
     J.beat("test")
 
 
-def test_copies_that_are_always_given_up_are_in_the_log(frame_tap, monkeypatch):
+def test_only_copies_given_up_in_a_row_end_the_shadow(frame_tap, monkeypatch):
+  """Frames too old to start cost nothing, and a drive has seconds of them."""
   t, sent, send, _, clock = frame_tap
   lines = []
-  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lines.append))
-  takes(t, sent, clock, 4.9, 0.)
-  for _ in range(150):
-    send(model_s=.041)
-  assert sent == [] and len(lines) == 1
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lambda line: None, error=lines.append))
+
+  def frames(n, copy_ms, model_s=.041):
+    takes(t, sent, clock, copy_ms, 0.)
+    for _ in range(n):
+      send(model_s=model_s)
+  frames(1000, 1.8, model_s=.045)
+  frames(tap.GIVEN_UP_MAX - 1, 4.9)
+  assert sent == [] and t.sock is not None
+  frames(1, 1.8)
+  frames(tap.GIVEN_UP_MAX - 1, 4.9)
+  assert len(sent) == 1 and t.sock is not None and lines == []
+  frames(10, 1.8, model_s=.045)   # they do not start the count again
+  frames(1, 4.9)
+  assert t.sock is None and t.slow == 0 and len(lines) == 1 and "100 copies given up" in lines[0]
 
 
 def test_frames_that_are_always_late_are_in_the_log_once(frame_tap, monkeypatch):
@@ -276,16 +287,17 @@ def test_frames_that_are_always_late_are_in_the_log_once(frame_tap, monkeypatch)
   assert len(lines) == 2 and len(sent) == 2
 
 
-def test_a_slow_copy_is_given_up_halfway_and_five_end_the_shadow(frame_tap, monkeypatch):
+@pytest.mark.parametrize("model_s, last", [(0., tap.SLOW_MAX), (.0405, tap.GIVEN_UP_MAX)])
+def test_a_slow_copy_is_given_up_halfway_and_ends_the_shadow(frame_tap, monkeypatch, model_s, last):
   t, sent, send, _, clock = frame_tap
   lines = []
-  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(error=lines.append))
-  clock.step = .001   # 1 ms a chunk: the frame would take 12 ms
-  for _ in range(20):
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(warning=lambda line: None, error=lines.append))
+  takes(t, sent, clock, 12., 0.)   # 1 ms a piece
+  for _ in range(2 * last):
     before = clock.now
-    send()
-    assert clock.now - before < tap.COPY_S + .006, "a copy holds modeld no longer than its limit, one chunk and the readings of this clock"
-  assert sent == [] and t.sock is None and t.skipped == tap.SLOW_MAX and len(lines) == 1 and "no shadow frames this drive" in lines[0]
+    send(model_s=model_s)
+    assert clock.now - before - model_s < tap.COPY_S + .0011, "a copy holds modeld no longer than its limit and one piece"
+  assert sent == [] and t.sock is None and t.skipped == last and len(lines) == 1 and "no shadow frames this drive" in lines[0]
 
 
 @pytest.mark.parametrize("where", ["the buffer", "the socket"])
