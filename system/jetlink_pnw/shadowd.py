@@ -139,16 +139,15 @@ def take_core() -> None:
       why = "it does not take effect"
   except OSError as e:
     why = str(e)
-  now = ""
   if why:
     try:
-      now = f"cores {sorted(cores(SLOW_CORES))}"
+      why += f", it is on {sorted(cores(SLOW_CORES))}"
     except OSError as e:
-      now = f"unknown cores ({e})"
+      why += f", and cores {sorted(SLOW_CORES)} neither: {e}"
   if why != slow:
     slow = why
     if why:
-      cloudlog.error(f"jetlink: core {CORE} cannot be used ({why}). jetlink_shadowd is on {now}: more answers will be late")
+      cloudlog.error(f"jetlink: core {CORE} cannot be used by jetlink_shadowd: {why}. More answers will be late")
     else:
       cloudlog.warning(f"jetlink: jetlink_shadowd and its USB reader are on core {CORE}")
 
@@ -195,6 +194,7 @@ def answer(shadow: Shadow, sock, pm) -> None:
     dat = sock.receive()
     if dat is None:
       # modeld copies nothing: stopped, always late, or it gave up. Find a dead link now, not at its next frame
+      take_core()
       J.beat(NO_FRAMES)
       if not silent:
         cloudlog.warning("jetlink: no frames from modeld")
@@ -236,6 +236,7 @@ def run() -> None:
   try:
     while True:
       up = None
+      take_core()
       try:
         client, spec = open_link(parts, link)
         client.deadline = ANSWER_S

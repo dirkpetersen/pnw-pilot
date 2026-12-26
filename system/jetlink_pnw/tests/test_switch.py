@@ -6,6 +6,7 @@ import os
 import random
 import subprocess
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -148,6 +149,23 @@ def test_more_than_80_held_in_10_s_are_a_loss():
   assert r.go().go(2, age=None).c.reason == S.TOO_MANY_HELD and r.c.changes == 1
 
 
+def test_late_answers_in_a_row_count_as_what_they_are_one_frame_old():
+  """Neon and Carbon r10: the pattern of the truck, 4 answers in a row 1 ms too late. Each cost its place in the row, 10 for 4."""
+  r = Road().to_big()
+  for _ in range(100):   # 72 to 80 of 200
+    assert r.go().go(4, age=1).go(6).c.big, r.c.reason
+  assert r.c.changes == 0 and r.c.held_by_age == [400, 0, 0, 0]
+
+
+def test_an_answer_counts_by_its_frames_when_modeld_drops_some():
+  r = Road().to_big()
+  r.frame += 2   # the camera's frames that modeld did not get
+  assert not r.go(age=None).c.big and r.c.reason == S.LATE, "3 frames old, right after the change"
+  r = Road().to_big().go(S.PROVING_FRAMES)
+  r.frame += 2
+  assert r.go(age=None).c.big and list(r.c.holds)[-1] == 3
+
+
 def test_four_in_a_row_twice_a_second_are_a_loss_soon():
   """Neon r9, 5: 80 of 200 too, but the car steers with values that are up to 0.2 s old."""
   r = Road().to_big().go(S.PROVING_FRAMES)
@@ -272,6 +290,16 @@ def test_the_reason_goes_with_the_speed_of_its_own_frame(monkeypatch):
   w.go(5, ms=42.).go(ms=42., bigAcceleration=.5)
   w.v = S.RAIL_SPEED - .1
   assert w.go(ms=42.).t.choice.reason == S.TOO_FAR and w.go(ms=42.).t.choice.reason == S.COMING_BACK
+
+
+@pytest.mark.parametrize("was, now, why", [(-.1, .1, S.SLOW_FAR), (.1, -.1, S.TOO_FAR)])
+def test_the_reason_stays_while_the_next_answer_is_on_its_way(monkeypatch, was, now, why):
+  """Neon r10, 5."""
+  w = Waiting(monkeypatch)
+  w.v = S.RAIL_SPEED + was
+  assert w.go(5).go(bigAcceleration=.5).t.choice.reason == why
+  w.v = S.RAIL_SPEED + now
+  assert w.go(ms=42.).t.choice.reason == why and w.t.choice.pending
 
 
 def test_a_late_answer_is_checked_at_the_speed_of_its_own_frame():
@@ -488,6 +516,23 @@ def test_a_gear_that_is_not_known_counts_and_does_not_end_park():
   assert flap(r).c.gave_up
 
 
+@pytest.mark.parametrize("park", [True, False])
+def test_the_real_reason_is_told_when_the_pause_is_over(monkeypatch, park):
+  """Neon r10, 2: it said "gave up" for the whole next drive, also with the cable unplugged."""
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 5)
+  w.t.choice.gave_up, w.t.choice.gave_up_at = S.GAVE_UP, w.t.choice.frame
+  if park:
+    w.cs = Car(gearShifter=car.CarState.GearShifter.park)
+  w.go(5, dropReason="link lost: x")
+  assert w.t.choice.reason == J.refused() == S.GAVE_UP
+  if park:
+    w.cs = Car()
+  else:
+    w.t.choice.gave_up_at -= S.RETRY_FRAMES
+  w.go(S.REFUSED_FRAMES + S.MARK_EVERY, dropReason="link lost: x")
+  assert w.t.choice.reason == J.refused() == "link lost: x"
+
+
 def test_the_budget_starts_again_when_the_car_leaves_park():
   r = flap(Road())
   r.c.retries = S.RETRIES
@@ -511,6 +556,7 @@ def test_leaving_park_does_not_help_a_choice_that_is_too_slow():
 
 @pytest.mark.parametrize("gear, alive, valid, still, parked", [("park", True, True, True, True), ("park", False, True, True, None),
                                                                ("park", True, False, True, None), ("park", True, True, False, None),
+                                                               ("unknown", True, True, True, None),
                                                                ("drive", True, True, True, False)])
 def test_only_a_known_park_is_park(monkeypatch, gear, alive, valid, still, parked):
   w = Waiting(monkeypatch)
@@ -536,7 +582,7 @@ def test_it_never_tries_again_in_a_turn_or_a_lane_change(v, curvature, lane_chan
   r = flap(Road(v=v, big=(0., 0., False), small=(0., 0., False)))
   r.big = r.small = (curvature, 0., False)
   r.lane_change = lane_change
-  assert r.go(S.RETRY_FRAMES + 100).c.big is not waits and r.c.retries == (0 if waits else 1), "not for one frame"
+  assert r.go(S.RETRY_FRAMES + 100).c.big is not waits and r.c.retries == 1 and not r.c.gave_up, "not for one frame"
   r.big, r.lane_change = (0., 0., False), False
   r.small = r.big
   assert r.go(S.GOOD_FRAMES if lane_change else 1).c.big, "at its end"
@@ -1010,6 +1056,7 @@ class RealPub(ShadowProcess):
     super().__init__(monkeypatch, *args)
     shadowd.messaging.PubMaster = messaging.PubMaster
     self.posted = self.taken = self.done = 0
+    self.lost = False
     arrived, post, send, run, beat = tap.FrameTap.arrived, tap.FrameTap.post, tap.FrameTap.send, shadowd.Shadow.run, J.beat
 
     def posting(tap_, inputs, frame_id, *a):
@@ -1029,10 +1076,39 @@ class RealPub(ShadowProcess):
 
     def beating(text):   # right after the answer went out, or was held back; and at a new link, where the frame before is lost
       beat(text)
-      self.done = self.posted if text.endswith("no frame yet") else self.taken
+      # msgq holds 5 frames. A reader that stalls for longer is put behind the newest one, which it then never gets. The car sends the next one 50 ms
+      # later, but here modeld would wait for it for ever. Only before the first wait can so many be unread: a second loss is a fault
+      lost = text == shadowd.NO_FRAMES and 0 < self.taken < self.posted and not self.lost
+      self.lost |= lost
+      self.done = self.posted if lost or text.endswith("no frame yet") else self.taken
     for what, name, new in ((tap.FrameTap, "arrived", lambda tap_, eof: arrived(tap_, time.monotonic_ns())), (tap.FrameTap, "post", posting),
                             (tap.FrameTap, "send", sending), (shadowd.Shadow, "run", running), (J, "beat", beating)):
       monkeypatch.setattr(what, name, new)
+
+
+def test_a_stall_at_the_first_frame_does_not_stop_the_harness(monkeypatch, tmp_path, gpu, real_clock, no_rails):
+  """2026-12-26, a full laptop: "no answer to frame 8" after 20 s."""
+  Params().put_bool("Jetlink", True)
+  Params().put_bool("JetlinkDrive", True)
+  send, first, go_on = tap.FrameTap.send, [], threading.Event()
+
+  def sending(*a):   # inside RealPub's, which waits after it
+    send(*a)
+    if first and not go_on.is_set() and shadow.posted >= first[0] + 6:
+      shadow.taken = first[0]
+      go_on.set()
+  monkeypatch.setattr(tap.FrameTap, "send", sending)
+  with RealPub(monkeypatch, Server(), tmp_path) as shadow:
+    run = shadowd.Shadow.run
+
+    def stalled(self, f):
+      if not first:
+        first.append(f.frameId)
+        assert go_on.wait(20)
+      return run(self, f)
+    monkeypatch.setattr(shadowd.Shadow, "run", stalled)
+    Drive(monkeypatch, frames=40, small=gpu.model, pace=.012).run()
+  assert shadow.lost and shadow.taken == 40
 
 
 def logged(monkeypatch):
@@ -2607,7 +2683,7 @@ def test_a_give_up_in_a_bad_frame():
   r = flap(Road())
   r.small = None
   r.go(S.RETRY_FRAMES + 1)
-  assert r.c.gave_up and not r.c.big
+  assert not r.c.big and r.c.reason == S.SMALL_BAD
 
 
 def test_modeld_with_bad_frames(monkeypatch, tmp_path, gpu, real_clock, no_rails):

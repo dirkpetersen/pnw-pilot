@@ -311,7 +311,6 @@ class Bus:
 
 
 def serve(monkeypatch, tmp_path, frames, client):
-  monkeypatch.setattr(shadowd, "PC", True)   # on the comma take_core() would move pytest
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
   bus = Bus(frames)
   with pytest.raises(StopIteration):
@@ -422,15 +421,17 @@ def test_the_usb_reader_keeps_its_cores_and_gets_no_real_time_priority(monkeypat
 
 @pytest.mark.parametrize("fault", ["", "offline", "does nothing"])
 def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fault):
+  refuses_all = False
   lines, masks = [], {t: set(range(8)) for t in map(int, os.listdir("/proc/self/task"))}
 
   def put(thread, wanted):
+    if refuses_all:
+      raise OSError(1, "Operation not permitted")
     if wanted == {shadowd.CORE} and fault == "offline":
       raise OSError(22, "Invalid argument")
     if wanted != {shadowd.CORE} or not fault:
       masks[thread] = wanted
   monkeypatch.setattr(shadowd, "PC", False)
-  monkeypatch.setattr(shadowd, "slow", None)
   monkeypatch.setattr(shadowd, "os", SimpleNamespace(listdir=lambda path: [str(t) for t in masks], sched_setaffinity=put, sched_getaffinity=masks.get))
   monkeypatch.setattr(shadowd, "cloudlog", SimpleNamespace(warning=lambda x: lines.append(("ok", x)), error=lambda x: lines.append(("bad", x))))
   shadowd.take_core()
@@ -441,10 +442,15 @@ def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fa
   masks[-1] = set(range(8))   # a new thread, or the core was offline
   shadowd.take_core()
   assert masks[-1] == (shadowd.SLOW_CORES if fault else {shadowd.CORE}), "each thread"
-  fault_was, fault = fault, ""   # the core is there now
+  masks[-1], refuses_all = set(range(8)), True
+  shadowd.take_core()
+  shadowd.take_core()
+  assert [kind for kind, _ in lines[1:]] == ["bad"] and "not permitted" in lines[-1][1] and "not permitted" in shadowd.slow, "a new failure is said, once"
+  del lines[1:]
+  fault_was, fault, refuses_all = fault, "", False   # the core is there now
   shadowd.take_core()
   assert set(map(frozenset, masks.values())) == {frozenset({shadowd.CORE})}
-  assert not shadowd.slow and [kind for kind, _ in lines] == (["bad", "ok"] if fault_was else ["ok"])
+  assert not shadowd.slow and [kind for kind, _ in lines] == ["bad" if fault_was else "ok", "ok"]
 
 
 def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):
@@ -454,7 +460,11 @@ def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):
   serve(monkeypatch, tmp_path, [message(n) for n in range(1, 6)], Client())
   monkeypatch.setattr(shadowd, "slow", "Invalid argument")
   assert len(taken) == 3 and "not on core" not in J.READY.read_text(), "answers 1, 3 and 5"
-  serve(monkeypatch, tmp_path, [message(1)], Client())
+  taken.clear()
+  client = Client()
+  client.ping = lambda timeout: None
+  serve(monkeypatch, tmp_path, [None, message(1)], client)
+  assert len(taken) == 2, "and while no frames come"
   assert f"not on core {shadowd.CORE}: Invalid argument" in J.READY.read_text()
 
 

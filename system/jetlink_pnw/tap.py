@@ -115,7 +115,8 @@ class FrameTap:
     try:
       cs = sm["carState"]
       known = sm.alive["carState"] and sm.valid["carState"]
-      parked = cs.gearShifter == car.CarState.GearShifter.park if known else None
+      gears = car.CarState.GearShifter
+      parked = cs.gearShifter == gears.park if known and cs.gearShifter != gears.unknown else None
       if parked and not cs.standstill:
         parked = None   # not possible
       signal = cs.leftBlinker or cs.rightBlinker or not known   # not known: as if it were on

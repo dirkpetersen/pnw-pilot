@@ -21,7 +21,7 @@ brake: see `JLSWITCH2PNW.md`. All on this page is about the shadow.
    the link, waits at most 2 s (`ANSWER_S`), and logs `customReserved15`. Jetlink's own limit of 0.2 s is for a model that drives: a computer that was
    idle takes 0.2 to 1.4 s for its first frame, so after one loss the shadow never came back (in the truck, 2026-12-25).
    Core 5 (`take_core()`, since 2026-12-26) is faster than 0 to 3 and has only plannerd and radard, at real-time priority, mostly after `modelV2`. It is checked when
-   the link comes up and every 3 s, for all threads. When the core is offline or the call fails, one error line and the settings row say so, and it uses cores 0 to 3.
+   the link comes up, while there is no link and no frame, and every 3 s, for all threads. When the core is offline or the call fails, one error line and the settings row say so, and it uses cores 0 to 3.
 3. `jetlinkd` (`adapter.py`) holds the USB port and its current limit. Only `adapter.py`, `shadowd.py` and the tests import Jetlink.
 
 Jetlink's own modeld hooks (`prepare`, `attach`, the joining model) are not used: they run one model per frame, not two. Nothing in

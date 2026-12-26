@@ -22,9 +22,10 @@ MAX_AGE_NS = 100_000_000   # the camera's end of the answer's frame was less tha
 HOLDS = 4               # the answer to a frame at most so many before this one may be used again, inside the rails around the small model's
                         # values of now
 HOLDS_MAX, HOLDS_FRAMES = 80, 200   # more of them in 10 s are a loss. Jetlink: 20. On 2026-12-26 it was 40, and 20 to 36 % of the frames before the
-                        # losses held one, always one frame old. Each counts by its age, so 80 single ones pass, and 4 in a row
-                        # only 8 times. This only says that the link is poor: each held answer has to be inside the rails around the small model of now
-PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change to the big model more than 2 in a row are one. Jetlink: none is allowed
+                        # losses held one, always one frame old. Each counts by its age, so 80 single ones pass, and 4 frames in a row
+                        # with no answer at all only 8 times. This only says that the link is poor: each held answer has to be inside the rails
+                        # around the small model of now
+PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change one that is over 2 frames old is a loss. Jetlink: none is allowed
 WAIT_LATE_S, WAIT_LATE_MAX = 0.047, 5   # a wait that ended after this, more often than this in a minute: no more waiting in this drive
 HISTORY = 100           # frames the big model must have seen without a reset
 GOOD_FRAMES = 40        # good answers, each in time for its own frame, before it may (again) drive, 2 s
@@ -193,7 +194,7 @@ class Choice:
     self.good = 0             # good answers, 0 after a loss, at most GOOD_FRAMES
     self.late = 0             # frames in a row whose answer was late or missing
     self.good_ns = 0          # when the last one came
-    self.gap = 0              # frames in a row without an answer
+    self.gap = 0              # frames in a row without an answer to it in time
     self.drives = 0           # frames in a row that the big model drove
     self.holds: deque[int] = deque(maxlen=HOLDS_FRAMES)   # by frame since it drives: the age of its answer in frames
     self.held_by_age = [0] * HOLDS   # count: frames that used an answer to the frame 1, 2, 3 or 4 before
@@ -213,6 +214,7 @@ class Choice:
     self.changes = 0          # real ones, big to small
     self.gave_up = ""         # why
     self.gave_up_at = self.retries = 0   # frame; how often it tried again
+    self.again = False        # it tries again now, and may not come back in a turn
     self.parked: bool | None = False   # None: not known
     self.was_parked = False   # when it was known last
     self.source: Values | None = None   # of the model that drives, inside the rails
@@ -239,8 +241,8 @@ class Choice:
     if self.was_parked and parked is False:   # a new drive. The other reasons to give up stay
       self.falls.clear()
       self.retries = 0
-      if self.gave_up == GAVE_UP:   # the next try may come now, after 2 good seconds and not in a turn. It is none of RETRIES
-        self.good, self.gave_up_at, self.retries = 0, self.frame - RETRY_FRAMES, -1
+      if self.gave_up == GAVE_UP:   # it tries again now, after 2 good seconds and not in a turn. It is none of RETRIES
+        self.gave_up, self.good, self.again = "", 0, True
     self.parked = parked
     if parked is not None:
       self.was_parked = parked
@@ -281,8 +283,9 @@ class Choice:
       self.practice_until = x.made_ns + int((held + PRACTICE_SLACK_S) * 1e9) if held else now_ns
     self.practice = marked or now_ns < self.practice_until   # the one rule for what is practice, also for Loss and the log
     # Jetlink's rule, but right after a change PROVING_HOLDS are allowed: by then the fade has not ended and the rails are the same
-    holds = 0 if not self.big else HOLDS if self.drives >= PROVING_FRAMES else PROVING_HOLDS
-    late = self.gap > holds or a is not None and not in_time(a, frame_id, now_ns)
+    age = 0 if a is None else max(0, frame_id - a.frame_id)   # not `gap`: four late answers in a row can each be one frame old
+    late = self.gap > (HOLDS if self.big else 0) or self.big and self.drives < PROVING_FRAMES and age > PROVING_HOLDS or \
+           a is not None and not in_time(a, frame_id, now_ns)
     why, big, self.held, self.path = refuse(a, frame_id, late, v_ego), small, "", math.nan
     if why in ("", LATE):
       why = unfit_now or why
@@ -301,6 +304,8 @@ class Choice:
     if not why and not self.big and not self.new:
       # against the small model's values of its own frame: those of now are other ones. No new answer: as before
       self.held, self.path = before_held if fresh else before[2], before_path
+      if not fresh and before[1] in (SLOW_FAR, TOO_FAR):
+        before_far = before[1]   # by the speed of its own frame
     elif not why:
       big, self.held = rails((a.curvature, a.acceleration, a.stop, *a.rates), small, v_ego, path)
       self.path = path
@@ -308,7 +313,7 @@ class Choice:
         self.good, self.good_ns = min(self.good + 1, GOOD_FRAMES), now_ns
     usable = big if self.new and not why and "lateral" not in self.held else None
     if self.big:
-      self.holds.append(self.gap)
+      self.holds.append(age)
     self.far = self.far + 1 if self.held and v_ego >= RAIL_SPEED and not lane_change else 0
     if why:
       pass
@@ -324,18 +329,18 @@ class Choice:
       self.holds.clear()
     if not clean or why not in ("", LATE) or why and self.big:
       self.good = 0
+    if self.gave_up == GAVE_UP and self.retries < RETRIES and self.frame - self.gave_up_at >= RETRY_FRAMES:
+      self.gave_up, self.again = "", True   # now, not when it is back: else this hides why it does not come back
+      self.retries += 1   # the old changes are out of GIVE_UP_FRAMES by now
     if self.gave_up:
-      turn = small is None or abs(small[0]) > TURN_CURVATURE or abs(small[0]) * v_ego ** 2 > TURN_LAT
-      if self.may_retry and not (why or turn) and self.new and self.good >= GOOD_FRAMES:
-        self.gave_up = ""
-        self.retries += 1   # the old changes are out of GIVE_UP_FRAMES by now
-      else:
-        why = self.gave_up
-    elif not why and not self.big and not (self.new and self.good >= GOOD_FRAMES):
+      why = self.gave_up
+    elif not why and not self.big and (not (self.new and self.good >= GOOD_FRAMES) or
+                                       self.again and (abs(small[0]) > TURN_CURVATURE or abs(small[0]) * v_ego ** 2 > TURN_LAT)):
       why = COMING_BACK if clean else LATE
       if before_held:   # the answer to this frame is good, but the one before it came with it and was not
         why, self.held, self.path = before_far, before_held, before_path
     self.big, self.reason = not why, why
+    self.again = self.again and not self.big
     self.drives = self.drives + 1 if self.big else 0
     if self.big and self.gap:
       self.held_by_age[frame_id - a.frame_id - 1] += 1
@@ -375,13 +380,9 @@ class Choice:
     return (big[0], acceleration, small[2] if self.starting else big[2], *big[3:])
 
   @property
-  def may_retry(self) -> bool:
-    return self.gave_up == GAVE_UP and self.retries < RETRIES and self.frame - self.gave_up_at >= RETRY_FRAMES
-
-  @property
   def ready(self) -> bool:
     """It drives, or would drive with the answer to the next frame: worth to wait for. Not right after a wait in vain."""
-    return self.big or self.good >= GOOD_FRAMES and not self.gap and (not self.gave_up or self.may_retry)
+    return self.big or self.good >= GOOD_FRAMES and not self.gap and not self.gave_up
 
   @property
   def fading(self) -> bool:
