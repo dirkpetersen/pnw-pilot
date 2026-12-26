@@ -204,6 +204,7 @@ class Choice:
     self.changes = 0          # real ones, big to small
     self.gave_up = ""         # why
     self.gave_up_at = self.retries = 0   # frame; how often it tried again
+    self.parked = False
     self.source: Values | None = None   # of the model that drives, inside the rails
     self.out: Values = (0.0, 0.0, False)   # the same after the fade
     self.left = 0.0, 0.0      # the part of the model that drove before in it: to the side, acceleration
@@ -215,11 +216,18 @@ class Choice:
     self.since_good_ms = 0.0
 
   def step(self, a: Answer | None, frame_id: int, now_ns: int, v_ego: float, small: Values | None, lane_change: bool = False,
-           full: bool = True, eof_ns: int = 0, path: float = 0.0, earlier: Sequence[Answer] = ()) -> bool:
+           full: bool = True, eof_ns: int = 0, path: float = 0.0, earlier: Sequence[Answer] = (), parked: bool = False) -> bool:
     """One frame. True when the source, the reason or the rail changed. small None: its frame is bad and modeld sends the last message again.
     full: the small model's history is. eof_ns: the camera's end of this frame, 0 when the big model did not get it early.
-    path: path_difference() of the answer. earlier: the answers that came before it since the last frame, the oldest first."""
+    path: path_difference() of the answer. earlier: the answers that came before it since the last frame, the oldest first.
+    parked: the gear is known to be Park."""
     ready = self.ready   # as ModeldSwitch.choose() saw it
+    if self.parked and not parked:   # a new drive. The other reasons to give up stay
+      self.falls.clear()
+      self.retries = 0
+      if self.gave_up == GAVE_UP:
+        self.gave_up = ""
+    self.parked = parked
     self.frame += 1
     before, before_path = (self.big, self.reason, self.held), self.path
     fresh = [x for x in (*earlier, a) if x is not None and (self.seen is None or (x.frame_id, x.made_ns) != (self.seen.frame_id, self.seen.made_ns))]
@@ -343,7 +351,9 @@ class Choice:
     return self.stale or self.capped or self.left != (0.0, 0.0)
 
   def count(self) -> None:
-    """A real change to the small model."""
+    """A real change to the small model. In Park it says nothing about the drive: the cable is put in there and the engine starts."""
+    if self.parked:
+      return
     self.changes += 1
     self.falls.append(self.frame)
     while self.frame - self.falls[0] > GIVE_UP_FRAMES:
@@ -489,16 +499,19 @@ class ModeldSwitch:
     self.could_wait = False   # wait() was used since the last message
     self.counted = False      # this frame is in `drove`
     self.dead = False
+    self.parked = False       # the gear is known to be Park
     if drives:
       J.tell_drives(False)    # from a modeld that was killed
 
   def choose(self, model_v2, frame_id: int, v_ego: float, action, signal: bool = False, good_run: int = FULL_FRAMES,
-             eof_ns: int = 0) -> bool:
+             eof_ns: int = 0, parked: bool = False) -> bool:
     """Before modeld publishes `model_v2`, which holds the small model's `action`. An answer that comes later is late. No file and no log line here.
     True: it waited for the answer.
     signal: a turn signal is on, or that is not known. good_run: the small model's good frames in a row.
-    eof_ns: the camera's end of this frame on the monotonic clock, 0 when the big model does not have the frame yet."""
+    eof_ns: the camera's end of this frame on the monotonic clock, 0 when the big model does not have the frame yet.
+    parked: the gear is known to be Park."""
     self.asleep = self.awake = 0.0
+    self.parked = parked
     if self.dead or self.failed is not None:
       return False
     rate = None
@@ -589,9 +602,11 @@ class ModeldSwitch:
 
   def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:
     self.now_ns = time.monotonic_ns()
-    self.changed = self.choice.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1])
+    self.changed = self.choice.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1],
+                                    self.parked)
     if self.free is not self.choice:
-      self.changed |= self.free.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1])
+      self.changed |= self.free.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1],
+                                     self.parked)
     self.drove, self.freely = ((bits << 1 | c.big) & 0xFFFFFFFF for bits, c in ((self.drove, self.choice), (self.freely, self.free)))
     self.counted = True
     if self.free.gap and not self.gap:
@@ -650,6 +665,8 @@ class ModeldSwitch:
   def why_refused(self) -> str:
     """Empty: it drives, or it is not out for long yet."""
     reason = self.choice.reason
+    if self.refusal == GAVE_UP and not self.choice.gave_up:   # the car has left Park
+      self.out_frames, self.refusal = 0, ""
     if self.choice.big:
       self.out_frames, self.refusal = 0, ""
     elif reason not in (NOT_YET, LANE_CHANGE):
@@ -665,7 +682,8 @@ class ModeldSwitch:
                        "The small model drives " + (f"for at least {RETRY_FRAMES * DT_MDL / 60:.0f} min" if self.choice.retries < RETRIES else
                                                     "for the rest of the drive"))
     elif was == GAVE_UP and not why:
-      cloudlog.warning(f"jetlink switch: the big model tries again, {self.choice.retries} of {RETRIES}")
+      cloudlog.warning("jetlink switch: the big model tries again, " +
+                       (f"{self.choice.retries} of {RETRIES}" if self.choice.retries else "the car has left Park"))
     elif why and why not in self.logged and not self.choice.gave_up:   # stop() logs the others
       self.logged.add(why)
       cloudlog.warning(f"jetlink switch: the big model does not come (back) for over {REFUSED_FRAMES * DT_MDL:.0f} s: {why}")

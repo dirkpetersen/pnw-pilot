@@ -114,10 +114,13 @@ class FrameTap:
       return False
     try:
       cs = sm["carState"]
-      signal = cs.leftBlinker or cs.rightBlinker or not (sm.alive["carState"] and sm.valid["carState"])   # not known: as if it were on
+      known = sm.alive["carState"] and sm.valid["carState"]
+      parked = known and cs.gearShifter == car.CarState.GearShifter.park
+      signal = cs.leftBlinker or cs.rightBlinker or not known   # not known: as if it were on
       # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
-      signal = signal or self.early.off and cs.gearShifter == car.CarState.GearShifter.park
-      return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0)
+      signal = signal or self.early.off and parked
+      return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0,
+                                parked)
     except Exception as e:
       self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
       return False

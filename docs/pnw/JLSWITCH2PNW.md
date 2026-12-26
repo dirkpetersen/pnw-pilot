@@ -37,7 +37,9 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
    answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back; camerad's clock also counts the time that
    the comma slept, so `tap.py` changes it to the monotonic clock first): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
    camerad has started again and modeld forgets the answers.
-7. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes.
+7. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes. A change in Park does not count
+   (gear known to be Park: the cable is put in there and the engine starts), and when the car leaves Park the count, that pause and the two retries start again. With openpilot and
+   MADS off each change counts: it is the only warning before the big model steers. The other reasons to give up last for the drive.
 
 | Limit (`switch.py`) | Value | Why |
 |---|---|---|

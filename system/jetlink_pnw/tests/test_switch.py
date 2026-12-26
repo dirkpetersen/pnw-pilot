@@ -78,7 +78,7 @@ class Road:
   """Choice at 20 Hz, 40 ms after the camera. Each frame's answer is for the frame `age` before it, or none. rows = (out, source)."""
   def __init__(self, v=20.0, big=(0.0, 0.0, False), small=(0.0, 0.0, False)):
     self.c, self.v, self.big, self.small, self.lane_change = S.Choice(), v, big, small, False
-    self.frame, self.history, self.answer, self.rows, self.said = 1000, 500, None, [], []
+    self.frame, self.history, self.answer, self.rows, self.said, self.parked = 1000, 500, None, [], [], False
 
   def go(self, n=1, age=0, every=1, **bad):
     """`every`: 2 = an answer only for every second frame."""
@@ -89,7 +89,8 @@ class Road:
         self.history += 1
         a = S.Answer(self.frame - age, now - 20_000_000, "", self.history, "", *self.big, eof_ns=now - 40_000_000 - age * FRAME_NS)
         self.answer = a._replace(**bad)
-      self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small, self.lane_change, eof_ns=now - 40_000_000)
+      self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small, self.lane_change, eof_ns=now - 40_000_000,
+                                 parked=self.parked)
       self.rows.append((self.c.out, self.c.source))
       self.said.append((self.c.big, self.c.reason))
     return self
@@ -446,6 +447,56 @@ def test_flapping_gives_up_and_it_tries_again_twice_in_a_drive():
     assert not r.c.gave_up, "it counts from the start again"
     r.go(S.GIVE_UP_FRAMES)
   assert not flap(r).go(40000).c.big and r.c.gave_up, "for the rest of the drive"
+
+
+def test_losses_in_park_do_not_count():
+  """2026-12-26: two of the five were the cable test and the start of the engine."""
+  r = Road(v=0.)
+  r.parked = True
+  for _ in range(S.GIVE_UP + 1):
+    r.to_big().lose()
+  assert not r.c.changes and not r.c.gave_up
+  r.parked = False
+  assert flap(r).c.changes == S.GIVE_UP, "the drive has its whole budget"
+
+
+def test_the_budget_starts_again_when_the_car_leaves_park():
+  r = flap(Road())
+  r.c.retries = S.RETRIES
+  r.parked = True
+  assert not r.go(S.GOOD_FRAMES + 5).c.big and r.c.gave_up, "not yet"
+  r.parked = False
+  assert r.go().c.big and not r.c.retries and not r.c.falls
+  r.lose()
+  assert not r.c.gave_up and len(r.c.falls) == 1
+
+
+def test_leaving_park_does_not_help_a_choice_that_is_too_slow():
+  r = Road().to_big()
+  r.c.gave_up, r.parked = S.TOO_SLOW, True
+  r.go(3)
+  r.parked = False
+  assert not r.go(S.GOOD_FRAMES + 5).c.big and r.c.gave_up == S.TOO_SLOW
+
+
+@pytest.mark.parametrize("gear, alive, valid, parked", [("park", True, True, True), ("park", False, True, False), ("park", True, False, False),
+                                                        ("unknown", True, True, False), ("drive", True, True, False)])
+def test_only_a_known_park_is_park(monkeypatch, gear, alive, valid, parked):
+  w = Waiting(monkeypatch)
+  w.cs = Car(alive, valid, gearShifter=getattr(car.CarState.GearShifter, gear))
+  w.go(3)
+  assert w.t.choice.parked is w.t.parked is parked
+
+
+def test_the_end_of_the_pause_at_the_end_of_park_is_logged_and_no_refusal_stays(monkeypatch):
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 5)
+  w.t.choice.gave_up, w.t.choice.gave_up_at = S.GAVE_UP, w.t.choice.frame
+  w.cs = Car(gearShifter=car.CarState.GearShifter.park)
+  w.go(S.REFUSED_FRAMES + 5)
+  assert J.refused() == S.GAVE_UP
+  w.cs = Car()
+  w.go(5, ms=None)   # and it cannot drive at once
+  assert J.refused() == "" and [x for x in w.lines if "left Park" in x]
 
 
 @pytest.mark.parametrize("v, curvature, lane_change, waits", [(20., .0030, False, True), (20., .0020, False, False), (3., -.015, False, True),
