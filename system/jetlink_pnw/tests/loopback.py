@@ -52,11 +52,19 @@ class Server:
     self.listener = TcpTransport.listen('127.0.0.1', 0)
     self.port = self.listener.getsockname()[1]
     self.connections, self.frames, self.resets, self.desires, self.images = 0, 0, 0, [], []
-    threading.Thread(target=self._serve, daemon=True).start()
+    self.thread = threading.Thread(target=self._serve, daemon=True)
+    self.thread.start()
 
   def close(self):
     self.listener.shutdown(socket.SHUT_RDWR)   # wakes the accept, which a close alone does not
     self.listener.close()
+    # and both ends of every connection: the garbage collector reports an open one in the middle of a later test, which then fails
+    end = time.monotonic() + 10
+    while self.thread.is_alive() and time.monotonic() < end:
+      self.close_clients()
+      self.thread.join(0.05)
+    self.close_clients()
+    assert not self.thread.is_alive()
 
   def close_clients(self):
     for client in self.clients:
