@@ -94,6 +94,7 @@ void VideoWriter::write(uint8_t *data, int len, long long timestamp, bool codecc
     if (written != len) {
       LOGE("failed to write file.errno=%d", errno);
     }
+    if (codecconfig) header_written = true;
   }
 
   if (remuxing) {
@@ -212,14 +213,19 @@ void VideoWriter::process_remaining_audio() {
 }
 
 VideoWriter::~VideoWriter() {
+  if (!this->header_written) LOGE("%s closed without a header (no keyframe before the segment ended): the video is empty or not playable", this->vid_path.c_str());
   if (this->remuxing) {
-    if (this->audio_codec_ctx) {
-      process_remaining_audio();
-      encode_and_write_audio_frame(NULL); // flush encoder
-      avcodec_free_context(&this->audio_codec_ctx);
+    int err = 0;
+    // the muxer is only set up by avformat_write_header: writing audio or the trailer before it crashes (SIGFPE, SIGSEGV)
+    if (this->header_written) {
+      if (this->audio_codec_ctx) {
+        process_remaining_audio();
+        encode_and_write_audio_frame(NULL); // flush encoder
+      }
+      err = av_write_trailer(this->ofmt_ctx);
+      if (err != 0) LOGE("av_write_trailer failed %d", err);
     }
-    int err = av_write_trailer(this->ofmt_ctx);
-    if (err != 0) LOGE("av_write_trailer failed %d", err);
+    avcodec_free_context(&this->audio_codec_ctx);
     avcodec_free_context(&this->codec_ctx);
     if (this->audio_frame) av_frame_free(&this->audio_frame);
     err = avio_closep(&this->ofmt_ctx->pb);
