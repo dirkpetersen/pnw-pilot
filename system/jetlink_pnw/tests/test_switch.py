@@ -81,11 +81,12 @@ class Road:
   """Choice at 20 Hz, 40 ms after the camera. Each frame's answer is for the frame `age` before it, or none. rows = (out, source)."""
   def __init__(self, v=20.0, big=(0.0, 0.0, False), small=(0.0, 0.0, False)):
     self.c, self.v, self.big, self.small, self.lane_change = S.Choice(), v, big, small, False
+    self.coming: list = []   # late answers that are not here yet
     self.raw: float | None = None   # the big model's wish before the smoothing. None: a settled one, as in `big`
     self.frame, self.history, self.answer, self.rows, self.said, self.parked = 1000, 500, None, [], [], False
 
-  def go(self, n=1, age=0, every=1, **bad):
-    """`every`: 2 = an answer only for every second frame."""
+  def go(self, n=1, age=0, every=1, late=False, **bad):
+    """`every`: 2 = an answer only for every second frame. late: it comes 48 ms after the camera, so with the next frame's."""
     for _ in range(n):
       self.frame += 1
       now = self.frame * FRAME_NS
@@ -93,9 +94,14 @@ class Road:
         self.history += 1
         a = S.Answer(self.frame - age, now - 20_000_000, "", self.history, "", *self.big, eof_ns=now - 40_000_000 - age * FRAME_NS,
                      raw=self.big[1] if self.raw is None else self.raw)
-        self.answer = a._replace(**bad)
+        came, self.coming = [*self.coming, a._replace(**bad)], []
+        if late:
+          self.coming = [came.pop()._replace(made_ns=now + 8_000_000)]
+      else:
+        came, self.coming = self.coming, []
+      self.answer = came[-1] if came else self.answer
       self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small, self.lane_change, eof_ns=now - 40_000_000,
-                                 parked=self.parked)
+                                 earlier=came[:-1], parked=self.parked)
       self.rows.append((self.c.out, self.c.source))
       self.said.append((self.c.big, self.c.reason))
     return self
@@ -3207,7 +3213,7 @@ class Drives:
 
   def __init__(self, monkeypatch, seed):
     self.rng, self.now, self.queue = random.Random(seed), 1000., []
-    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round", "unfair"), 0)
+    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round", "unfair", "starts"), 0)
     monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9), sleep=self.sleep))
     monkeypatch.setattr(S, "tap", SimpleNamespace(reserve_queue=lambda service: None))
     monkeypatch.setattr(S, "messaging", SimpleNamespace(sub_sock=lambda s: self, pub_sock=lambda s: self, log_from_bytes=messaging.log_from_bytes))
@@ -3230,12 +3236,13 @@ class Drives:
     self.got.append(messaging.log_from_bytes(dat).customReserved7.answer)
     return dat
 
-  def ask(self, frame, eof, big, delay, fault=""):
+  def ask(self, frame, eof, big, raw, delay, fault=""):
     m = log.Event.new_message()
     m.logMonoTime = round((eof + delay) * 1e9)
     a = m.init(S.ANSWERS)
     r = a.answer
     r.frameId, r.history, r.timestampEof, r.bigCurvature, r.bigAcceleration, r.bigShouldStop = frame, 500, round(eof * 1e9), big[0], big[1], big[2]
+    r.bigAccelerationRaw = raw
     a.path = big[3:]
     if fault == "history":
       r.history = 5
@@ -3289,11 +3296,12 @@ class Drives:
       small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
       big_a = small_a + rng.uniform(-1.4, .29) if rng.random() < .3 else big_a
       small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(a / kv for a in lat[1:]))
-      big = ((lat[0] + apart[0]) / kv ** 2, big_a, False, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
+      raw = big_a + rng.gauss(0, .05) if rng.random() < .99 else rng.choice((math.nan, -1.))
+      big = ((lat[0] + apart[0]) / kv ** 2, big_a, v < .3 and raw < .1, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
       gap = gap - 1 if gap else rng.randint(1, 12) if rng.random() < .04 else 0
       if not gap:
         self.answers[frame] = big
-        self.ask(frame, eof, big, .1 if rng.random() < .02 else rng.uniform(.0465, .08) if rng.random() < .1 else rng.uniform(.03, .045),
+        self.ask(frame, eof, big, raw, .1 if rng.random() < .02 else rng.uniform(.0465, .08) if rng.random() < .1 else rng.uniform(.03, .045),
                  fault := rng.choice(("history", "not finite", "out of limits", "link lost", "clock")) if rng.random() < .01 else "")
         faulty[frame] = fault
       blink = blink - 1 if blink else rng.randint(1, 30) if rng.random() < .008 else 0
@@ -3325,6 +3333,7 @@ class Drives:
       assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
       assert not t.dead and t.failed is None and z[10:] == [7.] * 23
       out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
+      seen["starts"] += t.choice.starting
       is_big, seen["frames"] = t.choice.big, seen["frames"] + 1
       seen["turned round"] += is_big != was and 0 < count < self.FADE
       count = 1 if is_big != was or not count else count + 1
@@ -4212,6 +4221,8 @@ def test_the_end_of_the_start_has_no_step(v, big):
   assert r.c.out[1] == .8
   r.v = v
   wants(r, (.8, False), big)
+  if v < S.STOP_SPEED:
+    assert r.go(S.START_GO_FRAMES - 1).c.out[1] == .8 and r.c.starting, "one or two of them are a flicker"
   last, steps = r.c.out[1], 0
   while r.c.reason:
     out = r.go().c.out[1]
@@ -4286,14 +4297,14 @@ class Truck(Told):
     self.to_big()
     self.steps = []
 
-  def drive(self, seconds, small, big, held=False):
+  def drive(self, seconds, small, big, held=False, late=False):
     for _ in range(round(seconds / DT_MDL)):
       for i, raw in enumerate((small, big)):
         self.actions[i] = M.get_action_from_model({"action": np.array([[0., raw]])}, self.actions[i], .3, .3, self.v)
       self.raw = big
       self.small, self.big = ((0., a.desiredAcceleration, a.shouldStop) for a in self.actions)
       last, was = self.c.out[1], self.c.start_part
-      self.go()
+      self.go(late=late)
       if was or self.c.start_part:
         self.steps.append(self.c.out[1] - last)
         assert self.steps[-1] <= S.FADE_JERK * DT_MDL + 1e-9
@@ -4437,7 +4448,7 @@ def test_random_starts(seed):
   assert starts > 10 and r.steps
 
 
-@pytest.mark.parametrize("go", [1, 2, 5])
+@pytest.mark.parametrize("go", [3, 4, 7])
 @pytest.mark.parametrize("v", [0., .2, .31, S.STOP_SPEED])
 @pytest.mark.parametrize("raw", [-1.5, -.35, -.25, .09, math.nan])
 def test_no_stop_is_held_back_in_the_fade(go, v, raw):
@@ -4445,7 +4456,7 @@ def test_no_stop_is_held_back_in_the_fade(go, v, raw):
   r = wants(standing(), (.8, False), (-.1, True)).go(S.START_FRAMES + 6)
   r.v = min(v, .2)
   wants(r, (.8, False), (.2, False)).go(go)
-  assert not r.c.starting and 0 < r.c.start_part < 1 and not (r.c.go or r.c.big_go > go)
+  assert not r.c.starting and 0 < r.c.start_part < 1 and not r.c.go
   r.v, r.raw = v, raw
   for a in (.0, -.1, -.2, -.28):
     wants(r, (.8, False), (a, True)).go()
@@ -4478,7 +4489,7 @@ def test_a_held_answer_counts_for_nothing():
     wants(r, (.8, False), (.2, True)).go()
     assert r.c.go == 1
     r.go(S.HOLDS, age=None)
-    assert r.c.big and r.c.held_by_age == [1] * S.HOLDS and not r.c.go and not r.c.starting and r.c.out[2]
+    assert r.c.big and r.c.held_by_age == [1] * S.HOLDS and r.c.go == 1 and not r.c.starting and r.c.out[2]
     assert not r.go(S.START_FRAMES - 1).c.starting and r.go().c.starting, "and it begins again after a missing one"
   r.raw = -1.
   assert wants(r, (.8, False), (-.1, True)).go().c.start_wait == S.START_WAIT_FRAMES
@@ -4684,6 +4695,94 @@ def test_the_source_is_the_small_model_for_all_of_a_start(monkeypatch):
   go(S.START_WAIT_FRAMES - 1, -.1, True, True)
   assert w.sent.action.shouldStop and w.t.choice.start_wait == 1
   go(1, -.1, True, False)
-  go(round(S.FADE_S / DT_MDL) - 1, .15, False, False)
+  go(S.START_GO_FRAMES - 1 + round(S.FADE_S / DT_MDL) - 1, .15, False, False)
   go(5, .15, False, True)
   assert {True, False} <= set(checked)
+
+
+@pytest.mark.parametrize("hold", [False, True])
+@pytest.mark.parametrize("small", [.5, 1.5])
+@pytest.mark.parametrize("raws", [(.09, .11), (.08, .12), (.08, .13), (.08, .08, .12, .12), (.09, .09, .12, .12), (.08, .08, .13, .13), (.08,) * 4 + (.11,)])
+def test_a_wish_that_flickers_across_the_limit_starts_once(raws, small, hold):
+  """Neon and Carbon r15, 1: one "go" ended the start, and the "stop" after it stopped the truck, twice a second for ever. hold: with the planner's StopHold."""
+  r, planner, starts, stops = Truck(), StopHold(), 0, 0
+  for i in range(200):
+    v, was = r.v, r.c.starting
+    r.drive(DT_MDL, small, raws[i % len(raws)])
+    starts += r.c.starting and not was
+    stop = planner.update(r.c.out[2])
+    stops += starts and r.c.out[2]
+    if hold:
+      r.v = max(0., v + DT_MDL * (-2. if stop else r.c.out[1]))
+    if r.v > S.STOP_SPEED:
+      break
+  assert starts == 1 and not stops and r.v > S.STOP_SPEED
+
+
+@pytest.mark.parametrize("every", [3, 4, 5])
+@pytest.mark.parametrize("raws", [(-.1,), (.08, .12)])
+def test_late_answers_do_not_hold_the_truck(every, raws):
+  """Neon r15, 2: each held frame began the count again. On the truck 20 to 36 % were late."""
+  r = Truck()
+  for i in range(400):
+    r.drive(DT_MDL, .5, raws[i % len(raws)], late=i % every == 0, held=i < 60)
+    assert r.c.big
+    assert i < 20 or r.c.starting or r.v > S.STOP_SPEED or r.c.start_part
+    if r.v > S.STOP_SPEED:
+      break
+  assert r.v > S.STOP_SPEED
+
+
+def test_a_lost_answer_begins_the_count_again():
+  r = Truck()
+  for i in range(100):
+    r.go(age=None) if i % S.START_FRAMES == 0 else r.drive(DT_MDL, .5, -.1)
+    assert r.c.big and not r.c.starting and r.c.go < S.START_FRAMES
+
+
+@pytest.mark.parametrize("v, before, late, then", [(.2, -.05, -1.5, -.28), (0., -.05, -1.5, -.28), (1., .05, -.8, -.25), (0., .05, math.nan, -.1)])
+def test_a_late_brake_ends_the_start(v, before, late, then):
+  """Neon r15, 3 and Carbon r15, 2 A: it came together with the next answer, and only that one was looked at."""
+  r = Truck()
+  r.drive(2., .8, before, held=True)
+  assert r.c.starting
+  r.v = v
+  if math.isnan(late):
+    r.raw = late
+    r.go(late=True)
+  else:
+    r.drive(DT_MDL, .8, late, late=True)
+  assert r.c.starting and r.c.out[1:] == (pytest.approx(.8, abs=.01), False), "it is not here yet"
+  r.v = v
+  r.drive(DT_MDL, .8, then)
+  assert r.big[1] > S.START_BRAKE and r.c.out[1:] == r.big[1:] and not r.c.start_part and r.c.start_wait == S.START_WAIT_FRAMES - 1
+
+
+def test_a_late_stop_ends_the_fade():
+  """Carbon r15, 2 B: the next answer was from over 0.3 m/s, where the model never says "stop"."""
+  r = Truck()
+  r.drive(1., .8, -.1, held=True)
+  r.drive(.35, .8, .5, held=True)
+  assert not r.c.starting and .5 < r.c.start_part < 1
+  r.v = .28
+  r.drive(DT_MDL, .8, -.2, late=True)
+  assert r.c.start_part
+  r.v = .31
+  r.drive(DT_MDL, .8, -.25)
+  assert not r.big[2] and r.c.out[1:] == r.big[1:] and not r.c.start_part and not r.c.start_wait
+
+
+def test_a_late_brake_begins_the_count_again():
+  r = Truck()
+  r.drive((S.START_FRAMES - 1) * DT_MDL, .8, -.1)
+  assert r.c.go == S.START_FRAMES - 1
+  r.drive(DT_MDL, .8, -.5, late=True)
+  r.drive((S.START_FRAMES - 1) * DT_MDL, .8, -.1)
+  assert r.c.go == S.START_FRAMES - 1 and not r.c.starting and r.drive(DT_MDL, .8, -.1).c.starting
+
+
+@pytest.mark.parametrize("raw, lines", [(math.nan, 1), (.1, 0)])
+def test_a_big_model_without_the_raw_wish_is_logged_once(monkeypatch, raw, lines):
+  """Neon r15, 4 and Carbon r15, 3."""
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 100, bigAccelerationRaw=raw)
+  assert w.t.choice.big and w.lines.count(f"jetlink switch: {S.NO_RAW}") == lines

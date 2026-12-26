@@ -51,7 +51,8 @@ STOP_SPEED = 2.0        # m/s: over this only the small model's shouldStop count
 STANDSTILL = 0.05       # m/s: only a truck that stands can start. While it moves a "stop" of the big model is a stop
 START_FRAMES = 5        # so many new answers say "stop" and do not brake while the truck stands and the small model says "go": now acceleration and
                         # shouldStop are the small model's, until the big one wants START_GO, or over STOP_SPEED. Then FADE_S to its own
-START_GO_FRAMES = 3     # so many "go" of the big one in a row begin that count again. Fewer are a flicker at its limit: StopHold needs 2 to release the stop
+START_GO_FRAMES = 3     # so many "go" of the big one in a row begin that count again, or end a start. Fewer are a flicker at its limit: StopHold needs 2
+                        # to release the stop
 START_GO = 0.1          # m/s2: the limit of get_accel_from_plan()
 START_BRAKE = -0.3      # m/s2: a big model that wants this, before or after the smoothing (which hides a sudden braking for 0.1 to 0.3 s), brakes and
                         # is obeyed at once. At rest its bias was never under -0.29 before the smoothing (2812 frames), never under -0.26 after it
@@ -83,6 +84,7 @@ WRONG_FRAME, OLD_FRAME = "answer to a frame that modeld does not have", "answer 
 TOO_MANY_HELD = "too many late answers"
 NOT_YET, COMING_BACK, GAVE_UP = "no answer yet", "good again, not long enough yet", ENDED + "too many changes"
 TOO_FAR, LANE_CHANGE, TOO_SLOW = "too far from the small model", "turn signal, lane change, or a measurement in Park", ENDED + "the choice takes too long"
+NO_RAW = "the big model drives without bigAccelerationRaw, so the small model never starts the car from a standstill"
 START = "start by the small model"   # the one reason while the big model drives: it only steers now
 NO_FRAMES = ENDED + "the big model gets no more frames"
 NO_EARLY = ENDED + "the big model gets its frames too late"
@@ -229,9 +231,10 @@ class Choice:
     self.old: Values | None = None      # its values, when it has no usable ones of this frame
     self.old_now: Values | None = None  # its values at the last frame
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
-    # these three count only new answers while the big model drives, and are 0 while it does not
+    # these three count only new answers, each once and in order, while the big model drives, and are 0 while it does not
     self.go = 0               # standing, the small model says "go", the big one "stop" without braking
-    self.big_go = 0           # in a row, the big one says "go"
+    self.big_go = 0           # in a row, the big one says "go", in a start: and wants START_GO, because over 0.3 m/s it never says "stop"
+    self.counted = -1         # the frame of the last answer that start() has seen
     self.start_wait = 0       # START_WAIT_FRAMES that are left: every answer without braking takes one away, so it always ends
     self.starting = False     # the acceleration is the small model's
     self.start_part = 0.0     # its part in it, 1 while `starting`, then it fades
@@ -365,7 +368,7 @@ class Choice:
         self.count()
     last, started = self.out[1], self.starting
     if self.big:
-      big = self.start(big, a, small, v_ego)
+      big = self.start(big, fresh, small, v_ego)
       self.reason = START if self.start_part else ""
     else:
       if self.start_part:   # its own acceleration was not in use, so the fade begins at what was sent last
@@ -378,27 +381,39 @@ class Choice:
       self.jump = 0.0, 0.0, self.source[1] - last, self.out[1] - last
     return started or (self.big, self.reason, self.held) != before
 
-  def start(self, big: Values, a: Answer, small: Values, v_ego: float) -> Values:
-    """`big` with the small model's acceleration and shouldStop in it, as far as this is a start. a: the answer in use, before the rails."""
-    # raw not known (NaN): as braking. It may be one, and to give the big model's own values is never more than it wants
-    brakes = not (math.isfinite(a.raw) and a.raw > START_BRAKE) or a.acceleration <= START_BRAKE
+  def start(self, big: Values, fresh: Sequence[Answer], small: Values, v_ego: float) -> Values:
+    """`big` with the small model's acceleration and shouldStop in it, as far as this is a start. fresh: the answers since the last frame, the oldest first,
+    before the rails. One that came late counts as if it had come in time. None: the last one is held, and nothing is counted."""
     self.capped |= self.start_part > 0   # fade(): the acceleration goes up with FADE_JERK at the most, until all of this is over
-    if small[2] or brakes or big[2] and not self.starting:   # at once, also in the fade
-      if brakes and self.start_part:
-        self.start_wait = START_WAIT_FRAMES
-      self.starting, self.start_part = False, 0.0
-    elif self.starting and (v_ego > STOP_SPEED or not big[2] and a.acceleration >= START_GO):
-      self.starting = False
-    if self.new and not brakes:   # a held answer says nothing new
-      self.big_go = 0 if big[2] else self.big_go + 1
-      self.start_wait = max(0, self.start_wait - 1)
-    if not self.new or brakes or small[2] or v_ego >= STANDSTILL or self.big_go >= START_GO_FRAMES:
+    stands = v_ego < STANDSTILL and not small[2]
+    if not stands:
       self.go = 0
-    elif big[2] and not self.starting:
-      self.go += 1
-      if self.go >= START_FRAMES and not self.start_wait:
-        self.starting, self.start_part, self.capped = True, 1.0, True
-        self.go = 0   # after this start all of it begins again
+    if v_ego > STOP_SPEED:
+      self.starting = False
+    for x in fresh:
+      if x.frame_id != self.counted + 1:   # one is lost
+        self.go = self.big_go = 0
+      self.counted = x.frame_id
+      # raw not known (NaN): as braking. It may be one, and to give the big model's own values is never more than it wants
+      if not (math.isfinite(x.raw) and x.raw > START_BRAKE) or x.acceleration <= START_BRAKE:
+        if self.start_part:
+          self.start_wait = START_WAIT_FRAMES
+        self.starting, self.start_part = False, 0.0
+        self.go = self.big_go = 0
+        continue
+      stop = x.stop and v_ego <= STOP_SPEED
+      self.big_go = 0 if stop or self.starting and x.acceleration < START_GO else self.big_go + 1
+      self.start_wait = max(0, self.start_wait - 1)
+      if self.big_go >= START_GO_FRAMES:
+        self.starting, self.go = False, 0
+      elif stop and not self.starting:
+        self.start_part = 0.0   # at once, also in the fade
+        self.go += stands
+        if self.go >= START_FRAMES and not self.start_wait:
+          self.starting, self.start_part, self.capped = True, 1.0, True
+          self.go = 0   # after this start all of it begins again
+    if small[2]:
+      self.starting, self.start_part = False, 0.0
     if not self.starting:
       self.start_part = max(0.0, round(self.start_part - DT_MDL / FADE_S, 9))
     acceleration = big[1] * (1 - self.start_part) + small[1] * self.start_part
@@ -714,6 +729,9 @@ class ModeldSwitch:
       if self.changed or self.frames % LOG_EVERY == 0:
         self.log(frame_id, early)
       why = self.why_refused()
+      if self.choice.big and not math.isfinite(self.answer.raw) and NO_RAW not in self.logged:
+        self.logged.add(NO_RAW)
+        cloudlog.warning(f"jetlink switch: {NO_RAW}")
       if why != self.told_reason and (self.choice.gave_up or not why or self.frames % MARK_EVERY == 0):   # the reasons can change at each frame
         self.tell_refusal(why)
       self.frames += 1
