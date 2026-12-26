@@ -53,7 +53,10 @@ class Shadow:
     self.knows_confidence = True
     try:
       check_meta_slices(spec.output_slices)
-    except RuntimeError as e:
+      at = spec.output_slices["meta"]
+      if not 0 <= at.start < at.stop <= spec.output_nelem:   # numpy cuts a slice past the end without an error
+        raise RuntimeError(f"meta is {at} of {spec.output_nelem} values")
+    except (RuntimeError, TypeError) as e:   # TypeError: a slice without a start or an end
       self.knows_confidence = False
       cloudlog.error(f"jlball2pnw: the big model's confidence is not known on this link, its outputs are not as expected: {e}")
     self.prev_action = log.ModelDataV2.Action()

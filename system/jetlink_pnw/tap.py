@@ -126,6 +126,7 @@ class FrameTap:
                                 parked)
     except Exception as e:
       self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
+      self.switch.tell_source(frame_id, False)
       return False
 
   def bad_frame(self, frame_id: int, v_ego: float) -> None:

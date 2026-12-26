@@ -192,6 +192,17 @@ def test_a_meta_of_another_form_has_no_confidence_and_the_answer_stays_good(monk
   assert len(lines) == (width != 55)
 
 
+@pytest.mark.parametrize("start, stop", [(18430, 18485), (None, 55), (18397, None), (-55, 0)])
+def test_a_meta_outside_the_output_has_no_confidence(monkeypatch, start, stop):
+  """55 values wide on paper, or without an end: numpy gives fewer or others, without an error."""
+  lines = []
+  monkeypatch.setattr(shadowd.cloudlog, "error", lines.append)
+  assert SPEC.output_nelem == 18452
+  spec = dataclasses.replace(SPEC, output_slices=SPEC.output_slices | {"meta": slice(start, stop)})
+  shadow = shadowd.Shadow(Client(), spec, J.adapter().model_face())
+  assert not shadow.knows_confidence and len(lines) == 1
+
+
 def test_no_answer_has_no_confidence():
   client = Client()
   client.infer = lambda *a, **kw: raw_output(float("nan"))

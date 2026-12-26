@@ -62,6 +62,16 @@ def test_the_next_drive_of_the_big_model_has_its_own_log_line(world):
   assert world.show(True) == (.9, 30) and len(world.lines) == 2, "nothing is back: it was not away in this one"
 
 
+@pytest.mark.parametrize("conf, lines", [(math.nan, 2), (.9, 1)])
+def test_a_change_of_the_model_while_disengaged_also_ends_the_case(world, conf, lines):
+  world.show(True, conf=math.nan)
+  world.ui.status = UIStatus.DISENGAGED
+  world.show(False)
+  world.ui.status = UIStatus.ENGAGED
+  world.show(True, conf=conf)
+  assert len(world.lines) == lines
+
+
 def test_never_sent_is_not_known(world):
   world.ui.sm["customReserved6"] = messaging.new_message("customReserved6").customReserved6
   world.ball.big_drives = True

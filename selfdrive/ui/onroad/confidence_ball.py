@@ -47,7 +47,6 @@ class ConfidenceBallRenderer(Widget):
   def _big_confidence(self) -> float | None:
     """None: show the small model's."""
     if not self.big_drives:
-      self._no_value = ""   # the next time it drives is a new case, with its own log line
       return None
     source = ui_state.sm['customReserved6']
     age = time.monotonic_ns() - ui_state.sm.logMonoTime['customReserved6']
@@ -63,6 +62,8 @@ class ConfidenceBallRenderer(Widget):
 
   def _update_state(self):
     self._radius = BALL_RADIUS
+    if not self.big_drives:   # also while disengaged
+      self._no_value = ""   # the next time it drives is a new case, with its own log line
     if ui_state.status == UIStatus.DISENGAGED:
       self._filter.update(-0.5)
       return

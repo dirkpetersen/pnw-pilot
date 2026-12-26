@@ -819,6 +819,18 @@ def test_without_the_message_of_the_frame_a_bad_value_is_no_lift(was_big, last, 
   assert bool(drive(s, 1, big_sm(says_big, new, .9, sent_for=8))[0] > 0.4) is lifts and (s.source == "unknown") is not lifts
 
 
+@pytest.mark.parametrize("bad", c.INPUTS)
+def test_a_bad_input_is_no_missed_message(monkeypatch, bad):
+  """modeld sends its last modelV2 again, invalid and with the old number, while customReserved6 goes on."""
+  lines, s = said(monkeypatch), green()
+  drive(s, 200, big_sm())
+  for i in range(20):
+    sm = big_sm(big=False, sent_for=8 + i)
+    sm.valid = sm.valid | {bad: False}
+    assert drive(s, 1, sm)[0] == 0. and s.why == "invalid"
+  assert s.status()["miss"] == 0 and lines == [] and s.conf.x == 0.
+
+
 def test_not_known_never_lifts_the_filter():
   """Carbon 4: from its place while openpilot is off, -0.5, a bad frame made it 0, so green came sooner."""
   s = SetSpeedShadow(DT)

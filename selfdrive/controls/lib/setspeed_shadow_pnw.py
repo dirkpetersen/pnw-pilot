@@ -176,9 +176,10 @@ class SetSpeedShadow:
       md = sm['modelV2']
       self.model_stop = bool(md.action.shouldStop)
       ss = sm['selfdriveState']
-      conf = self._confidence(sm, md)
       # alive is always True for modelV2 here (the planner runs on it): freq_ok sees a model that has become slow
-      if conf is None or not sm.freq_ok['modelV2'] or not all(sm.alive[k] and sm.valid[k] for k in INPUTS):
+      good = sm.freq_ok['modelV2'] and all(sm.alive[k] and sm.valid[k] for k in INPUTS)
+      conf = self._confidence(sm, md) if good else None   # a bad modelV2 is an old one sent again: its frame number would count as a miss
+      if conf is None:
         self._reset("invalid")
       else:
         self.conf.update(conf if ss.enabled else CONF_OFF)

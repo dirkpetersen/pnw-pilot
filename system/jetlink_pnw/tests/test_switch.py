@@ -2596,6 +2596,13 @@ def test_an_error_of_the_choice_and_each_frame_after_it_say_the_small_model(monk
   assert [(s.frameId, s.big) for _, s in said[60:]] == [(61, False), (62, False)]
 
 
+def test_an_error_before_the_choice_says_the_small_model(monkeypatch):
+  said, t = sources(monkeypatch), tap.FrameTap(LIGHTNING.as_reader())
+  t.switch = S.ModeldSwitch(True)
+  assert t.choose(small_v2(), 7, 20., ACTION, {}, S.FULL_FRAMES) is False   # no carState: KeyError
+  assert isinstance(t.switch.failed, KeyError) and [(s.frameId, s.big) for _, s in said] == [(7, False)]
+
+
 def test_a_bad_frame_says_at_once_that_the_big_model_does_not_drive(monkeypatch):
   said = sources(monkeypatch)
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
