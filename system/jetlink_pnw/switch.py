@@ -232,7 +232,7 @@ class Choice:
     self.old_now: Values | None = None  # its values at the last frame
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
     # these three count only new answers, each once and in order, while the big model drives, and are 0 while it does not
-    self.go = 0               # standing, the small model says "go", the big one "stop" without braking
+    self.go = 0               # standing, the small model says "go", the big one "stop" without braking, in time
     self.big_go = 0           # in a row, the big one says "go", in a start: and wants START_GO, because over 0.3 m/s it never says "stop"
     self.counted = -1         # the frame of the last answer that start() has seen
     self.start_wait = 0       # START_WAIT_FRAMES that are left: every answer without braking takes one away, so it always ends
@@ -383,7 +383,8 @@ class Choice:
 
   def start(self, big: Values, fresh: Sequence[Answer], small: Values, v_ego: float) -> Values:
     """`big` with the small model's acceleration and shouldStop in it, as far as this is a start. fresh: the answers since the last frame, the oldest first,
-    before the rails. One that came late counts as if it had come in time. None: the last one is held, and nothing is counted."""
+    before the rails. A late one can end a start or its fade, but it is not one of START_FRAMES: v_ego and small are not those of its frame.
+    None: the last one is held, and nothing is counted."""
     self.capped |= self.start_part > 0   # fade(): the acceleration goes up with FADE_JERK at the most, until all of this is over
     stands = v_ego < STANDSTILL and not small[2]
     if not stands:
@@ -408,11 +409,11 @@ class Choice:
         self.starting, self.go = False, 0
       elif stop and not self.starting:
         self.start_part = 0.0   # at once, also in the fade
-        self.go += stands
+        self.go += stands and x.frame_id == self.asked[0]   # the answer to this frame
         if self.go >= START_FRAMES and not self.start_wait:
           self.starting, self.start_part, self.capped = True, 1.0, True
           self.go = 0   # after this start all of it begins again
-    if small[2]:
+    if small[2] or big[2] and not self.starting:   # also a "stop" that is held
       self.starting, self.start_part = False, 0.0
     if not self.starting:
       self.start_part = max(0.0, round(self.start_part - DT_MDL / FADE_S, 9))

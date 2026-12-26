@@ -345,8 +345,8 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
   are never more than it wants.
   When this braking has ended a start, the next one also needs 1 s without braking (20 new answers, they do not have to be in a row), so the truck does not start and brake again and again
   before something that only the big model sees. Nothing else is remembered: how the truck came to its stop does not matter.
-- Each new answer counts once, in order. One that comes late, with the next one, counts as if it had come in time: its braking ends the start, its "stop" ends the fade. A held answer
-  (up to 4 frames) moves no count. A start that runs goes on over it.
+- Each new answer counts once, in order. One that comes late, with the next one, can end a start (braking) or its fade ("stop"), but it is not one of the 5: the speed and
+  the small model were others at its frame. So with 20 to 25 % late answers the start comes a little later. A held answer (up to 4 frames) moves no count, but its "stop" also ends the fade. A start that runs goes on over it.
 - Without `bigAccelerationRaw` (another model or another `jetlink_shadowd`) there is no start. That is in the log once per drive.
 - The other way round is as before: when the small model says "stop", the car stays, whatever the big one says.
 - It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is not filled, and the Status line says that the big model only steers.

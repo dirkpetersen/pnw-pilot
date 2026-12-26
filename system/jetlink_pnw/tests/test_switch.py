@@ -3322,19 +3322,21 @@ class Drives:
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()
     t, frame, good_run = S.ModeldSwitch(True), 100, 100
-    v, lat, apart = rng.uniform(5 if twin else 0, 35), [0.] * 11, [0.] * 11
-    speed_up, ramp, small_a, big_a = 0., 0., 0., 0.
+    stands = not twin and rng.random() < .2   # at first, with a big model that says "stop" and does not brake
+    v, lat, apart = 0. if stands else rng.uniform(5 if twin else 0, 35), [0.] * 11, [0.] * 11
+    speed_up, ramp, small_a, big_a = 0., 0., .4 if stands else 0., -.1 if stands else 0.
     outage = gap = blink = 0
     last = start = small = None
     fair, smalls, faulty = 0, {}, {}   # frames since anything that was wrong and not only late; the small model by frame
     known, was_unknown = 0, False   # frames since one without a speed
     was, count, gone = False, 0, []   # gone: the big model's values that were good since the last change, any of them may be held
-    for _ in range(frames):
-      frame, self.now = frame + 1, self.now + .05
+    for n in range(frames):
+      previous, frame, self.now = frame, frame + 1, self.now + .05
+      stands &= n < 120
       eof = self.now - .038
       if rng.random() < .004:
         frame = rng.randint(1, 90)   # camerad starts again
-      if not twin:
+      if not twin and not stands:
         speed_up = rng.uniform(-6, 4) if rng.random() < .03 else speed_up
         v = min(max(v + speed_up * .05, 0.), 35.)
       kv = max(v, 5.)
@@ -3350,7 +3352,10 @@ class Drives:
         far = .7 if rng.random() < .1 else .49
         apart = [rng.uniform(-far, far)] * 11 if twin else [rng.uniform(-far, far) for _ in lat]
       small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
-      big_a = small_a + rng.uniform(-1.4, .29) if rng.random() < .3 else big_a
+      if stands:
+        big_a = rng.uniform(-.25, .05) if rng.random() < .03 else big_a
+      elif rng.random() < .3:
+        big_a = small_a + rng.uniform(-1.4, .29)
       small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(a / kv for a in lat[1:]))
       raw = big_a + rng.gauss(0, .05) if rng.random() < .99 else rng.choice((math.nan, -1.))
       big = ((lat[0] + apart[0]) / kv ** 2, big_a, v < .3 and raw < .1, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
@@ -3380,7 +3385,7 @@ class Drives:
       smalls[frame], fair = (round(eof * 1e9), small, kv), fair + 1
       for a in self.got:
         ours = smalls.get(a.frameId)
-        if a.frameId < frame - 1 or ours is None or faulty[a.frameId] or ours[0] == a.timestampEof and \
+        if a.frameId not in (previous, frame) or ours is None or faulty[a.frameId] or ours[0] == a.timestampEof and \
            any(abs(b - s) > room * 1.01 for b, s, room in self.sides(self.answers[a.frameId], *ours[1:])):
           fair = 0
           seen["unfair"] += 1
@@ -3389,8 +3394,8 @@ class Drives:
       assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
       assert not t.dead and t.failed is None and z[10:] == [7.] * 23
       out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
-      seen["starts"] += t.choice.starting
-      is_big, seen["frames"] = t.choice.big, seen["frames"] + 1
+      is_big, seen["frames"], seen["starts"] = t.choice.big, seen["frames"] + 1, seen["starts"] + t.choice.starting
+      assert not t.choice.starting or is_big and v <= S.STOP_SPEED and not out[2] and out[1] <= small[1] + 1e-6
       seen["turned round"] += is_big != was and 0 < count < self.FADE
       count = 1 if is_big != was or not count else count + 1
       start = last if count == 1 or start is None else start
@@ -4760,9 +4765,10 @@ def test_the_source_is_the_small_model_for_all_of_a_start(monkeypatch):
 @pytest.mark.parametrize("small", [.5, 1.5])
 @pytest.mark.parametrize("raws", [(.09, .11), (.08, .12), (.08, .13), (.08, .08, .12, .12), (.09, .09, .12, .12), (.08, .08, .13, .13), (.08,) * 4 + (.11,)])
 def test_a_wish_that_flickers_across_the_limit_starts_once(raws, small, hold):
-  """Neon and Carbon r15, 1: one "go" ended the start, and the "stop" after it stopped the truck, twice a second for ever. hold: with the planner's StopHold."""
+  """Neon and Carbon r15, 1: one "go" ended the start, and the "stop" after it stopped the truck, twice a second for ever. hold: with the planner's StopHold.
+  Over 0.3 m/s a mean wish of 0.105 is the big model's own again, so 2 m/s takes up to 16 s."""
   r, planner, starts, stops = Truck(), StopHold(), 0, 0
-  for i in range(200):
+  for i in range(450):
     v, was = r.v, r.c.starting
     r.drive(DT_MDL, small, raws[i % len(raws)])
     starts += r.c.starting and not was
@@ -4812,6 +4818,28 @@ def test_a_late_brake_ends_the_start(v, before, late, then):
   r.v = v
   r.drive(DT_MDL, .8, then)
   assert r.big[1] > S.START_BRAKE and r.c.out[1:] == r.big[1:] and not r.c.start_part and r.c.start_wait == S.START_WAIT_FRAMES - 1
+
+
+@pytest.mark.parametrize("v, small_stops", [(0., True), (.2, False)])
+def test_a_late_answer_is_not_one_of_the_count(v, small_stops):
+  """Neon 2 and Carbon 1 of r16: the answer to a frame in which the small model said "stop", or the truck rolled, counted with the next one."""
+  r = standing()
+  r.v = v
+  wants(r, (.06, small_stops), (-.05, True)).go(late=True)
+  r.v = 0.
+  assert wants(r, (.06, False), (-.05, True)).go(S.START_FRAMES - 1).c.go == S.START_FRAMES - 1 and r.c.out[2]
+  assert r.go().c.starting
+
+
+def test_a_stop_that_is_held_ends_the_fade():
+  """Neon r16, 1: the speed goes over the limit and back under it, without a new answer."""
+  r = wants(standing(), (.8, False), (-.1, True)).go(S.START_FRAMES + 20)
+  r.v = S.STOP_SPEED - .01
+  assert wants(r, (.8, False), (-.25, True)).go().c.starting
+  r.v = S.STOP_SPEED + .01
+  assert r.go(age=None).c.start_part == .9 and not r.c.starting and not r.c.out[2]
+  r.v = S.STOP_SPEED - .01
+  assert r.go(age=None).c.out[1:] == (-.25, True) and r.c.big and not r.c.start_part
 
 
 def test_a_late_stop_ends_the_fade():
