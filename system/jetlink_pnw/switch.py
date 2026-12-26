@@ -230,14 +230,15 @@ class Choice:
     clean = full and not lane_change and all(self.clean(x, frame_id, now_ns, v_ego) for x in fresh)
     self.new = bool(fresh) and a.frame_id == frame_id
     never_came = self.pending and not any(x.frame_id == self.asked[0] for x in fresh)   # the one to the frame before
-    proof, unfit_now, before_held = self.new and not a.drop, "", ""
+    proof, unfit_now, before_held, before_far = self.new and not a.drop, "", "", ""
     for x in fresh:
-      unfit_now = unfit_now or unfit(x, v_ego)
+      unfit_now = unfit_now or self.unfit(x, v_ego)
       if x is a and self.new:
         continue   # below
       # nobody waits for a model that is not ready. The answer to the frame before counts when it came before the wait would have ended
-      came, testable = self.came(x), self.testable(x, now_ns)
+      came, testable = self.came(x), self.testable(x, frame_id, now_ns)
       before_held, before_path = (self.held_before(x), x.path) if testable else ("", math.nan)
+      before_far = "" if not before_held else SLOW_FAR if self.asked[2] < RAIL_SPEED else TOO_FAR
       if came:   # the link is good, whatever the answer says
         self.pending = False
         proof |= not ready
@@ -269,7 +270,10 @@ class Choice:
       why = NO_SPEED
     self.missing = why not in ("", LANE_CHANGE)
     if why == LATE and not self.big:   # on the way back the other reason counts. A turn signal does not hide a dead link
-      why = SMALL_NEW if not full else TOO_FAR if before_held else LATE
+      if not full:
+        why = SMALL_NEW
+      elif before_held:
+        why, self.held, self.path = before_far, before_held, before_path
     if not why and not self.big and not self.new:
       # against the small model's values of its own frame: those of now are other ones. No new answer: as before
       self.held, self.path = before_held if fresh else before[2], before_path
@@ -304,7 +308,9 @@ class Choice:
       else:
         why = self.gave_up
     elif not why and not self.big and not (self.new and self.good >= GOOD_FRAMES):
-      why = COMING_BACK
+      why = COMING_BACK if clean else LATE
+      if before_held:   # the answer to this frame is good, but the one before it came with it and was not
+        why, self.held, self.path = before_far, before_held, before_path
     self.big, self.reason = not why, why
     self.drives = self.drives + 1 if self.big else 0
     if self.big and self.gap:
@@ -353,12 +359,18 @@ class Choice:
 
   def clean(self, x: Answer, frame_id: int, now_ns: int, v_ego: float) -> bool:
     """Nothing is wrong with it but that it may be late. The rails of an answer to the present frame come later, in step()."""
-    return not unfit(x, v_ego) and (in_time(x, frame_id, now_ns) if x.frame_id == frame_id else self.testable(x, now_ns) and not self.held_before(x))
+    return not self.unfit(x, v_ego) and (in_time(x, frame_id, now_ns) if x.frame_id == frame_id else
+                                         self.testable(x, frame_id, now_ns) and not self.held_before(x))
 
-  def testable(self, x: Answer, now_ns: int) -> bool:
+  def unfit(self, x: Answer, v_ego: float) -> str:
+    """unfit() at the speed of its own frame, when that is known."""
+    before_id, _, before_v, _ = self.asked
+    return unfit(x, before_v if x.frame_id == before_id and math.isfinite(before_v) else v_ego)
+
+  def testable(self, x: Answer, frame_id: int, now_ns: int) -> bool:
     """Late or not, it can still be held against the small model of its own frame: that is the frame before, and the same picture."""
-    frame_id, eof_ns, v_ego, small = self.asked
-    return x.frame_id == frame_id and small is not None and math.isfinite(v_ego) and eof_ns in (0, x.eof_ns) and x.eof_ns <= x.made_ns <= now_ns
+    before_id, eof_ns, v_ego, small = self.asked
+    return x.frame_id == before_id and small is not None and math.isfinite(v_ego) and eof_ns in (0, x.eof_ns) and in_time(x, frame_id, now_ns)
 
   def held_before(self, x: Answer) -> str:
     """The rails that would have held it at that frame."""

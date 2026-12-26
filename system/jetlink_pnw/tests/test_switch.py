@@ -191,7 +191,7 @@ def test_late_answers_on_the_way_back_count_once_each_with_a_real_clock(monkeypa
 
 BAD_LATE = {"lateral": dict(bigCurvature=.01), "acceleration": dict(bigAcceleration=-3.), "path": dict(path=[.05] * S.PATH_POINTS),
             "not finite": dict(bigCurvature=math.nan), "out of limits": dict(bigAcceleration=-20.), "history": dict(history=S.HISTORY - 1),
-            "wrong clock": dict(of=-.06), "another picture": dict(of=.02)}
+            "wrong clock": dict(of=-.06), "another picture": dict(of=.02), "far too old": dict(of=.1)}
 
 
 @pytest.mark.parametrize("early", [True, False])
@@ -232,7 +232,38 @@ def test_every_sixth_answer_late_and_outside_of_the_rail_never_drives(monkeypatc
 def test_an_answer_that_is_two_frames_late_cannot_be_tested_and_costs_all(monkeypatch):
   w = Waiting(monkeypatch).go(30, ms=42.).go(ms=100.)
   assert w.go(ms=42.).t.choice.good > 20, "missing"
-  assert w.go(ms=42.).t.choice.good <= 1, "here it is"
+  assert w.go(ms=42.).t.choice.good <= 1 and w.t.choice.reason == S.LATE, "here it is"
+
+
+@pytest.mark.parametrize("age, good", [(.12, True), (.16, False)])
+def test_an_answer_that_is_read_too_late_costs_all(monkeypatch, age, good):
+  """Neon r8, 1: modeld stood still, and the answer to the frame before had no limit in time."""
+  w = Waiting(monkeypatch).go(30, ms=42.).go(ms=48.)
+  w.now = w.eof + age
+  assert w.go(ms=None).t.choice.good == pytest.approx(26 if good else 0, abs=2 if good else 0)
+
+
+@pytest.mark.parametrize("v, reason", [(20., S.TOO_FAR), (3., S.SLOW_FAR)])
+@pytest.mark.parametrize("next_ms", [None, 36.])   # alone, or together with a good answer to the frame after it
+def test_a_late_answer_on_a_rail_says_so(monkeypatch, v, reason, next_ms):
+  """Neon r8, 2 and 3: "good again" for ever, or a rail in the reason and none in the log."""
+  w = Waiting(monkeypatch)
+  w.v = v
+  w.go(5, ms=42.)
+  for _ in range(S.REFUSED_FRAMES // 2 + S.MARK_EVERY):
+    w.go(ms=48., bigAcceleration=.5, path=[.02] * S.PATH_POINTS).go(ms=next_ms)
+    assert (w.t.choice.reason, w.t.choice.held) == (reason, "acceleration") and w.t.choice.path == pytest.approx(.02 * max(5., v))
+    assert not w.t.choice.big and not w.t.choice.good
+  assert J.refused() == reason
+
+
+def test_a_late_answer_is_checked_at_the_speed_of_its_own_frame():
+  """Neon r8, 4: 6.01 m/s2 at 30 m/s and 5.97 at the next frame."""
+  r = Road(v=30., big=(.0065, 0., False), small=(.0065, 0., False)).go(30).go(age=None)
+  a = r.answer._replace(frame_id=r.frame, eof_ns=r.c.asked[1], made_ns=r.c.asked[1] + 50_000_000, curvature=.00668)
+  now = (r.frame + 1) * FRAME_NS
+  r.c.step(a, r.frame + 1, now, 29.9, r.small, eof_ns=now - 40_000_000)
+  assert r.c.reason == "out of limits" and r.c.good == 0
 
 
 @pytest.mark.parametrize("bad", [dict(made_ns=10**15), dict(made_ns=1), dict(eof_ns=1)])
