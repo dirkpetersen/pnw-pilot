@@ -56,13 +56,16 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   fadedLatAccel @15 :Float32;       # ... and with it. 0 when nothing changed
   jumpAccel @16 :Float32;
   fadedAccel @17 :Float32;
-  sinceGoodMs @18 :Float32;         # at a change to the small model: time since the choice last had a good answer. One frame, 50 ms, is the best possible
+  sinceGoodMs @18 :Float32;         # at a change to the small model: time since the choice got its last new good answer. 50 ms, or 100 when that one was used for a 2nd frame
   changes @19 :UInt32;              # count: real changes from big to small in this drive, without the practice ones
   switchMs @20 :Float32;            # the longest time the choice took from modeld, since the message before
   submitMs @21 :Float32;            # early hand-over, this frame, ages from the frame's arrival: the small model was started ...
   warpMs @22 :Float32;              # ... the warped frame was seen ready (in steps of 0.3 ms) ...
   handedMs @23 :Float32;            # ... and was sent to jetlink_shadowd. 0 = not handed over early
   earlyMissed @24 :UInt32;          # count: frames the early hand-over did not send, so the late copy was tried
+  newAnswer @25 :Bool;              # false: no new answer at this frame. The one of an earlier frame was looked at again, and used if its age allows it
+  reused @26 :UInt32;               # count: frames that "big" stayed on such an old answer
+  earlyStopped @27 :Bool;           # the early hand-over ended for this drive, the log says why
 }
 
 # vtsc (ces2xnor): Vision Turn Speed Control decision, logged for drive analysis.

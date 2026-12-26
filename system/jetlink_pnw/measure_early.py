@@ -12,9 +12,10 @@ import numpy as np
 
 from openpilot.cereal import car, messaging
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.early import OFF, START_S
+from openpilot.system.jetlink_pnw.early import OFF, OFF_S, START_S, switch_off
 
 SETTLE_S = 2.0   # after each change
+START_WAIT_S = 3.0   # customReserved8 comes every 0.2 s
 
 
 def line(name, values, unit="ms"):
@@ -24,11 +25,23 @@ def line(name, values, unit="ms"):
   return f"  {name:<44} min {p[0]:6.2f}  p50 {p[1]:6.2f}  p90 {p[2]:6.2f}  p99 {p[3]:6.2f}  max {p[4]:6.2f} {unit}  (n={len(values)})"
 
 
-def block(sm, seconds, got) -> str | None:
+def block(sm, seconds, got, early: bool) -> str | None:
   """Collects into `got`, or returns why it must stop."""
+  missed: list[int] = []
+  try:
+    return collect(sm, seconds, got, missed, early)
+  finally:
+    got["missed"] += missed[-1] - missed[0] if missed else 0   # each block by itself: the count goes on in the others
+
+
+def collect(sm, seconds, got, missed, early: bool) -> str | None:
+  refreshed = 0.0
   end = time.monotonic() + seconds
   settled = time.monotonic() + SETTLE_S
   while time.monotonic() < end:
+    if not early and time.monotonic() - refreshed > OFF_S / 4:
+      switch_off()   # modeld ignores an old one, so a killed script switches nothing off for long
+      refreshed = time.monotonic()
     sm.update(100)
     if not sm.alive["carState"] or sm["carState"].gearShifter != car.CarState.GearShifter.park:
       return "the truck is not in Park, or carState is gone"
@@ -46,7 +59,9 @@ def block(sm, seconds, got) -> str | None:
     if sm.updated["customReserved8"]:
       s = sm["customReserved8"]
       got["choice"].append(s.switchMs)
-      got["missed"].append(s.earlyMissed)
+      missed.append(s.earlyMissed)
+      if s.earlyStopped:
+        return "FAIL: the early hand-over ended for this drive, the log says why"
       got["same frame"].append(100.0 * (s.answerAge == 0))
       got["in time"].append(100.0 * (0 <= s.answerAge <= 1))
       if s.handedMs > 0:
@@ -69,8 +84,8 @@ def report(name, got) -> None:
                      ("early copy and message", "copy"), ("handed over, age", "handed")):
     if got["submit"]:
       print(line(title, got[key]))
-  if got["missed"]:
-    print(f"  early hand-overs missed (from the first to the last message): {got['missed'][-1] - got['missed'][0]}")
+  if got["same frame"]:
+    print(f"  early hand-overs missed: {got['missed']}")
     print(f"  answer there when modeld published: same frame {np.mean(got['same frame']):.1f} %, same or the frame before {np.mean(got['in time']):.1f} %")
 
 
@@ -80,23 +95,22 @@ def main() -> int:
   p.add_argument("--blocks", type=int, default=8)
   args = p.parse_args()
   sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8"])
-  for _ in range(20):
+  end = time.monotonic() + START_WAIT_S
+  while not sm.seen["customReserved8"] and time.monotonic() < end:
     sm.update(100)
-  if not sm.alive["customReserved8"]:
+  if not sm.seen["customReserved8"]:
     print("STOP: no customReserved8. Are Jetlink and JetlinkSwitchTest ON, and is the truck on?")
     return 1
-  keys = ("small", "out", "ids", "dm", "choice", "missed", "same frame", "in time", "submit", "warp", "copy", "handed")
-  results = {early: {k: [] for k in keys} for early in (False, True)}
+  keys = ("small", "out", "ids", "dm", "choice", "same frame", "in time", "submit", "warp", "copy", "handed")
+  results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
   why = None
   try:
     for n in range(args.blocks):
       early = n % 2 == 1
       if early:
         OFF.unlink(missing_ok=True)
-      else:
-        OFF.touch()
       print(f"block {n + 1} of {args.blocks}: early hand-over {'ON' if early else 'off'}", flush=True)
-      if (why := block(sm, args.block, results[early])) is not None:
+      if (why := block(sm, args.block, results[early], early)) is not None:
         break
   finally:
     OFF.unlink(missing_ok=True)

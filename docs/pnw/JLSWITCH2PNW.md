@@ -16,7 +16,9 @@ the comma drives, always. The switch runs after modeld has published, and nothin
 1. The small model runs on every frame, first, and its history stays warm. modeld never waits for an answer of the big model.
 2. After it has published, modeld reads once, without waiting, the newest answer of the big model (`customReserved15`). An answer that comes later is late.
 3. The big model "drives" when its answer is for this camera frame or the one before it, made less than 0.1 s ago, finite, inside plain limits, with
-   a history of 100 frames, and when it was good for 40 frames in a row (2 s). Else the small model, at this same frame.
+   a history of 100 frames, and after 40 new good answers (2 s). Else the small model, at this same frame.
+   An answer counts once. It may be used for a second frame when no new one is there (`newAnswer`, `reused` in the log), but such a frame takes 2 off the 40:
+   with every second answer missing the big model never starts, and one that drives is out after 4 s.
 4. Only the curvature, the acceleration and `shouldStop` are chosen. Lanes, leads, path and lane change stay with the small model.
 5. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays until modeld starts again.
 
@@ -53,7 +55,8 @@ copied and sent to `jetlink_shadowd`:
 - it waits for the warp's own number on tinygrad's timeline, not for the small model (`as_memoryview()` and `synchronize()` wait for both);
 - the warp must be ready 22 ms after the frame's arrival. The copy takes 5 ms at most. With the longest message (3.1 ms) it ends at 30.1 ms, and the small
   model is ready at 33.3 ms at the earliest;
-- a frame that misses the limit takes the late copy, as today. Five that end after 30.5 ms, or one error, end the early way for the drive.
+- a frame that misses the limit takes the late copy, as today. Five copies that were given up or ended after 30.5 ms, a warp that was 100 times more often late
+  than ready, or one error end the early way for the drive (`earlyStopped`), and modeld's own functions are put back.
 
 It runs before `modelV2` is out, so a long message can delay `modelV2`, and the copy can delay driver monitoring (same core, lower priority) by about 2.4 ms. **Not
 measured on the comma.** The message goes out before the small model is ready, so `smallCurvature` and `smallAcceleration` in `customReserved15` are
@@ -63,7 +66,8 @@ camera pixels, and the big model has its own history.
 ## Practice faults
 
 About once a minute `jetlink_shadowd` makes one fault, in turn: answers held back for 0.1, 0.5 and 3 s, one not finite, one out of limits. The computer still
-calculates, so its history stays full. Each is marked in `practice`. Do not touch the cable while driving.
+calculates, so its history stays full. Each is marked in `practice`, for its planned time only: when the answers are not back 0.4 s after it, the fault is
+real and counts. Do not touch the cable while driving.
 
 ## The sign and the tone
 
@@ -86,7 +90,7 @@ not red: the driver need not do anything.
 |---|---|
 | `big`, `reason`, `practice` | who would drive, and why |
 | `jumpLatAccel` / `fadedLatAccel`, `jumpAccel` / `fadedAccel` | the step at a change, without and with the fade |
-| `sinceGoodMs` | last good answer to the change. 50 ms = one frame = the best possible |
+| `sinceGoodMs` | last new good answer to the change: 50 ms, or 100 when that answer was used for a second frame |
 | `switchMs` | time the choice takes from modeld. 41 us (median), 184 us (99 %) on the laptop; on the comma to measure |
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 
@@ -109,7 +113,8 @@ A step up is never over 0.15 m/s2. The steps down are more braking, which is not
 ## Parked, before the road
 
 1. Computer connected as in JETLINK2PNW.md, both toggles ON, truck on, in Park. The row must say "the big model runs".
-2. Run `python3 -m openpilot.system.jetlink_pnw.measure_early` (openpilot's Python and `PYTHONPATH`; 4 minutes). It turns the early way off and on every 30 s.
+2. Run `python3 -m openpilot.system.jetlink_pnw.measure_early` (openpilot's Python and `PYTHONPATH`; 4 minutes). It turns the early way off and on every 30 s, and ends with FAIL when
+   modeld gives the early way up. A killed script leaves nothing: its file is valid for 2 s only.
 
 | Pass | Limit |
 |---|---|
@@ -129,7 +134,7 @@ Same rules as the first shadow drive. 30 minutes, known road, daylight. Nothing 
 |---|---|
 | `modelV2`: gaps, 99 % of the time after the camera, `commIssue` | as in a drive with the toggle OFF |
 | each practice fault has a change with the same `practice` text (0.1 s and longer) | all |
-| `sinceGoodMs` | under 60 ms |
+| `sinceGoodMs` | under 110 ms |
 | `fadedLatAccel`; `fadedAccel` upwards | not over 0.15 m/s2 |
 | `acceleration` over the source's value | never |
 | real changes back | under 1 in 30 minutes, each explained |

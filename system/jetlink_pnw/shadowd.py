@@ -80,6 +80,7 @@ class Shadow:
       out.dropReason = "not finite"
       self.history = 0
       self.bad += 1
+    msg.logMonoTime = time.monotonic_ns()   # the answer is complete now; modeld counts its age from here
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg

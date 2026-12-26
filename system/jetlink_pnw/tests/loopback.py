@@ -254,7 +254,8 @@ class ShadowProcess:
       if self.stopping:
         raise Done
       time.sleep(0.01)
-    monkeypatch.setattr(shadowd, 'time', SimpleNamespace(sleep=sleep, perf_counter=time.perf_counter, monotonic=time.monotonic))
+    monkeypatch.setattr(shadowd, 'time', SimpleNamespace(sleep=sleep, perf_counter=time.perf_counter, monotonic=time.monotonic,
+                                                         monotonic_ns=time.monotonic_ns))
 
     class Pub:
       def __init__(self, services):

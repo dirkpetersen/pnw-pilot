@@ -25,13 +25,14 @@ SLOW_MAX = 5          # frames over COPY_S or SEND_S, then no more shadow frames
 GIVEN_UP_MAX = 100    # the same when so many more copies were given up than sent: at END_S they are under COPY_S, and cost core 7 time too
 
 
-def reserve_queue() -> None:
-  """Take the queue's memory now. msgq maps a sparse file: with /dev/shm full, a later write to it is a SIGBUS, which kills modeld and
-  cannot be caught. Here it is an OSError."""
+def reserve_queue(service: str = SERVICE) -> None:
+  """Take the queue's memory now, before a socket opens it: a subscriber writes into it too.
+  msgq maps a sparse file: with /dev/shm full, a later write to it is a SIGBUS, which kills modeld and cannot be caught. Here it is an
+  OSError."""
   prefix = os.getenv("OPENPILOT_PREFIX")   # as msgq_new_queue names it
-  fd = os.open("/dev/shm/msgq_" + (f"{prefix}/" if prefix else "") + SERVICE, os.O_RDWR | os.O_CREAT, 0o664)
+  fd = os.open("/dev/shm/msgq_" + (f"{prefix}/" if prefix else "") + service, os.O_RDWR | os.O_CREAT, 0o664)
   try:
-    os.posix_fallocate(fd, 0, SERVICE_LIST[SERVICE].queue_size + 4096)   # and msgq's header, which is smaller; msgq cuts the rest off
+    os.posix_fallocate(fd, 0, SERVICE_LIST[service].queue_size + 4096)   # and msgq's header, which is smaller; msgq cuts the rest off
   finally:
     os.close(fd)
 

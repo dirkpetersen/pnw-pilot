@@ -1,6 +1,7 @@
 """jlswitch2pnw: the choice between the two models, its fades, its practice faults, and the early hand-over. Dry run: modelV2 never changes."""
 import gc
 import math
+import os
 import subprocess
 import sys
 import time
@@ -34,24 +35,31 @@ class Road:
   """Choice at 20 Hz. Each frame's answer is for the frame `age` before it, or none. rows = (out, source)."""
   def __init__(self, v=20.0, big=(0.0, 0.0, False), small=(0.0, 0.0, False)):
     self.c, self.v, self.big, self.small = S.Choice(), v, big, small
-    self.frame, self.history, self.answer, self.rows = 1000, 500, None, []
+    self.frame, self.history, self.answer, self.rows, self.said = 1000, 500, None, [], []
 
-  def go(self, n=1, age=1, **bad):
+  def go(self, n=1, age=1, every=1, **bad):
+    """`every`: 2 = an answer only for every second frame."""
     for _ in range(n):
       self.frame += 1
       now = self.frame * FRAME_NS
-      if age is not None:
+      if age is not None and self.frame % every == 0:
         self.history += 1
         a = S.Answer(self.frame - age, now - 20_000_000, "", self.history, "", *self.big)
         self.answer = a._replace(**bad)
       self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small)
       self.rows.append((self.c.out, self.big if self.c.big else self.small))
+      self.said.append((self.c.big, self.c.reason))
     return self
 
   def to_big(self):
     self.go(S.GOOD_FRAMES)
     assert self.c.big
     return self
+
+
+def history_of(r):
+  """(big, reason) of every frame."""
+  return r.said
 
 
 # -- the choice ----------------------------------------------------------------------------
@@ -61,9 +69,52 @@ def test_the_big_model_comes_after_two_good_seconds_and_goes_at_once(age):
   r = Road(big=(.001, .5, True)).go(S.GOOD_FRAMES - 1, age=age)
   assert not r.c.big and r.c.reason == S.COMING_BACK and S.GOOD_FRAMES * DT_MDL == 2.0
   assert r.go(age=age).c.big and r.c.reason == "" and r.changed
-  assert not r.go(age=None if age else 2).c.big and r.c.reason == "no answer in time" and r.changed, "the first frame without an answer"
-  assert r.c.out[2] is False and r.c.since_good_ms == 50
+  if age == 0:   # the answer for the frame before may be used
+    assert r.go(age=None).c.big and not r.c.new and r.c.reused == 1
+  assert not r.go(age=None).c.big and r.c.reason == "no answer in time" and r.changed, "the first frame without an answer"
+  assert r.c.out[2] is False and r.c.since_good_ms == (50 if age else 100), "the whole time without an answer"
 
+
+@pytest.mark.parametrize("age", [0, 1])
+def test_a_link_that_loses_every_second_frame_never_drives(age):
+  """Review finding 4: one answer counted for two frames."""
+  assert not any(big for big, _ in history_of(Road().go(4000, age=age, every=2)))
+  r = Road().go(S.GOOD_FRAMES, age=0)
+  assert r.c.big
+  r.go(200, age=0, every=2)
+  assert not r.c.big and r.c.changes == 1, "and one that drives is out"
+
+
+def test_a_late_answer_now_and_then_is_no_reason_to_change():
+  """Early hand-over with an answer that sometimes comes just after modelV2."""
+  r = Road().to_big()
+  for _ in range(200):
+    r.go(5, age=0).go(age=None)
+    assert r.c.big
+  assert r.c.reused == 200 and r.c.changes == 0
+
+
+def test_no_answer_at_all_after_the_big_model_drove():
+  """Review finding 6."""
+  r = Road().to_big()
+  r.answer = None
+  assert not r.go(age=None).c.big and r.c.reason == "no answer yet" and r.c.changes == 1
+
+
+@pytest.mark.parametrize("fault, frames", [("held back 0.1 s", 2), ("held back 0.5 s", 10), ("held back 3 s", 60)])
+def test_practice_ends_when_its_time_is_over(fault, frames):
+  """Review finding 6: the link dies during a practice fault."""
+  r = Road().to_big().go(practice=fault).go(frames + 2, age=None)
+  assert not r.c.big and r.c.practice and r.c.changes == 0
+  r.go(8, age=None)
+  assert not r.c.practice and r.c.changes == 1, "still nothing: real"
+  assert r.go(200, age=None).c.changes == 1, "and counted once"
+
+
+def test_a_practice_mark_on_a_bad_answer_does_not_cover_a_dead_link():
+  r = Road().to_big().go(practice="not finite", curvature=math.nan)
+  assert not r.c.big and r.c.practice and r.c.changes == 0
+  assert r.go(10, age=None).c.changes == 1
 
 BAD = {"no answer in time": dict(made_ns=0), "not finite": dict(curvature=math.nan), "not finite ": dict(acceleration=math.inf),
        "out of limits": dict(curvature=S.MAX_LAT_ACCEL / 400 * 1.01), "out of limits ": dict(acceleration=S.MAX_ACCEL + .01),
@@ -74,7 +125,7 @@ BAD = {"no answer in time": dict(made_ns=0), "not finite": dict(curvature=math.n
 @pytest.mark.parametrize("reason", BAD)
 def test_each_bad_answer_is_refused_on_its_own_frame(reason):
   r = Road().to_big().go(**BAD[reason])
-  assert not r.c.big and r.c.reason == reason.strip() and r.changed
+  assert not r.c.big and r.c.reason == reason.strip() and r.changed and r.c.missing
   assert np.isfinite(r.c.out).all()
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "and it needs all of the good frames again"
 
@@ -157,10 +208,10 @@ class Told(Road):
     super().__init__()
     self.loss, self.told = S.Loss(), []
 
-  def go(self, n=1, age=1, **bad):
+  def go(self, n=1, age=1, every=1, **bad):
     for _ in range(n):
-      super().go(1, age, **bad)
-      if self.loss.step(self.c, self.answer, self.frame * DT_MDL):
+      super().go(1, age, every, **bad)
+      if self.loss.step(self.c, self.frame * DT_MDL):
         self.told.append(self.frame)
     return self
 
@@ -207,6 +258,24 @@ def test_practice_is_told_every_5_minutes_and_never_hides_a_real_loss():
   assert len(r.told) == 4, "a real one right after practice"
 
 
+@pytest.mark.parametrize("fault, held", [("held back 0.1 s", 2), ("held back 0.5 s", 10), ("not finite", 0), ("out of limits", 0)])
+def test_a_real_loss_right_after_a_practice_fault_is_told_in_time(fault, held):
+  """Review finding 2 of the sign: hidden for 4 s, or for good when it was shorter."""
+  r = Told().to_big()
+  r.loss.told[True] = r.frame * DT_MDL   # practice was told just now
+  r.go(practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None).go(10)
+  assert not r.c.big and r.told == []
+  at = r.frame
+  r.go(50, age=None)   # and it comes back after 2.5 s
+  assert len(r.told) == 1 and r.told[0] - at <= S.LOST_FRAMES + 2
+
+
+def test_a_loss_with_no_answer_object():
+  r = Told().to_big()
+  r.answer = None
+  assert len(r.go(20, age=None).told) == 1
+
+
 def test_giving_up_is_told_at_once():
   r = Told()
   for _ in range(S.GIVE_UP):
@@ -229,6 +298,25 @@ def test_the_file_for_the_sign_and_the_tone(monkeypatch, error):
         monkeypatch.setattr(t, "log", lambda *a: 1 / 0)
     t.look(m.to_bytes() if frame < 10 or error else None, frame, 20., small, None)
   assert J.lost() is not None and J.lost()[1] is False and t.dead == error
+
+
+@pytest.mark.parametrize("broken", ["file", "log"])
+def test_a_stop_tells_the_driver_and_a_failure_of_that_is_logged(monkeypatch, broken):
+  """Review finding 3 of the sign."""
+  t, lines = S.SwitchTest(), []
+  t.loss.open = True
+  if broken == "file":
+    monkeypatch.setattr(J, "tell_lost", lambda drove: 1 / 0)
+  monkeypatch.setattr(S, "cloudlog", SimpleNamespace(exception=lambda line: lines.append(line) if broken == "file" else 1 / 0))
+  t.stop("a test")
+  assert ("cannot be told" in lines[-1]) if broken == "file" else J.lost() is not None
+
+
+@pytest.mark.parametrize("text", ["", "drove\n", "x"])
+def test_an_unknown_loss_is_an_error_and_not_practice(text):
+  J.LOST.write_text(text)
+  with pytest.raises(ValueError):
+    J.lost()
 
 
 # -- the fade ------------------------------------------------------------------------------
@@ -399,7 +487,7 @@ def test_modelv2_is_the_same_bytes_with_the_test_on(monkeypatch, tmp_path, gpu, 
     monkeypatch.setattr(S.Practice, "EVERY_S", .3)
     monkeypatch.setattr(S.Practice, "READY", 25)
   if hand_over == "late":
-    monkeypatch.setattr(E, "OFF", tmp_path)
+    monkeypatch.setattr(E, "switched_off", lambda: True)
   off = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model).run()
   Params().put_bool("Jetlink", True)
   Params().put_bool("JetlinkSwitchTest", True)
@@ -562,7 +650,7 @@ def early(monkeypatch, tmp_path, test_on):
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
   monkeypatch.setattr(E, "OFF", tmp_path / "off")
   J.beat("test")
-  w = SimpleNamespace(now=100., warp_ms=8., line=[7, 7], sent=[], order=[], logs=[])
+  w = SimpleNamespace(broken=False, now=100., warp_ms=8., line=[7, 7], sent=[], order=[], logs=[])
   clock = SimpleNamespace(monotonic=lambda: w.now, monotonic_ns=lambda: int(w.now * 1e9), sleep=lambda s: setattr(w, "now", w.now + s))
   for m in (tap, E):
     monkeypatch.setattr(m, "time", clock)
@@ -572,6 +660,8 @@ def early(monkeypatch, tmp_path, test_on):
 
   class Line:
     def __getitem__(self, i):
+      if w.broken:
+        raise IndexError("no such field")
       if i == 0 and w.now >= w.warp_at:
         w.line[0] = max(w.line[0], w.warp_mark)
       return w.line[i]
@@ -687,13 +777,101 @@ def test_no_early_copy_when_nobody_wants_it(early, why):
     J.READY.unlink()
   elif why == "file":
     E.OFF.touch()
+    os.utime(E.OFF, ns=(100 * 10**9,) * 2)   # the pretend clock's now
   else:
     early.tap.sock = None
   at = early.frame(1)
   assert at["wait"] == pytest.approx(.003) and (at.get("sent", 0) > .035) == (why == "file")
   if why == "file":
-    E.OFF.unlink()
-    assert early.frame(2)["sent"] < .01
+    early.now += E.OFF_S + .1   # its script was killed
+    assert early.frame(50)["sent"] < .01
+    assert [("switched off" in line, "on again" in line) for line in early.logs if "early hand-over" in line] == [(True, False), (False, True)], "never silent"
+
+
+def test_copies_that_are_given_up_end_it(early, monkeypatch):
+  """Review finding 2: each cost 5 ms before modelV2, and none was counted."""
+  monkeypatch.setattr(early.tap, "copy", lambda frame, deadline: early.now >= early.t0 + .035)
+  for n in range(1, E.SLOW_MAX + 1):
+    assert not early.tap.early.dead
+    early.frame(n)
+  assert early.tap.early.dead and early.tap.early.missed == E.SLOW_MAX
+  assert len([line for line in early.logs if "no early hand-over" in line]) == 1
+
+
+def test_a_warp_that_is_always_late_ends_it_and_one_that_is_seldom_late_does_not(early):
+  for n in range(1, 400):
+    early.warp_ms = 24. if n % 3 == 0 else 8.
+    early.frame(n)
+  assert not early.tap.early.dead and early.tap.early.missed == 133
+  early.warp_ms = 24.
+  for n in range(400, 400 + E.MISSED_MAX):
+    early.frame(n)
+  assert early.tap.early.dead
+
+
+@pytest.mark.parametrize("when", ["at the start", "before the warp", "after the warp"])
+def test_a_timeline_that_cannot_be_read_never_comes_out_of_the_model(early, when):
+  """Review finding 3."""
+  calls, warp = [], early.model.run_warp
+
+  def run_warp(**kw):
+    calls.append(1)
+    early.broken = when == "after the warp"
+    return warp(**kw)
+  early.model.run_warp = original = run_warp
+  early.broken = when == "at the start"
+  if when == "before the warp":
+    early.frame(1)
+    early.broken = True
+  n = len(calls)
+  assert early.frame(2)["sent"] > .035 and early.tap.early.dead and len(calls) == n + 1
+  assert early.model.run_warp is original, "ours are gone"
+  assert early.model.copy_outputs.__func__ is type(early.model).copy_outputs
+
+
+@pytest.mark.parametrize("name", ["run_warp", "copy_outputs"])
+def test_an_error_of_the_model_itself_comes_out_unchanged(early, name):
+  early.frame(1)
+  calls = []
+
+  class Broken(Exception):
+    pass
+  originals = list(early.tap.early.originals)
+
+  def bad(*a, **kw):
+    calls.append(1)
+    raise Broken
+  early.tap.early.stop("a new start for the test", error=False)
+  setattr(early.model, name, bad)
+  early.tap.early.dead, early.tap.early.model = False, None
+  with pytest.raises(Broken):
+    early.frame(2)
+  assert calls == [1] and originals
+
+
+@pytest.mark.parametrize("service", ["customReserved8", "customReserved15"])
+def test_no_memory_for_a_queue_ends_the_test_before_any_socket(monkeypatch, test_on, service):
+  """Review finding 1: later it would be a SIGBUS in modeld."""
+  real, order, lines = tap.reserve_queue, [], []
+
+  def reserve(name=tap.SERVICE):
+    order.append(name)
+    if name == service:
+      raise OSError(28, "No space left on device")
+    real(name)
+  monkeypatch.setattr(tap, "reserve_queue", reserve)
+  monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(exception=lines.append))
+  monkeypatch.setattr(S.messaging, "sub_sock", lambda *a, **kw: order.append("socket"))
+  t = tap.FrameTap(LIGHTNING.as_reader())
+  assert t.sock is not None and t.switch is None and service in order and "socket" not in order and len(lines) == 1
+
+
+def test_the_memory_is_really_taken():
+  path = f"/dev/shm/msgq_{os.environ['OPENPILOT_PREFIX']}/"
+  S.SwitchTest()
+  for service in (S.SERVICE, S.ANSWERS):
+    st = os.stat(path + service)
+    assert st.st_blocks * 512 >= st.st_size > 100_000, "not sparse"
 
 
 # -- jetlink_shadowd's practice -------------------------------------------------------------------
@@ -707,7 +885,7 @@ def test_practice_faults_come_in_turn_and_are_marked(monkeypatch):
     r = SimpleNamespace(history=min(i, 5000), dropReason="", practice="", bigCurvature=.001, bigAcceleration=.1)
     sent.append((p.apply(r), r))
   faults = [(i, r) for i, (_, r) in enumerate(sent) if r.practice]
-  assert [r.practice for _, r in faults] == [n for n, _ in S.Practice.FAULTS] * 2 and np.diff([i for i, _ in faults]).tolist() == [1200] * 9
+  assert [r.practice for _, r in faults] == [n for n, _ in S.FAULTS] * 2 and np.diff([i for i, _ in faults]).tolist() == [1200] * 9
   held = [next(n for n in range(1, 99) if sent[i + n][0]) - 1 for i, _ in faults[:5]]
   assert held == [2, 10, 60, 0, 0] and all(ok for i, _ in faults for ok in [sent[i][0]])
   bad = [S.Answer(1, 0, "", 500, r.practice, r.bigCurvature, r.bigAcceleration, False) for _, r in faults[3:5]]
@@ -742,32 +920,93 @@ def test_only_this_directory_names_the_log_of_the_choice():
   assert {f for f in found.stdout.split() if not f.startswith("system/jetlink_pnw/")} == {"cereal/services.py"}
 
 
-@pytest.mark.parametrize("gear, code, word", [("park", 0, "Done"), ("drive", 1, "not in Park")])
-def test_the_script_for_the_parked_comma(monkeypatch, tmp_path, capsys, gear, code, word):
-  """measure_early.py on made-up messages: it turns the early way off and on, stops out of Park, and leaves no file behind."""
+def test_the_time_stamp_is_the_end_of_the_answer(monkeypatch, tmp_path):
+  """Review finding 5: it was the start of the round trip."""
+  monkeypatch.setattr(J, "READY", tmp_path / "ready")
+  ended = []
+
+  class Slow(Client):
+    def infer(self, *a, **kw):
+      raw = super().infer(*a, **kw)
+      time.sleep(.05)
+      ended.append(time.monotonic_ns())
+      return raw
+  msg = shadowd.Shadow(Slow(), SPEC, J.adapter().model_face()).run(message(1).customReserved16)
+  assert ended[0] <= msg.logMonoTime <= time.monotonic_ns()
+
+
+def test_the_late_copy_does_not_make_the_answer_older(monkeypatch):
+  """Review finding 5: the clock is read once, when modeld has published."""
+  t, seen = S.SwitchTest(), []
+  monkeypatch.setattr(t.choice, "step", lambda a, frame, now_ns, *rest: seen.append(now_ns))
+  dat, at = t.take(), time.monotonic_ns()
+  time.sleep(.02)   # send_late()
+  t.look(dat, 1, 20., ACTION, None)
+  assert abs(seen[0] - at) < 5e6
+
+
+class ParkedTruck(dict):
+  """The messages for measure_early.py. The first customReserved8 comes after `first` updates."""
+  gear, stop_at, first, miss = "park", None, 0, 0
+
+  def __init__(self, services):
+    super().__init__({s: getattr(messaging.new_message(s), s) for s in services})
+    self.alive = self.updated = dict.fromkeys(services, True)
+    self.seen = dict.fromkeys(services, False)
+    self.logMonoTime = dict.fromkeys(services, 40_000_000)
+    self["carState"].gearShifter = self.gear
+    self.n, self.offs = 0, []
+
+  def update(self, timeout):
+    time.sleep(.001)
+    self.n += 1
+    self.seen["customReserved8"] = self.n > self.first
+    self["modelV2"].frameId += 1
+    self.offs.append(E.switched_off())
+    r = self["customReserved8"]
+    r.handedMs, r.warpMs = (0, 0) if self.offs[-1] else (11, 9)
+    r.earlyMissed += 0 if self.offs[-1] else self.miss
+    r.earlyStopped = self.stop_at is not None and sum(not off for off in self.offs) > self.stop_at
+
+
+@pytest.fixture
+def parked(monkeypatch, tmp_path, capsys):
   from openpilot.system.jetlink_pnw import measure_early as measure
-  monkeypatch.setattr(measure, "OFF", tmp_path / "off")
+  for m in (measure, E):
+    monkeypatch.setattr(m, "OFF", tmp_path / "off")
   monkeypatch.setattr(J, "link_is_up", lambda: True)
   monkeypatch.setattr(measure, "SETTLE_S", 0.)
   monkeypatch.setattr(sys, "argv", ["x", "--block", ".05", "--blocks", "4"])
-  seen = []
+  trucks = []
 
-  class Sub(dict):
-    def __init__(self, services):
-      super().__init__({s: getattr(messaging.new_message(s), s) for s in services})
-      self.alive = self.updated = dict.fromkeys(services, True)
-      self.logMonoTime = dict.fromkeys(services, 40_000_000)
-      self["carState"].gearShifter = gear
+  def run(**kw):
+    truck = type("Truck", (ParkedTruck,), kw)
+    monkeypatch.setattr(measure.messaging, "SubMaster", lambda services: trucks.append(truck(services)) or trucks[-1])
+    code = measure.main()
+    assert not (tmp_path / "off").exists(), "no file is left behind"
+    return code, capsys.readouterr().out, trucks[-1]
+  return run
 
-    def update(self, timeout):
-      time.sleep(.001)
-      self["modelV2"].frameId += 1
-      off = (tmp_path / "off").exists()
-      seen.append(off)
-      self["customReserved8"].handedMs, self["customReserved8"].warpMs = (0, 0) if off else (11, 9)
-  monkeypatch.setattr(measure.messaging, "SubMaster", Sub)
-  assert measure.main() == code
-  out = capsys.readouterr().out
-  assert word in out and not (tmp_path / "off").exists()
-  if not code:
-    assert True in seen and False in seen and "early copy and message" in out.split("EARLY")[1] and "early copy and message" not in out.split("EARLY")[0]
+
+def test_the_script_for_the_parked_comma(parked):
+  code, out, truck = parked(miss=1)
+  late, early = out.split("LATE copy")[1].split("EARLY hand-over:")
+  assert code == 0 and "Done" in out and True in truck.offs and False in truck.offs
+  assert "early copy and message" in early and "early copy and message" not in late
+  assert "early hand-overs missed: 0" in late, "review finding 7: the EARLY blocks were counted here"
+  assert int(early.split("hand-overs missed: ")[1].split()[0]) > 10
+
+
+def test_the_script_stops_out_of_park(parked):
+  code, out, _ = parked(gear="drive")
+  assert code == 1 and "not in Park" in out
+
+
+def test_the_script_waits_for_the_first_message(parked):
+  """Review finding 7: carState wakes it 100 times a second, customReserved8 comes 5 times."""
+  assert parked(first=150)[0] == 0
+
+
+def test_the_script_fails_when_the_early_way_ends_in_the_middle(parked):
+  code, out, _ = parked(stop_at=20)
+  assert code == 1 and "FAIL" in out and "Done" not in out
