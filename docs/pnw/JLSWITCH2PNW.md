@@ -75,8 +75,8 @@ A black box with a flashing orange border (1.5 Hz, 4 s): "PRACTICE: BIG MODEL LO
 not red: the driver need not do anything.
 
 - When: more than 0.5 s in all without a usable answer after the big model "drove", or the big model is out for 6 s, whatever the reason, or giving up. A shorter
-  outage is only logged. One that began with a practice fault stays practice until the big model is back, unless more than 0.5 s is missing outside the
-  fault's own time: then it is told as a real one.
+  outage is only logged. One that began with a practice fault stays practice until the big model is back. But when more than 0.5 s is missing
+  outside the fault's own time, or the big model is out for 6 s after it, it is told as a real one, also when the practice sign was shown before.
 - How often: practice faults once in 5 minutes, a real loss once in 30 s; one that comes sooner is told when it still lasts then. The big model's return is told by nothing.
 - Order: an openpilot alert, then the speed-limit warning and the police, then this sign, then the price box. A covered sign waits up to 15 s; one that
   was never shown is in the log. Nothing of it is on the screen later than 19 s after the loss.

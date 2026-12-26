@@ -338,6 +338,46 @@ def test_a_link_that_dies_in_a_practice_fault_is_told_as_real_too():
   assert r.told == [at + S.LOST_FRAMES + 1, at + 63 + S.LOST_FRAMES + 1] and r.loss.practice is False
 
 
+def degraded(r, rhythm, seconds):
+  """Answers come, but the big model never comes back."""
+  end = r.frame + int(seconds / DT_MDL)
+  while r.frame < end:
+    if rhythm == "10 Hz":
+      r.go(2, age=0, every=2)
+    elif rhythm == "13 Hz":
+      r.go(3, age=0, every=3)
+    elif rhythm == "one in 39 missing, late copy":
+      r.go(age=None).go(38)
+    else:
+      r.go(80, age=0, every=2).go(3, age=None)
+  return r
+
+
+@pytest.mark.parametrize("shown", [False, True])
+@pytest.mark.parametrize("rhythm", ["10 Hz", "13 Hz", "one in 39 missing, late copy", "every second, and one more in 81"])
+def test_a_bad_link_after_a_practice_fault_is_told_as_real(rhythm, shown):
+  """Review 6, finding 1: silent for up to 5 minutes, or for good when the practice sign was shown."""
+  r = Told().to_big()
+  if shown:
+    r.go(practice="held back 3 s").go(60, age=None)
+    assert len(r.told) == 1
+  else:
+    r.loss.told[True] = r.frame * DT_MDL
+    r.go(practice="not finite", curvature=math.nan)
+  signs, at = len(r.told), r.frame
+  degraded(r, rhythm, 40)
+  assert not r.c.big and len(r.told) == signs + 1 and not r.loss.practice
+  assert (r.told[-1] - at) * DT_MDL <= S.OUT_S + S.PRACTICE_SLACK_S + .1
+
+
+def test_practice_right_after_a_real_glitch_is_no_real_loss():
+  """Review 6, finding 2: ten frames held back on purpose counted as real, and then a true loss had to wait 30 s."""
+  r = Told().to_big().go(age=None).go(10)
+  r.go(practice="held back 0.5 s").go(10, age=None).go(S.GOOD_FRAMES)
+  assert r.c.big and r.told == []
+  assert len(r.go(S.LOST_FRAMES + 2, age=None).told) == 1
+
+
 @pytest.mark.parametrize("made_ns", [10**15, 1])
 def test_a_practice_mark_with_a_wrong_time_hides_nothing(made_ns):
   """Review 4, finding 2."""

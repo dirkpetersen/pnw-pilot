@@ -169,26 +169,30 @@ class Loss:
   """Which changes to the small model the driver is told about, by the sign and the tone. No I/O and no clock."""
   def __init__(self):
     self.open = False      # the big model drove, and its loss is not told yet
-    self.since: float | None = None   # when this outage began
-    self.practice = False  # it began with a practice fault, and that is still all it is
+    self.out = False       # it drove, and it is out now
+    self.practice = False  # that began with a practice fault, and that is still all it is
     self.missing = 0       # frames without a usable answer in this outage; good ones between them do not take any away
     self.real = 0          # those outside the time of a practice fault
+    self.real_since: float | None = None   # when the outage was first outside of it
     self.told = {True: -math.inf, False: -math.inf}   # by practice
 
   def step(self, choice: Choice, now_s: float) -> bool:
     """One frame, after choice.step(). True: tell it now."""
     if choice.big:
-      self.open, self.since = True, None
+      self.open, self.out = True, False
       return False
-    if self.since is None:
+    if not self.out:
       if not self.open:
         return False   # it never drove
-      self.since, self.practice, self.missing, self.real = now_s, choice.practice, 0, 0
+      self.out, self.practice, self.missing, self.real, self.real_since = True, choice.practice, 0, 0, None
     self.missing += choice.missing
     self.real += choice.missing and not choice.practice
-    if self.practice and (self.real > LOST_FRAMES or choice.gave_up):
+    if self.real_since is None and not choice.practice:
+      self.real_since = now_s
+    lost = self.real > LOST_FRAMES or choice.gave_up or (self.real_since is not None and now_s - self.real_since > OUT_S)
+    if self.practice and lost:
       self.practice, self.open = False, True   # told again, if it was told as practice
-    lost = self.missing > LOST_FRAMES or choice.gave_up or now_s - self.since > OUT_S
+    lost |= self.practice and self.missing > LOST_FRAMES
     if not self.open or not lost or now_s - self.told[self.practice] < (TELL_PRACTICE_S if self.practice else TELL_S):
       return False   # too soon after the last one: told later, if it is still lost then
     self.open, self.told[self.practice] = False, now_s
