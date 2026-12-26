@@ -151,10 +151,11 @@ def tell_lost(drove: bool) -> None:
   _write(LOST, "drove" if drove else "dry run")
 
 
-def tell_drives(big: bool) -> None:
-  """modeld, at each change, and once a second while it drives: does the big model drive? For the JL mark and the settings row."""
+def tell_drives(big: bool, but: str = "") -> None:
+  """modeld, at each change, and once a second while it drives: does the big model drive? For the JL mark and the settings row.
+  but: why it only steers now."""
   if big:
-    _write(DRIVES, "")
+    _write(DRIVES, but)
   else:
     DRIVES.unlink(missing_ok=True)
 
@@ -192,6 +193,14 @@ def drives() -> bool:
     return 0 <= time.monotonic_ns() - written < DRIVES_S * 1e9
   except FileNotFoundError:
     return False
+
+
+def only_steers() -> str:
+  """tell_drives()'s `but`, while drives()."""
+  try:
+    return DRIVES.read_text()
+  except FileNotFoundError:   # it has just ended
+    return ""
 
 
 def lost() -> tuple[int, bool] | None:
@@ -472,7 +481,7 @@ def ui_mark(params) -> str | None:
   if not 0 <= age < BEAT_S * 1e9:   # as link_is_up(), to which every error is "no link"
     return "no link"
   if drives():
-    return "drives"
+    return "runs" if only_steers() else "drives"   # filled means that it steers and brakes
   if params.get_bool("JetlinkDrive") and refused() != "":   # None too: nobody knows
     return "dropped"
   return "runs" if text.startswith(RUNS) else "dropped"
@@ -489,7 +498,7 @@ def drive_text(started: bool, params) -> str:
   if (why := _why_not(started, params)) is not None:
     return f"the small model drives: {why}"
   if drives():
-    return "THE BIG MODEL DRIVES"
+    return f"the big model steers, {but}" if (but := only_steers()) else "THE BIG MODEL DRIVES"
   if why := refused():
     return f"the small model drives: {why}"
   text = ""

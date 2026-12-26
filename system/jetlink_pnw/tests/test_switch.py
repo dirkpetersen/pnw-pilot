@@ -2405,7 +2405,7 @@ def test_any_error_gives_the_small_model_its_message_back(monkeypatch, where):
   elif where == "write":
     monkeypatch.setattr(t.choice, "step", lambda *a: setattr(t.choice, "out", (.002, .1, "x")))
   else:
-    monkeypatch.setattr(J, "tell_drives", lambda big: 1 / 0)
+    monkeypatch.setattr(J, "tell_drives", lambda big, but="": 1 / 0)
   answer(pm, 61, bigAcceleration=.4)
   out = [one(t, i) for i in range(61, 66)]
   assert out[1:] == [small] * 4 and (out[0] == small or where == "tell") and t.dead
@@ -2789,7 +2789,7 @@ def test_slow_frames_count_in_one_minute(monkeypatch, every, ends):
 
 def test_the_mark_is_written_once_a_second(monkeypatch):
   pm, t, wrote = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True), []
-  monkeypatch.setattr(J, "tell_drives", lambda big: wrote.append((t.frames, big)))
+  monkeypatch.setattr(J, "tell_drives", lambda big, but="": wrote.append((t.frames, big)))
   frames(t, pm, 101)
   assert wrote == [(0, False), (39, True), (40, True), (60, True), (80, True), (100, True)]
   frames(t, None, 5, 102)
@@ -3940,3 +3940,151 @@ def test_the_texts_are_true():
   last = max(f.proto.ordinal.explicit for f in custom.CustomReserved8.schema.fields.values())
   with open(os.path.join(BASEDIR, "docs/pnw/CAPNP-FORK-ORDINALS.md")) as f:
     assert f"`CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @{last}:" in f.read()
+
+
+# -- the start from a standstill ----------------------------------------------------------------
+
+def standing(small=-.08, big=-.13, v=0.):
+  """The big model drives, and both say stop."""
+  r = Told(v=v, small=(.001, small, True), big=(.0012, big, True)).to_big().go(20)
+  assert r.c.out[1:] == (big, True) and r.c.reason == ""
+  return r
+
+
+def wants(r, small, big):
+  """The acceleration of each, and "stop"."""
+  r.small, r.big = (r.small[0], *small), (r.big[0], *big)
+  return r
+
+
+STOPS = {  # drives/2026-12-26/lightning-impala-first-drive, raw4: the small model and Impala until the driver pressed the gas, 5 rows a second at most
+  "09:34:31": (False, [((.02, True), (-.04, True), 12), ((.07, True), (.01, True), 12), ((.06, True), (-.01, True), 70), ((.06, False), (-.05, True), 4),
+                       ((.05, True), (-.05, True), 6)]),
+  "09:35:41": (True, [((.07, False), (-.09, True), 12), ((.24, False), (-.04, True), 12), ((.31, False), (-.01, True), 12), ((.24, False), (-.03, True), 12)]),
+  "09:37:47": (True, [((.01, True), (-.14, True), 4), ((.05, False), (-.13, True), 12), ((.12, False), (-.10, True), 12), ((.13, False), (-.10, True), 8)]),
+  "09:38:58": (True, [((-.01, True), (-.12, True), 4), ((.05, False), (-.08, True), 12), ((.16, False), (.06, True), 12), ((.17, False), (.07, True), 6)])}
+
+
+@pytest.mark.parametrize("stop", STOPS)
+def test_the_four_stops_of_the_first_drive(stop):
+  starts, rows = STOPS[stop]
+  r, go = standing(), 0
+  for small, big, frames in rows:
+    wants(r, small, big)
+    for _ in range(frames):
+      r.go()
+      go = 0 if small[1] else go + 1
+      started = go >= S.START_FRAMES
+      assert starts or not started, "0.2 s of go is a flicker"
+      assert r.c.out == (.0012, *(small if started else big)) and r.c.reason == (S.START if started else "")
+  assert started is starts and r.c.big and not r.c.changes and not r.told and not r.c.falls
+
+
+@pytest.mark.parametrize("big", [(-.13, True), (.5, False)])
+def test_a_red_light_where_the_small_model_never_says_go(big):
+  """The big model alone does not start the car either, as before."""
+  r = wants(standing(), (-.08, True), big)
+  for _ in range(1200):
+    assert r.go().c.out[2] and r.c.out[1] <= 0. and not r.c.starting
+
+
+def test_a_small_model_that_flickers_does_not_start():
+  r = standing()
+  for _ in range(50):
+    wants(r, (.1, False), (-.1, True)).go(S.START_FRAMES - 1)
+    assert r.c.out[1:] == (-.1, True)
+    wants(r, (.05, True), (-.1, True)).go()
+    assert r.c.out[1:] == (-.1, True)
+
+
+def test_the_small_model_stops_the_start_at_once():
+  r = wants(standing(), (.2, False), (-.1, True)).go(S.START_FRAMES)
+  assert r.c.out[1:] == (.2, False)
+  wants(r, (.05, True), (-.1, True)).go()
+  assert r.c.out[1:] == (-.1, True) and r.c.reason == ""
+  assert wants(r, (.2, False), (-.1, True)).go(S.START_FRAMES - 1).c.out[2] and not r.go().c.out[2], "and it may start again"
+
+
+def test_a_big_model_that_brakes_in_the_start_is_obeyed_at_once():
+  r = wants(standing(), (.3, False), (-.1, True)).go(S.START_FRAMES + 5)
+  r.v = 1.
+  wants(r, (.6, False), (-.25, False)).go(10)
+  assert r.c.out[1] == .6, "that is its bias"
+  wants(r, (.6, False), (-.8, False)).go()
+  assert r.c.out[1:] == (-.8, False) and r.c.reason == ""
+  r.v = 0.
+  wants(r, (.6, False), (-.1, True)).go(100)
+  assert r.c.out[1:] == (-.1, True), "it stays, until the small model has seen a reason to stop too"
+  wants(r, (.05, True), (-.1, True)).go()
+  assert not wants(r, (.6, False), (-.1, True)).go(S.START_FRAMES).c.out[2]
+  assert not r.c.changes and not r.told
+
+
+@pytest.mark.parametrize("v, big", [(.8, (.1, False)), (S.STOP_SPEED, (-.25, False))])
+def test_the_end_of_the_start_has_no_step(v, big):
+  r = wants(standing(), (.3, False), (-.1, True)).go(S.START_FRAMES)
+  r.v = 1.
+  wants(r, (.8, False), (.05, False)).go(20)
+  assert r.c.out[1] == .8
+  r.v = v
+  wants(r, (.8, False), big)
+  last, steps = r.c.out[1], 0
+  while r.c.reason:
+    out = r.go().c.out[1]
+    assert big[0] <= out < last and last - out <= S.FADE_JERK * DT_MDL
+    last, steps = out, steps + 1
+  assert last == pytest.approx(big[0]) and steps == round(S.FADE_S / DT_MDL)
+
+
+@pytest.mark.parametrize("loss", ["link", "lane change", "too far"])
+def test_a_loss_in_the_start_goes_on_with_the_small_model(loss):
+  r = wants(standing(), (.4, False), (-.1, True)).go(S.START_FRAMES)
+  r.v = 1.
+  wants(r, (.4, False), (-.1, False)).go(5)
+  if loss == "link":
+    r.lose()
+  elif loss == "lane change":
+    r.lane_change = True
+  else:
+    r.big = (.1, *r.big[1:])
+  for _ in range(40):
+    r.go(**({"drop": "link lost: x"} if loss == "link" else {}))
+    assert not r.c.big and r.c.out[1:] == (pytest.approx(.4), False) and r.c.reason != S.START
+  assert r.c.changes == (loss == "link")
+
+
+def test_a_big_model_that_comes_back_at_a_standstill_starts_too():
+  r = wants(Told(v=0.), (.3, False), (.1, True)).go(S.GOOD_FRAMES)
+  assert r.c.big and r.c.out[1:] == (pytest.approx(.3), False) and r.c.reason == S.START
+
+
+def test_the_start_in_the_log_and_the_mark(monkeypatch):
+  w = Waiting(monkeypatch)
+  w.v = 0.
+  monkeypatch.setattr(J, "tell_drives", lambda big, but="": told.append((big, but)))
+  told = []
+  w.go(S.GOOD_FRAMES + 5, bigShouldStop=True, bigAcceleration=-.1)   # the small one of Waiting never says stop
+  assert w.got[-1].big and w.got[-1].reason == S.START and told[-1] == (True, S.START)
+  assert not w.sent.action.shouldStop and w.sent.action.desiredAcceleration == 0.
+
+
+@pytest.mark.parametrize("v, big", [(0., (.2, False)), (1., (-.1, True))])
+def test_no_start_when_the_big_model_goes_too_or_the_car_rolls(v, big):
+  r = wants(standing(), (.4, False), big)
+  r.v = v
+  assert r.go(S.START_FRAMES + 5).c.out[1:] == big and r.c.reason == ""
+
+
+def test_the_small_models_own_braking_is_not_taken_for_the_big_ones():
+  r = wants(standing(), (.3, False), (-.1, True)).go(S.START_FRAMES)
+  r.v = 1.
+  wants(r, (-.4, False), (-.1, False)).go(3)   # the rail puts the big one at -0.4 too
+  assert r.c.out[1] == -.4
+  assert wants(r, (.3, False), (-.1, False)).go().c.out[1] == .3
+
+
+def test_a_start_ends_with_a_loss():
+  r = wants(standing(), (.3, False), (-.1, True)).go(S.START_FRAMES).lose()
+  r.v = 1.
+  wants(r, (.3, False), (.05, False)).go(S.GOOD_FRAMES + 20)
+  assert r.c.big and r.c.out[1] == .05 and r.c.reason == ""

@@ -326,6 +326,20 @@ At 5 m/s or faster this is a loss ("too far"). Slower, mostly at a stop or in a 
 Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
 drives, and in the first frame after the small model was out. See [The fade](#the-fade).
 
+### The start from a standstill
+
+`Choice.start()` in `switch.py`. On 2026-12-26 Impala drove at 4 stops and the driver had to press the gas at all 4. At 3 of them the small model had said "go" for 1.4 to 2.5 s before.
+Impala's acceleration was 0.05 to 0.3 m/s2 under the small model's, against the same limit (`shouldStop` under 0.3 m/s and 0.1 m/s2). At the fourth both said "stop": this change does not help there.
+Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`, zoompilot `10c075371` and Jetlink `f90e949` have the same limit and nothing for a start with the big model.
+
+- When the small model says "go" for 5 frames in a row at under 0.3 m/s and the big one says "stop", the acceleration and `shouldStop` come from the small model: what the truck does without the computer.
+  The steering stays the big model's.
+- It ends when the big model wants 0.1 m/s2 or more, or at 2 m/s: 0.5 s of fade to its value. When the small model says "stop": at once.
+- **The big model may still brake.** When it wants -0.3 m/s2 or less, its value counts at once, without a fade, and there is no new start until the small model has said "stop" again.
+  At a standstill it never wanted less than -0.26, so that is the line between its bias and braking.
+- The other way round is as before: when the small model says "stop", the car stays, whatever the big one says.
+- It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is not filled, and the Status line says that the big model only steers.
+
 ### When it drives
 
 - After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
@@ -337,7 +351,7 @@ drives, and in the first frame after the small model was out. See [The fade](#th
 - 5 real changes back within 5 minutes: it gives up, the small model drives. After 10 minutes it may try again, at most twice in a drive, after 2 s of good
   answers and never in a turn (over 1.0 m/s2 to the side, or a radius under 100 m) or a lane change. Then the 5 changes count from zero.
 - Its return makes no tone and no sign: only the JL mark is filled again.
-- Steering and speed change together, always.
+- Steering and speed change together, except in [the start from a standstill](#the-start-from-a-standstill).
 - The choice itself takes time before `modelV2`, besides the wait. More than 5 frames in one minute with over 1 ms of it: the small model drives for the rest of the drive, with one line in the log
   ("it takes too long"). It is counted from modeld's start, before the big model may drive, so a comma that is too slow refuses by itself.
   Nothing is logged and no file is written before `modelV2` is out.

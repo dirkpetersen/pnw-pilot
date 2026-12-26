@@ -303,6 +303,8 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   J.tell_refused("")
   J.tell_drives(True)
   assert text() == "THE BIG MODEL DRIVES"
+  J.tell_drives(True, "start by the small model")
+  assert text() == "the big model steers, start by the small model"
   assert J.drive_text(False, params) == "the small model drives: waiting for the car to start"
   params.put_bool("Jetlink", False)
   assert text() == "does nothing, Jetlink is OFF"

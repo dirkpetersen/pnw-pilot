@@ -45,7 +45,7 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
 struct CustomReserved8 @0xf416ec09499d9d19 {
   frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
   big @1 :Bool;                     # the source that drives (with drives = false: that WOULD drive)
-  reason @2 :Text;                  # why not the big model; empty = big. "gave up: ...": it is over, or for 10 min. The last message always says it
+  reason @2 :Text;                  # why not the big model; empty = big, or "start by ..." = big, but it only steers. "gave up: ...": it is over, or for 10 min. The last message always says it
   practice @3 :Text;                # not empty: a practice fault of jetlink_shadowd, not a real one
   curvature @4 :Float32;            # the result: inside the rails and with the fade
   acceleration @5 :Float32;

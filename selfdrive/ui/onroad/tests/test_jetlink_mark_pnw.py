@@ -73,6 +73,8 @@ def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
   assert box_and_letters() == [M.BG, GREEN], "its modeld is dead"
   J.tell_drives(True)
   assert box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  J.tell_drives(True, "start by the small model")
+  assert box_and_letters() == [M.BG, GREEN], "it only steers"
   J.READY.unlink()
   assert box_and_letters() == [M.BG, GREY]
   world.params.put_bool("Jetlink", False)
