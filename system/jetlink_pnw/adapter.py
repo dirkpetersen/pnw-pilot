@@ -28,6 +28,7 @@ PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0x
 READY = Path("/dev/shm/pnw_jetlink_shadow")   # beat() of jetlink_shadowd while it has a link: modeld copies no frame without it
 LOST = Path("/dev/shm/pnw_jetlink_lost")   # tell_lost() of modeld, for the sign on the screen and the tone
 DRIVES = Path("/dev/shm/pnw_jetlink_drives")   # tell_drives() of modeld, there while the big model drives
+BIG_DRIVES = "THE BIG MODEL DRIVES"
 DRIVES_S = 1.5         # older: its modeld is dead. modeld writes it once a second
 REFUSED = Path("/dev/shm/pnw_jetlink_refused")   # tell_refused() of modeld: why the big model does not drive with JetlinkDrive ON
 BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
@@ -187,20 +188,16 @@ def refused() -> str | None:
   return why if end and pid.isdecimal() and _process(int(pid)) == who else None
 
 
-def drives() -> bool:
+def drives() -> str:
+  """What the big model does now, for the settings rows. Empty: the small model drives."""
   try:
-    written = DRIVES.stat().st_mtime_ns   # before the clock
-    return 0 <= time.monotonic_ns() - written < DRIVES_S * 1e9
+    with DRIVES.open() as f:   # one open file, as in ui_mark(): when it goes between two looks, the big model does not drive
+      but, written = f.read(), os.fstat(f.fileno()).st_mtime_ns   # before the clock
   except FileNotFoundError:
-    return False
-
-
-def only_steers() -> str:
-  """tell_drives()'s `but`, while drives()."""
-  try:
-    return DRIVES.read_text()
-  except FileNotFoundError:   # it has just ended
     return ""
+  if not 0 <= time.monotonic_ns() - written < DRIVES_S * 1e9:
+    return ""
+  return f"the big model steers, {but}" if but else BIG_DRIVES
 
 
 def lost() -> tuple[int, bool] | None:
@@ -480,8 +477,8 @@ def ui_mark(params) -> str | None:
     return "no link"
   if not 0 <= age < BEAT_S * 1e9:   # as link_is_up(), to which every error is "no link"
     return "no link"
-  if drives():
-    return "runs" if only_steers() else "drives"   # filled means that it steers and brakes
+  if big := drives():
+    return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
   if params.get_bool("JetlinkDrive") and refused() != "":   # None too: nobody knows
     return "dropped"
   return "runs" if text.startswith(RUNS) else "dropped"
@@ -497,8 +494,8 @@ def drive_text(started: bool, params) -> str:
     return "off"
   if (why := _why_not(started, params)) is not None:
     return f"the small model drives: {why}"
-  if drives():
-    return f"the big model steers, {but}" if (but := only_steers()) else "THE BIG MODEL DRIVES"
+  if big := drives():
+    return big
   if why := refused():
     return f"the small model drives: {why}"
   text = ""
@@ -518,7 +515,7 @@ def ui_text(started: bool, params) -> str:
     return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
-      return f"{'THE BIG MODEL DRIVES' if drives() else 'shadow, the small model drives'}: {READY.read_text()}"
+      return f"{drives() or 'shadow, the small model drives'}: {READY.read_text()}"
   s = hooks().status() or SimpleNamespace(phase="error, no status", reason=None, progress=None, active_model=None, model=None, port=None)
   if s.reason:
     return f"no link: {s.reason}"

@@ -48,10 +48,10 @@ STOP_SPEED = 2.0        # m/s: over this only the small model's shouldStop count
 # The start from a standstill: the small model alone decides it, as without the computer. On 2026-12-26 Impala did not start at any of 4 stops: its
 # acceleration was 0.05 to 0.3 under the small model's, against the same limit for "stop"
 START_SPEED = 0.3       # m/s: under this a model can say "stop" (get_accel_from_plan())
-START_FRAMES = 5        # the small model says "go" so often in a row while the big one says "stop": now acceleration and shouldStop are the small model's,
-                        # until the big one wants START_GO, or STOP_SPEED. Then FADE_S to its own
+START_FRAMES = 5        # so often in a row the small model says "go" while the big one says "stop" and does not brake: now acceleration and shouldStop are
+                        # the small model's, until the big one wants START_GO, or over STOP_SPEED. Then FADE_S to its own
 START_GO = 0.1          # m/s2: the limit of get_accel_from_plan()
-START_BRAKE = -0.3      # m/s2: a big model that wants this brakes, now and until the small one has said "stop" again. At rest: -0.26 at the least
+START_BRAKE = -0.3      # m/s2: a big model that wants this brakes, and is obeyed at once. At rest its bias was never under -0.26
 FAR_FRAMES = 20         # on a rail longer than 1 s: one of the two models is wrong. The small one drives, and the driver is told. Not under RAIL_SPEED:
                         # near a stop the two often differ, and there the rail is enough. But the big model never takes over while a rail holds it
 FULL_FRAMES = 36        # good frames of the small model after a bad one until its history is full (selfdrive/modeld/helpers.py, SETTLE_FRAMES)
@@ -223,10 +223,9 @@ class Choice:
     self.old: Values | None = None      # its values, when it has no usable ones of this frame
     self.old_now: Values | None = None  # its values at the last frame
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
-    self.go = 0               # frames in a row that the small model says "go"
+    self.go = 0               # frames in a row under START_SPEED that the small model says "go" and the big one, when it drives, "stop" without braking
     self.starting = False     # the acceleration is the small model's
     self.start_part = 0.0     # its part in it, 1 while `starting`, then it fades
-    self.no_start = False     # the big model has braked since the small one said "stop" last
     self.stale = False        # the small model was out during a fade: it starts new when that is back
     self.jump = (0.0, 0.0, 0.0, 0.0)   # at a change: lateral without and with the fade, acceleration without and with it
     self.since_good_ms = 0.0
@@ -355,24 +354,32 @@ class Choice:
       self.excused = max(0, self.excused - self.missing - never_came)
       if not self.excused:
         self.count()
-    self.go = 0 if small is None or small[2] else self.go + 1
-    self.no_start = self.no_start and self.go > 0
+    last, started = self.out[1], self.starting
     if self.big:
       big = self.start(big, a.acceleration, small, v_ego)
       self.reason = START if self.start_part else ""
-    elif self.start_part:   # its own acceleration was not in use, so the fade begins at what was sent last
-      usable, self.starting, self.start_part = None, False, 0.0
+    else:
+      if self.start_part:   # its own acceleration was not in use, so the fade begins at what was sent last
+        usable = None
+      # the small model may be starting the car: then a big one that comes back now does not stop it
+      self.go = self.go + 1 if small is not None and not small[2] and v_ego < START_SPEED else 0
+      self.starting, self.start_part = False, 0.0
     self.fade(big if self.big else small, small if self.big else usable, small, changed, v_ego)
-    return (self.big, self.reason, self.held) != before
+    started = self.starting and not started
+    if started and not changed:   # in the log like a change
+      self.jump = 0.0, 0.0, self.source[1] - last, self.out[1] - last
+    return started or (self.big, self.reason, self.held) != before
 
   def start(self, big: Values, wanted: float, small: Values, v_ego: float) -> Values:
     """`big` with the small model's acceleration and shouldStop in it, as far as this is a start. wanted: the big model's acceleration before the rails."""
-    self.no_start |= wanted <= START_BRAKE and self.go > 0
-    if self.no_start or not self.go:   # one of the two brakes or stops: at once
+    brakes = wanted <= START_BRAKE
+    self.go = self.go + 1 if big[2] and not (small[2] or brakes) and v_ego < START_SPEED else 0
+    self.capped |= self.start_part > 0   # fade(): the acceleration goes up with FADE_JERK at the most, until all of this is over
+    if small[2] or brakes:   # at once
       self.starting, self.start_part = False, 0.0
-    elif self.go >= START_FRAMES and v_ego < START_SPEED and big[2]:
-      self.starting, self.start_part = True, 1.0
-    elif self.starting and (v_ego >= STOP_SPEED or not big[2] and wanted >= START_GO):
+    elif self.go >= START_FRAMES or self.go and self.start_part:   # or again before the fade has ended: no "stop" between the two
+      self.starting, self.start_part, self.capped = True, 1.0, True
+    elif self.starting and (v_ego > STOP_SPEED or not big[2] and wanted >= START_GO):
       self.starting = False
     if not self.starting:
       self.start_part = max(0.0, round(self.start_part - DT_MDL / FADE_S, 9))
@@ -703,6 +710,8 @@ class ModeldSwitch:
   def why_refused(self) -> str:
     """Empty: it drives, or it is not out for long yet."""
     reason = self.choice.reason
+    if self.refusal == GAVE_UP and not self.choice.gave_up:   # it tries again: that is told now, and the next reason after REFUSED_FRAMES
+      self.out_frames, self.refusal = 0, ""
     if self.choice.big:
       self.out_frames, self.refusal = 0, ""
     elif reason not in (NOT_YET, LANE_CHANGE):

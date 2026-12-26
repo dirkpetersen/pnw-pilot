@@ -332,11 +332,11 @@ drives, and in the first frame after the small model was out. See [The fade](#th
 Impala's acceleration was 0.05 to 0.3 m/s2 under the small model's, against the same limit (`shouldStop` under 0.3 m/s and 0.1 m/s2). At the fourth both said "stop": this change does not help there.
 Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`, zoompilot `10c075371` and Jetlink `f90e949` have the same limit and nothing for a start with the big model.
 
-- When the small model says "go" for 5 frames in a row at under 0.3 m/s and the big one says "stop", the acceleration and `shouldStop` come from the small model: what the truck does without the computer.
-  The steering stays the big model's.
-- It ends when the big model wants 0.1 m/s2 or more, or at 2 m/s: 0.5 s of fade to its value. When the small model says "stop": at once.
-- **The big model may still brake.** When it wants -0.3 m/s2 or less, its value counts at once, without a fade, and there is no new start until the small model has said "stop" again.
-  At a standstill it never wanted less than -0.26, so that is the line between its bias and braking.
+- When at under 0.3 m/s only the big model says "stop", and does not brake, for 5 frames in a row, the acceleration and `shouldStop` come from the small model: what the truck does
+  without the computer. The acceleration goes up by at most 0.15 m/s2 a frame (3 m/s3). The steering stays the big model's.
+- It ends when the big model wants 0.1 m/s2 or more, or over 2 m/s: 0.5 s of fade to its value. When the small model says "stop": at once.
+- **The big model may still brake.** When it wants -0.3 m/s2 or less, its value counts at once, without a fade. A new start needs 5 new frames without braking.
+  At a standstill it never wanted less than -0.26, so that is the line between its bias and braking. Nothing longer than these 5 frames is remembered: how the truck came to its stop does not matter.
 - The other way round is as before: when the small model says "stop", the car stays, whatever the big one says.
 - It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is not filled, and the Status line says that the big model only steers.
 
