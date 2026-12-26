@@ -308,6 +308,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // jetlink2pnw: opt-IN. ON = log what a big driving model on a computer on the USB-C port would do; it never drives (system/jetlink_pnw). Stored
     // across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. The other two are Jetlink's records.
     {"Jetlink", {PERSISTENT, BOOL, "0"}},
+    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = practise the choice between the two models and log it; the small model still drives
+    {"JetlinkSwitchTest", {PERSISTENT, BOOL, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control

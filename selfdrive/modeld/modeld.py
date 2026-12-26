@@ -392,6 +392,8 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    if tap is not None:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest is on
+      tap.before(model, inputs, meta_main.frame_id, v_ego)
     mt1 = time.perf_counter()
     model_output = model.run(bufs, transforms, inputs)
     mt2 = time.perf_counter()

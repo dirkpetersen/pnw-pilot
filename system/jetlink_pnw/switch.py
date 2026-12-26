@@ -1,0 +1,229 @@
+"""jlswitch2pnw: which model WOULD drive, the big one (Jetlink) or the small one. DRY RUN: modeld has already published the small model's
+values when this runs, and nothing goes back to modeld. Only customReserved8, a log, comes out of it. docs/pnw/JLSWITCH2PNW.md"""
+import math
+import time
+from collections import deque
+from typing import NamedTuple
+
+from openpilot.cereal import log, messaging
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
+
+SERVICE, ANSWERS = "customReserved8", "customReserved15"
+MAX_AGE = 1             # frames: the answer for this camera frame or for the one before it
+MAX_AGE_NS = 100_000_000   # and it was made less than this ago: frame numbers can come back when camerad starts again
+HISTORY = 100           # frames the big model must have seen without a reset
+GOOD_FRAMES = 40        # good answers in a row before it may (again) drive, 2 s
+GIVE_UP, GIVE_UP_FRAMES = 5, 6000   # so many real changes back to the small model within 5 min: small for the rest of the drive
+# garbage only. A real emergency stop must stay inside: refused, the change to the small model could let go of the brake
+MAX_LAT_ACCEL, MIN_ACCEL, MAX_ACCEL = 6.0, -10.0, 3.0   # m/s2
+FADE_S = 0.5            # the curvature's difference goes to zero in this time, or longer when this lateral jerk would be passed
+FADE_JERK = 3.0         # m/s3, for the acceleration too, and there only upwards: more braking is never faded
+LOG_EVERY = 4           # frames, 5 Hz
+SLOW_S, SLOW_MAX = 0.002, 20   # the choice took longer than this so often: no more of it in this drive
+
+COMING_BACK, GAVE_UP = "good again, not long enough yet", "gave up: too many changes in this drive"
+
+
+class Answer(NamedTuple):
+  """One customReserved15."""
+  frame_id: int
+  made_ns: int
+  drop: str
+  history: int
+  practice: str
+  curvature: float
+  acceleration: float
+  stop: bool
+
+
+def refuse(a: Answer | None, frame_id: int, now_ns: int, v_ego: float) -> str:
+  """Why this answer may not be used for this frame, or an empty string."""
+  if a is None:
+    return "no answer yet"
+  if a.drop:
+    return a.drop
+  if not 0 <= frame_id - a.frame_id <= MAX_AGE or not now_ns - a.made_ns < MAX_AGE_NS:
+    return "no answer in time"
+  if not (math.isfinite(a.curvature) and math.isfinite(a.acceleration)):
+    return "not finite"
+  if not (abs(a.curvature) <= MAX_CURVATURE and abs(a.curvature) * v_ego ** 2 <= MAX_LAT_ACCEL and MIN_ACCEL <= a.acceleration <= MAX_ACCEL):
+    return "out of limits"
+  if a.history < HISTORY:
+    return "its history is not full"
+  return ""
+
+
+def toward_zero(x: float, step: float) -> float:
+  return math.copysign(max(abs(x) - step, 0.0), x)
+
+
+class Choice:
+  """The rules, frame by frame. No I/O and no clock."""
+  def __init__(self):
+    self.big = False
+    self.reason = "no answer yet"
+    self.good = 0             # good answers in a row
+    self.good_ns = 0          # time of the last one
+    self.frame = 0
+    self.falls: deque[int] = deque()
+    self.changes = 0          # real ones, big to small
+    self.gave_up = False
+    self.out: tuple[float, float, bool] | None = None   # curvature, acceleration, shouldStop
+    self.offset = self.rate = 0.0   # of the curvature: what is left of the difference, and what goes per second
+    self.rising = False       # the acceleration still comes up to its source
+    self.jump = (0.0, 0.0, 0.0, 0.0)   # at a change: lateral without and with the fade, acceleration without and with it
+    self.since_good_ms = 0.0
+
+  def step(self, a: Answer | None, frame_id: int, now_ns: int, v_ego: float, small: tuple[float, float, bool]) -> bool:
+    """One frame. True when the source or the reason changed."""
+    self.frame += 1
+    before = self.big, self.reason
+    why = refuse(a, frame_id, now_ns, v_ego)
+    self.good = 0 if why else self.good + 1
+    if not why:
+      last_good, self.good_ns = self.good_ns, now_ns
+    else:
+      last_good = self.good_ns
+    if self.gave_up:
+      why = GAVE_UP
+    elif not why and self.good < GOOD_FRAMES:
+      why = COMING_BACK
+    self.big, self.reason = not why, why
+    self.jump, self.since_good_ms = (0.0, 0.0, 0.0, 0.0), 0.0
+    source = (a.curvature, a.acceleration, a.stop) if self.big else small
+    changed = self.big != before[0]
+    if changed and not self.big:
+      self.since_good_ms = (now_ns - last_good) * 1e-6
+      if not a.practice:
+        self.changes += 1
+        self.falls.append(self.frame)
+        while self.frame - self.falls[0] > GIVE_UP_FRAMES:
+          self.falls.popleft()
+        self.gave_up = len(self.falls) >= GIVE_UP
+    last = self.out if self.out is not None else source
+    self.out = self.fade(source, last, changed, max(1.0, v_ego) ** 2)
+    if changed:
+      v2 = v_ego ** 2
+      self.jump = ((source[0] - last[0]) * v2, (self.out[0] - last[0]) * v2, source[1] - last[1], self.out[1] - last[1])
+    return (self.big, self.reason) != before
+
+  def fade(self, source, last, changed: bool, v2: float) -> tuple[float, float, bool]:
+    curvature, acceleration, stop = source
+    if changed:
+      self.offset, self.rising = last[0] - curvature, True
+      self.rate = abs(self.offset) / FADE_S
+    self.offset = toward_zero(self.offset, min(self.rate, FADE_JERK / v2) * DT_MDL)
+    if self.rising:
+      # never over the source, so braking and a stop are never late
+      limited = min(acceleration, last[1] + FADE_JERK * DT_MDL)
+      self.rising, acceleration = limited < acceleration, limited
+    return curvature + self.offset, acceleration, stop
+
+
+class SwitchTest:
+  """modeld's side: read the newest answer, run Choice, log it. Never raises, never waits."""
+  def __init__(self):
+    self.sock = messaging.sub_sock(ANSWERS, conflate=True)
+    self.pub = messaging.pub_sock(SERVICE)
+    self.choice = Choice()
+    self.answer: Answer | None = None
+    self.frames = self.slow = 0
+    self.took = self.longest = 0.0
+    self.dead = False
+
+  def take(self) -> bytes | None:
+    """The newest answer that is there now. At the moment modeld publishes: one that comes later is late."""
+    if self.dead:
+      return None
+    try:
+      start = time.monotonic()
+      dat = self.sock.receive(non_blocking=True)
+      self.took = time.monotonic() - start
+      return dat
+    except Exception:
+      return self.stop("the answers cannot be read")
+
+  def look(self, dat: bytes | None, frame_id: int, v_ego: float, action, early) -> None:
+    if self.dead:
+      return
+    try:
+      start = time.monotonic()
+      if dat is not None:
+        event = messaging.log_from_bytes(dat)
+        r = event.customReserved15
+        self.answer = Answer(r.frameId, event.logMonoTime, r.dropReason, r.history, r.practice, r.bigCurvature, r.bigAcceleration, r.bigShouldStop)
+      small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop)
+      gave_up = self.choice.gave_up
+      changed = self.choice.step(self.answer, frame_id, time.monotonic_ns(), float(v_ego), small)
+      if self.choice.gave_up and not gave_up:
+        cloudlog.warning(f"jetlink switch test: {GIVE_UP} changes to the small model in {GIVE_UP_FRAMES * DT_MDL / 60:.0f} min, " +
+                         "small for the rest of the drive")
+      if changed or self.frames % LOG_EVERY == 0:
+        self.log(frame_id, small, early)
+      self.frames += 1
+      took = self.took + time.monotonic() - start
+      self.longest = max(self.longest, took)
+      self.slow += took > SLOW_S
+      if self.slow >= SLOW_MAX:
+        self.stop(f"{self.slow} frames took over {SLOW_S * 1e3:.0f} ms", error=False)
+    except Exception:
+      self.stop("the choice failed")
+
+  def stop(self, why: str, error: bool = True) -> None:
+    self.dead = True
+    try:
+      (cloudlog.exception if error else cloudlog.error)(f"jetlink switch test: {why}, no more of it in this drive. The small model drives, as always")
+    except Exception:
+      pass   # the log itself is broken, and modeld must live. customReserved8 stops too, which the log shows
+
+  def log(self, frame_id: int, small, early) -> None:
+    c, a = self.choice, self.answer
+    msg = log.Event.new_message()   # field by field, as in tap.py: modeld has the garbage collector off
+    msg.valid, msg.logMonoTime = True, time.monotonic_ns()
+    s = msg.init(SERVICE)
+    s.frameId, s.big, s.reason, s.changes = frame_id, c.big, c.reason, c.changes
+    s.curvature, s.acceleration, s.shouldStop = c.out
+    s.smallCurvature, s.smallAcceleration, s.smallShouldStop = small
+    s.answerAge = -1000
+    if a is not None:
+      s.practice, s.answerAge = a.practice, max(-1000, min(frame_id - a.frame_id, 1_000_000))
+      s.bigCurvature, s.bigAcceleration, s.bigShouldStop = a.curvature, a.acceleration, a.stop
+    s.jumpLatAccel, s.fadedLatAccel, s.jumpAccel, s.fadedAccel = c.jump
+    s.sinceGoodMs, s.switchMs = c.since_good_ms, self.longest * 1e3
+    if early is not None:
+      s.submitMs, s.warpMs, s.handedMs, s.earlyMissed = *(x * 1e3 for x in early.ages), early.missed
+    self.pub.send(msg.to_bytes())
+    self.longest = 0.0
+
+
+class Practice:
+  """jetlink_shadowd's side: about once a minute one fault, in turn, so the driver never has to touch the cable. The answer that a fault
+  starts with, or right after, carries its name."""
+  EVERY_S = 60.0
+  READY = HISTORY + GOOD_FRAMES + 20   # frames of history: the big model would drive
+  FAULTS = (("held back 0.1 s", 0.1), ("held back 0.5 s", 0.5), ("held back 3 s", 3.0), ("not finite", 0.0), ("out of limits", 0.0))
+
+  def __init__(self):
+    self.next, self.turn, self.until = time.monotonic() + self.EVERY_S, 0, None
+
+  def apply(self, r) -> bool:
+    """Puts the fault into this customReserved15. False: hold it back."""
+    now = time.monotonic()
+    if self.until is not None:
+      if now < self.until:
+        return False
+      self.until = None
+    if now < self.next or r.history < self.READY or r.dropReason:
+      return True
+    name, held = self.FAULTS[self.turn % len(self.FAULTS)]
+    self.next, self.turn, r.practice = now + self.EVERY_S, self.turn + 1, name
+    if held:
+      self.until = now + held + DT_MDL / 2   # this one is still good; the next ones are missing
+    elif name == "not finite":
+      r.bigCurvature = r.bigAcceleration = float("nan")
+    else:
+      r.bigCurvature, r.bigAcceleration = 1.0, 20.0
+    cloudlog.warning(f"jetlink switch test: practice fault: {name}")
+    return True

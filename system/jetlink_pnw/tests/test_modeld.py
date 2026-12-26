@@ -73,11 +73,13 @@ def test_nothing_that_drives_reads_the_shadow_message():
   """customReserved15 and 16 are named in the shadow's own files and the message definitions, nowhere else in the tree."""
   found = subprocess.run(["git", "grep", "-lE", "customReserved1[56]", "--", "*.py", "*.cc", "*.h", "*.capnp"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True).stdout.split()
-  allowed = {"cereal/log.capnp", "cereal/custom.capnp", "cereal/services.py", "system/jetlink_pnw/shadowd.py", "system/jetlink_pnw/tap.py"}
+  allowed = {"cereal/log.capnp", "cereal/custom.capnp", "cereal/services.py", "system/jetlink_pnw/shadowd.py", "system/jetlink_pnw/tap.py",
+             "system/jetlink_pnw/switch.py"}   # jlswitch2pnw: a dry run, see test_switch.py
   assert "cereal/log.capnp" in found and {f for f in found if "/jetlink_pnw/tests/" not in f} <= allowed
   # and modeld only tells the tap: nothing comes back from it
   assert re.findall(r"\btap\b.*", Path(M.__file__).read_text()) == [
     "tap import FrameTap", "tap = None if demo else jetlink_tap(CP)", "tap is not None:", "tap.arrived(meta_main.timestamp_eof)",
+    "tap is not None:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest is on", "tap.before(model, inputs, meta_main.frame_id, v_ego)",
     "tap is not None:  # last: this frame is out, and nothing comes back from here", "tap.send(model, inputs, meta_main.frame_id, v_ego, action)"]
 
 

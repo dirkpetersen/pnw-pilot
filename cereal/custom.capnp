@@ -34,7 +34,35 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
 struct CustomReserved7 @0xb86e6369214c01c8 {
 }
 
+# jlswitch2pnw: modeld's log of the DRY RUN of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive:
+# the small model drives, modelV2 holds only its values. At every change of source or reason, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
+# Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
 struct CustomReserved8 @0xf416ec09499d9d19 {
+  frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
+  big @1 :Bool;                     # the source that WOULD drive
+  reason @2 :Text;                  # why not the big model; empty = big
+  practice @3 :Text;                # not empty: a practice fault of jetlink_shadowd, not a real one
+  curvature @4 :Float32;            # what would have been published, with the fade
+  acceleration @5 :Float32;
+  shouldStop @6 :Bool;
+  smallCurvature @7 :Float32;       # what was published
+  smallAcceleration @8 :Float32;
+  smallShouldStop @9 :Bool;
+  bigCurvature @10 :Float32;        # of the last answer, used or not
+  bigAcceleration @11 :Float32;
+  bigShouldStop @12 :Bool;
+  answerAge @13 :Int32;             # frameId - the answer's frameId: 0 same frame, 1 the frame before, -1000 no answer yet
+  jumpLatAccel @14 :Float32;        # at a change of source, m/s2: the step without the fade ...
+  fadedLatAccel @15 :Float32;       # ... and with it. 0 when nothing changed
+  jumpAccel @16 :Float32;
+  fadedAccel @17 :Float32;
+  sinceGoodMs @18 :Float32;         # at a change to the small model: time since the choice last had a good answer. One frame, 50 ms, is the best possible
+  changes @19 :UInt32;              # count: real changes from big to small in this drive, without the practice ones
+  switchMs @20 :Float32;            # the longest time the choice took from modeld, since the message before
+  submitMs @21 :Float32;            # early hand-over, this frame, ages from the frame's arrival: the small model was started ...
+  warpMs @22 :Float32;              # ... the warped frame was seen ready (in steps of 0.3 ms) ...
+  handedMs @23 :Float32;            # ... and was sent to jetlink_shadowd. 0 = not handed over early
+  earlyMissed @24 :UInt32;          # count: frames the early hand-over did not send, so the late copy was tried
 }
 
 # vtsc (ces2xnor): Vision Turn Speed Control decision, logged for drive analysis.
@@ -190,6 +218,8 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   late @14 :UInt32;               # count: answers after more than one camera frame (50 ms); a car could not have used them
   bad @15 :UInt32;                # count: answers that were not finite
   maxRoundTripMs @16 :Float32;    # the longest since the message before
+  bigShouldStop @17 :Bool;        # jlswitch2pnw
+  practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on
