@@ -18,6 +18,7 @@ from cereal import car, log, messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.lib.stop_hold import StopHold
 from openpilot.selfdrive.modeld import modeld as M
 from openpilot.selfdrive.modeld.constants import Plan
 from openpilot.selfdrive.modeld.fill_model_msg import PublishState, fill_model_msg
@@ -574,6 +575,21 @@ def test_the_end_of_the_pause_at_the_end_of_park_is_logged_and_no_refusal_stays(
   w.cs = Car()
   assert not w.go().t.choice.big and J.refused() == "" and [x for x in w.lines if "left Park" in x], "at once, not when it is back"
   assert not w.go(S.GOOD_FRAMES - 2).t.choice.big and w.go(2).t.choice.big and J.refused() == ""
+
+
+def test_the_end_of_a_pause_that_began_with_another_reason_is_logged_too(monkeypatch):
+  """Neon and Carbon r12: at the frame of the last loss the reason is that loss, and the car left Park at the next frame."""
+  w = Waiting(monkeypatch)
+  w.cs = Car(gearShifter=car.CarState.GearShifter.park)
+  w.go(S.REFUSED_FRAMES + 5, dropReason="link lost: x")
+  w.t.choice.falls.extend([w.t.choice.frame] * (S.GIVE_UP - 1))
+  w.t.choice.excused = 1   # an outage that began as practice and is too long for it
+  w.cs = Car(valid=False)
+  w.go(ms=None)
+  assert w.t.choice.gave_up == J.refused() == S.GAVE_UP != w.t.choice.reason
+  w.cs = Car()
+  w.go(dropReason="link lost: x")
+  assert w.t.choice.gave_up == J.refused() == "" and [x for x in w.lines if "left Park" in x]
 
 
 @pytest.mark.parametrize("v, curvature, lane_change, waits", [(20., .0030, False, True), (20., .0020, False, False), (3., -.015, False, True),
@@ -2534,7 +2550,7 @@ def test_a_slow_choice_ends_the_driving_and_rare_ones_do_not(monkeypatch, late, 
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
   slow_choice(monkeypatch, t, late)
   frames(t, pm, 1500)
-  assert t.dead is ends and J.drives() is not ends
+  assert t.dead is ends and bool(J.drives()) is not ends
   assert not ends or J.lost()[1] is True, "it drove: the driver is told"
 
 
@@ -4104,7 +4120,7 @@ def test_a_big_model_that_brakes_in_the_start_is_obeyed_at_once():
   assert r.c.out[1:] == (-.8, False) and r.c.reason == ""
   r.v = 0.
   assert wants(r, (.6, False), (-.8, True)).go(100).c.out[1:] == (-.8, True), "for as long as it brakes"
-  assert wants(r, (.6, False), (-.1, True)).go(S.START_FRAMES - 1).c.out[2] and not r.go().c.out[2]
+  assert wants(r, (.6, False), (-.1, True)).go(S.START_WAIT_FRAMES - 1).c.out[2] and not r.go().c.out[2]
   assert not r.c.changes and not r.told
 
 
@@ -4298,7 +4314,77 @@ def test_random_starts(seed):
         continue
       only_big = r.big[2] and not r.small[2] and r.big[1] > S.START_BRAKE and r.c.asked[2] < S.START_SPEED
       waits = waits + 1 if only_big and r.c.out[2] else 0
-      assert waits < S.START_FRAMES
+      assert waits < (S.START_WAIT_FRAMES if r.c.start_wait else S.START_FRAMES)
       assert not r.small[2] or r.c.out[2], "never against the small model's stop"
       assert r.big[1] > S.START_BRAKE or r.c.out[1] <= max(r.big[1], r.small[1] - S.RAIL_BRAKE) + 1e-9, "its braking counts at once"
   assert starts > 10 and r.steps
+
+
+@pytest.mark.parametrize("v", [.31, 1., S.STOP_SPEED])
+def test_no_stop_leaks_into_the_fade_of_a_start(v):
+  """Carbon r12, 1: "go" of the big model for one frame, then a held "stop" of it at over 0.3 m/s: the planner braked in the middle of the start."""
+  r = wants(standing(), (.6, False), (-.05, True)).go(S.START_FRAMES + 6)
+  r.v = .28
+  wants(r, (.6, False), (.1, False)).go(2)
+  assert not r.c.starting and 0 < r.c.start_part < 1
+  r.v = v
+  wants(r, (.6, False), (.097, True))
+  for _ in range(10):
+    last = r.c.out[1]
+    assert not r.go().c.out[2] and last <= r.c.out[1] <= last + S.FADE_JERK * DT_MDL + 1e-9
+  r.v = S.STOP_SPEED + .1
+  r.go(20)
+  assert not r.c.start_part and not r.c.out[2] and r.c.out[1] == pytest.approx(.097)
+
+
+def test_a_start_at_the_frame_of_the_takeover_fades_like_any_takeover():
+  """Neon and Carbon r12: the steering stayed at that of the frame before while both models turned."""
+  r = wants(Told(v=.1), (.05, False), (-.1, True)).go(S.GOOD_FRAMES - 1)
+  assert not r.c.big and not r.c.fading
+  for k in range(1, 6):
+    a, last = .05 + .1 * k, r.c.out[1]
+    r.small, r.big = (.005 * k, a, False), (.005 * k + .001, -.1, True)
+    r.go()
+    assert r.c.big and r.c.reason == S.START and r.c.old is None
+    assert r.small[0] <= r.c.out[0] <= r.big[0] and r.c.out[1:] == (up_to(last, a), False)
+
+
+@pytest.mark.parametrize("raw", [(True,) * 4 + (False,), (True, True, False, False), (True, False)])
+def test_a_big_model_that_flickers_at_its_limit_does_not_hold_the_truck(raw):
+  """Neon r12, 1: 0.08 and 0.11 in turn. Each "go" began the count again, and StopHold or the next "stop" took the "go" away."""
+  r, hold = standing(), StopHold()
+  held = []
+  for i in range(40):
+    wants(r, (.4, False), (.086, raw[i % len(raw)])).go()
+    held.append(hold.update(r.c.out[2]))
+  assert not any(held[2 * S.START_FRAMES:]) and r.c.starting and r.c.out[1] == .4
+
+
+def test_no_start_and_brake_again_and_again():
+  """Neon r12, 2: something that only the big model brakes for."""
+  r = wants(standing(), (.5, False), (-.1, True)).go(S.START_FRAMES)
+  assert r.c.starting
+  for _ in range(3):
+    wants(r, (.5, False), (-1., True)).go(60)   # it does not get shorter while it brakes
+    wants(r, (.5, False), (-.15, True)).go(S.START_WAIT_FRAMES - 1)
+    assert r.c.out[1:] == (-.15, True) and r.c.reason == ""
+    assert r.go().c.starting
+
+
+def test_the_wait_after_a_start_always_ends():
+  """Also when the big model goes on to brake for single frames, and without a start before there is none."""
+  r = wants(standing(), (.5, False), (-.1, True)).go(S.START_FRAMES)
+  frames = 0
+  while frames == 0 or not r.c.starting:
+    wants(r, (.5, False), (-.28 if frames % 6 else -.32, True)).go()
+    frames += 1
+  assert frames <= 1.5 * S.START_WAIT_FRAMES
+  r = wants(standing(), (.5, False), (-1., True)).go(60)
+  assert not wants(r, (.5, False), (-.1, True)).go(S.START_FRAMES - 1).c.starting and r.go().c.starting
+
+
+def test_a_loss_ends_the_wait():
+  r = wants(standing(), (.5, False), (-.1, True)).go(S.START_FRAMES)
+  wants(r, (.5, False), (-1., True)).go()
+  assert r.c.start_wait == S.START_WAIT_FRAMES
+  assert not r.lose().c.start_wait
