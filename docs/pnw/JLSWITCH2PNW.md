@@ -21,14 +21,15 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
    frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
    useless: frame not handed over early, turn signal, link lost, practice fault. When it waited, the messages get a new stamp right before they go out.
-3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 20 of them in 10 s, or one in the
-   first 20 frames after a change to the big model. These are Jetlink's own rules and numbers (see [Where the rules come from](#where-the-rules-come-from)). Ours on top: a held answer is
+3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 40 of them in 10 s, or 3 in a row in the
+   first 20 frames after a change to the big model. Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
+   in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
-4. The big model starts to drive with a good answer to the current frame, after 40 good ones without a gap (2 s): finite, inside plain limits, with a history of 100 frames.
+4. The big model starts to drive with a good answer to the current frame, after a count of 40 good ones (2 s): finite, inside plain limits, with a history of 100 frames.
    On that way nobody waits, so an answer that came within the 46 ms counts also when it was after `modelV2`. Else the small model drives, at this same frame.
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
-   and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is missing, late, outside the limits or on a
-   rail starts the 2 s from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
+   and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is late or missing takes 4 off the count, and the third in a row all:
+   with 10 % late it takes about 4 s, with 18 % about 20 s, with much more it never comes. One outside the limits or on a rail starts from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
 5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`, each behind a rail. All the rest of `modelV2` is always the small model's:
    [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
@@ -71,7 +72,7 @@ Read on 2026-12-25 after a fetch:
 | Part | From | What |
 |---|---|---|
 | wait for the answer, `drivingModelData` made from the message that drives, small model on any error | `commaai/openpilot` master `8acf04083f`, `selfdrive/modeld/modeld.py`, `run()` and the publish part | used, with the differences below |
-| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used as it is |
+| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used, but 40 in 10 s, and 2 in a row are held in the frames of proof |
 
 Where we differ from comma, and why:
 
@@ -231,6 +232,17 @@ The answer to the same frame, 890 frames in 45 s, after the camera's end of fram
 
 The misses with a quiet laptop: 8 single frames, and one run of 10 that fits the practice fault of 0.5 s. With a busy one: runs of up to 13 frames. So 46 ms is enough, and the
 last answer bridges the single misses.
+
+### 2026-12-26, with an Impala
+
+Park with `JetlinkDrive` ON, 80 s: the choice's own time (`waitMs`) 0.70 ms at most, the limit is 1.0; the wait ended (`waitEndMs`) at 46.17 ms (99 %), 46.18 at most, the limit is 47.
+`modelV2` went out 47.15 ms (99 %) after the camera: 0.15 over the limit of 47 for the first road test. Driver monitoring 31.94 ms (99 %), 32.44 at most. 2 changes that count as a loss in 40 s
+with the early hand-over.
+
+First dry run on the road, 13 min, with the rules before (one late answer in the first 20 frames is a loss, 40 good ones in a row): an answer was there 41.5 ms (50 %), 45.3 (90 %) and
+54.2 (99 %) after the camera, and 2 to 18 % of them in a minute after 46 ms. The big model would have driven about a fifth of the time without the pause, over 5 m/s only 2 %. The first 5 losses came
+within 20 s, each by one late answer 0.2 to 0.7 s after the change. The Impala is not the cause: its round trip was 24.0 ms (50 %) and 28.2 (95 %), Fairy Tale's on 2026-12-25 23.2 and 27.9.
+So the rules for late answers changed: up to 2 in a row are held right after a change, one late answer takes 4 off the count of 40, and 40 held ones in 10 s are allowed.
 
 ## On the road
 

@@ -21,11 +21,13 @@ WAIT_STEP_S = 0.0005    # asleep in between: dmonitoringmodeld needs this core t
 MAX_AGE_NS = 100_000_000   # the camera's end of the answer's frame was less than this ago, 50 ms more for each frame that it is held
 HOLDS = 4               # the answer to a frame at most so many before this one may be used again, inside the rails around the small model's
                         # values of now
-HOLDS_MAX, HOLDS_FRAMES = 20, 200   # and so are more of them in 10 s
-PROVING_FRAMES = 20     # and one of them in the first frames after a change to the big model
+HOLDS_MAX, HOLDS_FRAMES = 40, 200   # more of them in 10 s are a loss. Jetlink: 20. On 2026-12-26 up to 18 % of the answers in a minute came too late.
+                        # This only says that the link is poor: each held answer has to be inside the rails around the small model of now
+PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change to the big model more than 2 in a row are one. Jetlink: none is allowed
 WAIT_LATE_S, WAIT_LATE_MAX = 0.047, 5   # a wait that ended after this, more often than this in a minute: no more waiting in this drive
 HISTORY = 100           # frames the big model must have seen without a reset
 GOOD_FRAMES = 40        # good answers, each in time for its own frame, before it may (again) drive, 2 s
+LATE_COST, LATE_ROW = 4, 3   # one that is late or missing takes so many off that count, so many in a row all. 10 % late: about 4 s, 18 %: 20 s
 GIVE_UP, GIVE_UP_FRAMES = 5, 6000   # so many real changes back to the small model within 5 min: small for RETRY_FRAMES
 RETRY_FRAMES, RETRIES = 12000, 2    # after 10 min it may try again, so often in a drive (owner, 2026-12-25)
 TURN_LAT, TURN_CURVATURE = 1.0, 0.01   # but not in a turn: the small model's curvature x v^2 in m/s2, or a radius under 100 m
@@ -180,6 +182,7 @@ class Choice:
     self.big = False
     self.reason = NOT_YET
     self.good = 0             # good answers, 0 after a loss, at most GOOD_FRAMES
+    self.late = 0             # frames in a row whose answer was late or missing
     self.good_ns = 0          # when the last one came
     self.gap = 0              # frames in a row without an answer
     self.drives = 0           # frames in a row that the big model drove
@@ -220,10 +223,12 @@ class Choice:
     self.frame += 1
     before, before_path = (self.big, self.reason, self.held), self.path
     fresh = [x for x in (*earlier, a) if x is not None and (self.seen is None or (x.frame_id, x.made_ns) != (self.seen.frame_id, self.seen.made_ns))]
+    in_time_before = self.new or any(map(self.came, fresh))   # the answer to the frame before
+    self.late = 0 if in_time_before else self.late + 1
+    if self.late:
+      self.good = max(0, self.good - LATE_COST) if self.late < LATE_ROW else 0
     self.new = bool(fresh) and a.frame_id == frame_id
     never_came = self.pending and not any(x.frame_id == self.asked[0] for x in fresh)   # the one to the frame before
-    if never_came:
-      self.good = 0
     proof, unfit_now, before_held = self.new and not a.drop, "", ""
     for x in fresh:
       unfit_now = unfit_now or unfit(x, v_ego)
@@ -237,7 +242,7 @@ class Choice:
         proof |= not ready
       if came and not before_held:   # and unfit_now sets it to 0 below
         self.good, self.good_ns = min(self.good + 1, GOOD_FRAMES), now_ns
-      else:
+      elif came:
         self.good = 0
     # nobody waited for the answer to this frame, so it may still come; but not for a second one in a row
     unasked = not self.new and lane_change and ready
@@ -252,8 +257,9 @@ class Choice:
       held = dict(FAULTS).get(x.practice, 0.0) if mark else 0.0   # 0: the fault is this one answer
       self.practice_until = x.made_ns + int((held + PRACTICE_SLACK_S) * 1e9) if held else now_ns
     self.practice = marked or now_ns < self.practice_until   # the one rule for what is practice, also for Loss and the log
-    # Jetlink's rule. The way back needs all of GOOD_FRAMES without a gap, so a link that would fail in PROVING_FRAMES does not come so far
-    late = self.gap > (HOLDS if self.big and self.drives >= PROVING_FRAMES else 0) or a is not None and not in_time(a, frame_id, now_ns)
+    # Jetlink's rule, but right after a change PROVING_HOLDS are allowed: by then the fade has not ended and the rails are the same
+    holds = 0 if not self.big else HOLDS if self.drives >= PROVING_FRAMES else PROVING_HOLDS
+    late = self.gap > holds or a is not None and not in_time(a, frame_id, now_ns)
     why, big, self.held, self.path = refuse(a, frame_id, late, v_ego) or unfit_now, small, "", math.nan
     if unasked and why in (LATE, OLD_FRAME):
       why = LANE_CHANGE   # nobody waited for it
@@ -285,8 +291,9 @@ class Choice:
     elif sum(self.holds) > HOLDS_MAX:
       why = TOO_MANY_HELD
     if why:
-      self.good = 0
       self.holds.clear()
+    if why and (self.big or why != LATE):   # LATE on the way back: above
+      self.good = 0
     if self.gave_up:
       turn = small is None or abs(small[0]) > TURN_CURVATURE or abs(small[0]) * v_ego ** 2 > TURN_LAT
       if self.may_retry and not (why or turn) and self.new and self.good >= GOOD_FRAMES:

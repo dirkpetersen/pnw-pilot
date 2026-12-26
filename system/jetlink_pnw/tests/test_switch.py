@@ -139,28 +139,82 @@ def test_jetlinks_rule_four_frames_may_use_the_last_answer(gap):
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
 
 
-def test_jetlinks_rule_more_than_20_in_10_s():
+def test_more_than_40_held_in_10_s_are_a_loss():
   r = Road().to_big().go(S.PROVING_FRAMES)
-  for _ in range(100):   # exactly 20 of 200, for ever
-    r.go(9).go(age=None)
+  for _ in range(100):   # exactly 40 of 200, for ever
+    r.go(4).go(age=None)
   assert r.c.big and r.c.changes == 0
   assert r.go().go(age=None).c.reason == S.TOO_MANY_HELD and r.c.changes == 1
 
 
-def test_jetlinks_rule_one_is_enough_right_after_the_change():
-  assert (S.HOLDS, S.HOLDS_MAX, S.HOLDS_FRAMES * DT_MDL, S.PROVING_FRAMES) == (4, 20, 10., 20)
-  r = Road().to_big().go(S.PROVING_FRAMES - 2)
-  assert not r.go(age=None).c.big and r.c.changes == 1
-  r = Road().to_big().go(S.PROVING_FRAMES - 1)
-  assert r.go(age=None).c.big
+@pytest.mark.parametrize("before", [0, 5, S.PROVING_FRAMES - 4])
+def test_two_in_a_row_are_held_right_after_the_change_and_three_are_a_loss(before):
+  """The first drive in the truck: 5 losses in 20 s, each by one late answer 0.2 to 0.7 s after the change."""
+  assert (S.HOLDS, S.HOLDS_MAX, S.HOLDS_FRAMES * DT_MDL, S.PROVING_FRAMES) == (4, 40, 10., 20)
+  r = Road().to_big().go(before)
+  assert r.go(2, age=None).c.big and not r.go(age=None).c.big and r.c.changes == 1 and r.c.reason == S.LATE
+  r = Road().to_big().go(before)
+  for _ in range(5):
+    assert r.go(2, age=None).c.big and r.go().c.big
 
 
-def test_on_the_way_back_a_gap_starts_the_2_s_again():
-  r = Road().go(S.GOOD_FRAMES - 2).go(age=None)
-  assert not r.go().c.big and r.c.good == 1, "its answer never came: the next one's history says so"
+def test_a_held_answer_right_after_the_change_has_the_rails_of_now_too():
+  r = Road(big=(.001, 0., False), small=(.001, 0., False)).to_big()
+  r.small = (-.001, 0., False)   # 0.8 m/s2
+  assert not r.go(age=None).c.big and r.c.reason == S.TOO_FAR and r.c.changes == 1
+  assert abs(r.c.out[0] - r.small[0]) * 400 <= S.RAIL_LAT + 1e-9
+
+
+def test_on_the_way_back_a_late_answer_takes_four_off_the_count():
+  r = Road().go(30).go(age=None)
+  assert r.c.good == 30, "it may still come"
+  assert r.go().c.good == 30 - S.LATE_COST + 1
+  r = Road().go(30).go(2, age=None)
+  assert r.go().c.good == 30 - 2 * S.LATE_COST + 1
+  r = Road().go(30).go(3, age=None)
+  assert r.go().c.good == 1, "three in a row: all"
+  r = Road().go(2).go(age=None)
+  assert r.go().c.good == 1, "never under 0"
+  r = Road().go(S.GOOD_FRAMES).lose()
+  assert r.c.good == 0
+  r = Road().to_big().go(3, age=None)
+  assert not r.c.big and r.c.good == 0, "after a loss from zero"
+
+
+def test_late_answers_on_the_way_back_count_once_each_with_a_real_clock(monkeypatch):
+  """The answers come 42 ms after the camera, modeld is ready at 38, and one comes at 48: after the time, before the next frame."""
+  w = Waiting(monkeypatch).go(30, ms=42.).go(ms=48.)
+  good = w.t.choice.good
+  assert w.go(ms=42.).t.choice.good == good - S.LATE_COST and w.go(ms=42.).t.choice.good == good - S.LATE_COST + 1
+  assert not w.t.choice.big
+
+
+def test_the_change_needs_an_answer_to_the_current_frame():
+  r = Road().go(S.GOOD_FRAMES - 1).go(age=None)
+  assert not r.c.big
+  r.c.good = S.GOOD_FRAMES
+  assert not r.go(age=None).c.big
+
+
+@pytest.mark.parametrize("late, seconds", [(.05, 4), (.1, 8), (.18, 60), (.35, None)])
+def test_how_long_the_way_back_takes_with_late_answers(late, seconds):
+  """The mean of 40 ways back. None: a really poor link never drives, in 40 times one minute."""
+  rng, took = random.Random(1), []
+  for _ in range(40):
+    r = Road()
+    while not r.c.big and len(r.rows) < (1200 if seconds is None else 20000):
+      r.go(age=None if rng.random() < late else 0)
+    took.append(len(r.rows) * DT_MDL)
+    assert r.c.big is (seconds is not None)
+  assert seconds is None or 2. <= np.mean(took) < seconds
+
+
+def test_on_the_way_back_three_late_ones_start_the_2_s_again():
   r = Road().go(S.GOOD_FRAMES - 1).go(age=None)
   r.go(age=None)
-  assert r.c.gap == 2 and r.c.good == 0
+  assert r.c.gap == 2 and r.c.good == S.GOOD_FRAMES - 1 - S.LATE_COST
+  r.go(2, age=None)
+  assert r.c.good == 0
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
 
 
@@ -397,7 +451,7 @@ def test_a_loss_is_told_once_after_half_a_second():
   r.to_big()
   at = r.frame
   r.go(1000, age=None)
-  assert r.told == [at + S.LOST_FRAMES + 1]
+  assert r.told == [at + S.PROVING_HOLDS + S.LOST_FRAMES + 1]
 
 
 def test_a_short_gap_is_only_logged_but_many_of_them_are_told():
@@ -432,7 +486,7 @@ def test_practice_is_told_every_5_minutes_and_never_hides_a_real_loss():
   assert len(r.told) == 4, "a real one right after practice"
 
 
-@pytest.mark.parametrize("fault, held", [("held back 0.1 s", 2), ("held back 0.5 s", 10), ("not finite", 0), ("out of limits", 0)])
+@pytest.mark.parametrize("fault, held", [("held back 0.5 s", 10), ("not finite", 0), ("out of limits", 0)])
 def test_a_real_loss_right_after_a_practice_fault_is_told_in_time(fault, held):
   """Review finding 2 of the sign: hidden for 4 s, or for good when it was shorter."""
   r = Told().to_big()
@@ -447,7 +501,7 @@ def test_a_real_loss_right_after_a_practice_fault_is_told_in_time(fault, held):
 def test_a_link_that_loses_every_second_frame_is_told():
   """Review 3, finding 3: it changed to the small model for good and said nothing."""
   r = Told().to_big()
-  r.go(200, every=2)
+  r.go(300, every=2)
   assert not r.c.big and len(r.told) == 1 and out_for(r) <= S.OUT_S + .11
 
 
@@ -510,7 +564,7 @@ def test_a_long_practice_fault_on_the_way_back_from_a_glitch_is_no_real_loss(n, 
     for i in range(frames):
       r.go(age=None if new and i % (new + 1) == new else 0)
   r = Told().to_big().go(3, age=None)
-  assert not r.c.big and r.loss.real == 3, "the first of them is one too many: it is not proven yet"
+  assert not r.c.big and r.loss.real == 1, "the third of them is one too many: it is not proven yet"
   good(n)
   r.go(age=0, practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
   good(170)
@@ -523,7 +577,7 @@ def test_a_link_that_dies_in_a_practice_fault_is_told_as_real_too():
   r = Told().to_big()
   at = r.go(practice="held back 3 s").frame
   r.go(400, age=None)
-  assert r.told == [at + S.LOST_FRAMES + 1, at + 63 + S.LOST_FRAMES + 1] and r.loss.practice is False
+  assert r.told == [at + S.PROVING_HOLDS + S.LOST_FRAMES + 1, at + 63 + S.LOST_FRAMES + 1] and r.loss.practice is False
 
 
 def degraded(r, rhythm, seconds):
@@ -563,7 +617,7 @@ def test_practice_right_after_a_real_glitch_is_no_real_loss():
   r = Told().to_big().lose().go(10)
   r.go(practice="held back 0.5 s").go(10, age=None).go(S.GOOD_FRAMES)
   assert r.c.big and r.told == []
-  assert len(r.go(S.LOST_FRAMES + 2, age=None).told) == 1
+  assert len(r.go(S.PROVING_HOLDS + S.LOST_FRAMES + 2, age=None).told) == 1
 
 
 @pytest.mark.parametrize("made_ns", [10**15, 1])
@@ -1575,7 +1629,9 @@ def test_no_answer_is_overwritten_unseen(monkeypatch, bad, ms):
   assert w.t.choice.ready
   w.go(ms=42.)
   assert w.t.choice.big is (not bad and ms == 42.)
-  if not w.t.choice.big:
+  if not bad and not w.t.choice.big:
+    assert w.go(5, ms=42.).t.choice.big, "only late: four less"
+  elif bad:
     w.go(S.GOOD_FRAMES - 3, ms=42.)
     assert not w.t.choice.big and w.go(5, ms=42.).t.choice.big
 
@@ -1592,7 +1648,7 @@ def test_a_frame_without_an_answer_right_before_it_would_drive(monkeypatch):
   w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 1, ms=42.)
   assert w.t.choice.ready
   w.go(ms=None)
-  assert w.naps and w.t.choice.gap == 1 and not w.t.choice.good
+  assert w.naps and w.t.choice.gap == 1 and not w.t.choice.big
   assert not w.go(ms=42.).t.choice.big
 
 
@@ -1657,7 +1713,7 @@ def test_a_turn_signal_after_a_gap_of_the_camera_is_no_loss(monkeypatch):
 def test_one_missing_answer_on_the_way_back_is_one_gap(monkeypatch):
   """The next ones come just after modelV2, as always: the gap is over with the first of them."""
   w = Waiting(monkeypatch).go(10, ms=42.).go(ms=None).go(ms=42.)
-  assert w.t.choice.gap and not w.t.choice.good
+  assert w.t.choice.gap and w.t.choice.good == 9 - S.LATE_COST + 1
   w.go(ms=42.)
   assert not w.t.choice.gap and w.t.choice.reason == S.COMING_BACK
   assert w.go(S.GOOD_FRAMES + 2, ms=42.).t.choice.big
@@ -2834,7 +2890,7 @@ class Drives:
     rng, seen = self.rng, self.seen
     quick = rng.random() < .8   # it comes back so soon that a fade turns round
     for name, value in dict(GOOD_FRAMES=rng.choice((2, 4, 8)) if quick else 40, GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
-                            HOLDS_MAX=200 if quick else 20).items():
+                            HOLDS_MAX=200 if quick else 40).items():
       self.monkeypatch.setattr(S, name, value)
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()
