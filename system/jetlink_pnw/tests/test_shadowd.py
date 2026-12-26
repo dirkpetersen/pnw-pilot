@@ -14,7 +14,7 @@ from cereal import messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.system.jetlink_pnw import adapter as J, shadowd
-from openpilot.system.jetlink_pnw.tests.loopback import BIG, SLACK, SMALL, SPEC, Drive, Server, ShadowProcess, raw_output, wait_for
+from openpilot.system.jetlink_pnw.tests.loopback import BIG, SLACK, SMALL, SPEC, Done, Drive, Server, ShadowProcess, raw_output, wait_for
 
 
 @pytest.fixture
@@ -437,6 +437,7 @@ def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fa
   shadowd.take_core()
   assert set(map(frozenset, masks.values())) == {frozenset(shadowd.SLOW_CORES if fault else {shadowd.CORE})}
   assert [kind for kind, _ in lines] == ["bad" if fault else "ok"]
+  assert not fault or "it is on [0, 1, 2, 3]" in shadowd.slow
   shadowd.take_core()
   assert len(lines) == 1 and bool(shadowd.slow) is bool(fault), "once, but the settings row goes on to say it"
   masks[-1] = set(range(8))   # a new thread, or the core was offline
@@ -445,12 +446,33 @@ def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fa
   masks[-1], refuses_all = set(range(8)), True
   shadowd.take_core()
   shadowd.take_core()
-  assert [kind for kind, _ in lines[1:]] == ["bad"] and "not permitted" in lines[-1][1] and "not permitted" in shadowd.slow, "a new failure is said, once"
+  assert [kind for kind, _ in lines[1:]] == ["bad"] and "not permitted" in lines[-1][1] and "neither: [Errno 1]" in shadowd.slow, "a new failure is said, once"
   del lines[1:]
   fault_was, fault, refuses_all = fault, "", False   # the core is there now
   shadowd.take_core()
   assert set(map(frozenset, masks.values())) == {frozenset({shadowd.CORE})}
   assert not shadowd.slow and [kind for kind, _ in lines] == ["bad" if fault_was else "ok", "ok"]
+
+
+def test_the_core_is_looked_at_while_there_is_no_link(monkeypatch, tmp_path):
+  """Carbon r10, 5."""
+  from jetlink.openpilot import link
+  taken, tries = [], []
+  monkeypatch.setattr(shadowd, "take_core", lambda: taken.append(1))
+  shadow = ShadowProcess(monkeypatch, Server(), tmp_path)
+
+  def nobody(*args):
+    tries.append(len(taken))
+    if shadow.stopping:
+      raise Done
+    raise TimeoutError("nobody")
+  monkeypatch.setattr(link, "open_link", nobody)
+  shadow.thread.start()
+  try:
+    wait_for(lambda: len(tries) >= 4)
+  finally:
+    shadow.__exit__()
+  assert [b - a for a, b in zip(tries, tries[1:], strict=False)][:3] == [1, 1, 1]
 
 
 def test_the_core_is_taken_when_the_link_is_up(monkeypatch, tmp_path):

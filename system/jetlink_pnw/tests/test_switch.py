@@ -588,6 +588,14 @@ def test_it_never_tries_again_in_a_turn_or_a_lane_change(v, curvature, lane_chan
   assert r.go(S.GOOD_FRAMES if lane_change else 1).c.big, "at its end"
 
 
+def test_after_the_new_try_it_comes_back_in_a_turn_as_before():
+  r = flap(Road()).go(S.RETRY_FRAMES)
+  assert r.c.big
+  r.lose()
+  r.big = r.small = (.003, 0., False)
+  assert r.go(S.GOOD_FRAMES).c.big
+
+
 def test_a_choice_that_was_too_slow_never_tries_again():
   r = Road().to_big()
   r.c.gave_up = S.TOO_SLOW
