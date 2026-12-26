@@ -48,10 +48,13 @@ STOP_SPEED = 2.0        # m/s: over this only the small model's shouldStop count
 # The start from a standstill: the small model alone decides it, as without the computer. On 2026-12-26 Impala did not start at any of 4 stops: its
 # acceleration was 0.05 to 0.3 under the small model's, against the same limit for "stop"
 START_SPEED = 0.3       # m/s: under this a model can say "stop" (get_accel_from_plan())
-START_FRAMES = 5        # so often in a row the small model says "go" and the big one does not brake. Says it "stop" then: now acceleration and shouldStop are
+START_FRAMES = 5        # so often the small model says "go" while the big one says "stop" and does not brake: now acceleration and shouldStop are
                         # the small model's, until the big one wants START_GO, or over STOP_SPEED. Then FADE_S to its own
+START_GO_FRAMES = 3     # so many "go" of the big one in a row begin that count again. Fewer are a flicker at its limit: StopHold needs 2 to release the stop
 START_GO = 0.1          # m/s2: the limit of get_accel_from_plan()
 START_BRAKE = -0.3      # m/s2: a big model that wants this brakes, and is obeyed at once. At rest its bias was never under -0.26
+START_BRAKE_RAW = -0.4  # the same before the smoothing, which hides a sudden braking for 0.1 to 0.3 s. At rest it was never under -0.29 (2812 frames)
+SMOOTH = 1 - math.exp(-DT_MDL / 0.3)   # modeld's LONG_SMOOTH_SECONDS, smooth_value()
 START_WAIT_FRAMES = 20  # 1 s without braking before a new start, when its braking has ended the last one: no start and brake again and again
 FAR_FRAMES = 20         # on a rail longer than 1 s: one of the two models is wrong. The small one drives, and the driver is told. Not under RAIL_SPEED:
                         # near a stop the two often differ, and there the rail is enough. But the big model never takes over while a rail holds it
@@ -202,6 +205,7 @@ class Choice:
     self.pending = False      # nobody waited for the answer to this frame, and it is not here yet
     self.asked: tuple = (-1, 0, 0.0, None)   # the frame before: its number, the camera's end of it in ns when the big model got it early, speed, small
     self.seen: Answer | None = None   # the last answer
+    self.raw = math.inf       # its acceleration before the smoothing, inf: not known
     self.new = False          # the answer to this frame is there
     self.missing = True       # no usable answer at this frame
     self.held = ""            # the rails that held the big model's values at this frame
@@ -224,7 +228,8 @@ class Choice:
     self.old: Values | None = None      # its values, when it has no usable ones of this frame
     self.old_now: Values | None = None  # its values at the last frame
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
-    self.go = 0               # frames in a row under START_SPEED that the small model says "go" and the big one, when it drives, does not brake
+    self.go = 0               # frames under START_SPEED that the small model says "go" and the big one, when it drives, "stop" without braking
+    self.big_go = 0           # frames in a row that the big one says "go"
     self.start_wait = 0       # START_WAIT_FRAMES that are left: every frame without braking takes one away, so it always ends
     self.starting = False     # the acceleration is the small model's
     self.start_part = 0.0     # its part in it, 1 while `starting`, then it fades
@@ -277,6 +282,9 @@ class Choice:
     self.asked, self.pending = (frame_id, eof_ns, v_ego, small), pending
     marked = False
     for x in fresh:
+      last, self.raw = self.seen, math.inf
+      if last is not None and not (last.drop or x.drop) and (x.frame_id, x.history) == (last.frame_id + 1, last.history + 1):   # it was smoothed from that one
+        self.raw = last.acceleration + (x.acceleration - last.acceleration) / SMOOTH
       self.seen = x
       mark = x.practice != "" and in_time(x, frame_id, now_ns)   # a mark with a wrong time could hide a real loss for ever
       marked |= mark
@@ -374,9 +382,12 @@ class Choice:
 
   def start(self, big: Values, wanted: float, small: Values, v_ego: float, changed: bool) -> Values:
     """`big` with the small model's acceleration and shouldStop in it, as far as this is a start. wanted: the big model's acceleration before the rails."""
-    brakes = wanted <= START_BRAKE
-    # also while the big one says "go": near its limit it changes its mind from frame to frame, and that is no start
-    self.go = self.go + 1 if not (small[2] or brakes) and v_ego < START_SPEED else 0
+    brakes = wanted <= START_BRAKE or self.raw <= START_BRAKE_RAW
+    self.big_go = 0 if big[2] else self.big_go + 1
+    if small[2] or brakes or v_ego >= START_SPEED and not self.start_part or self.big_go >= START_GO_FRAMES:
+      self.go = 0
+    elif big[2]:
+      self.go += 1
     if brakes and self.start_part:
       self.start_wait = START_WAIT_FRAMES
     elif not brakes:
@@ -384,15 +395,15 @@ class Choice:
     self.capped |= self.start_part > 0   # fade(): the acceleration goes up with FADE_JERK at the most, until all of this is over
     if small[2] or brakes:   # at once
       self.starting, self.start_part = False, 0.0
-    elif big[2] and (self.start_part or self.go >= START_FRAMES and not self.start_wait):   # at any speed before the fade has ended: no "stop" in a start
+    elif big[2] and self.go >= START_FRAMES and not self.start_wait:   # or again, in the fade
       self.starting, self.start_part = True, 1.0
       self.capped |= not changed   # a change has its own fade, and with this it would look like one in the middle of another
     elif self.starting and (v_ego > STOP_SPEED or not big[2] and wanted >= START_GO):
       self.starting = False
-    if not self.starting:
+    if not (self.starting or big[2]):   # the fade waits for the 5 frames of a "stop"
       self.start_part = max(0.0, round(self.start_part - DT_MDL / FADE_S, 9))
     acceleration = big[1] * (1 - self.start_part) + small[1] * self.start_part
-    return (big[0], acceleration, small[2] if self.starting else big[2], *big[3:])
+    return (big[0], acceleration, big[2] and not self.start_part, *big[3:])   # no "stop" before the fade has ended
 
   @property
   def ready(self) -> bool:

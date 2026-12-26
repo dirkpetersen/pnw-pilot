@@ -4052,7 +4052,8 @@ def standing(small=-.08, big=-.13, v=0.):
 
 
 def wants(r, small, big):
-  """The acceleration of each, and "stop"."""
+  """The acceleration of each, and "stop". A step in the big one's is a settled value, as after a hole in its answers: raw is not known then."""
+  r.history += 1
   r.small, r.big = (r.small[0], *small), (r.big[0], *big)
   return r
 
@@ -4272,6 +4273,10 @@ def test_a_new_start_in_the_fade_has_no_jump_and_is_logged():
   r.drive(1., 1., -.1, held=True)
   r.drive(.4, 1., .5, held=True)
   assert not r.c.starting and 0 < r.c.start_part < .5
+  for _ in range(S.START_FRAMES - 1):
+    last = r.c.out[1]
+    r.drive(DT_MDL, 1., -.1, held=True)
+    assert not r.c.starting and not r.c.out[2] and r.c.out[1] <= last
   r.drive(DT_MDL, 1., -.1, held=True)
   assert r.c.starting and not r.c.out[2] and r.changed and r.c.jump[2] >= r.c.jump[3] and 0 < r.c.jump[3] <= .15 + 1e-9
 
@@ -4312,11 +4317,13 @@ def test_random_starts(seed):
       starts += r.c.starting and not was
       if not r.c.big:
         continue
-      only_big = r.big[2] and not r.small[2] and r.big[1] > S.START_BRAKE and r.c.asked[2] < S.START_SPEED
+      only_big = r.big[2] and not r.small[2] and r.big[1] > S.START_BRAKE and big > S.START_BRAKE_RAW and r.c.asked[2] < S.START_SPEED
       waits = waits + 1 if only_big and r.c.out[2] else 0
       assert waits < (S.START_WAIT_FRAMES if r.c.start_wait else S.START_FRAMES)
       assert not r.small[2] or r.c.out[2], "never against the small model's stop"
       assert r.big[1] > S.START_BRAKE or r.c.out[1] <= max(r.big[1], r.small[1] - S.RAIL_BRAKE) + 1e-9, "its braking counts at once"
+      if big <= S.START_BRAKE_RAW:   # reviews r13: also what the smoothing still hides
+        assert not r.c.starting and (r.c.left[1] or r.c.out[1] <= max(r.big[1], r.small[1] - S.RAIL_BRAKE) + 1e-9) and r.c.out[2] >= r.big[2]
   assert starts > 10 and r.steps
 
 
@@ -4357,6 +4364,7 @@ def test_a_big_model_that_flickers_at_its_limit_does_not_hold_the_truck(raw):
   for i in range(40):
     wants(r, (.4, False), (.086, raw[i % len(raw)])).go()
     held.append(hold.update(r.c.out[2]))
+    assert r.c.starting is (sum(raw[n % len(raw)] for n in range(i + 1)) >= S.START_FRAMES), "at the fifth stop"
   assert not any(held[2 * S.START_FRAMES:]) and r.c.starting and r.c.out[1] == .4
 
 
@@ -4388,3 +4396,78 @@ def test_a_loss_ends_the_wait():
   wants(r, (.5, False), (-1., True)).go()
   assert r.c.start_wait == S.START_WAIT_FRAMES
   assert not r.lose().c.start_wait
+
+
+def test_the_raw_acceleration_is_modelds_smoothing_backwards():
+  assert S.SMOOTH == pytest.approx(1 - math.exp(-DT_MDL / M.LONG_SMOOTH_SECONDS))
+  r = Truck()
+  for raw in (.4, -.3, 1., -2., -.1):
+    assert r.drive(DT_MDL, 0., raw).c.raw == pytest.approx(raw, abs=1e-5)
+  a = r.answer
+  r.drive(DT_MDL, 0., -.1).go(age=None)
+  assert r.c.raw == pytest.approx(-.1, abs=1e-5), "held: that of the last answer"
+  r.go()
+  assert r.c.raw == math.inf, "the answer before it is missing"
+  r.go(drop="not finite").go()
+  assert r.c.raw == math.inf
+  r.history = S.HISTORY
+  assert r.go().c.raw == math.inf and a.history > S.HISTORY, "it began again, from 0"
+
+
+def creeping(big, small=.8):
+  """The big model drives and says "go" at 0.2 m/s."""
+  r = Truck(v=.2)
+  for _ in range(60):
+    r.v = .2
+    r.drive(DT_MDL, small, big)
+  r.v = .2
+  assert r.c.big and r.c.out[1:] == (pytest.approx(big, abs=.01), False) and not r.c.go and r.c.reason == ""
+  return r
+
+
+@pytest.mark.parametrize("raw", [-1.5, -.6, -.25])
+def test_a_new_stop_while_it_creeps_is_no_start(raw):
+  """Neon r13, A: the truck accelerated for 0.1 to 0.3 s, and then the brake came."""
+  r = creeping(.3)
+  for _ in range(20):
+    last = r.c.out[1]
+    r.drive(DT_MDL, .8, raw)
+    assert r.c.out[1] < last and r.c.out[2] and not r.c.starting, "at once"
+    if r.v == 0.:
+      break
+  assert r.v == 0.
+  r.drive(1., .8, raw)
+  assert r.c.starting is (raw > S.START_BRAKE), "-0.25 is what it wants at rest too"
+
+
+def test_one_frame_under_its_limit_while_it_creeps_is_no_start():
+  """Neon r13, B: 0.12 and one frame of 0.09, and the truck got up to 0.6."""
+  r = creeping(.12)
+  for i in range(60):
+    r.v = .2
+    r.drive(DT_MDL, .8, .12 if i % (S.START_GO_FRAMES + 1) else .09)
+    assert r.c.out[1] < .13 and not r.c.start_part
+
+
+@pytest.mark.parametrize("raw", [-1.5, -.6])
+@pytest.mark.parametrize("v", [.1, 1.])
+def test_braking_in_the_fade_of_a_start_is_not_taken_for_its_bias(raw, v):
+  r = Truck()
+  r.drive(1., .8, -.1, held=True)
+  r.drive(.4, .8, .5, held=True)
+  assert not r.c.starting and 0 < r.c.start_part < 1 and r.big[1] > 0
+  r.v = v
+  r.drive(DT_MDL, .8, raw)
+  assert r.c.out[1] == r.big[1] > S.START_BRAKE and r.c.out[2] is (v < S.START_SPEED) and not r.c.start_part
+
+
+def test_braking_in_the_fade_without_the_raw_value_does_not_accelerate():
+  """The answer before is missing: 5 frames as always, and by then the smoothed value says it."""
+  r = wants(standing(), (.8, False), (-.1, True)).go(S.START_FRAMES + 6)
+  wants(r, (.8, False), (.2, False)).go(5)
+  assert 0 < r.c.start_part < 1
+  for a in (.0, -.1, -.2, -.28, -.35):
+    last = r.c.out[1]
+    wants(r, (.8, False), (a, True)).go()
+    assert r.c.raw == math.inf and r.c.out[1] <= last and not r.c.starting
+  assert r.c.out[1:] == (-.35, True)
