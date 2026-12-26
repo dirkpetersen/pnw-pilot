@@ -3329,7 +3329,7 @@ class Drives:
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()
     t, frame, good_run = S.ModeldSwitch(True), 100, 100
-    stands = not twin and rng.random() < .2   # at first, with a big model that says "stop" and does not brake
+    stands = not twin and rng.random() < .3   # at first, with a big model that says "stop" and does not brake
     v, lat, apart = 0. if stands else rng.uniform(5 if twin else 0, 35), [0.] * 11, [0.] * 11
     speed_up, ramp, small_a, big_a = 0., 0., .4 if stands else 0., -.1 if stands else 0.
     outage = gap = blink = 0
@@ -3339,7 +3339,7 @@ class Drives:
     was, count, gone = False, 0, []   # gone: the big model's values that were good since the last change, any of them may be held
     for n in range(frames):
       previous, frame, self.now = frame, frame + 1, self.now + .05
-      stands &= n < 120
+      stands &= n < 160
       eof = self.now - .038
       if rng.random() < .004:
         frame = rng.randint(1, 90)   # camerad starts again
@@ -3358,11 +3358,12 @@ class Drives:
       if rng.random() < .15:
         far = .7 if rng.random() < .1 else .49
         apart = [rng.uniform(-far, far)] * 11 if twin else [rng.uniform(-far, far) for _ in lat]
-      small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
-      if stands:
+      if stands:   # near each other: outside of the rails the big model never takes over, and there is no start
+        small_a = rng.uniform(.1, .8) if rng.random() < .03 else small_a
         big_a = rng.uniform(-.25, .05) if rng.random() < .03 else big_a
-      elif rng.random() < .3:
-        big_a = small_a + rng.uniform(-1.4, .29)
+      else:
+        small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
+        big_a = small_a + rng.uniform(-1.4, .29) if rng.random() < .3 else big_a
       small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(a / kv for a in lat[1:]))
       raw = big_a + rng.gauss(0, .05) if rng.random() < .99 else rng.choice((math.nan, -1.))
       big = ((lat[0] + apart[0]) / kv ** 2, big_a, v < .3 and raw < .1, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
@@ -3467,7 +3468,8 @@ def test_random_drives_never_leave_the_rails_nor_the_two_models(monkeypatch, see
   d = Drives(monkeypatch, seed)
   for _ in range(250):
     d.drive()
-  assert all(n > (20 if name == "no speed" else 200) for name, n in d.seen.items()), d.seen
+  low = {name: n for name, n in d.seen.items() if n <= (20 if name == "no speed" else 200)}
+  assert not low, f"seen too seldom: {low} of {d.seen}"
 
 
 @pytest.mark.parametrize("turn", [2., 6., 12.])
