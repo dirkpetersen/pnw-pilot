@@ -1,8 +1,8 @@
 """jetlink2pnw: the only module that knows Jetlink (jetlink_repo, MIT, Copyright (c) 2026-, Zeph Leggett).
 
-Jetlink runs the big driving model on a computer on the comma's USB-C port. Here it is SHADOW ONLY: the small model always
-drives, the big one's answer is only logged (tap.py in modeld, shadowd.py). This module is the adapter on this fork, the start
-lock, and jetlinkd (main), which holds the USB port. Design and limits: docs/pnw/JETLINK2PNW.md.
+Jetlink runs the big driving model on a computer on the comma's USB-C port. The small model runs on
+every frame and drives; the big one's answer is only logged (tap.py in modeld, shadowd.py), unless JetlinkDrive is ON (switch.py).
+This module is the adapter on this fork, the start lock, and jetlinkd (main), which holds the USB port. Design and limits: docs/pnw/JETLINK2PNW.md.
 
 The top level imports the standard library only: manager imports it on every car, also with the toggle OFF.
 """
@@ -27,6 +27,9 @@ PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0x
 
 READY = Path("/dev/shm/pnw_jetlink_shadow")   # beat() of jetlink_shadowd while it has a link: modeld copies no frame without it
 LOST = Path("/dev/shm/pnw_jetlink_lost")   # tell_lost() of modeld, for the sign on the screen and the tone
+DRIVES = Path("/dev/shm/pnw_jetlink_drives")   # tell_drives() of modeld, there while the big model drives
+DRIVES_S = 1.5         # older: its modeld is dead. modeld writes it once a second
+REFUSED = Path("/dev/shm/pnw_jetlink_refused")   # tell_refused() of modeld: why the big model does not drive with JetlinkDrive ON
 BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
 # policy_engine's and the USB controller's switch that keep the comma a USB device, as jetlink-root.sh names them
 USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Path("/sys/devices/platform/soc/a600000.ssusb/usb_compliance_mode")]
@@ -146,6 +149,37 @@ def _write(path: Path, text: str) -> None:
 def tell_lost(drove: bool) -> None:
   """modeld: the big model is lost. `drove`: it really drove, this was no dry run."""
   _write(LOST, "drove" if drove else "dry run")
+
+
+def tell_drives(big: bool) -> None:
+  """modeld, at each change, and once a second while it drives: does the big model drive? For the JL mark and the settings row."""
+  if big:
+    _write(DRIVES, "")
+  else:
+    DRIVES.unlink(missing_ok=True)
+
+
+def tell_refused(why: str) -> None:
+  """modeld: it will not drive now, for the JL mark and the settings row. Empty: it may again."""
+  if why:
+    _write(REFUSED, why)
+  else:
+    REFUSED.unlink(missing_ok=True)
+
+
+def refused() -> str:
+  try:
+    return REFUSED.read_text()
+  except FileNotFoundError:
+    return ""
+
+
+def drives() -> bool:
+  try:
+    written = DRIVES.stat().st_mtime_ns   # before the clock
+    return 0 <= time.monotonic_ns() - written < DRIVES_S * 1e9
+  except FileNotFoundError:
+    return False
 
 
 def lost() -> tuple[int, bool] | None:
@@ -410,8 +444,9 @@ def hooks():
 # -- the mark on the driving screen ---------------------------------------------------
 
 def ui_mark(params) -> str | None:
-  """"runs", "dropped" (there is a link, but no good answers), "no link", or None: the toggle is off, or the car has no Jetlink or is not
-  identified yet. Raises when the state cannot be read. Cheap: the UI asks once a second, so it does not ask the start lock why."""
+  """"drives" (the big model), "runs", "dropped" (there is a link, but no good answers, or the big model refuses to drive), "no link", or
+  None: the toggle is off, or the car has no Jetlink or is not identified yet. Raises when the state cannot be read. Cheap: the UI asks up to
+  5 times a second, so it does not ask the start lock why."""
   if not params.get_bool(TOGGLE):
     return None
   cp_bytes = params.get("CarParams")
@@ -424,10 +459,29 @@ def ui_mark(params) -> str | None:
     return "no link"
   if not 0 <= age < BEAT_S * 1e9:   # as link_is_up(), to which every error is "no link"
     return "no link"
+  if drives():
+    return "drives"
+  if params.get_bool("JetlinkDrive") and refused():
+    return "dropped"
   return "runs" if text.startswith(RUNS) else "dropped"
 
 
-# -- the settings row ---------------------------------------------------------------
+# -- the settings rows --------------------------------------------------------------
+
+def drive_text(started: bool, params) -> str:
+  """The Status line under "Big Model Drives"."""
+  if not params.get_bool(TOGGLE):
+    return "does nothing, Jetlink is OFF"
+  if not params.get_bool("JetlinkDrive"):
+    return "off"
+  if (why := _why_not(started, params)) is not None:
+    return f"the small model drives: {why}"
+  if drives():
+    return "THE BIG MODEL DRIVES"
+  if why := refused():
+    return f"the small model drives: {why}"
+  return "the small model drives, " + ("waiting for good answers" if link_is_up() else "no link to the computer")
+
 
 def ui_text(started: bool, params) -> str:
   """The Status line under the toggle."""
@@ -435,7 +489,7 @@ def ui_text(started: bool, params) -> str:
     return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
-      return f"shadow, the small model drives: {READY.read_text()}"
+      return f"{'THE BIG MODEL DRIVES' if drives() else 'shadow, the small model drives'}: {READY.read_text()}"
   s = hooks().status() or SimpleNamespace(phase="error, no status", reason=None, progress=None, active_model=None, model=None, port=None)
   if s.reason:
     return f"no link: {s.reason}"

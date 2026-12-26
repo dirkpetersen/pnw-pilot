@@ -34,18 +34,19 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
 struct CustomReserved7 @0xb86e6369214c01c8 {
 }
 
-# jlswitch2pnw: modeld's log of the DRY RUN of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive:
-# the small model drives, modelV2 holds only its values. At every change of source or reason, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
+# jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
+# DRY RUN, the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6.
+# At every change of source, reason or rail, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
 # Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
 struct CustomReserved8 @0xf416ec09499d9d19 {
   frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
-  big @1 :Bool;                     # the source that WOULD drive
+  big @1 :Bool;                     # the source that drives (with drives = false: that WOULD drive)
   reason @2 :Text;                  # why not the big model; empty = big
   practice @3 :Text;                # not empty: a practice fault of jetlink_shadowd, not a real one
-  curvature @4 :Float32;            # what would have been published, with the fade
+  curvature @4 :Float32;            # the result: inside the rails and with the fade
   acceleration @5 :Float32;
   shouldStop @6 :Bool;
-  smallCurvature @7 :Float32;       # what was published
+  smallCurvature @7 :Float32;       # the small model's own
   smallAcceleration @8 :Float32;
   smallShouldStop @9 :Bool;
   bigCurvature @10 :Float32;        # of the last answer, used or not
@@ -56,16 +57,28 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   fadedLatAccel @15 :Float32;       # ... and with it. 0 when nothing changed
   jumpAccel @16 :Float32;
   fadedAccel @17 :Float32;
-  sinceGoodMs @18 :Float32;         # at a change to the small model: time since the choice got its last new good answer. 50 ms, or 100 when that one was used for a 2nd frame
+  sinceGoodMs @18 :Float32;         # at a change to the small model: time since the choice got its last new good answer
   changes @19 :UInt32;              # count: real changes from big to small in this drive, without the practice ones
   switchMs @20 :Float32;            # the longest time the choice took from modeld, since the message before
   submitMs @21 :Float32;            # early hand-over, this frame, ages from the frame's arrival: the small model was started ...
   warpMs @22 :Float32;              # ... the warped frame was seen ready (in steps of 0.3 ms) ...
   handedMs @23 :Float32;            # ... and was sent to jetlink_shadowd. 0 = not handed over early
   earlyMissed @24 :UInt32;          # count: frames the early hand-over did not send, so the late copy was tried
-  newAnswer @25 :Bool;              # false: no new answer at this frame. The one of an earlier frame was looked at again, and used if its age allows it
+  newAnswer @25 :Bool;              # the answer to this frame was there. false: the last one was looked at again, and used if it may be held
   reused @26 :UInt32;               # count: frames that "big" stayed on such an old answer
   earlyStopped @27 :Bool;           # the early hand-over ended for this drive, the log says why
+  drives @28 :Bool;                 # JetlinkDrive: the result was published. false: a dry run
+  drove @29 :UInt32;                # one bit for each of the last 32 frames, this frame is bit 0: big. So each frame's source is known between two messages
+  held @30 :Text;                   # the rail that held the big model at this frame: "lateral", "acceleration", or both
+  waitMs @31 :Float32;              # the longest time the choice took before modelV2, since the message before. A part of @20, without @32
+  answerWaitMs @32 :Float32;        # the longest time modelV2 waited for the big model's answer to its own frame, since the message before
+  waitEndMs @33 :Float32;           # and the latest end of such a wait, after the camera's end of frame
+  waits @34 :Bool;                  # false: that wait ended too late too often, no more of it in this drive
+  droveWithoutPause @35 :UInt32;    # a dry run: as @29, when nothing gives up after 5 losses in 5 min. With drives it is the same as @29
+  gapFrames @36 :UInt32;            # frames in a row without an answer in time: the gap that ended at this frame, or that is still open. Each end is logged
+  gapOpen @37 :Bool;
+  gapReason @38 :Text;              # at its first frame: "answer late", "frame not handed over early", or the dropReason of customReserved15 (the link)
+  heldByAge @39 :List(UInt32);      # @26 by the age of that answer: 1, 2, 3 and 4 frames
 }
 
 # vtsc (ces2xnor): Vision Turn Speed Control decision, logged for drive analysis.

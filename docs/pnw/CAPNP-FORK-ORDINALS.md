@@ -85,7 +85,7 @@ disjoint key space (below), and only the wire changes.
   - `CustomReserved15` (service `customReserved15`, jetlink2pnw, 2026-12-25) = @0 to @16: `jetlink_shadowd`'s log of what the
     big model would do, beside the small model. `CustomReserved16` (service `customReserved16`, not logged) = @0 to @8: the frame from
     modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 and @18 to `CustomReserved15`.
-  - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @27: modeld's log of the dry run of the choice between the two models.
+  - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @39: modeld's log of the choice between the two models.
     See `JLSWITCH2PNW.md`.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).

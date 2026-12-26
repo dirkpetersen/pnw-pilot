@@ -129,6 +129,8 @@ class Server:
 
 class Small:
   """The small model without its network: ModelState's attributes, its guard, its parser and its desire edge."""
+  bad = staticmethod(lambda run: False)   # is the output of this run not finite?
+
   def __init__(self, cam_w, cam_h):
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = SLICES
@@ -148,7 +150,10 @@ class Small:
     self.prev_desire[:] = inputs['desire_pulse']
     self.input_queues = {'new_img': Tensor(np.full(FRAME, self.runs % 251, np.uint8), device='CPU').realize()}
     out = raw_output(SMALL)
-    assert self.nonfinite.ok(out)
+    if self.bad(self.runs):
+      out[0] = np.nan
+    if not self.nonfinite.ok(out):
+      return None
     return Parser().parse_outputs({k: out[np.newaxis, v] for k, v in SLICES.items()})
 
 
@@ -161,7 +166,7 @@ class Drive:
   def __init__(self, monkeypatch, frames=400, until=None, on_frame=lambda drive: None, pace=0.004, small=Small):
     self.sent, self.small, self.frame = [], None, 0
     self.frames, self.until, self.on_frame = frames, until, on_frame
-    self.desire = 0
+    self.desire, self.blinker = 0, False
     drive = self
 
     class Vipc:
@@ -212,8 +217,9 @@ class Drive:
     class Sub(M.SubMaster):
       def update(self, timeout=100):
         # a calibrated car: modelV2 is valid only after the first liveCalibration
-        msgs = [messaging.new_message(s, valid=True) for s in ('deviceState', 'roadCameraState', 'liveCalibration')]
+        msgs = [messaging.new_message(s, valid=True) for s in ('deviceState', 'roadCameraState', 'liveCalibration', 'carState')]
         msgs[0].deviceState.deviceType, msgs[1].roadCameraState.sensor, msgs[2].liveCalibration.rpyCalib = 'tizi', 'ox03c10', [0., 0., 0.]
+        msgs[3].carState.leftBlinker = drive.blinker
         self.update_msgs(time.monotonic(), [m.as_reader() for m in msgs])
     monkeypatch.setattr(M, 'SubMaster', Sub)
     monkeypatch.setattr(M, 'VisionIpcClient', Vipc)

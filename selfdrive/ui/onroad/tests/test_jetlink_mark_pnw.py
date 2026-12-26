@@ -27,6 +27,8 @@ def set_car(params, who):
 def world(tmp_path, monkeypatch):
   """The toggle ON in a Lightning with a good link; the clock of the mark, and its log lines."""
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
+  monkeypatch.setattr(J, "DRIVES", tmp_path / "drives")
+  monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   now, lines, params = [100.0], [], Params()
   monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -45,6 +47,59 @@ def color(w):
 
 
 def test_the_big_model_runs_is_green(world):
+  assert color(world) is GREEN
+
+
+def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
+  """jlswitch2pnw: and only while modeld says so, on a live link, with the toggle ON."""
+  def box_and_letters():
+    color(world)
+    calls = []
+    rec = SimpleNamespace(Rectangle=rl.Rectangle, Vector2=rl.Vector2, draw_rectangle_rounded=lambda *a: calls.append(a[-1]),
+                          draw_text_ex=lambda *a: calls.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: None)
+    with monkeypatch.context() as m:
+      m.setattr(M, "rl", rec)
+      m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(20, 20))
+      world.mark._render(SCREENS[0])
+    return calls
+  assert box_and_letters() == [M.BG, GREEN]
+  J.tell_drives(True)
+  assert J.ui_mark(world.params) == "drives" and box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  J.tell_drives(False)
+  assert box_and_letters() == [M.BG, GREEN]
+  J.tell_drives(True)
+  old = J.time.monotonic_ns() - int(J.DRIVES_S * 1e9)
+  os.utime(J.DRIVES, ns=(old, old))
+  assert box_and_letters() == [M.BG, GREEN], "its modeld is dead"
+  J.tell_drives(True)
+  assert box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  J.READY.unlink()
+  assert box_and_letters() == [M.BG, GREY]
+  world.params.put_bool("Jetlink", False)
+  assert box_and_letters() == []
+
+
+@pytest.mark.parametrize("drive", [False, True])
+def test_the_mark_is_quick_while_the_big_model_may_drive(world, drive):
+  """Reviews C8, N7: for up to 1 s it said "drives" in a lane change."""
+  world.params.put_bool("JetlinkDrive", drive)
+  J.tell_drives(True)
+  color(world)
+  J.tell_drives(False)
+  world.now[0] += .19
+  world.mark._update_state()
+  assert world.mark._filled
+  world.now[0] += .02
+  world.mark._update_state()
+  assert world.mark._filled is not drive
+
+
+def test_a_refusal_is_orange_only_with_the_driving_mode_on(world):
+  J.tell_refused("gave up: too many changes")
+  assert color(world) is GREEN
+  world.params.put_bool("JetlinkDrive", True)
+  assert color(world) is ORANGE
+  J.tell_refused("")
   assert color(world) is GREEN
 
 
@@ -148,6 +203,9 @@ def drawn(monkeypatch, module, widget, screen):
 def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
   assert world.mark.lift == 0, "no mark yet: the boxes stay where they are without it"
   color(world)
+  world.mark.crowded = True   # a full CES box at a stop: as if there were no mark
+  assert world.mark.lift == 0 and drawn(monkeypatch, M, world.mark, screen)[0].height == 30
+  world.mark.crowded = False
   [mark, line] = drawn(monkeypatch, M, world.mark, screen)
   assert (mark.width, mark.height) == (88, 60) and rl.check_collision_recs(mark, line)
   boxes = rl.Rectangle(screen.x, screen.y, screen.width, screen.height - world.mark.lift)
@@ -163,7 +221,9 @@ def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
       ces = ces_status.CesStatusRenderer()
       ces._bottom_offset = lift
       setattr(ces, name, ([], 700.0, 400.0, 100.0, 300.0, 100.0, 300.0) if name == "_card_layout" else ([], 700.0, 200.0, 64, 80))
-      others += drawn(monkeypatch, ces_status, ces, boxes)
+      box = drawn(monkeypatch, ces_status, ces, boxes)
+      assert box[0].height == ces.box_height
+      others += box
 
   ball = confidence_ball.ConfidenceBallRenderer()   # its lowest place
   monkeypatch.setattr(ui_state, "started", True)
@@ -184,7 +244,10 @@ def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
 
 
 @pytest.mark.parametrize("lift, alert", [(0, None), (30, None), (30, "an alert")])
-def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert):
+# 588: a normal card at a stop, 712: a full one. 448 and 315: moving, 5 lines, the EverDrive box with 2 lines and the generator banner
+@pytest.mark.parametrize("card, stack, crowded", [(588, 125, False), (597, 125, False), (598, 125, True), (712, 125, True),
+                                                  (448, 315, True), (448, 190, False)])
+def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert, card, stack, crowded):
   """A full-screen alert covers it, it does not depend on the CES box, and only the two boxes make room for it."""
   order, bottoms = [], {}
 
@@ -195,7 +258,7 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert):
   me.close = lambda: None   # for __del__
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
                "jetlink_mark_renderer", "location_services_renderer", "jetlink_lost_renderer", "alert_renderer", "driver_state_renderer"):
-    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), stack_height=0.0, police_drawn=False,
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), stack_height=stack, box_height=card, police_drawn=False,
                                       lift=lift, get_alert=lambda sm: alert, warning_active=lambda: False, active=lambda: False))
   me._pm = SimpleNamespace(send=lambda *args: None)
   for name in ("_switch_stream_if_needed", "_update_calibration", "_draw_border"):
@@ -204,6 +267,6 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert):
   monkeypatch.setattr(view, "rl", SimpleNamespace(Rectangle=rl.Rectangle, begin_scissor_mode=lambda *args: None, end_scissor_mode=lambda: None))
   monkeypatch.setattr(ui_state, "started", True)
   me._render(rl.Rectangle(0, 0, 2160, 1080))
-  assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None)
+  assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None) and me.jetlink_mark_renderer.crowded is crowded
   assert {n: 1050 - b for n, b in bottoms.items() if b != 1050} == ({"ces_status_renderer": lift, "everdrive_status_renderer": lift} if lift else {})
   assert order.index("jetlink_mark_renderer") < order.index("alert_renderer")

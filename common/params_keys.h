@@ -311,6 +311,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Jetlink", {PERSISTENT, BOOL, "0"}},
     // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = practise the choice between the two models and log it; the small model still drives
     {"JetlinkSwitchTest", {PERSISTENT, BOOL, "0"}},
+    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = the big model really steers and brakes, inside the rails of system/jetlink_pnw/switch.py
+    {"JetlinkDrive", {PERSISTENT, BOOL, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control

@@ -10,7 +10,8 @@ runs on the comma"). The steps of the parked test below are not all done, and wh
 
 [Jetlink](https://github.com/dirkpetersen/jetlink) (MIT, submodule `jetlink_repo`, tag v0.11.2) runs a large driving model on a
 computer on the comma's USB-C port. In this stage the big model is a **shadow**: it gets the frames, and its answer is only logged.
-The small model on the comma drives, always. Nothing on the comma reads the answer.
+The small model on the comma drives. Only with the separate toggle "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`) does the big model steer and
+brake: see `JLSWITCH2PNW.md`. All on this page is about the shadow.
 
 ## How it works
 
@@ -119,7 +120,8 @@ An outlined "JL", 88 x 60 px, at the bottom right (comma 3X layout), read once a
 | orange | the link is up, but there are no good answers (dropped, or no frame yet), or the state cannot be read (then one line in the log) |
 | grey | no link: no computer, Jetlink refuses to run, or the last heartbeat is older than 4 s |
 
-While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert.
+While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert. The same when a full CES box at a stop would come up
+to the wheel button; then the boxes do not move.
 
 Green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 

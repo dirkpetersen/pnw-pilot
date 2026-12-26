@@ -1,6 +1,6 @@
 """jetlink2pnw: jetlink_shadowd sends modeld's frames to the big model on the computer and logs what it would have done.
 
-Shadow only: it publishes customReserved15, which nothing on the comma reads. It is its own process, so a slow, lost or broken link
+It publishes customReserved15, which only modeld's choice between the two models reads (switch.py). It is its own process, so a slow, lost or broken link
 costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import time
 
@@ -122,7 +122,10 @@ def serve(shadow: Shadow, sock, pm) -> None:
 
 
 def answer(shadow: Shadow, sock, pm) -> None:
-  practice = Practice() if Params().get_bool("JetlinkSwitchTest") else None   # jlswitch2pnw
+  params = Params()   # jlswitch2pnw
+  drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
+  every = drives or test   # modeld needs each answer
+  practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
   answers, said, silent = 0, None, False
   while True:
     dat = sock.receive()
@@ -135,12 +138,12 @@ def answer(shadow: Shadow, sock, pm) -> None:
       shadow.client.ping(timeout=2.0)
       J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
       continue
-    shadow.path = practice is None or answers % LOG_EVERY == 0
+    shadow.path = not every or answers % LOG_EVERY == 0
     with log.Event.from_bytes(dat) as event:
       msg = shadow.run(event.customReserved16)
     silent = False
     r = msg.customReserved15
-    if practice is not None or answers % LOG_EVERY == 0 or r.dropReason != said:   # modeld needs each answer
+    if every or answers % LOG_EVERY == 0 or r.dropReason != said:
       if practice is None or practice.apply(r):
         pm.send("customReserved15", msg)
       said, shadow.longest = r.dropReason, 0.0
@@ -174,7 +177,7 @@ def run() -> None:
         parts.progress.clear()   # the reason of the last failure
         if not told:
           told = True
-          cloudlog.warning("jetlink: the shadow model runs, the small model drives")
+          cloudlog.warning("jetlink: the shadow model runs")
         J.beat("the big model is ready, no frame yet")
         up = time.monotonic()
         serve(shadow, sock, pm)

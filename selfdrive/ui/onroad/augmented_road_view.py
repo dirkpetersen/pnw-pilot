@@ -7,7 +7,7 @@ from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.onroad.driver_state import DriverStateRenderer
-from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 from openpilot.selfdrive.ui.onroad.speed_limit import SpeedLimitRenderer  # mapd2xnor
@@ -15,7 +15,7 @@ from openpilot.selfdrive.ui.onroad.ces_status import CesStatusRenderer  # ces2xn
 from openpilot.selfdrive.ui.onroad.location_services_status import LocationServicesStatusRenderer  # location2pnw
 from openpilot.selfdrive.ui.onroad.everdrive_status import EverDriveStatusRenderer  # everdrive2pnw
 from openpilot.selfdrive.ui.onroad.jetlink_lost import JetlinkLostRenderer
-from openpilot.selfdrive.ui.onroad.jetlink_mark import JetlinkMarkRenderer  # jlmark2pnw
+from openpilot.selfdrive.ui.onroad.jetlink_mark import JetlinkMarkRenderer, LIFT  # jlmark2pnw
 from openpilot.selfdrive.ui.onroad.confidence_ball import ConfidenceBallRenderer  # ball2pnw
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
@@ -108,6 +108,8 @@ class AugmentedRoadView(CameraView):
     # today. Set before the CES draw; the ED box itself draws after it, in the same z-band as CES so an
     # openpilot alert covers it the same way it already covers the CES box.
     self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
+    top = self._content_rect.height - 40 - self.everdrive_status_renderer.stack_height - self.ces_status_renderer.box_height   # 40: their _MARGIN
+    self.jetlink_mark_renderer.crowded = top - LIFT < UI_CONFIG.border_size + UI_CONFIG.button_size + 6   # the lower end of the wheel button
     # jlmark2pnw: lift is 0 without the "JL" mark (always on the Tesla), so both boxes are then where they were
     boxes = rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, self._content_rect.height - self.jetlink_mark_renderer.lift)
     self.ces_status_renderer.render(boxes)  # ces2xnor

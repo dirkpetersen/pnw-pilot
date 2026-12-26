@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""jlswitch2pnw: run on the comma, truck on and in Park, Jetlink and JetlinkSwitchTest ON, the computer connected and answering.
+"""jlswitch2pnw: run on the comma, truck on and in Park, Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, the computer connected and answering.
 
 Turns the early hand-over off and on in blocks and compares: when the warp is ready, how long the early copy takes, and what it does to the
 small model and to driver monitoring. It only listens and makes one file in /dev/shm. Stops when the truck leaves Park.
@@ -11,7 +11,7 @@ import time
 import numpy as np
 
 from openpilot.cereal import car, messaging
-from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.jetlink_pnw import adapter as J, switch
 from openpilot.system.jetlink_pnw.early import OFF, OFF_S, START_S, switch_off
 
 SETTLE_S = 2.0   # after each change
@@ -61,6 +61,12 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
     if sm.updated["customReserved8"]:
       s = sm["customReserved8"]
       got["choice"].append(s.switchMs)
+      got["wait"].append(s.waitMs)
+      if s.answerWaitMs > 0:
+        got["answer wait"].append(s.answerWaitMs)
+        got["wait end"].append(s.waitEndMs)
+      if not s.waits:
+        return "FAIL: modeld does not wait for the answers any more, the log says why"
       missed.append(s.earlyMissed)
       if s.earlyStopped:
         return "FAIL: the early hand-over ended for this drive, the log says why"
@@ -84,6 +90,9 @@ def report(name, got) -> None:
   print(line("modelV2 stamp after the camera's end of frame", got["out"]))
   print(line("driver monitoring, execution", got["dm"]))
   print(line("the choice, longest of 4 frames", got["choice"]))
+  print(line("... its part before modelV2", got["wait"]))
+  print(line("wait for the answer, longest of 4 frames", got["answer wait"]))
+  print(line("... its end after the camera's end of frame", got["wait end"]))
   for title, key in (("small model started, age", "submit"), ("warp seen ready, age", "warp"),
                      ("early copy and message", "copy"), ("handed over, age", "handed")):
     if got["submit"]:
@@ -103,9 +112,9 @@ def main() -> int:
   while not all(sm.seen.values()) and time.monotonic() < end:
     sm.update(100)
   if not all(sm.seen.values()):
-    print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest ON, and is the truck on?")
+    print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, and is the truck on?")
     return 1
-  keys = ("small", "out", "ids", "dm", "choice", "same frame", "in time", "submit", "warp", "copy", "handed")
+  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "same frame", "in time", "submit", "warp", "copy", "handed")
   results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
   why = None
   try:
@@ -120,11 +129,15 @@ def main() -> int:
     OFF.unlink(missing_ok=True)
   report("LATE copy, as today", results[False])
   report("EARLY hand-over", results[True])
-  empty = [f"{'EARLY' if early else 'LATE'} {k}" for early, got in results.items() for k in ("small", "dm", "choice") if not got[k]]
+  empty = [f"{'EARLY' if early else 'LATE'} {k}" for early, got in results.items() for k in ("small", "dm", "choice", "wait") if not got[k]]
   if why is None and empty:
     why = f"FAIL: no data for {', '.join(empty)}"
   if why is None and not results[True]["warp"]:
     why = f"no frame was handed over early: the warp is not ready at {START_S * 1e3:.0f} ms, or the early hand-over stopped (see the log)"
+  waits = results[False]["wait"] + results[True]["wait"]
+  if why is None and (p99 := np.percentile(waits, 99)) >= switch.CHOOSE_S * 1e3:
+    print(f"\nFAIL: modelV2 waits {p99:.2f} ms for the choice (99 %), {switch.CHOOSE_S * 1e3:.0f} is the limit: do not turn JetlinkDrive ON")
+    return 1
   print(f"\nSTOPPED EARLY: {why}. The numbers above are not complete." if why else "\nAges count from the frame's arrival. Done.")
   return 1 if why else 0
 

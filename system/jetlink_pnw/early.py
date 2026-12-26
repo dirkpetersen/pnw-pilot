@@ -1,7 +1,8 @@
-"""jlswitch2pnw: hand the warped frame to jetlink_shadowd while modeld waits for the small model, not after it. Only with JetlinkSwitchTest.
+"""jlswitch2pnw: hand the warped frame to jetlink_shadowd while modeld waits for the small model, not after it. Only with
+JetlinkSwitchTest or JetlinkDrive.
 
 ModelState.run() starts the warp and then the small model on the GPU, and waits only when it reads the output. The two calls around that
-wait are wrapped here, so without the test modeld runs none of this. What is not sent in time takes the late copy, as without it."""
+wait are wrapped here, so without them modeld runs none of this. What is not sent in time takes the late copy, as without it."""
 import time
 from pathlib import Path
 
@@ -45,7 +46,7 @@ class Early:
 
   def before(self, model, inputs, frame_id: int, v_ego: float) -> None:
     """Right before model.run()."""
-    self.done, self.frame, self.ages = None, None, (0.0, 0.0, 0.0)
+    self.forget()
     if self.dead:
       return
     try:
@@ -59,6 +60,9 @@ class Early:
         self.mark = 0
     except Exception:
       self.stop("it cannot start")
+
+  def forget(self) -> None:
+    self.done, self.frame, self.ages = None, None, (0.0, 0.0, 0.0)
 
   def attach(self, model) -> None:
     from tinygrad.device import Device

@@ -39,6 +39,7 @@ OPERABLE_ON = {
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "Jetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "JetlinkSwitchTest": {"lightning"},  # jlswitch2pnw
+  "JetlinkDrive": {"lightning"},
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
   "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: Lightning only, not every CAN FD Ford
 }
@@ -88,6 +89,9 @@ class _Item:
   def set_state(self, v):
     self.state = bool(v)
 
+  def get_state(self):
+    return self.state
+
 
 class _Params:
   def __init__(self, vals=None):
@@ -108,6 +112,7 @@ def run_update(monkeypatch, car, stored=None, op_long=False):
   params = _Params(stored)
   names = list(OPERABLE_ON) + [SETTABLE_EVERYWHERE, "DisableLaneCentering", "RefreshLocationMap"]
   toggles = {n: _Item() for n in names}
+  toggles["Jetlink"].state = True   # JetlinkDrive is grey without it
   toggles["CESMode"], toggles["AutoSpeedReduce"] = _Item(), _Item()
   me = SimpleNamespace(_params=params, _toggles=toggles, _toggle_defs=dict.fromkeys(names, (None, None, None, False)),
                        _locked_toggles=set(), _long_personality_setting=_Item(), _grey_reason={},
@@ -122,14 +127,15 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   stored = {"DisableCoopSteer": True, "TeslaCommaOverridesFsd": True,
             "DisableEverDrive": True, "DisableFordSignSpeedLimit": True, "DisableMapdCarGps": True, "DisableFordConvenience": True,
             "DisableSharpTurnHandsAlert": True, "FordAngleLateral": False, "AllowFordLkaFallback": True,
-            "DisableFordLaneChangeDisplay": True, "Jetlink": True, "JetlinkSwitchTest": True}
+            "DisableFordLaneChangeDisplay": True, "Jetlink": True, "JetlinkSwitchTest": True, "JetlinkDrive": True}
   monkeypatch.setattr(ui_state, "sm", ui_sm())   # parked: Jetlink's switch is locked while the comma's state is unknown
   me, params = run_update(monkeypatch, car, dict(stored))
   for param, cars in OPERABLE_ON.items():
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordLaneChangeDisplay", "Jetlink", "JetlinkSwitchTest"):
+                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordLaneChangeDisplay", "Jetlink", "JetlinkSwitchTest",
+                 "JetlinkDrive"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -140,7 +146,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
   assert me._ford_bit_text == {}, "the live state is read again: the car may have changed"
   for k in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
             "DisableFordConvenience", "DisableSharpTurnHandsAlert", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay", "Jetlink",
-            "JetlinkSwitchTest"):
+            "JetlinkSwitchTest", "JetlinkDrive"):
     assert params.vals[k] is True
 
 
@@ -172,7 +178,7 @@ def ui_sm(started=True, dead=(), op=False, mads=False, gear="park", standstill=T
 GEARS = {name: getattr(T.car.CarState.GearShifter, name) for name in ("park", "drive", "neutral", "unknown")}
 
 
-@pytest.mark.parametrize("param", ["Jetlink", "JetlinkSwitchTest"])
+@pytest.mark.parametrize("param", ["Jetlink", "JetlinkSwitchTest", "JetlinkDrive"])
 @pytest.mark.parametrize("now, why", [
   ({}, None), ({"started": False}, None), ({"op": True}, "in control"), ({"mads": True}, "in control"), ({"gear": "drive"}, "not in Park"),
   ({"gear": "neutral"}, "not in Park"), ({"gear": "unknown"}, "not in Park"), ({"dead": ("carState",)}, "not known"),
@@ -184,16 +190,44 @@ def test_jetlink_restarts_openpilot_only_in_park_with_nothing_in_control(monkeyp
   monkeypatch.setattr(ui_state, "sm", sm)
   me, params = run_update(monkeypatch, "lightning")
   item = me._toggles[param]
+  item.state = False
+  me._toggles["Jetlink"].state = param != "Jetlink"
   assert item.enabled is True and me._grey_reason[param] is None
   monkeypatch.setattr(ui_state, "sm", ui_sm(**now))   # after the panel was opened
   assert item.enabled is (why is None)
   me._toggle_defs[param] = (None, None, None, True)
-  T.TogglesLayout._toggle_callback(me, True, param)
+  T.TogglesLayout._toggle_callback(me, True, param, confirmed=True)
   if why is None:
     assert (param, True) in params.writes and ("OnroadCycleRequested", True) in params.writes
   else:
     assert params.writes == [] and item.state is False
     assert why in T.jetlink_restart_block(ui_state.sm)
+
+
+@pytest.mark.parametrize("answer, later, on", [("CONFIRM", {}, True), ("CANCEL", {}, False), ("CONFIRM", {"gear": "drive"}, False),
+                                               ("CONFIRM", {"op": True}, False)])
+def test_the_big_model_drives_only_after_a_confirmation(monkeypatch, answer, later, on):
+  """jlswitch2pnw: nothing is written before the answer, and the lock is asked again then: the dialog can stay open into a drive."""
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, "lightning")
+  me._toggle_defs["JetlinkDrive"] = (None, None, None, True)
+  me._toggle_callback = lambda *a, **kw: T.TogglesLayout._toggle_callback(me, *a, **kw)
+  me._confirm_jetlink_drive = lambda: T.TogglesLayout._confirm_jetlink_drive(me)
+  dialogs = []
+  monkeypatch.setattr(T, "ConfirmDialog", lambda text, button, callback: (text, callback))
+  monkeypatch.setattr(T.gui_app, "push_widget", dialogs.append)
+  item = me._toggles["JetlinkDrive"]
+  item.set_state(True)   # the tap
+  me._toggle_callback(True, "JetlinkDrive")
+  [(text, callback)] = dialogs
+  assert params.writes == [] and "will steer and brake" in text and "test" in text
+  monkeypatch.setattr(ui_state, "sm", ui_sm(**later))
+  callback(getattr(T.DialogResult, answer))
+  assert (("JetlinkDrive", True) in params.writes) == (("OnroadCycleRequested", True) in params.writes) == on
+  assert item.state is on and len(dialogs) == 1
+  if on:
+    me._toggle_callback(False, "JetlinkDrive")
+    assert params.writes[-2:] == [("JetlinkDrive", False), ("OnroadCycleRequested", True)] and len(dialogs) == 1, "OFF asks nothing"
 
 
 def test_any_error_of_jetlink_leaves_the_ui_alive_and_is_logged_once(monkeypatch):
@@ -203,9 +237,9 @@ def test_any_error_of_jetlink_leaves_the_ui_alive_and_is_logged_once(monkeypatch
   def broken(started, params):
     raise ValueError("half a record")
   monkeypatch.setattr(T.jetlink, "ui_text", broken)
-  me = SimpleNamespace(_jetlink_read_at=-1e9, _jetlink_text_v="", _params=None)
+  me = SimpleNamespace(_jetlink_read_at=-1e9, _jetlink_text_v=("", ""), _params=None)
   for _ in range(3):
-    assert "half a record" in T.TogglesLayout._jetlink_text(me)
+    assert "half a record" in T.TogglesLayout._jetlink_text(me) and "half a record" in T.TogglesLayout._jetlink_text(me, True)
     me._jetlink_read_at = -1e9
   assert len(lines) == 1
 
@@ -219,6 +253,28 @@ def test_the_restart_text_stays_on_the_jetlink_row(monkeypatch):
   text = layout._toggles["Jetlink"].description
   assert text.count("will restart openpilot") == 1 and "Status: " in text
   assert text.startswith(T.DESCRIPTIONS["Jetlink"]), "the key that is translated"
+
+
+def test_the_big_model_drives_is_grey_with_a_reason_while_jetlink_is_off(monkeypatch):
+  """Review of the driving mode, C6. Live: with the panel open."""
+  import pyray as rl
+  from openpilot.common.params import Params
+  from openpilot.system.ui.lib.application import gui_app
+  monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
+  monkeypatch.setattr(type(gui_app), "texture", lambda self, *args, **kw: rl.Texture())
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  monkeypatch.setattr(ui_state, "CP", CARS["lightning"], raising=False)
+  Params().put_bool("JetlinkDrive", True)
+  layout = T.TogglesLayout()
+  layout._update_toggles()
+  row, jetlink_row = layout._toggles["JetlinkDrive"], layout._toggles["Jetlink"]
+  assert not row.action_item.enabled and row.description.endswith("Status: does nothing, Jetlink is OFF\n\nGreyed out: it needs Jetlink ON.")
+  assert row.description.startswith(T.DESCRIPTIONS["JetlinkDrive"]), "the key that is translated"
+  Params().put_bool("Jetlink", True)
+  jetlink_row.action_item.set_state(True)
+  layout._jetlink_read_at = -1e9
+  assert row.action_item.enabled and "Greyed out" not in row.description and "Status: the small model drives" in row.description
+  assert "the small model drives" not in jetlink_row.description.split("Status: ")[1], "each row has its own"
 
 
 def test_grey_reason_reaches_the_description():

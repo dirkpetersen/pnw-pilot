@@ -264,7 +264,11 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   status.port, status.phase, status.progress = "host", "failed", {"msg": "no jetson attached"}
   assert text() == "failed - no jetson attached"
   J.beat("the big model runs, 31 ms")
+  monkeypatch.setattr(J, "DRIVES", J.READY.with_name("drives"))
   assert text() == "shadow, the small model drives: the big model runs, 31 ms"
+  J.tell_drives(True)
+  assert text() == "THE BIG MODEL DRIVES: the big model runs, 31 ms"
+  J.tell_drives(False)
   J.READY.unlink()
   with monkeypatch.context() as m:
     m.setattr(J, "link_is_up", lambda: True)   # it went down between the two looks
@@ -277,6 +281,26 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert J.ui_text(False, params) == f"waiting for the car to start. {J.RESTART_HINT}", "the port is not as it was until a restart"
   J.DRAW_CUT.unlink()
   assert J.ui_text(False, params) == "waiting for the car to start"
+
+
+def test_the_row_of_the_driving_mode(world, monkeypatch):
+  params, _ = world
+  monkeypatch.setattr(J, "DRIVES", J.READY.with_name("drives"))
+  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
+  text = lambda: J.drive_text(True, params)   # noqa: E731
+  assert text() == "off"
+  params.put_bool("JetlinkDrive", True)
+  assert text() == "the small model drives, no link to the computer"
+  J.beat("the big model runs, 31 ms")
+  assert text() == "the small model drives, waiting for good answers"
+  J.tell_refused("gave up: too many changes")
+  assert text() == "the small model drives: gave up: too many changes"
+  J.tell_refused("")
+  J.tell_drives(True)
+  assert text() == "THE BIG MODEL DRIVES"
+  assert J.drive_text(False, params) == "the small model drives: waiting for the car to start"
+  params.put_bool("Jetlink", False)
+  assert text() == "does nothing, Jetlink is OFF"
 
 
 # -- the download rule ----------------------------------------------------------------

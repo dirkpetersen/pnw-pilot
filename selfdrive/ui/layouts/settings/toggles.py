@@ -3,7 +3,9 @@ import time
 from cereal import car, log
 from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.swaglog import cloudlog
-from openpilot.system.ui.widgets import Widget
+from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.widgets import DialogResult, Widget
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.list_view import multiple_button_item, toggle_item
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -156,7 +158,7 @@ DESCRIPTIONS = {
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
     "Test only: run the big driving model on a computer connected to the comma's USB-C port, with the Jetlink server running on " +
-    "it, and log what it would do. It never drives; the model on the comma drives as always. Plug in the computer only when the " +
+    "it, and log what it would do. It drives only with the separate toggle Jetlink: Big Model Drives (Test). Plug in the computer only when the " +
     "status below says so, never before the car is started: the comma can lose power. The model must be on the computer already. " +
     "After use, restart the comma before you use that port for another device. " +
     "F-150 Lightning only, and it can be switched only in Park."
@@ -167,6 +169,15 @@ DESCRIPTIONS = {
     "drive. The model on the comma drives as always. About once a minute the answers of the big model are held back or wrong on purpose. " +
     "Now and then a sign that starts with PRACTICE and a short tone come with it; " +
     "you need not do anything. F-150 Lightning only, and it can be switched only in Park."
+  ),
+  # jlswitch2pnw: opt-IN, with a confirmation
+  "JetlinkDrive": tr_noop(
+    "Test, works only with Jetlink ON: THE BIG MODEL ON THE COMPUTER STEERS AND BRAKES, within narrow limits around the model on the comma. " +
+    "When its answers do not come or are too far off, the model on the comma drives again at once, and a sign and a tone say BIG MODEL LOST. " +
+    "After five such changes in five minutes it stops, and tries again after ten minutes, at most twice in a drive. " +
+    "With the turn signal on, or in a lane change, the model on the comma drives. While the big model drives, " +
+    "the JL mark at the bottom right is filled. Keep your hands on the wheel and your eyes on the road. " +
+    "With this ON, no practice faults are made. F-150 Lightning only, and it can be switched only in Park."
   ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
@@ -364,6 +375,7 @@ CAR_GATED = {
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
   "Jetlink": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, the Tesla needs this USB port")),
   "JetlinkSwitchTest": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, it needs Jetlink")),
+  "JetlinkDrive": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, it needs Jetlink")),
   "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
 
@@ -430,7 +442,7 @@ def car_gate(veh, param: str) -> tuple[bool, str | None]:
   return (True, None) if pred(veh) else (False, reason)
 
 
-JETLINK_TOGGLES = ("Jetlink", "JetlinkSwitchTest")   # both restart openpilot, with the same lock
+JETLINK_TOGGLES = ("Jetlink", "JetlinkSwitchTest", "JetlinkDrive")   # all restart openpilot, with the same lock
 
 
 def jetlink_restart_block(sm) -> str | None:
@@ -463,7 +475,7 @@ class TogglesLayout(Widget):
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: throttle for the status line
     self._smooth_p_text_v = ""
     self._jetlink_read_at = -1e9  # jetlink2pnw: throttle for the status line
-    self._jetlink_text_v = ""
+    self._jetlink_text_v = "", ""  # of the rows Jetlink and JetlinkDrive
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
     self._is_release = self._params.get_bool("IsReleaseBranch")
 
@@ -745,6 +757,12 @@ class TogglesLayout(Widget):
         "network.png",
         True,
       ),
+      "JetlinkDrive": (
+        lambda: tr("Jetlink: Big Model Drives (Test)"),
+        DESCRIPTIONS["JetlinkDrive"],
+        "network.png",
+        True,
+      ),
       # toggles2pnw: opt-OUT, no restart (opendbc re-reads it at ~1 Hz). Operable on EVERY car, by owner request (not in CAR_GATED).
       "DisableFordConvenience": (
         lambda: tr("Disable Ford Convenience Features"),
@@ -916,6 +934,12 @@ class TogglesLayout(Widget):
                                tr(DESCRIPTIONS["Jetlink"]) + (" " + tr(add_desc) if add_desc else "") + "\n\nStatus: " + self._jetlink_text()
                                + self._grey_suffix("Jetlink"))
 
+      if param == "JetlinkDrive":
+        toggle.set_description(lambda add_desc=additional_desc:
+                               tr(DESCRIPTIONS["JetlinkDrive"]) + (" " + tr(add_desc) if add_desc else "") + "\n\nStatus: " + self._jetlink_text(True)
+                               + (self._grey_suffix("JetlinkDrive") or
+                                  ("" if self._toggles["Jetlink"].action_item.get_state() else "\n\n" + tr("Greyed out: it needs Jetlink ON."))))
+
       if param == "DisableCurveDbAutoInstall":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableCurveDbAutoInstall"]) + "\n\nStatus: " + self._curvedb_text())
 
@@ -1006,19 +1030,19 @@ class TogglesLayout(Widget):
         self._smooth_p_text_v = text
     return "\n\nStatus: " + self._smooth_p_text_v
 
-  def _jetlink_text(self) -> str:
+  def _jetlink_text(self, drive: bool = False) -> str:
     """Status under the Jetlink toggle, re-read at most every 2 s."""
     now = time.monotonic()
     if now - self._jetlink_read_at > 2.0:
       self._jetlink_read_at = now
       try:
-        self._jetlink_text_v = jetlink.ui_text(ui_state.started, self._params)
+        self._jetlink_text_v = jetlink.ui_text(ui_state.started, self._params), jetlink.drive_text(ui_state.started, self._params)
       except Exception as e:  # any error of Jetlink's: it must not take the UI down
         text = f"error status unavailable ({type(e).__name__}: {e})"
-        if text != self._jetlink_text_v:
+        if text != self._jetlink_text_v[0]:
           cloudlog.exception("toggles: no Jetlink status")
-        self._jetlink_text_v = text
-    return self._jetlink_text_v
+        self._jetlink_text_v = text, text
+    return self._jetlink_text_v[drive]
 
   def _ford_bit_status(self, param: str, bit: int, opt_out: bool = False) -> tuple[str, str]:
     """lkafwd2pnw / lanechgui2pnw: the toggle against the live panda safety param of this drive, re-read at most every 2 s."""
@@ -1134,7 +1158,8 @@ class TogglesLayout(Widget):
 
     for param in JETLINK_TOGGLES:  # asked at every frame, not only when the panel opens: the switch restarts openpilot
       if param in self._toggles:
-        self._toggles[param].action_item.set_enabled(lambda p=param: car_ok[p] and jetlink_restart_block(ui_state.sm) is None)
+        self._toggles[param].action_item.set_enabled(lambda p=param: car_ok[p] and jetlink_restart_block(ui_state.sm) is None and
+                                                     (p != "JetlinkDrive" or self._toggles["Jetlink"].action_item.get_state()))
 
     if "RefreshLocationMap" in self._toggles:
       covered = self._params.get_bool("MapForLocationCovered")
@@ -1195,12 +1220,25 @@ class TogglesLayout(Widget):
   def _render(self, rect):
     self._scroller.render(rect)
 
-  def _toggle_callback(self, state: bool, param: str):
+  def _confirm_jetlink_drive(self):
+    def answered(result: DialogResult):
+      if result == DialogResult.CONFIRM:
+        self._toggle_callback(True, "JetlinkDrive", confirmed=True)   # asks the lock again: the dialog can be open for long
+      else:
+        self._toggles["JetlinkDrive"].action_item.set_state(False)
+    text = tr("The big model on the computer will steer and brake the truck. This is a test. If the cable or the computer fails, the model on the " +
+              "comma drives on. Use it first on a road that you know, in daylight, with your hands on the wheel. Turn it on?")
+    gui_app.push_widget(ConfirmDialog(text, tr("Turn on"), callback=answered))
+
+  def _toggle_callback(self, state: bool, param: str, confirmed: bool = False):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
     if param in JETLINK_TOGGLES and (why := jetlink_restart_block(ui_state.sm)) is not None:
       cloudlog.warning(f"toggles: {param} not switched: {why}")
       self._toggles[param].action_item.set_state(not state)
+      return
+    if param == "JetlinkDrive" and state and not confirmed:
+      self._confirm_jetlink_drive()
       return
     self._params.put_bool(param, state)
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later

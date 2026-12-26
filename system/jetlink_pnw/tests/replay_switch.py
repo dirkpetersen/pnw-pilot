@@ -1,10 +1,11 @@
 """jlswitch2pnw: the choice of switch.py over a recorded shadow drive. Not a test: the data is not in git.
-  replay_switch.py extract.z [--same-frame W] [--practice]
+  replay_switch.py extract.z [--same-frame W] [--practice] [--never-give-up]
 extract.z: zlib(pickle({segment: dict})) of drives/2026-12-25/truck-jetlink-first-drive; only every 4th answer is in it, so:
 - which frames were skipped between two logged answers is taken from the times (the latest ones), their NUMBER is in the log;
 - the big model's values between two logged answers are a straight line; its shouldStop is not in the log, the small model's is used;
 - the longest round trip of each group is given to its first frame, the others get the logged one."""
 import argparse
+import math
 import pickle
 import zlib
 from collections import Counter
@@ -66,20 +67,26 @@ def main():
   p.add_argument("extract")
   p.add_argument("--same-frame", type=float, metavar="W", help="early hand-over, the warp ready W ms after the camera's end of frame")
   p.add_argument("--practice", action="store_true")
+  p.add_argument("--never-give-up", action="store_true")
   args = p.parse_args()
   frames, answers, speed = load(args.extract)
   made, skipped = rebuild(frames, answers, args.same_frame)
   queue = sorted(made.values(), key=lambda x: x[0])
-  choice, newest, n = S.Choice(), None, 0
+  choice, newest, n = S.Choice(gives_up=not args.never_give_up), None, 0
   why, jumps, ages, late_brake, late_stop, steps, last = Counter(), [], Counter(), 0, 0, [], None
-  practice, clock = None, [0.0]
+  waits, far, held, beside, falls, start = [], [], Counter(), [], [], None   # far: big against small, m/s2
+  practice, clock, real = None, [0.0], 0
   if args.practice:
     S.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0])})
     S.cloudlog = type("L", (), {"warning": staticmethod(lambda line: None)})
     clock[0] = queue[0][0]
     practice = S.Practice()
   for f, m in frames.items():
-    now = m[0] + 0.0015
+    now, eof = m[0] + 0.0015, m[0] - m[4] * 1e-3
+    if choice.ready and args.same_frame is not None and now < eof + S.WAIT_UNTIL_S:   # ModeldSwitch.wait()
+      until = min(max(now, made[f][0]) if f in made else math.inf, eof + S.WAIT_UNTIL_S)
+      waits.append(until - now)
+      now = until
     while n < len(queue) and queue[n][0] <= now:
       clock[0], a = queue[n]
       n += 1
@@ -90,13 +97,24 @@ def main():
         a = a._replace(practice=r.practice, curvature=r.bigCurvature, acceleration=r.bigAcceleration)
       newest = a
     v, small = speed(now), (m[1], m[2], m[9])
-    was = choice.big
-    choice.step(newest, f, int(now * 1e9), v, small)
+    was, rail = choice.big, choice.held
+    start = now if start is None else start
+    choice.step(newest, f, int(now * 1e9), v, small, False, True, int(eof * 1e9) if args.same_frame is not None else 0)
     why[choice.reason or "BIG"] += 1
     ages[f - newest.frame_id if choice.big else None] += 1
-    source = (newest.curvature, newest.acceleration, newest.stop) if choice.big else small
+    source = choice.source   # inside the rails
+    if newest is not None and not S.refuse(newest, not choice.big and choice.gap > 0, v):
+      far.append((abs(newest.curvature - small[0]) * v * v, newest.acceleration - small[1], v))
+    held[choice.held if choice.big else ""] += choice.big
+    beside.append((abs(choice.out[0] - small[0]) * v * v, choice.out[1] - small[1], choice.big))
     late_brake += choice.out[1] > source[1] + 1e-9
     late_stop += choice.out[2] != source[2]
+    if choice.changes != real:
+      real = choice.changes
+      falls.append(f"  {now - start:5.0f} s, {v * 2.237:4.1f} mph: {choice.reason}; rail before: {rail or 'none'}; " + ("" if not far else
+                   f"lateral {far[-1][0]:.2f}, acceleration {far[-1][1]:+.2f}"))
+      if choice.reason == S.GAVE_UP:
+        falls[-1] += f"; what it was: {S.refuse(newest, choice.gap > 0, v) or 'a rail or too many gaps'}"
     if choice.big != was:
       jumps.append((*np.abs(choice.jump), choice.big, choice.since_good_ms, bool(newest.practice)))
     if last is not None and v > 3:
@@ -106,13 +124,25 @@ def main():
   back = j[j[:, 4] == 0]
   print(f"{len(frames)} frames, {skipped} skipped in the drive, {len(made)} answers")
   print("frames:", dict(why.most_common()), "| age of the answer used:", dict(ages))
+  print(f"held {sum(choice.held_by_age)} frames, by age {choice.held_by_age}; waits {len(waits)}, ms 50/99/max: " +
+        f"{np.percentile(np.array(waits or [0]) * 1e3, (50, 99, 100)).round(1)}")
   print(f"changes {len(j)}, back to small {len(back)}, practice among them {int(back[:, 6].sum())}, " +
-        f"real by the counter {choice.changes}, gave up {choice.gave_up}")
+        f"real by the counter {choice.changes}, gave up: {choice.gave_up or 'no'}; big in {sum(b for *_, b in beside) / len(beside) * 100:.1f} % of the frames")
+  print("changes to the small model, the last usable big value against the small one in m/s2:", *falls, sep="\n")
   for name, col in (("lateral, m/s2", 0), ("acceleration, m/s2", 2)):
     if len(j):
       print(f"largest step at a change, {name}: without fade {j[:, col].max():.3f}, with {j[:, col + 1].max():.3f}; median {np.median(j[:, col]):.3f}")
   if len(back):
     print(f"last good answer to the change, ms: median {np.median(back[:, 5]):.0f}, max {back[:, 5].max():.0f}")
+  if not far:
+    return
+  far, beside = np.array(far), np.array(beside)
+  print(f"big against small, all usable answers: lateral 50/99/max {np.percentile(far[:, 0], (50, 99, 100)).round(3)}, acceleration " +
+        f"1/50/99 % {np.percentile(far[:, 1], (1, 50, 99)).round(3)}, min {far[:, 1].min():.2f}, max {far[:, 1].max():.2f}")
+  print(f"outside, all usable answers, %: lateral over {S.RAIL_LAT}: {(far[:, 0] > S.RAIL_LAT).mean() * 100:.2f}, gas over {S.RAIL_GAS}: " +
+        f"{(far[:, 1] > S.RAIL_GAS).mean() * 100:.2f}, brake over {S.RAIL_BRAKE}: {(far[:, 1] < -S.RAIL_BRAKE).mean() * 100:.2f}")
+  print("frames of the big model by rail:", dict(held), "| published against small, big drives: lateral max " +
+        f"{beside[beside[:, 2] == 1, 0].max():.3f}, acceleration {beside[beside[:, 2] == 1, 1].min():.2f} to {beside[beside[:, 2] == 1, 1].max():.2f}")
   print(f"braking later than the source: {late_brake} frames; shouldStop not the source's: {late_stop} frames")
   print(f"lateral step frame to frame, over 3 m/s: 99 % {np.percentile(st, 99, 0).round(3)}, max {st.max(0).round(3)} (blended, small alone)")
 

@@ -1,5 +1,5 @@
 """jetlink2pnw: modeld's side of the shadow model. It copies the frame the small model has just run on to jetlink_shadowd. It never
-waits for anyone and gives nothing back to modeld."""
+waits for anyone. Only choose() gives something back to modeld, and only with JetlinkDrive."""
 import os
 import time
 
@@ -40,9 +40,13 @@ def reserve_queue(service: str = SERVICE) -> None:
 class FrameTap:
   def __init__(self, CP):
     self.sock = self.early = self.switch = None
-    if PnwVehicle(CP).jetlink:   # the toggle is stored across cars
-      reserve_queue()
-      self.sock = messaging.pub_sock(SERVICE)
+    try:
+      if PnwVehicle(CP).jetlink:   # the toggle is stored across cars
+        reserve_queue()
+        self.sock = messaging.pub_sock(SERVICE)
+    except Exception:
+      self.refuse("the way to the big model did not start")
+      raise
     self.skipped = 0
     self.late = 0   # in a row
     self.slow = 0
@@ -51,19 +55,32 @@ class FrameTap:
     self.eof = 0.0
     self.delay = float("inf")
     if self.sock is not None:
-      self.start_switch_test()
+      self.start_switch()
 
-  def start_switch_test(self) -> None:
-    """jlswitch2pnw. An error here costs only the test, not the shadow."""
+  def start_switch(self) -> None:
+    """jlswitch2pnw. An error here costs only the choice, not the shadow."""
     try:
-      if Params().get_bool("JetlinkSwitchTest"):
+      params = Params()
+      J.tell_refused("")   # from the drive before
+      drives = params.get_bool("JetlinkDrive")   # wins when both are ON
+      if drives or params.get_bool("JetlinkSwitchTest"):
         from openpilot.system.jetlink_pnw.early import Early
-        from openpilot.system.jetlink_pnw.switch import SwitchTest
-        self.early, self.switch = Early(self), SwitchTest()
-        cloudlog.warning("jetlink switch test: dry run, the small model drives")
+        from openpilot.system.jetlink_pnw.switch import ModeldSwitch
+        self.early, self.switch = Early(self), ModeldSwitch(drives)
+        cloudlog.warning("jetlink switch: " + ("THE BIG MODEL MAY DRIVE" if drives else "dry run, the small model drives"))
     except Exception:
       self.early = self.switch = None
-      cloudlog.exception("jetlink switch test: it does not run in this drive")
+      cloudlog.exception("jetlink switch: it does not run in this drive, the small model drives")
+      self.refuse("the choice between the models did not start")
+
+  def refuse(self, why: str) -> None:
+    """Never raises. Tells the driver, when the big model was to drive."""
+    for tell in (lambda: J.tell_refused(why), lambda: J.tell_lost(True)):
+      try:
+        if Params().get_bool("JetlinkDrive"):
+          tell()
+      except Exception:
+        cloudlog.exception("jetlink switch: the driver cannot be told that the big model does not drive")
 
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that
@@ -79,17 +96,32 @@ class FrameTap:
     if self.early is not None:
       self.early.before(model, inputs, frame_id, v_ego)
 
+  def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> None:
+    """Right before modeld publishes the frame. Never raises. Changes model_v2.action with JetlinkDrive, and nothing else ever.
+    good_run: the small model's good frames in a row."""
+    if self.switch is not None:
+      cs = sm["carState"]
+      signal = cs.leftBlinker or cs.rightBlinker or not (sm.alive["carState"] and sm.valid["carState"])   # not known: as if it were on
+      self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof if self.early.done == frame_id else None)
+
+  def bad_frame(self, frame_id: int, v_ego: float) -> None:
+    """After modeld has sent its last messages again, because the small model's frame is bad or not settled. Never raises."""
+    if self.switch is not None:
+      self.early.forget()
+      self.switch.bad_frame(frame_id, v_ego, self.early)
+
   def send(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
-    """After modeld has published the frame. Never raises, gives nothing back."""
+    """After modeld has published the frame. `action` is the small model's. Never raises, gives nothing back."""
     if self.switch is None:
       self.send_late(model, inputs, frame_id, v_ego, action)
       return
-    answer = self.switch.take()   # first: the copy takes 2.4 ms, and an answer that comes in that time is late
     if self.early.done != frame_id:
       self.send_late(model, inputs, frame_id, v_ego, action)
-    self.switch.look(answer, frame_id, v_ego, action, self.early)
+    if self.sock is None:
+      self.switch.no_more_frames()
+    self.switch.report(frame_id, self.early)
     if self.switch.dead and not self.early.dead:   # nobody uses or logs the early way any more
-      self.early.stop("the switch test ended", error=False)
+      self.early.stop("the choice between the models ended", error=False)
 
   def send_late(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
     if self.sock is None:

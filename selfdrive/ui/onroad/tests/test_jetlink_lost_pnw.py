@@ -223,7 +223,7 @@ def test_the_order_in_the_real_view(world, monkeypatch, st, warning, alert, show
   me.close = lambda: None
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
                "jetlink_mark_renderer", "alert_renderer", "driver_state_renderer"):
-    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: seen.append(name), stack_height=0.0, lift=0, get_alert=lambda sm: None,
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: seen.append(name), stack_height=0.0, box_height=0.0, lift=0, get_alert=lambda sm: None,
                                       warning_active=lambda: warning))
 
   def rendered(widget):

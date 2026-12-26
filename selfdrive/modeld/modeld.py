@@ -392,7 +392,7 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
-    if tap is not None:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest is on
+    if tap is not None and model.nonfinite.settled:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest or JetlinkDrive is on
       tap.before(model, inputs, meta_main.frame_id, v_ego)
     mt1 = time.perf_counter()
     model_output = model.run(bufs, transforms, inputs)
@@ -421,6 +421,8 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
+      if tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own
+        tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, live_calib_seen)
       pm.send('modelV2', modelv2_send)
@@ -432,6 +434,8 @@ def main(demo=False):
     else:
       for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: bad or unsettled frame, see NonFiniteGuard
         pm.send(svc, msg)
+      if tap is not None:  # jlswitch2pnw: the big model ends here too
+        tap.bad_frame(meta_main.frame_id, v_ego)
     last_vipc_frame_id = meta_main.frame_id
 
 

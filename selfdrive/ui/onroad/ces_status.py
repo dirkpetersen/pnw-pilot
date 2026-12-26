@@ -807,6 +807,12 @@ class CesStatusRenderer(Widget):
     return (rows, box_w, box_h, l_label_w, l_col_w, r_label_w, r_col_w)
 
   # ---- render --------------------------------------------------------------
+  @property
+  def box_height(self) -> float:
+    """jlmark2pnw: of the box that _render() draws, 0 for none."""
+    layout = self._card_layout or self._cached_layout or self._radar_layout
+    return layout[2] if layout else 0.0
+
   def _render(self, rect: rl.Rectangle):
     # visibility gates (enabled, CES-auto button mode only, NO-SIGNAL alarm) are applied at poll
     # time in _update_state; both layouts are None whenever the overlay should be hidden.
