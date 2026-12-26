@@ -56,6 +56,7 @@ MIN_GAP = 0.05  # m/s^2
 CONF_TAU = 0.5   # s
 CONF_RED = 0.2    # at or under it the ball is red
 CONF_RED_END = 0.25   # over it red has ended for the lift: a value that wanders around 0.2 must not pump it
+RED_FALL = LIFT_FALL  # m/s^3: how fast red alone ends the lift. All other reasons stay at LIFT_FALL or at once
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
 SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, only with JetlinkDrive. Not in INPUTS: it is checked by frameId
 SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift by themselves
@@ -122,6 +123,7 @@ class SetSpeedShadow:
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     if why == "invalid":
       self.conf.x = min(self.conf.x, 0.)   # unknown: the ball has to leave red again first
+      self.red = True
 
   def _off(self, err: str) -> None:
     self.err = err
@@ -184,6 +186,7 @@ class SetSpeedShadow:
         self._reset("invalid")
       else:
         self.conf.update(conf if ss.enabled else CONF_OFF)
+        self.red = self.conf.x <= (CONF_RED_END if self.red else CONF_RED)   # here, not in update(): the ball also moves while there is no lift
         # state enabled: not soft disabling, and not overriding (the driver steers against openpilot, the ball is white)
         if (active and ss.enabled and ss.active and ss.state == log.SelfdriveState.OpenpilotState.enabled and
             not (cs.brakePressed or cs.regenBraking or cs.gasPressed or sm['controlsState'].forceDecel or md.meta.hardBrakePredicted or
@@ -262,12 +265,13 @@ class SetSpeedShadow:
     self.fade = max(float(np.interp(lat_ahead, FADE_LAT_BP, [1., 0.])), self.fade - FADE_JERK * self.dt / max(gap, MIN_GAP))
 
     lane_change = md.meta.laneChangeState != log.LaneChangeState.off
-    self.red = self.conf.x <= (CONF_RED_END if self.red else CONF_RED)
-    target = 0. if lane_change or self.red else self.gain * self.fade * gap
+    target = 0. if lane_change else self.gain * self.fade * gap
     rise = max(self.e2e + RISE_JERK * self.dt - a_model, 0.)
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     # the sum falls, not only the lift: when the model speeds up itself the lift gives way at once
     lift = max(min(target, rise), min(self.lift, self.e2e - a_model) - fall)
+    if self.red:
+      lift = max(0., min(lift, self.lift - RED_FALL * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
     self.lift = 0. if self.model_stop else lift
     self.e2e = a_model + self.lift

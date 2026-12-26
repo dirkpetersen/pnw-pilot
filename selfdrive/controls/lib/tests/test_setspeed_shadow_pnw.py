@@ -659,7 +659,7 @@ def test_whatever_goes_bad_or_changes_in_the_middle_of_a_lift(case):
   assert top > 0.4 and frame(s, sm, **kw) == 0. and not s.err, s.err
   assert why is None or s.why == why
   if why == "invalid":
-    assert s.conf.x == 0. and not drive(s, 3, build_sm()).any()        # one bad frame: the ball has to leave red again first
+    assert s.conf.x == 0. and s.red and not drive(s, 3, build_sm()).any()        # one bad frame: the ball has to leave red again first
   back = drive(s, 1, build_sm())[0]
   assert back <= c.RISE_JERK * DT + 1e-9, "after any cut it starts again from the model, slowly"
 
@@ -695,14 +695,16 @@ def test_confidence_is_the_value_and_the_colour_of_the_ball_on_the_screen(monkey
   assert f"self._filter.x > {c.CONF_RED}:" in inspect.getsource(ball.ConfidenceBallRenderer._render)
 
 
-def test_amber_lifts_as_green_and_red_ends_it_fast():
+@pytest.mark.parametrize("red_fall", [c.RED_FALL, 1.])
+def test_amber_lifts_as_green_and_red_ends_it(monkeypatch, red_fall):
   """Owner 2026-12-26."""
+  monkeypatch.setattr(c, "RED_FALL", red_fall)
   s = green()
   top = drive(s, 200, build_sm())[-1]
   s.conf.x = 0.21
   assert top > 0.4 and drive(s, 50, build_sm(conf=0.21)) == pytest.approx(top) and s.status()["why"] == ""
   s.conf.x = 0.2
-  assert drive(s, 10, build_sm(conf=0.2)) == pytest.approx(np.maximum(top - c.LIFT_FALL * DT * np.arange(1, 11), 0.))
+  assert drive(s, 10, build_sm(conf=0.2)) == pytest.approx(np.maximum(top - red_fall * DT * np.arange(1, 11), 0.))
   assert s.status()["why"] == "confidence" and s.status()["conf"] == 0.2
 
 
@@ -718,14 +720,79 @@ def test_a_value_that_wanders_around_red_does_not_pump_the_lift():
   assert drive(s, 5, build_sm(conf=0.26)) == pytest.approx(c.RISE_JERK * DT * np.arange(1, 6)), "still amber: it rises from the model, slowly"
 
 
+def no_lift(s, way, n, conf, big=None):
+  """n frames in which the assist rests for another reason, with the ball moving on."""
+  for _ in range(n):
+    sm, kw = build_sm(conf=conf) if big is None else big_sm(big, conf, conf), {}
+    if way == "chill":
+      kw["active"] = False
+    elif way == "gas":
+      sm['carState'].gasPressed = True
+    elif way == "brake":
+      sm['carState'].brakePressed = True
+    elif way == "override":
+      sm['selfdriveState'].state = log.SelfdriveState.OpenpilotState.overriding
+    else:
+      sm['selfdriveState'].enabled = False
+    assert drive(s, 1, sm, **kw)[0] == 0.
+
+
+WAYS = pytest.mark.parametrize("way", ["chill", "gas", "brake", "override"])
+
+
+@WAYS
+def test_red_goes_on_after_a_bad_frame_while_the_assist_rests(way):
+  """Neon 1.1"""
+  s = green()
+  drive(s, 200, build_sm())
+  assert drive(s, 1, build_sm(conf=math.nan))[0] == 0. and s.red
+  no_lift(s, way, 3, 1.)
+  assert drive(s, 1, build_sm(conf=0.))[0] == 0. and c.CONF_RED < s.conf.x < c.CONF_RED_END and s.why == "confidence"
+
+
+@WAYS
+def test_a_disengagement_is_red_until_the_ball_is_out_of_it_again(way):
+  """Neon 1.2"""
+  s = green()
+  drive(s, 200, build_sm())
+  no_lift(s, "disengaged", 60, 1.)
+  assert s.red
+  no_lift(s, way, 22, .35)
+  assert drive(s, 1, build_sm(conf=.24))[0] == 0. and c.CONF_RED < s.conf.x < c.CONF_RED_END
+
+
+@WAYS
+@pytest.mark.parametrize("hand_over", [False, True])
+def test_red_while_the_assist_rests_is_not_forgotten(way, hand_over):
+  """Neon 1.3: from the ball alone, or because the other model takes over."""
+  s = green()
+  drive(s, 200, big_sm())
+  no_lift(s, way, 1 if hand_over else 40, .05, big=not hand_over)
+  s.conf.x = .22
+  assert drive(s, 1, big_sm(not hand_over, .22, .22))[0] == 0. and s.red
+
+
+@WAYS
+def test_green_while_the_assist_rests_ends_red(way):
+  """Neon 1.4: the other way round."""
+  s = SetSpeedShadow(DT)
+  drive(s, 1, build_sm(conf=0.))
+  assert s.red
+  no_lift(s, way, 60, .95)
+  s.conf.x = .24
+  assert drive(s, 1, build_sm(conf=.24))[0] > 0. and not s.red
+
+
 @pytest.mark.parametrize("sm_kw, kw, step", [
   ({}, {"a_model": -0.3}, 1.), ({"plan_v": 15.}, {}, 1.), ({"lead": (20., -6.)}, {}, 1.), ({"should_stop": True}, {}, 1.),
   ({"lane_change": True}, {}, c.LIFT_FALL * DT), ({}, {"a_mpc": 0.}, c.LIFT_FALL * DT), ({}, {"on": False}, c.LIFT_FALL * DT)])
-def test_every_other_reason_keeps_its_fast_end_in_amber(sm_kw, kw, step):
+@pytest.mark.parametrize("conf", [0.3, 0.1])
+def test_every_other_reason_keeps_its_fast_end_in_amber_and_red(monkeypatch, sm_kw, kw, step, conf):
+  monkeypatch.setattr(c, "RED_FALL", 1.)   # slower than all of them
   s = green()
   top = drive(s, 200, build_sm())[-1]
-  s.conf.x = 0.3
-  assert drive(s, 1, build_sm(conf=0.3, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
+  s.conf.x = conf
+  assert drive(s, 1, build_sm(conf=conf, **sm_kw), **kw)[0] == pytest.approx(max(0., top - step))
 
 
 @pytest.mark.parametrize("field", ["brakeDisengageProbs", "steerOverrideProbs"])
@@ -736,7 +803,7 @@ def test_unknown_confidence_is_an_invalid_input(probs, field):
   assert c.model_confidence(sm['modelV2'].meta.disengagePredictions) is None
   s = green()
   assert drive(s, 200, build_sm())[-1] > 0.4
-  assert drive(s, 1, sm)[0] == 0. and s.why == "invalid" and s.conf.x == 0.
+  assert drive(s, 1, sm)[0] == 0. and s.why == "invalid" and s.conf.x == 0. and s.red
   assert not drive(s, 3, build_sm()).any()                             # one bad frame: the ball has to leave red again first
 
 
@@ -773,7 +840,7 @@ def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, bi
 def test_no_known_confidence_of_the_big_model_is_no_lift_and_logged_once(monkeypatch, bad):
   lines, s = said(monkeypatch), green()
   top = drive(s, 200, big_sm())[-1]
-  assert top > 0.4 and not drive(s, 50, big_sm(**bad)).any() and s.why == "invalid" and s.conf.x == 0.
+  assert top > 0.4 and not drive(s, 50, big_sm(**bad)).any() and s.why == "invalid" and s.conf.x == 0. and s.red
   assert len(lines) == 1 and "unknown" in lines[0] and s.status()["src"] == "unknown"
   back = drive(s, 200, big_sm())
   assert not back[:3].any() and back[3] > 0. and back[-1] == pytest.approx(top) and len(lines) == 2, "the ball has to leave red again first"
