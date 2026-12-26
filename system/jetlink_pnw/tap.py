@@ -88,6 +88,8 @@ class FrameTap:
     if self.early.done != frame_id:
       self.send_late(model, inputs, frame_id, v_ego, action)
     self.switch.look(answer, frame_id, v_ego, action, self.early)
+    if self.switch.dead and not self.early.dead:   # nobody uses or logs the early way any more
+      self.early.stop("the switch test ended", error=False)
 
   def send_late(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
     if self.sock is None:

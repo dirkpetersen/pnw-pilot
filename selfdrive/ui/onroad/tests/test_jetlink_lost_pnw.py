@@ -132,6 +132,46 @@ def test_a_sign_that_began_late_is_shown_to_its_end(world):
   assert world.frames(1000) >= 4 * FPS - 2 and world.lines == []
 
 
+@pytest.mark.parametrize("away", [19, 3600])
+def test_the_rest_of_an_old_sign_does_not_come_back(world, away):
+  """Review 3, finding 2: half a second of it, then the settings, an alert or the next drive."""
+  J.tell_lost(drove=True)
+  assert world.frames(15) >= 10
+  world.sign.covered = True
+  world.frames(1)
+  world.sign.covered = False
+  world.now[0] += away
+  assert world.frames(1000) == 0 and world.lines == []
+
+
+def test_nothing_later_than_19_s_after_the_loss(world):
+  J.tell_lost(drove=True)
+  start = world.now[0]
+  world.frames(10)
+  world.sign.covered = True
+  world.frames(round(17.5 * FPS))
+  world.sign.covered = False
+  assert 0 < world.frames(1000) <= 1.1 * FPS
+  assert L.OLD_S + L.SHOW_S == 19 and world.now[0] > start + 19 and not world.sign.active()
+
+
+@pytest.mark.parametrize("before", [.03, .06, .11])
+def test_a_first_frame_at_the_edge_does_not_flicker(world, before):
+  J.tell_lost(drove=True)
+  world.sign.covered = True
+  world.frames(round((L.OLD_S - 1) * FPS))
+  world.now[0] = world.sign._id * 1e-9 + L.OLD_S - before - 1 / FPS
+  world.sign.covered = False
+  assert world.frames(1000) >= 4 * FPS - 4 and world.lines == []
+
+
+def test_a_new_loss_during_a_sign_starts_again(world):
+  J.tell_lost(drove=True)
+  world.frames(3 * FPS)
+  J.tell_lost(drove=True)
+  assert world.frames(1000) >= 4 * FPS - 2
+
+
 def test_a_file_that_cannot_be_read_is_logged_once(world):
   J.LOST.mkdir()
   assert world.frames(200) == 0 and len(world.lines) == 1

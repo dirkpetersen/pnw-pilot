@@ -47,6 +47,8 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       return "the truck is not in Park, or carState is gone"
     if not J.link_is_up():
       return "no link to the computer"
+    if gone := [s for s in ("modelV2", "driverStateV2", "customReserved8") if not sm.alive[s]]:
+      return f"FAIL: no more {' and '.join(gone)}"
     if time.monotonic() < settled:
       continue
     if sm.updated["modelV2"]:
@@ -96,10 +98,10 @@ def main() -> int:
   args = p.parse_args()
   sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8"])
   end = time.monotonic() + START_WAIT_S
-  while not sm.seen["customReserved8"] and time.monotonic() < end:
+  while not all(sm.seen.values()) and time.monotonic() < end:
     sm.update(100)
-  if not sm.seen["customReserved8"]:
-    print("STOP: no customReserved8. Are Jetlink and JetlinkSwitchTest ON, and is the truck on?")
+  if not all(sm.seen.values()):
+    print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest ON, and is the truck on?")
     return 1
   keys = ("small", "out", "ids", "dm", "choice", "same frame", "in time", "submit", "warp", "copy", "handed")
   results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
@@ -116,7 +118,10 @@ def main() -> int:
     OFF.unlink(missing_ok=True)
   report("LATE copy, as today", results[False])
   report("EARLY hand-over", results[True])
-  if why is None and results[True]["small"] and not results[True]["warp"]:
+  empty = [f"{'EARLY' if early else 'LATE'} {k}" for early, got in results.items() for k in ("small", "dm", "choice") if not got[k]]
+  if why is None and empty:
+    why = f"FAIL: no data for {', '.join(empty)}"
+  if why is None and not results[True]["warp"]:
     why = f"no frame was handed over early: the warp is not ready at {START_S * 1e3:.0f} ms, or the early hand-over stopped (see the log)"
   print(f"\nSTOPPED EARLY: {why}. The numbers above are not complete." if why else "\nAges count from the frame's arrival. Done.")
   return 1 if why else 0

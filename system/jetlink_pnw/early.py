@@ -25,7 +25,8 @@ def switch_off() -> None:
 
 def switched_off() -> bool:
   try:
-    return 0 <= time.monotonic_ns() - OFF.stat().st_mtime_ns < OFF_S * 1e9
+    written = OFF.stat().st_mtime_ns   # before the clock: the script can write it between the two
+    return 0 <= time.monotonic_ns() - written < OFF_S * 1e9
   except FileNotFoundError:
     return False
 

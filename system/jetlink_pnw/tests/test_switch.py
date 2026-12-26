@@ -270,6 +270,19 @@ def test_a_real_loss_right_after_a_practice_fault_is_told_in_time(fault, held):
   assert len(r.told) == 1 and r.told[0] - at <= S.LOST_FRAMES + 2
 
 
+def test_a_link_that_loses_every_second_frame_is_told():
+  """Review 3, finding 3: it changed to the small model for good and said nothing."""
+  r = Told().go(S.GOOD_FRAMES, age=0)
+  r.go(200, age=0, every=2)
+  fell = next(n for n, (big, _) in enumerate(r.said) if n > S.GOOD_FRAMES and not big) + 1001
+  assert len(r.told) == 1 and 0 < r.told[0] - fell <= 2 * S.LOST_FRAMES + 2
+
+
+def test_an_answer_from_the_future_is_refused():
+  r = Road().to_big().go(made_ns=10**15)
+  assert not r.c.big and r.c.reason == "no answer in time"
+
+
 def test_a_loss_with_no_answer_object():
   r = Told().to_big()
   r.answer = None
@@ -296,6 +309,7 @@ def test_the_file_for_the_sign_and_the_tone(monkeypatch, error):
       assert t.choice.big and J.lost() is None
       if error:
         monkeypatch.setattr(t, "log", lambda *a: 1 / 0)
+    t.take()   # the clock
     t.look(m.to_bytes() if frame < 10 or error else None, frame, 20., small, None)
   assert J.lost() is not None and J.lost()[1] is False and t.dead == error
 
@@ -788,6 +802,25 @@ def test_no_early_copy_when_nobody_wants_it(early, why):
     assert [("switched off" in line, "on again" in line) for line in early.logs if "early hand-over" in line] == [(True, False), (False, True)], "never silent"
 
 
+def test_the_early_way_ends_with_the_test(early):
+  """Review 3, finding 1: it went on in front of modelV2, without a log."""
+  assert early.frame(1)["sent"] < .01
+  early.tap.switch.stop("a test", error=False)
+  early.frame(2)
+  assert early.tap.early.dead and early.model.run_warp.__name__ == "run_warp", "and its wrappers are gone"
+  assert early.frame(3)["sent"] > .035 and early.sent[-1].smallAcceleration == .5, "the late copy, as without the test"
+  assert len([line for line in early.logs if "no early hand-over" in line]) == 1
+
+
+def test_the_off_file_written_between_the_two_reads(early, monkeypatch):
+  """Review 3, finding 4."""
+  def stat():
+    early.now += .001
+    return SimpleNamespace(st_mtime_ns=int(early.now * 1e9))
+  monkeypatch.setattr(E, "OFF", SimpleNamespace(stat=stat))
+  assert E.switched_off()
+
+
 def test_copies_that_are_given_up_end_it(early, monkeypatch):
   """Review finding 2: each cost 5 ms before modelV2, and none was counted."""
   monkeypatch.setattr(early.tap, "copy", lambda frame, deadline: early.now >= early.t0 + .035)
@@ -947,7 +980,7 @@ def test_the_late_copy_does_not_make_the_answer_older(monkeypatch):
 
 class ParkedTruck(dict):
   """The messages for measure_early.py. The first customReserved8 comes after `first` updates."""
-  gear, stop_at, first, miss = "park", None, 0, 0
+  gear, stop_at, first, miss, gone, silent = "park", None, 0, 0, "", ""
 
   def __init__(self, services):
     super().__init__({s: getattr(messaging.new_message(s), s) for s in services})
@@ -960,7 +993,12 @@ class ParkedTruck(dict):
   def update(self, timeout):
     time.sleep(.001)
     self.n += 1
-    self.seen["customReserved8"] = self.n > self.first
+    self.seen = dict.fromkeys(self.seen, True) | {"customReserved8": self.n > self.first}
+    if self.gone and sum(not off for off in self.offs) > 3:   # it stops in the first EARLY block
+      self.alive = self.alive | {self.gone: False}
+      self.updated = self.updated | {self.gone: False}
+    if self.silent:
+      self.updated = self.updated | {self.silent: False}
     self["modelV2"].frameId += 1
     self.offs.append(E.switched_off())
     r = self["customReserved8"]
@@ -1008,5 +1046,33 @@ def test_the_script_waits_for_the_first_message(parked):
 
 
 def test_the_script_fails_when_the_early_way_ends_in_the_middle(parked):
-  code, out, _ = parked(stop_at=20)
+  code, out, _ = parked(stop_at=3)
   assert code == 1 and "FAIL" in out and "Done" not in out
+
+
+@pytest.mark.parametrize("service", ["modelV2", "driverStateV2", "customReserved8"])
+def test_the_script_fails_when_a_message_stops_or_gives_no_data(parked, service):
+  """Review 3, finding 5: it said Done."""
+  code, out, _ = parked(gone=service)
+  assert code == 1 and f"FAIL: no more {service}" in out and "Done" not in out
+  code, out, _ = parked(silent=service)
+  assert code == 1 and "FAIL: no data for LATE" in out and "Done" not in out
+
+
+def test_the_script_fails_without_an_early_block(parked, monkeypatch):
+  monkeypatch.setattr(sys, "argv", ["x", "--block", ".05", "--blocks", "1"])
+  code, out, _ = parked()
+  assert code == 1 and "EARLY small" in out
+
+
+# -- the words -------------------------------------------------------------------------------
+
+def test_the_texts_are_true():
+  """Review 3, finding 7."""
+  from openpilot.cereal import custom
+  from openpilot.selfdrive.ui.layouts.settings.toggles import DESCRIPTIONS
+  text = DESCRIPTIONS["JetlinkSwitchTest"]
+  assert "PRACTICE" in text and "tone" in text and "notice nothing" not in text
+  last = max(f.proto.ordinal.explicit for f in custom.CustomReserved8.schema.fields.values())
+  with open(os.path.join(BASEDIR, "docs/pnw/CAPNP-FORK-ORDINALS.md")) as f:
+    assert f"`CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @{last}:" in f.read()

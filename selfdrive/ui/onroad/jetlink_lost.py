@@ -32,6 +32,7 @@ class JetlinkLostRenderer(Widget):
     self._read_at = -1e9
     self._id = 0               # of the last loss that was seen; its time
     self._left = 0.0           # seconds still to show
+    self._started = False      # it was on the screen
     self._drawn_at: float | None = None
     self._texts = TEXTS[False]
     self._logged = ""
@@ -43,8 +44,9 @@ class JetlinkLostRenderer(Widget):
 
   def _update_state(self):
     now = time.monotonic()
-    if self._left == SHOW_S and now - self._id * 1e-9 > OLD_S:   # one that began is shown for all of SHOW_S
-      cloudlog.warning("jetlink: the sign for the lost big model was never shown, something else covered it")
+    if self._left > 0 and now - self._id * 1e-9 > OLD_S + (SHOW_S if self._started else 0.0):   # one that began in time may end
+      if not self._started:
+        cloudlog.warning("jetlink: the sign for the lost big model was never shown, something else covered it")
       self._left = 0.0
     if now - self._read_at < REFRESH_S:
       return
@@ -62,6 +64,7 @@ class JetlinkLostRenderer(Widget):
       self._id, drove = got
       self._texts = TEXTS[drove]
       self._left = SHOW_S if age <= OLD_S * 1e9 else 0.0   # else from an earlier drive
+      self._started = False
 
   def _render(self, rect: rl.Rectangle):
     if self._left <= 0:
@@ -69,6 +72,7 @@ class JetlinkLostRenderer(Widget):
     if self.covered or ui_state.sm["selfdriveState"].alertSize != AlertSize.none:
       self._drawn_at = None
       return
+    self._started = True
     now = time.monotonic()
     if self._drawn_at is not None:
       self._left -= min(now - self._drawn_at, REFRESH_S)

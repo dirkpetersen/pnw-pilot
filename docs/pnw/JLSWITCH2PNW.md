@@ -74,10 +74,11 @@ real and counts. Do not touch the cable while driving.
 A black box with a flashing orange border (1.5 Hz, 4 s): "PRACTICE: BIG MODEL LOST / Small model drives as always". One short falling two-tone with it. Orange and
 not red: the driver need not do anything.
 
-- When: more than 0.5 s without a good answer after the big model "drove", or giving up. A shorter gap also changes to the small model, for 2 s, and is only logged.
+- When: more than 0.5 s of frames in all without a new good answer after the big model "drove", or giving up. So a link that loses every second frame is told too.
+  A shorter gap also changes to the small model, for 2 s, and is only logged.
 - How often: practice faults once in 5 minutes, a real loss once in 30 s; one that comes sooner is told when it still lasts then. The big model's return is told by nothing.
 - Order: an openpilot alert, then the speed-limit warning and the police, then this sign, then the price box. A covered sign waits up to 15 s; one that
-  was never shown is in the log.
+  was never shown is in the log. Nothing of it is on the screen later than 19 s after the loss.
 - The tone is silent while an openpilot sound plays, and an openpilot sound ends it. It is as loud as openpilot's own sounds. Any fault in it is logged once and ends the tone only.
 - modeld writes `/dev/shm/pnw_jetlink_lost` (rule: `Loss` in `switch.py`); the screen (`jetlink_lost.py`) and `soundd` read it 5 times a second. Toggle OFF: no file.
 
@@ -114,7 +115,7 @@ A step up is never over 0.15 m/s2. The steps down are more braking, which is not
 
 1. Computer connected as in JETLINK2PNW.md, both toggles ON, truck on, in Park. The row must say "the big model runs".
 2. Run `python3 -m openpilot.system.jetlink_pnw.measure_early` (openpilot's Python and `PYTHONPATH`; 4 minutes). It turns the early way off and on every 30 s, and ends with FAIL when
-   modeld gives the early way up. A killed script leaves nothing: its file is valid for 2 s only.
+   modeld gives the early way up, when one of the three messages stops, or when there is no data. A killed script leaves nothing: its file is valid for 2 s only.
 
 | Pass | Limit |
 |---|---|

@@ -152,8 +152,9 @@ DESCRIPTIONS = {
   # jlswitch2pnw: opt-IN
   "JetlinkSwitchTest": tr_noop(
     "Test only, works only with Jetlink ON: practice the change between the big model and the model on the comma, and log which one would " +
-    "drive. The model on the comma drives as always. About once a minute the answers of the big model are held back or wrong on purpose; " +
-    "you notice nothing of it. F-150 Lightning only, and it can be switched only in Park."
+    "drive. The model on the comma drives as always. About once a minute the answers of the big model are held back or wrong on purpose. " +
+    "Now and then a sign that starts with PRACTICE and a short tone come with it; " +
+    "you need not do anything. F-150 Lightning only, and it can be switched only in Park."
   ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
