@@ -15,25 +15,6 @@ class PublishState:
     self.prev_brake_5ms2_probs = np.zeros(ModelConstants.FCW_5MS2_PROBS_WIDTH, dtype=np.float32)
     self.prev_brake_3ms2_probs = np.zeros(ModelConstants.FCW_3MS2_PROBS_WIDTH, dtype=np.float32)
 
-META_EXPECTED = {'ENGAGED': 1} | \
-  {k: len(ModelConstants.META_T_IDXS) for k in ('GAS_DISENGAGE', 'BRAKE_DISENGAGE', 'STEER_OVERRIDE', 'HARD_BRAKE_3', 'HARD_BRAKE_4',
-                                                'HARD_BRAKE_5')} | \
-  {k: len(ModelConstants.META_T_IDXS) + 1 for k in ('GAS_PRESS', 'BRAKE_PRESS')}
-
-
-def check_meta_slices(output_slices: dict) -> None:
-  """scarab2pnw: each Meta slice fill_model_msg reads must be full for the loaded model. numpy gives [] for a slice past
-  the end, and the planner then reads gasPressProbs as missing (allow_throttle True) with no error."""
-  meta = output_slices.get('meta')
-  if meta is None:
-    raise RuntimeError("modeld: the model has no 'meta' output")
-  width = meta.stop - meta.start
-  for name, n in META_EXPECTED.items():
-    got = len(range(width)[getattr(Meta, name)])
-    if got != n:
-      raise RuntimeError(f"modeld: meta.{name} has {got} values for this model, expected {n} (meta width {width})")
-
-
 def fill_xyzt(builder, t, x, y, z, x_std=None, y_std=None, z_std=None):
   builder.t = t
   builder.x = x.tolist()

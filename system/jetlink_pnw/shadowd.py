@@ -11,9 +11,9 @@ from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.fill_model_msg import PublishState, check_meta_slices, fill_model_msg
+from openpilot.selfdrive.modeld.constants import Plan
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.switch import ANSWERS, Practice
+from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
@@ -29,7 +29,6 @@ NO_FRAMES = "no frames, modeld is too late or gave up"
 class Shadow:
   """The big model on one link."""
   def __init__(self, client, spec, face):
-    check_meta_slices(spec.output_slices)   # as modeld: a model that is too narrow would give empty lists, and the planner then always allows gas
     self.client, self.spec, self.face = client, spec, face
     self.parser = face.parser()
     self.packed = np.zeros(spec.packed_nelem, np.float32)
@@ -42,9 +41,8 @@ class Shadow:
     self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
     self.path = True     # put the path into the log
-    self.whole = False   # jlswitch2pnw: fill a modelV2 for modeld, into model
-    self.model = b""
-    self.publish_state = PublishState()
+    self.choosing = False   # jlswitch2pnw: modeld chooses between the models, it needs every answer
+    self.rates: list[float] = []   # customReserved7.path
     self.longest = 0.0   # round trip in ms, since the last message that was logged
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
@@ -70,7 +68,9 @@ class Shadow:
     self.inputs["action_t"][:] = list(f.actionT)
     if self.history == 0:
       self.prev_action = log.ModelDataV2.Action()
-    raw, start, self.model = None, time.perf_counter(), b""
+    if np.isfinite(f.steeredCurvature):   # as modeld for the small model. At a standstill this is the answer: turned wheels are no difference
+      self.prev_action.desiredCurvature = f.steeredCurvature
+    raw, start = None, time.perf_counter()
     try:
       raw = self.client.infer(f.frame, self.packed, f.frameId, reset=self.history == 0)
     except NotFinite:
@@ -95,27 +95,15 @@ class Shadow:
     """The model's answer into `out`, or False when it is not finite."""
     outputs = self.parser.parse_outputs({k: raw[np.newaxis, v] for k, v in self.spec.output_slices.items()})
     action = self.face.get_action_from_model(outputs, self.prev_action, f.actionT[0], f.actionT[1], f.vEgo)
-    path = outputs["plan"][0][:, [0, 1, 3]]
-    if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, path.sum()]).all():
+    plan = outputs["plan"][0]
+    if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, plan.sum()]).all():
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
-    if self.whole and not self.fill(out, outputs, action, f.frameId):
-      return False
+    self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
     if self.path:
-      out.bigX, out.bigY, out.bigV = path.T.tolist()
-    return True
-
-  def fill(self, out, outputs, action, frame_id: int) -> bool:
-    """The big model's own modelV2, with modeld's code. modeld puts in what belongs to its frame (switch.whole())."""
-    start = time.perf_counter()
-    if not all(np.isfinite(v).all() for k, v in outputs.items() if k != "hidden_state"):
-      return False
-    msg = messaging.new_message("modelV2")
-    fill_model_msg(msg, outputs, action, self.publish_state, frame_id, frame_id, frame_id, 0., 0, 0., True)
-    self.model = msg.to_bytes()
-    out.fillMs = (time.perf_counter() - start) * 1e3
+      out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
     return True
 
 
@@ -133,7 +121,6 @@ def serve(shadow: Shadow, sock, pm) -> None:
   try:
     answer(shadow, sock, pm)
   except LinkError as e:
-    shadow.model = b""   # of the last good answer, when a ping failed
     lost = messaging.new_message("customReserved15", valid=True)
     lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
                              "bad": shadow.bad, "maxRoundTripMs": shadow.longest}
@@ -143,11 +130,11 @@ def serve(shadow: Shadow, sock, pm) -> None:
 
 def send(shadow: Shadow, pm, msg) -> None:
   """To modeld first, when it chooses."""
-  if shadow.whole:
+  if shadow.choosing:
     both = messaging.new_message(ANSWERS, valid=True)
     both.logMonoTime = msg.logMonoTime   # when the answer was complete
     both.customReserved7.answer = msg.customReserved15
-    both.customReserved7.model = shadow.model
+    both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
     pm.send(ANSWERS, both)
   pm.send("customReserved15", msg)
 
@@ -155,7 +142,7 @@ def send(shadow: Shadow, pm, msg) -> None:
 def answer(shadow: Shadow, sock, pm) -> None:
   params = Params()   # jlswitch2pnw
   drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
-  every = shadow.whole = drives or test   # modeld needs each answer
+  every = shadow.choosing = drives or test
   practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
   answers, said, silent = 0, None, False
   while True:

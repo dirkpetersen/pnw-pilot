@@ -84,10 +84,10 @@ disjoint key space (below), and only the wire changes.
     (`services.py`: `radarStatePnw (True, 20., 5)`). See `RADAR-VISION-FALLBACK.md`.
   - `CustomReserved15` (service `customReserved15`, jetlink2pnw, 2026-12-25) = @0 to @16: `jetlink_shadowd`'s log of what the
     big model would do, beside the small model. `CustomReserved16` (service `customReserved16`, not logged) = @0 to @9: the frame from
-    modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 to @20 to
-    `CustomReserved15` and @9 to `CustomReserved16`.
-  - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @40: modeld's log of the choice between the two models.
-    `CustomReserved7` (service `customReserved7`, not logged) = @0 and @1: each answer with the big model's whole `modelV2`, from
+    modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 to @19 to
+    `CustomReserved15` and @9 and @10 to `CustomReserved16`.
+  - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @41: modeld's log of the choice between the two models.
+    `CustomReserved7` (service `customReserved7`, not logged) = @0 and @1: each answer with the near path of the big model, from
     `jetlink_shadowd` to modeld. See `JLSWITCH2PNW.md`.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-25
+updated: 2026-12-26
 status: branch jlswitch2pnw (dry run) and jlswitch2pnw-drive (the big model drives), never run on a comma
 ---
 
@@ -29,7 +29,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
    and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is missing, late, outside the limits or on a
    rail starts the 2 s from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
-5. One model fills the whole `modelV2`, as in comma's modeld. What always stays with the small model is in [Which parts](#which-parts-come-from-the-big-model).
+5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`, each behind a rail. All the rest of `modelV2` is always the small model's:
+   [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
    answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
    camerad has started again and modeld forgets the answers.
@@ -64,7 +65,7 @@ Read on 2026-12-25 after a fetch:
 
 | Part | From | What |
 |---|---|---|
-| wait for the answer, one model for a whole frame, `modelV2` made with `fill_model_msg()`, `drivingModelData` made from it, small model on any error | `commaai/openpilot` master `8acf04083f`, `selfdrive/modeld/modeld.py`, `run()` and the publish part | used, with the differences below |
+| wait for the answer, `drivingModelData` made from the message that drives, small model on any error | `commaai/openpilot` master `8acf04083f`, `selfdrive/modeld/modeld.py`, `run()` and the publish part | used, with the differences below |
 | wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used as it is |
 
 Where we differ from comma, and why:
@@ -72,8 +73,7 @@ Where we differ from comma, and why:
 - A frame number for each answer: comma's and Jetlink's model run inside modeld, so an answer cannot belong to another frame. Ours come from another process.
 - 46 ms instead of up to 3 s: our small model has its answer already, so a longer wait only makes `modelV2` late.
 - No soft disable and no frame without `modelV2` at a change: comma's small model starts cold, ours is warm.
-- `cameraOdometry` and the leads always come from the small model: calibration and the collision warning must not change their source while driving.
-- The big model's `modelV2` is filled in `jetlink_shadowd`, with modeld's own code, and copied in modeld: modeld never calculates for the link.
+- Only the action and the near path come from the big model, not the whole message: see [Which parts](#which-parts-come-from-the-big-model).
 - The desire and the lane change come from the small model: modeld's `DesireHelper` must not get another model in the middle of one.
 - Limits around the small model and a fade: the two models run side by side here, so a wrong answer can be seen. comma has nothing to compare with.
 
@@ -108,8 +108,8 @@ A black box with a flashing orange border (1.5 Hz, 4 s): "PRACTICE: BIG MODEL LO
 not red: the driver need not do anything. With the driving mode it says "BIG MODEL LOST / Small model drives", also when the big model refuses before it
 ever drove; the reason is in the Status line of "Big Model Drives".
 
-- When: more than 0.5 s in all without a usable answer after the big model "drove", or the big model is out for 6 s, whatever the reason, or 1 s on a rail (also when it is out already), or giving up. A shorter
-  outage is only logged. One that began with a practice fault stays practice until the big model is back. But when more than 0.5 s is missing
+- When: more than 0.5 s in all without a usable answer after the big model "drove" (a frame that is "too far" counts the same), or the big model is out for 6 s, whatever the reason, or 1 s on a
+  rail, or giving up. A turn signal, a lane change, a `carState` that is not valid and "too far" at low speed stop the clock of the 6 s and do not set it back. A shorter outage is only logged. One that began with a practice fault stays practice until the big model is back. But when more than 0.5 s is missing
   outside the fault's own time, or the big model is out for 6 s after it, it is told as a real one, also when the practice sign was shown before.
 - How often: practice faults once in 5 minutes, a real loss once in 30 s; one that comes sooner is told when it still lasts then. The big model's return is told by nothing.
 - Order: an openpilot alert, then the speed-limit warning and the police, then this sign, then the price box. A covered sign waits up to 15 s; one that
@@ -127,16 +127,15 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `big`, `reason`, `practice` | who would drive, and why |
 | `jumpLatAccel` / `fadedLatAccel`, `jumpAccel` / `fadedAccel` | the step at a change, without and with the fade |
 | `sinceGoodMs` | last new good answer to the change: 50 ms, or 250 when answers did not come |
-| `switchMs` | time the choice takes from modeld. 0.26 ms (50 %), 0.35 ms (99 %) on the comma in Park, before the whole message was copied |
+| `switchMs` | time the choice takes from modeld. 0.26 ms (50 %), 0.35 ms (99 %) on the comma in Park, an older version |
 | the last message | when the switch ends, one more message goes out with `reason` "gave up: ...", `waits`, `earlyStopped` and the times of that frame |
 | `reason` "gave up: ..." | too many changes (it tries again); too slow, no more frames, frames too late, wait too late (for the rest of the drive) |
 | `waitMs` | the part of it before `modelV2`, without the wait for the answer |
-| `answerWaitMs`, `waitEndMs`, `waits` | the wait for the answer, the longest since the message before; its latest end after the camera's end of frame; false: it ended too late too often |
+| `answerWaitMs`, `waitEndMs`, `waits`, `waitPossible` | the wait for the answer, the longest since the message before; its latest end after the camera's end of frame; `waits` false: it ended too late too often. `waitPossible` with 0 ms: each answer was there already |
 | `reused`, `heldByAge` | how many frames used the last answer again, and how old it was: 1, 2, 3 or 4 frames |
 | `gapFrames`, `gapOpen`, `gapReason` | every gap in the answers: length and cause (frame not handed over early, answer late, link) |
 | `droveWithoutPause` | dry run: as `drove`, but nothing ever gives up. The difference is what the 10 minute pause costs |
 | `pathLatAccel` | how far the two models' paths are apart to the side in the first 0.8 s, m/s2. Over 0.5: the small model drives |
-| `fillMs` in `customReserved15` | the time to fill the big model's `modelV2`: 0.3 ms on the laptop |
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
@@ -184,8 +183,9 @@ Where openpilot drove, the truck followed the small model and the car in front, 
 1. Computer connected as in JETLINK2PNW.md, both toggles ON, truck on, in Park. The row must say "the big model runs".
 2. Run `python3 -m openpilot.system.jetlink_pnw.measure_early` (openpilot's Python and `PYTHONPATH`; 4 minutes). It turns the early way off and on every 30 s, and ends with FAIL when
    modeld gives anything up (it waits for one message after the end of each block), when one of the three messages stops, or when a series is empty, also the answers that can be used. "Done"
-   is no pass: compare the numbers with the table. It prints how often the small model came back: each change to a LATE block counts as a loss, so in a dry run "too many changes" is
-   normal and no FAIL. **A dry run does not copy the big model's message into `modelV2`.** Run it a second time with `JetlinkDrive` ON, in Park, before the first drive. A killed script leaves nothing: its file is valid for 2 s only.
+   is no pass: compare the numbers with the table. It prints how often the small model came back as a loss: none is normal. Its own changes to the LATE blocks do
+   not count in Park (`reason` "turn signal, lane change, or a measurement in Park"), so modeld does not give up because of them; in any other gear each one counts. The sign "BIG MODEL LOST" can come in
+   a LATE block, because the answers really are late there. **A dry run does not write the big model's values into `modelV2`.** Run it a second time with `JetlinkDrive` ON, in Park, before the first drive. A killed script leaves nothing: its file is valid for 2 s only.
 
 | Pass | Limit |
 |---|---|
@@ -201,8 +201,7 @@ If one fails, do not drive with this toggle ON.
 
 ### Measured in Park
 
-**Park, 45 s and 2 minutes, 2026-12-25, not on the road.** Laptop on USB 3 with nothing else running on it. The comma had the dry run without the wait and without the whole
-message. Milliseconds, 99 % (50 % in brackets):
+**Park, 45 s and 2 minutes, 2026-12-25, not on the road.** Laptop on USB 3 with nothing else running on it. The comma had an older dry run without the wait. Milliseconds, 99 % (50 % in brackets):
 
 | | late copy | early hand-over |
 |---|---|---|
@@ -247,31 +246,39 @@ Same rules as the first shadow drive. 30 minutes, known road, daylight. Nothing 
 
 Toggle "Jetlink: Big Model Drives (Test)", param `JetlinkDrive`, default OFF, Lightning only, with a confirmation, only in Park with openpilot off. It needs `Jetlink`
 ON: without it the row is grey, with the reason. Owner decision of 2026-12-25. Never run on a comma yet. The row has its own Status line: who drives, and why the small
-model does. When the big model refuses (too slow, an error, too many changes), the JL mark is orange.
+model does. When the big model refuses (too slow, an error, too many changes), or is
+refused for more than 10 s for one of the other reasons, also before it ever drove, the JL mark is orange, the Status line shows the true reason, and the log has one line for each reason. A lane change or a turn signal is no such reason.
 **Each change of `Jetlink`, OFF or ON, switches `JetlinkDrive` OFF first**, so a value that is still stored never drives without a new confirmation. After the confirmation the row looks
 again at `Jetlink`, the car and Park. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
 time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, it is dead, or it cannot tell", and without frames "no frames, modeld is too late or gave up".
+
+A dialog that was opened in Park is closed as Cancel when the car leaves Park or openpilot engages (`selfdrive/ui/layouts/main.py`, for every `ConfirmDialog` of the screen): on this screen it
+would hide the driving view and its alerts. One that the driver opens after that stays.
 
 Panda, controls and all limits are unchanged.
 
 ### Which parts come from the big model
 
-`jetlink_shadowd` fills a `modelV2` with modeld's own code and sends it with the answer in one message (`customReserved7`, not logged), so the parts cannot come from two frames.
-modeld takes from it (`WHOLE` in `switch.py`):
+Only what has a rail. `jetlink_shadowd` sends the 10 points with the answer in one message (`customReserved7`, not logged), so the parts cannot come from two frames.
 
 | Big model | Small model, always |
 |---|---|
-| `position`, `velocity`, `acceleration`, `orientation`, `orientationRate` | `leadsV3` |
-| `laneLines` and `roadEdges` with probabilities and errors | `desireState`, `desirePrediction`, `laneChangeState`, `laneChangeDirection` |
-| `confidence`, `engagedProb`, `disengagePredictions` | `hardBrakePredicted` (collision warning), `cameraOdometry`, driver monitoring |
-| `action`, with the fade and the rails | frame numbers and times, also when an answer is held |
+| `action` (curvature, acceleration, stop), with the fade and the rails | everything else in `modelV2`: `leadsV3`, `position`, `velocity`, `acceleration`, `orientation`, lane lines, road edges, `meta`, `confidence`, frame numbers and times |
+| `orientationRate.z` at the first 10 points (to 0.79 s), with the same fade | `orientationRate.x` and `.y`, and `.z` from point 11 on |
+| | `cameraOdometry`, driver monitoring, the desire and the lane change |
 
-Every number must be finite (looked at in `jetlink_shadowd`), every list that is taken must have its exact length (looked at in modeld), and the frame number must be the answer's. Else there
-is no answer: the small model drives. An empty `gasPressProbs` would be no error to the planner, it would then always allow gas. A model whose `meta` is too narrow for modeld's code is refused
-when the link comes up, with the reason in the Jetlink row (`check_meta_slices()`, as for the small model). An error in `drivingModelData`, which is made from the message, ends the big model and not modeld.
-Without the big model, `modelV2` is the small model's to the last byte. An error while copying gives the whole small message back.
-The whole choice with the check and the copy takes 0.20 ms on the laptop (50 %), before `modelV2` (dry run: 0.16); on the comma it is **not measured**, the limit is 1 ms. A `modelV2` of the big model is 15 KB in place of 8
-(the replaced lists stay in it as zeros, which the log compresses).
+**We deviate here from comma, BluePilot and zoompilot.** They use the whole message of the big model, with its own leads: they have one model at a time, so its parts fit together. Here the small model always runs beside
+it and is the reference for the rails and the source of the leads. The parts of one message belong together: `radard` subtracts `velocity.x[0]` from the speed of the model's leads, so the big model's `velocity`
+with the small model's leads would give a wrong lead speed. And lane lines, `velocity` and `meta` of the big model have no rail: an empty or wrong `gasPressProbs` changes what the planner may do. So leads, lane
+centering, road edges, VTSC speed, `allow_throttle` and the planner get exactly what they get without Jetlink. The price: less of the big model arrives (see [How much](#how-much-of-its-steering-arrives)).
+Read on 2026-12-26 after a fetch: `commaai` master (`modeld` last changed in `be1122d0cb`), BluePilot `bp-dev` `ee70bc08a8`, zoompilot `10c075371`: nothing newer speaks against this.
+
+There is a joint in `orientationRate.z` after the 10th point. Its step is at most the lateral rail, 0.5 m/s2. The Ford steering reads 0.33 s ahead at most (0.7 s for a log value), so never over the joint.
+VTSC, CES and the set speed logic take `|z|` x speed or the curvature over the whole length: they see at most 0.5 m/s2 of difference in the first 0.79 s. The sharp turn alert (3 to 15 m/s) can
+begin or end by it at the lowest speeds; it only shows something. Set Speed Assist only makes its lift shorter by it.
+
+Every number must be finite and there must be exactly 10 points, else there is no answer: the small model drives. Without the big model, `modelV2` is the small model's to the last byte. An error while writing gives
+the small model's values back. The choice before `modelV2` takes 0.06 ms on the laptop (50 %, driving and dry run; 99 % 0.15 to 0.3), before this change 0.14 in the same runs; on the comma it is **not measured**, the limit is 1 ms.
 
 ### The rails
 
@@ -285,17 +292,19 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 | the small model brakes harder than -1.0, or says stop; under 5 m/s: brakes at all | the harder of the two, and stop | the big model can never take real braking away |
 | `shouldStop` of the big model | counts only at 2 m/s or slower | it opens the way to -2 m/s2 past the rail. In 9,016 recorded frames the small model set it only under 0.5 m/s (3,640 frames), and it began at 0.29 m/s or slower. Its braking inside the rails stays |
 
-**To the side nothing is cut:** the action and the path must fit together, so outside the rail the whole small message goes out at that same frame, with the fade.
+**To the side nothing is cut:** the action and the path must fit together, so outside the rail the small model takes over at that same frame, with the fade.
 At 5 m/s or faster this is a loss ("too far"). Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
 (its own `reason`, and the JL mark is not filled). The way back takes the whole 2 s, and both changes fade.
 **The acceleration** is held at its rail and `held` says it. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
-Slower than that the rail only holds. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The fade cannot leave the lateral rail either.
+Slower than that the rail only holds. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
+drives, and in the first frame after the small model was out. There the rail comes before the 3 m/s3 of the fade.
 
 ### When it drives
 
 - After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
 - Never while a turn signal is on (hazard lights too), in a lane change, or when `carState` is missing. The small model drives for that time; that is no loss and no
   sign, also when the answer to that frame is not there yet, because nobody waits for it. After it the 2 s of good answers start from zero.
+- While openpilot does not steer, the big model's curvature starts from the steered one (`steeredCurvature`), as modeld does it for the small model. So turned wheels in Park are no difference.
 - When the small model gives a bad frame (not finite), modeld sends its last output again for 21 frames, as always. The big model is out from the first of them, nothing is
   handed over early, and the loss is told after 0.5 s. It comes back when the small model's history is full (36 good frames), plus the 2 s.
 - 5 real changes back within 5 minutes: it gives up, the small model drives. After 10 minutes it may try again, at most twice in a drive, after 2 s of good
@@ -307,7 +316,7 @@ Slower than that the rail only holds. But the big model never takes over while a
   Nothing is logged and no file is written before `modelV2` is out.
 - `/dev/shm/pnw_jetlink_drives` goes away at the change itself, is written once a second, and is not believed after 1.5 s: when modeld dies, the mark is wrong for 1.5 s at most.
   The mark and the sign look 5 times a second.
-- An error in the choice gives the small model's message back at that same frame, without a fade. The rails limit that step.
+- An error in the choice gives the small model's values back at that same frame, without a fade. The rails limit that step.
 
 ### Who reads it
 
@@ -315,8 +324,9 @@ Slower than that the rail only holds. But the big model never takes over while a
 |---|---|
 | `controlsd` (curvature), `longitudinal_planner` (acceleration, stop) | what drives, then lane centering and all car limits as always. Without experimental mode the planner does not take the acceleration. With the truck's own cruise control (no Alpha Long) openpilot sends no acceleration at all: then the big model only steers |
 | `selfdrived` | the steering limit alert compares with the published value, which is right |
-| lane centering, Ford steering, lane departure warning | lane lines and path of the model that drives |
-| VTSC, CES, sharp turn, set speed logic | path and speed of the model that drives. At a change they see a step in it; only the action fades |
+| Ford steering | the action and the near path of the model that drives, both with the fade |
+| lane centering, lane departure warning, road edges | the small model's, always |
+| VTSC, CES, sharp turn, set speed logic | speed and the far path of the small model. In the first 0.79 s `orientationRate.z` of the model that drives |
 | CES, set speed logic | read `shouldStop` |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
 | collision warning, leads | the small model's, always. No restart of it is needed |
@@ -326,7 +336,7 @@ Slower than that the rail only holds. But the big model never takes over while a
 The Ford angle steering makes the command from the action **and** from the path of `modelV2` (`orientationRate`), half each. Measured with the real lane centering,
 `clip_curvature` and `LateralAngleExt` on the drive of 2026-12-25, 20 Hz, where the truck was really steered (about 2,550 frames, warp at 8 ms), against the small model alone:
 
-| | only the action from the big model | the whole message |
+| | only the action from the big model | the whole message (**not used any more**) |
 |---|---|---|
 | part of the big model's difference in steering that arrives | 51 % | 56 % |
 | difference of the path angle, 50 % / 99 % / largest, rad | 0.0015 / 0.0088 / 0.0119 | 0.0016 / 0.0089 / 0.0158 |
@@ -335,7 +345,8 @@ The Ford angle steering makes the command from the action **and** from the path 
 | largest step in 50 ms anywhere, m/s2 (small model alone: 0.089) | 0.050 | 0.045 |
 | how often "is the curve getting tighter ahead?" flips (small model alone: 288) | 153 | 218 |
 
-So the whole message brings only a little more of it. In the first 0.3 s, a path says mostly how the car turns **now**, and that is the same in both models.
+Now it is the action and the near path: **not measured on its own.** The Ford steering reads only the near path, but lane centering now gets the small model's path. So it lies near these two columns.
+The whole message brought only a little more of it. In the first 0.3 s, a path says mostly how the car turns **now**, and that is the same in both models.
 The path test (0.5 m/s2): never reached where openpilot steered (largest 0.28, 99 % 0.15), over it in 5.7 % of all frames, each time while the driver steered.
 
 **Limits of this measurement:**
@@ -373,8 +384,7 @@ than once in 5 minutes; any openpilot alert that is not normal; the mark is fill
 
 - Every number on the comma. In Park the processor has less to do than on the road: look at `waitMs` in the log of the first dry run too.
 - MADS alone, on the real loop.
-- Under 0.3 m/s the big model repeats its own last curvature, not the wheel's. The rail holds it within 0.02 1/m of the small model's.
+- Under 0.3 m/s with openpilot engaged the big model repeats its own last curvature. The rail holds it within 0.02 1/m of the small model's.
 - Values that are wrong but inside the rails pass.
-- The path does not fade at a change, only the action does. The largest step from it in the command was 0.13 m/s2 (see above).
 - `jetlink_shadowd` takes the real-time priority away from Jetlink's USB reader, made for a shadow. Now a late answer matters.
 - The computer's heat, power and bursts.

@@ -80,10 +80,9 @@ def test_nothing_that_drives_reads_the_shadow_message():
   assert re.findall(r"\btap\b.*", Path(M.__file__).read_text()) == [
     "tap import FrameTap", "tap = None if demo else jetlink_tap(CP)", "tap is not None:", "tap.arrived(meta_main.timestamp_eof)",
     "tap is not None and model.nonfinite.settled:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest or JetlinkDrive is on",
-    "tap.before(model, inputs, meta_main.frame_id, v_ego)",
+    "tap.before(model, inputs, meta_main.frame_id, v_ego, sm)",
     "tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own",
     "tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)",
-    "tap is None or not tap.give_back(modelv2_send.modelV2, e):",
     "tap is not None:  # last: this frame is out, and nothing comes back from here", "tap.send(model, inputs, meta_main.frame_id, v_ego, action)",
     "tap is not None:  # jlswitch2pnw: the big model ends here too", "tap.bad_frame(meta_main.frame_id, v_ego)"]
 

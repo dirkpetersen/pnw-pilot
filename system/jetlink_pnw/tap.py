@@ -3,7 +3,7 @@ waits for anyone. Only choose() gives something back to modeld, and only with Je
 import os
 import time
 
-from openpilot.cereal import log, messaging
+from openpilot.cereal import car, log, messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -54,6 +54,7 @@ class FrameTap:
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
     self.eof, self.eof_ns = 0.0, 0
     self.delay = float("inf")
+    self.steered = float("nan")   # customReserved16.steeredCurvature
     if self.sock is not None:
       self.start_switch()
 
@@ -93,8 +94,9 @@ class FrameTap:
   def age(self) -> float:
     return time.monotonic() - self.eof - self.delay
 
-  def before(self, model, inputs, frame_id: int, v_ego: float) -> None:
+  def before(self, model, inputs, frame_id: int, v_ego: float, sm) -> None:
     """Right before the small model runs on the frame. Never raises."""
+    self.steered = float("nan") if sm["carControl"].latActive else sm["controlsState"].curvature
     if self.early is not None:
       self.early.before(model, inputs, frame_id, v_ego)
 
@@ -106,17 +108,16 @@ class FrameTap:
     try:
       cs = sm["carState"]
       signal = cs.leftBlinker or cs.rightBlinker or not (sm.alive["carState"] and sm.valid["carState"])   # not known: as if it were on
+      # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
+      signal = signal or self.early.off and cs.gearShifter == car.CarState.GearShifter.park
       return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0)
     except Exception as e:
-      self.switch.give_back(model_v2, e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
+      self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
       return False
-
-  def give_back(self, model_v2, error: Exception) -> bool:
-    """The message that choose() made does not work. True: the small model's is back. send() ends the choice and tells it."""
-    return self.switch is not None and self.switch.give_back(model_v2, error)
 
   def bad_frame(self, frame_id: int, v_ego: float) -> None:
     """After modeld has sent its last messages again, because the small model's frame is bad or not settled. Never raises."""
+    self.steered = float("nan")   # before() is not called for the next frames
     if self.switch is not None:
       self.early.forget()
       self.switch.bad_frame(frame_id, v_ego, self.early)
@@ -172,7 +173,7 @@ class FrameTap:
     msg = log.Event.new_message()
     msg.valid, msg.logMonoTime = True, time.monotonic_ns()
     s = msg.init(SERVICE)
-    s.timestampEof = self.eof_ns
+    s.timestampEof, s.steeredCurvature = self.eof_ns, self.steered
     s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, bytes(self.frame)   # 2.1.0 takes no memoryview
     s.desire, s.trafficConvention, s.actionT = (inputs[k].tolist() for k in ("desire_pulse", "traffic_convention", "action_t"))
     small = (float("nan"),) * 2 if action is None else (action.desiredCurvature, action.desiredAcceleration)   # early: not known yet

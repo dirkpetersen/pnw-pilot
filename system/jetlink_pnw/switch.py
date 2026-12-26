@@ -12,7 +12,6 @@ from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
-from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.system.jetlink_pnw import adapter as J, tap
 
 SERVICE, ANSWERS = "customReserved8", "customReserved7"
@@ -46,13 +45,7 @@ FAR_FRAMES = 20         # on a rail longer than 1 s: one of the two models is wr
                         # near a stop the two often differ, and there the rail is enough. But the big model never takes over while a rail holds it
 FULL_FRAMES = 36        # good frames of the small model after a bad one until its history is full (selfdrive/modeld/helpers.py, SETTLE_FRAMES)
 PATH_POINTS = 10        # of orientationRate, to 0.79 s. The Ford steering (lateral_angle_pnw.py) reads it at most 0.3 s ahead, and logs 0.7
-# What modelV2 takes from the big model when it drives, as comma's modeld does with its big model. The rest stays the small model's: the frame's numbers,
-# the leads, hardBrakePredicted (collision warning) and the desire with the lane change, which modeld's own DesireHelper decides
-WHOLE = ("position", "velocity", "acceleration", "orientation", "orientationRate", "laneLines", "laneLineProbs", "laneLineStds", "roadEdges", "roadEdgeStds",
-         "confidence")
-WHOLE_META = ("engagedProb", "disengagePredictions")
-PREDICTIONS = {"t": 0, "brakeDisengageProbs": 0, "gasDisengageProbs": 0, "steerOverrideProbs": 0, "brake3MetersPerSecondSquaredProbs": 0,
-               "brake4MetersPerSecondSquaredProbs": 0, "brake5MetersPerSecondSquaredProbs": 0, "gasPressProbs": 1, "brakePressProbs": 1}   # longer than t
+# From the big model comes only what has a rail: the action and these points. All the rest of modelV2 stays the small model's (docs/pnw/JLSWITCH2PNW.md)
 LOG_EVERY = 4           # frames, 5 Hz
 MINUTE = 1200           # frames
 SLOW_S, SLOW_MAX = 0.002, 20   # the choice with its report took longer than this so often in a minute: no more of it in this drive
@@ -61,8 +54,10 @@ CHOOSE_S, CHOOSE_MAX = 0.001, 5   # JetlinkDrive: the choice before modelV2, wit
 MARK_EVERY = 20         # frames: DRIVES is written again once a second. adapter.DRIVES_S allows half a second more
 # the driver is told about a loss (Loss): the sign on the screen and one tone
 LOST_FRAMES = 10            # more than 0.5 s in all without a usable answer. A shorter gap changes to the small model too, for 2 s, but is only logged
-OUT_S = 6.0                 # or the big model is out for this long, whatever the reason: then it is lost
+OUT_S = 6.0                 # or the big model is out for this long in all, whatever the reason: then it is lost
 TELL_S, TELL_PRACTICE_S = 30.0, 300.0   # not more often
+
+REFUSED_FRAMES = 200        # refused for longer than 10 s: the mark, the settings row and the log say why
 
 PRACTICE_SLACK_S = 0.2   # the answers must be back so long after the planned end of a practice fault, else it is a real one
 FAULTS = (("held back 0.1 s", 0.1), ("held back 0.5 s", 0.5), ("held back 3 s", 3.0), ("not finite", 0.0), ("out of limits", 0.0))   # name, seconds
@@ -71,12 +66,12 @@ ENDED = "gave up: "      # each reason that starts so is a refusal: the big mode
 LATE = "no answer in time"
 WRONG_FRAME, OLD_FRAME = "answer to a frame that modeld does not have", "answer to a frame too long ago"
 TOO_MANY_HELD = "too many late answers"
-COMING_BACK, GAVE_UP = "good again, not long enough yet", ENDED + "too many changes"
-TOO_FAR, LANE_CHANGE, TOO_SLOW = "too far from the small model", "turn signal or lane change", ENDED + "the choice takes too long"
+NOT_YET, COMING_BACK, GAVE_UP = "no answer yet", "good again, not long enough yet", ENDED + "too many changes"
+TOO_FAR, LANE_CHANGE, TOO_SLOW = "too far from the small model", "turn signal, lane change, or a measurement in Park", ENDED + "the choice takes too long"
 NO_FRAMES = ENDED + "the big model gets no more frames"
 NO_EARLY = ENDED + "the big model gets its frames too late"
 NO_WAIT = ENDED + "the wait for the answers ends too late"
-NOT_WHOLE = "its modelV2 is not whole"
+NOT_WHOLE = "its path is not whole"
 SLOW_FAR = "too far to the side from the small model at low speed"   # often a stop, where the curvature means little: no loss, like a lane change
 SMALL_BAD, SMALL_NEW = "the small model's frame is bad", "the small model's history is not full"
 
@@ -93,6 +88,7 @@ class Answer(NamedTuple):
   stop: bool
   eof_ns: int   # the camera's end of its frame
   path: float = 0.0   # path_difference() to the small model's frame before, when it is the answer to that one
+  rates: Sequence[float] = ()   # near_rate()
 
 
 def in_time(a: Answer, frame_id: int, now_ns: int) -> bool:
@@ -103,7 +99,7 @@ def in_time(a: Answer, frame_id: int, now_ns: int) -> bool:
 def refuse(a: Answer | None, frame_id: int, late: bool, v_ego: float) -> str:
   """Why this answer may not be used, or an empty string."""
   if a is None:
-    return "no answer yet"
+    return NOT_YET
   if a.drop:
     return a.drop
   if a.frame_id > frame_id:
@@ -141,35 +137,14 @@ def rails(big: tuple[float, float, bool], small: tuple[float, float, bool], v_eg
   return (big[0], acceleration, small[2] or big[2] and v_ego <= STOP_SPEED), held
 
 
-def whole(model_v2, big) -> None:
-  """The big model's part of modelV2 into modeld's message."""
-  for name in WHOLE:
-    setattr(model_v2, name, getattr(big, name))
-  for name in WHOLE_META:
-    setattr(model_v2.meta, name, getattr(big.meta, name))
-
-
-def is_whole(big, frame_id: int) -> bool:
-  """Of this frame, and every list that whole() takes has the length that fill_model_msg() gives it. An empty one is no error to the planner: it
-  then always allows gas. That each number is finite is looked at in jetlink_shadowd.fill(): here it would take a third of CHOOSE_S."""
-  n, m, predictions = ModelConstants.IDX_N, len(ModelConstants.META_T_IDXS), big.meta.disengagePredictions
-  std = big.position
-  return big.frameId == frame_id and len(big.laneLines) == len(big.laneLineProbs) == len(big.laneLineStds) == 4 and \
-    len(big.roadEdges) == len(big.roadEdgeStds) == 2 and len(std.xStd) == len(std.yStd) == len(std.zStd) == n and \
-    all(len(getattr(getattr(big, name), axis)) == n for name in WHOLE[:5] for axis in "txyz") and \
-    all(len(line.x) == len(line.y) == len(line.z) == n for line in (*big.laneLines, *big.roadEdges)) and \
-    all(len(getattr(predictions, name)) == m + more for name, more in PREDICTIONS.items())
-
-
 def near_rate(model_v2) -> list[float]:
   z = model_v2.orientationRate.z
   return [z[i] for i in range(PATH_POINTS)]   # pycapnp lists have no slices
 
 
-def path_difference(big, rate: list[float], v_ego: float) -> float:
-  """m/s2: how far the two paths are apart to the side in the part that the car steers with. At RAIL_SPEED under it, like the action.
-  rate: near_rate() of the small model."""
-  return max(abs(a - b) for a, b in zip(near_rate(big), rate, strict=True)) * max(v_ego, RAIL_SPEED)
+def path_difference(big: Sequence[float], small: Sequence[float], v_ego: float) -> float:
+  """m/s2: how far the two paths are apart to the side in the part that the car steers with. At RAIL_SPEED under it, like the action."""
+  return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(v_ego, RAIL_SPEED)
 
 
 def lateral_room(v_ego: float) -> float:
@@ -190,7 +165,7 @@ class Choice:
   def __init__(self, gives_up: bool = True):
     self.gives_up = gives_up
     self.big = False
-    self.reason = "no answer yet"
+    self.reason = NOT_YET
     self.good = 0             # good answers, 0 after a loss, at most GOOD_FRAMES
     self.good_ns = 0          # when the last one came
     self.gap = 0              # frames in a row without an answer
@@ -217,6 +192,7 @@ class Choice:
     self.left = 0.0, 0.0      # the part of the model that drove before in it: curvature, acceleration
     self.old: tuple | None = None      # its values, when it has no usable ones of this frame
     self.old_now: tuple = (0.0, 0.0)   # its values at the last frame
+    self.path_part = 0.0      # the big model's part in the path
     self.capped = False       # the acceleration is still under the source, so that it does not go up too fast
     self.stale = False        # the small model was out during a fade: it starts new when that is back
     self.jump = (0.0, 0.0, 0.0, 0.0)   # at a change: lateral without and with the fade, acceleration without and with it
@@ -346,8 +322,8 @@ class Choice:
 
   def came(self, x: Answer) -> bool:
     """This answer to the frame before came in time for wait(). Only that: it is what says if the link is good."""
-    frame_id, eof_ns = self.asked[:2]   # a bad frame of the small model was never handed over: eof_ns is 0
-    return x.frame_id == frame_id and 0 <= x.made_ns - eof_ns < WAIT_UNTIL_S * 1e9 and not x.drop
+    frame_id, eof_ns, _, small = self.asked   # a frame that the big model did not get early, or a bad one of the small model, has none in time
+    return eof_ns > 0 and small is not None and x.frame_id == frame_id and 0 <= x.made_ns - eof_ns < WAIT_UNTIL_S * 1e9 and not x.drop
 
   def held_before(self, x: Answer) -> str:
     """The rails that would have held it at that frame."""
@@ -365,7 +341,7 @@ class Choice:
     if changed or self.stale:   # in the middle of a fade, or after an outage of the small model: from what was sent last
       self.old = last[:2] if self.fading or other is None else None
       self.left, self.stale, changed = (1.0, 1.0), False, True
-    fading = self.fading
+    fading, left = self.fading, self.left[0]
     old = self.old or other or self.old_now   # one that is not usable any more stays at its last values, until the end of this fade
     if other is None:
       self.old = old
@@ -373,9 +349,11 @@ class Choice:
     steps = (DT_MDL * min(1 / FADE_S, FADE_JERK / k / max(abs(old[n] - source[n]), 1e-9)) for n, k in enumerate((v2, 1.0)))
     self.left = tuple(max(0.0, left - step) for left, step in zip(self.left, steps, strict=True))
     curvature, acceleration = (source[n] + self.left[n] * (old[n] - source[n]) for n in (0, 1))
-    if self.big:
-      room = lateral_room(v_ego)   # what was sent last can be outside of the rail by now
-      curvature = min(max(curvature, small[0] - room), small[0] + room)
+    # the path goes the same way as the curvature
+    done = left - self.left[0]
+    self.path_part = float(self.big) if not self.left[0] else min(self.path_part + done, 1.0) if self.big else max(self.path_part - done, 0.0)
+    room = lateral_room(v_ego)   # also for the small model: what was sent last can be outside of the rail by now
+    curvature = min(max(curvature, small[0] - room), small[0] + room)
     # never more than both models want now, so the small model's braking comes at once, also when what was sent last was less
     acceleration = min(acceleration, max(source[1], small[1]))
     top = last[1] + FADE_JERK * DT_MDL if fading else math.inf
@@ -394,28 +372,28 @@ class Loss:
     self.practice = False  # that began with a practice fault, and that is still all it is
     self.missing = 0       # frames without a usable answer in this outage; good ones between them do not take any away
     self.real = 0          # those outside the time of a practice fault
-    self.real_since: float | None = None   # since when the outage is outside of it
+    self.real_s = self.at = 0.0   # seconds of this outage that count for OUT_S; when the last frame was
     self.far = False       # the two models were too far apart for 1 s in it: told at once
     self.told = {True: -math.inf, False: -math.inf}   # by practice
 
   def step(self, choice: Choice, now_s: float) -> bool:
     """One frame, after choice.step(). True: tell it now."""
+    since, self.at = now_s - self.at, now_s
     if choice.big:
       self.open, self.out = True, False
       return False
     if not self.out:
       if not self.open:
         return False   # it never drove
-      self.out, self.practice, self.missing, self.real, self.real_since = True, choice.practice, 0, 0, None
+      self.out, self.practice, self.missing, self.real, self.real_s = True, choice.practice, 0, 0, 0.0
       self.far = False
     self.far |= choice.far > FAR_FRAMES
-    self.missing += choice.missing
-    self.real += choice.missing and not choice.practice
-    if choice.practice:
-      self.real_since = None
-    elif self.real_since is None or choice.reason in (LANE_CHANGE, SLOW_FAR):   # both are no loss: the 6 s count from their end
-      self.real_since = now_s
-    lost = self.real > LOST_FRAMES or self.far or choice.gave_up or (self.real_since is not None and now_s - self.real_since > OUT_S)
+    missing = choice.missing or choice.reason == TOO_FAR
+    self.missing += missing
+    self.real += missing and not choice.practice
+    if not choice.practice and choice.reason not in (LANE_CHANGE, SLOW_FAR):   # these stop the clock and do not set it back
+      self.real_s += since
+    lost = self.real > LOST_FRAMES or self.far or choice.gave_up or self.real_s > OUT_S
     if self.practice and lost:
       self.practice, self.open = False, True   # told again, if it was told as practice
     lost = lost or self.practice and self.missing > LOST_FRAMES
@@ -437,8 +415,8 @@ class ModeldSwitch:
     self.free = self.choice if drives else Choice(gives_up=False)   # what a dry run would do without the pause of RETRY_FRAMES
     self.answer: Answer | None = None   # the newest
     self.fresh: list[Answer] = []       # all that came since the frame before
-    self.big_v2 = None        # its modelV2
     self.path = 0.0           # path_difference() at this frame
+    self.apart = [0.0] * PATH_POINTS   # big minus small, when the big model drove last
     self.asked: tuple | None = None   # number, near_rate() and speed of the small model's frame before
     self.small = (0.0, 0.0, False)
     self.changed = False
@@ -456,10 +434,11 @@ class ModeldSwitch:
     self.slow: deque[int] = deque(maxlen=SLOW_MAX)         # over SLOW_S
     self.longest = 0.0
     self.now_ns = 0           # the one clock read of a frame
-    self.told_reason = ""     # why it gave up, as the driver can read it now
+    self.told_reason = ""     # why it does not drive, as the driver can read it now
+    self.out_frames, self.refusal = 0, ""   # frames without the big model, and the last reason
+    self.logged: set[str] = set()   # those reasons
     self.failed: Exception | None = None   # in choose(): report() logs it, modelV2 does not wait for that
-    self.saved = None         # what whole() took out of the message of this frame
-    self.action = None        # and the small model's action
+    self.could_wait = False   # wait() was used since the last message
     self.counted = False      # this frame is in `drove`
     self.dead = False
     if drives:
@@ -474,7 +453,7 @@ class ModeldSwitch:
     self.asleep = self.awake = 0.0
     if self.dead or self.failed is not None:
       return False
-    self.action = action
+    rate = None
     try:
       start = time.monotonic()
       self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop)
@@ -482,12 +461,13 @@ class ModeldSwitch:
       self.new_frame(frame_id)
       if eof_ns and self.waits and self.free.ready and not signal and \
          time.monotonic_ns() > self.choice.practice_until - PRACTICE_SLACK_S * 1e9:   # else the small model drives in any case
+        self.could_wait = True
         self.wait(frame_id, eof_ns * 1e-9)
       rate = near_rate(model_v2)
       self.path = 0.0
-      if self.big_v2 is not None:   # while it does not drive, only one frame's values are held against each other
+      if self.answer is not None and self.answer.rates:   # while it does not drive, only one frame's values are held against each other
         own = self.answer.frame_id == frame_id or self.free.big
-        self.path = path_difference(self.big_v2, rate, float(v_ego)) if own else self.answer.path
+        self.path = path_difference(self.answer.rates, rate, float(v_ego)) if own else self.answer.path
       self.asked = frame_id, rate, float(v_ego)
       self.step(frame_id, v_ego, self.small, signal, good_run >= FULL_FRAMES, eof_ns)
       if self.drives:
@@ -495,29 +475,27 @@ class ModeldSwitch:
         if not (math.isfinite(curvature) and math.isfinite(acceleration)):
           raise ValueError(f"the choice made {self.choice.out}")
         if self.choice.big:
-          self.saved = model_v2.copy()
-          whole(model_v2, self.big_v2)
+          self.apart = [b - s for b, s in zip(self.answer.rates, rate, strict=True)]
+        if part := self.choice.path_part:
+          z = model_v2.orientationRate.z
+          for i, (s, d) in enumerate(zip(rate, self.apart, strict=True)):
+            z[i] = s + part * d
         out = model_v2.action
         out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
       self.waited = time.monotonic() - start - self.asleep
     except Exception as e:
-      self.give_back(model_v2, e)
+      self.fail(e)
+      if self.drives and action is not None:
+        model_v2.action = action
+        for i, s in enumerate(rate or ()):   # half of each model is worse than either
+          model_v2.orientationRate.z[i] = s
     return self.asleep > 0
 
-  def give_back(self, model_v2, error: Exception) -> bool:
-    """The small model's message again, and report() ends the choice. True: the big model was in the message. Never raises."""
-    was_in, self.failed = self.saved is not None, error
+  def fail(self, error: Exception) -> None:
+    """The small model drives at this frame, and report() ends the choice."""
+    self.failed = error
     # the log says who drove at each frame
     self.drove, self.freely = ((bits if self.counted else bits << 1) & 0xFFFFFFFE for bits in (self.drove, self.freely))
-    if self.drives and self.action is not None:
-      try:
-        model_v2.action = self.action
-        if was_in:   # half of each model is worse than either
-          whole(model_v2, self.saved)
-      except Exception as again:   # then modeld could not have filled the message either
-        self.failed = again
-        return False
-    return was_in
 
   def bad_frame(self, frame_id: int, v_ego: float, early) -> None:
     """The small model's frame is bad or not settled: modeld has sent its last message again. That is no frame of the big model."""
@@ -528,12 +506,12 @@ class ModeldSwitch:
       self.step(frame_id, v_ego, None, True, False)
       self.waited = self.asleep = self.awake = 0.0
     except Exception as e:
-      self.give_back(None, e)   # nothing was written
+      self.fail(e)
     self.report(frame_id, early)
 
   def new_frame(self, frame_id: int) -> None:
     if frame_id <= self.last_id:   # camerad has started again: the numbers mean other pictures now
-      self.answer = self.big_v2 = None
+      self.answer = None
     self.last_id, self.fresh = frame_id, []
     self.receive()
 
@@ -557,16 +535,14 @@ class ModeldSwitch:
       drop, practice = r.dropReason, r.practice
       if self.drives and practice:   # jetlink_shadowd makes none then; if it does all the same, the answer is not for driving, and that is real
         drop, practice = f"practice fault while the big model drives: {practice}", ""
-      self.big_v2 = None
-      if not drop:
-        self.big_v2 = messaging.log_from_bytes(both.model).modelV2 if both.model else None
-        if self.big_v2 is None or not is_whole(self.big_v2, r.frameId):
-          self.big_v2, drop = None, NOT_WHOLE
+      rates = () if drop else tuple(both.path)
+      if not drop and not (len(rates) == PATH_POINTS and all(map(math.isfinite, rates))):
+        rates, drop = (), NOT_WHOLE
       path = 0.0
-      if self.big_v2 is not None and self.asked is not None and self.asked[0] == r.frameId:
-        path = path_difference(self.big_v2, *self.asked[1:])
+      if rates and self.asked is not None and self.asked[0] == r.frameId:
+        path = path_difference(rates, *self.asked[1:])
       self.answer = Answer(r.frameId, event.logMonoTime, drop, r.history, practice, r.bigCurvature, r.bigAcceleration, r.bigShouldStop,
-                           r.timestampEof, path)
+                           r.timestampEof, path, rates)
       self.fresh.append(self.answer)
 
   def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0) -> None:
@@ -586,7 +562,7 @@ class ModeldSwitch:
 
   def report(self, frame_id: int, early) -> None:
     """After modeld has published: tell the driver, and log."""
-    self.saved, self.action, self.counted = None, None, False   # of the frame that is out
+    self.counted = False
     if self.dead:
       return
     if self.failed is not None:
@@ -602,8 +578,9 @@ class ModeldSwitch:
         J.tell_drives(self.choice.big)
       if self.changed or self.frames % LOG_EVERY == 0:
         self.log(frame_id, early)
-      if self.choice.gave_up != self.told_reason:
-        self.tell_gave_up()
+      why = self.why_refused()
+      if why != self.told_reason and (self.choice.gave_up or not why or self.frames % MARK_EVERY == 0):   # the reasons can change at each frame
+        self.tell_refusal(why)
       self.frames += 1
       took = self.waited + time.monotonic() - start
       self.longest = max(self.longest, took)
@@ -628,14 +605,28 @@ class ModeldSwitch:
     except Exception as e:
       self.stop(f"the report failed ({type(e).__name__})", frame_id, early, e)
 
-  def tell_gave_up(self) -> None:
-    self.told_reason = why = self.choice.gave_up
+  def why_refused(self) -> str:
+    """Empty: it drives, or it is not out for long yet."""
+    reason = self.choice.reason
+    if self.choice.big:
+      self.out_frames, self.refusal = 0, ""
+    elif reason not in (NOT_YET, LANE_CHANGE):
+      self.out_frames += 1
+      if reason != COMING_BACK:
+        self.refusal = reason
+    return self.choice.gave_up or (self.refusal if self.out_frames > REFUSED_FRAMES else "")
+
+  def tell_refusal(self, why: str) -> None:
+    was, self.told_reason = self.told_reason, why
     if why == GAVE_UP:
       cloudlog.warning(f"jetlink switch: {why}. {GIVE_UP} changes to the small model in {GIVE_UP_FRAMES * DT_MDL / 60:.0f} min are the limit. " +
                        "The small model drives " + (f"for at least {RETRY_FRAMES * DT_MDL / 60:.0f} min" if self.choice.retries < RETRIES else
                                                     "for the rest of the drive"))
-    elif not why:
+    elif was == GAVE_UP and not why:
       cloudlog.warning(f"jetlink switch: the big model tries again, {self.choice.retries} of {RETRIES}")
+    elif why and why not in self.logged and not self.choice.gave_up:   # stop() logs the others
+      self.logged.add(why)
+      cloudlog.warning(f"jetlink switch: the big model does not come (back) for over {REFUSED_FRAMES * DT_MDL:.0f} s: {why}")
     if self.drives:
       J.tell_refused(why)
 
@@ -690,6 +681,7 @@ class ModeldSwitch:
     s.pathLatAccel = self.path
     s.sinceGoodMs, s.switchMs = c.since_good_ms, self.longest * 1e3
     s.waitMs, s.answerWaitMs, s.waitEndMs, s.waits = self.longest_wait * 1e3, self.longest_asleep * 1e3, self.latest_awake * 1e3, self.waits
+    s.waitPossible = self.could_wait
     if early is not None:
       s.submitMs, s.warpMs, s.handedMs, s.earlyMissed = *(x * 1e3 for x in early.ages), early.missed
       s.earlyStopped = early.dead
@@ -697,6 +689,7 @@ class ModeldSwitch:
     if not self.free.gap:
       self.gap = 0
     self.longest = self.longest_wait = self.longest_asleep = self.latest_awake = 0.0
+    self.could_wait = False
 
 
 class Practice:

@@ -53,9 +53,8 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
     if gone := [s for s in ("modelV2", "driverStateV2", "customReserved8") if not sm.alive[s]]:
       return f"FAIL: no more {' and '.join(gone)}"
     s = sm["customReserved8"]
-    # also in the first seconds. Each change to a LATE block counts as a loss, so a dry run comes to GAVE_UP by this script alone. It goes on all the
-    # same there, and main() prints the number
-    if sm.updated["customReserved8"] and s.reason.startswith(switch.ENDED) and (s.drives or s.reason != switch.GAVE_UP):
+    # also in the first seconds. The changes to the LATE blocks do not count as losses in Park (tap.choose())
+    if sm.updated["customReserved8"] and s.reason.startswith(switch.ENDED):
       return f"FAIL: modeld says: {s.reason}"
     if time.monotonic() < settled:
       continue
@@ -66,13 +65,12 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
       got["ids"].append(m.frameId)
     if sm.updated["driverStateV2"]:
       got["dm"].append(sm["driverStateV2"].modelExecutionTime * 1e3)
-    if sm.updated["customReserved15"] and not sm["customReserved15"].dropReason:
-      got["fill"].append(sm["customReserved15"].fillMs)
     if sm.updated["customReserved8"]:
       got["choice"].append(s.switchMs)
       got["wait"].append(s.waitMs)
-      if s.answerWaitMs > 0:
+      if s.waitPossible:   # 0 ms: the answers were there already
         got["answer wait"].append(s.answerWaitMs)
+      if s.answerWaitMs > 0:
         got["wait end"].append(s.waitEndMs)
       if not s.waits:
         return "FAIL: modeld does not wait for the answers any more, the log says why"
@@ -102,7 +100,6 @@ def report(name, got) -> None:
   print(line("driver monitoring, execution", got["dm"]))
   print(line("the choice, longest of 4 frames", got["choice"]))
   print(line("... its part before modelV2", got["wait"]))
-  print(line("the big model's modelV2, time to fill it in jetlink_shadowd", got["fill"]))
   print(line("wait for the answer, longest of 4 frames", got["answer wait"]))
   print(line("... its end after the camera's end of frame", got["wait end"]))
   for title, key in (("small model started, age", "submit"), ("warp seen ready, age", "warp"),
@@ -119,14 +116,14 @@ def main() -> int:
   p.add_argument("--block", type=float, default=30.0)
   p.add_argument("--blocks", type=int, default=8)
   args = p.parse_args()
-  sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8", "customReserved15"])
+  sm = messaging.SubMaster(["modelV2", "driverStateV2", "carState", "customReserved8"])
   end = time.monotonic() + START_WAIT_S
   while not all(sm.seen.values()) and time.monotonic() < end:
     sm.update(100)
   if not all(sm.seen.values()):
     print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, and is the truck on?")
     return 1
-  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "fill", "answers", "same frame", "in time", "submit", "warp",
+  keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "answers", "same frame", "in time", "submit", "warp",
           "copy", "handed")
   results = {early: {k: [] for k in keys} | {"missed": 0} for early in (False, True)}
   why, changes = None, sm["customReserved8"].changes
@@ -142,13 +139,13 @@ def main() -> int:
     OFF.unlink(missing_ok=True)
   report("LATE copy, as today", results[False])
   report("EARLY hand-over", results[True])
-  print(f"\nchanges to the small model that count as a loss: {sm['customReserved8'].changes - changes}. One for each change to a LATE block is normal")
+  print(f"\nchanges to the small model that count as a loss: {sm['customReserved8'].changes - changes}. None is normal")
   if not sm["customReserved8"].drives:
-    print("This was a dry run: the copy of the big model's message into modelV2 is not in the time of the choice. Measure that again with " +
+    print("This was a dry run: writing the big model's values into modelV2 is not in the time of the choice. Measure that again with " +
           "JetlinkDrive ON, in Park, before the first drive")
   names = {"answers": "usable answers", "answer wait": "wait for the answer"}
   empty = [f"{'EARLY' if early else 'LATE'} {names.get(k, k)}" for early, got in results.items()
-           for k in ("small", "out", "dm", "choice", "wait", "fill", "answers") + ("answer wait",) * early if not got[k]]
+           for k in ("small", "out", "dm", "choice", "wait", "answers") + ("answer wait",) * early if not got[k]]
   if why is None and empty:
     why = f"FAIL: no data for {', '.join(empty)}"
   if why is None and not results[True]["warp"]:

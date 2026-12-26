@@ -31,15 +31,15 @@ struct CustomReserved5 @0xa5cd762cd951a455 {
 struct CustomReserved6 @0xf98d843bfd7004a3 {
 }
 
-# jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model, whole, so that its parts cannot come from two frames
+# jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
 struct CustomReserved7 @0xb86e6369214c01c8 {
   answer @0 :CustomReserved15;
-  model @1 :Data;                   # a log.Event with modelV2, filled with modeld's own code from the big model. Empty when it has none
+  path @1 :List(Float32);           # the big model's orientationRate.z at the first switch.PATH_POINTS of T_IDXS. Empty with a dropReason
 }
 
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
-# DRY RUN, the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and with big the
-# rest of modelV2 is the big model's too (docs/pnw/JLSWITCH2PNW.md).
+# DRY RUN, the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and the
+# first 0.8 s of modelV2.orientationRate.z are the big model's too. All the rest of modelV2 is always the small model's.
 # At every change of source, reason or rail, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
 # Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
 struct CustomReserved8 @0xf416ec09499d9d19 {
@@ -84,6 +84,7 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   gapReason @38 :Text;              # at its first frame: "answer late", "frame not handed over early", or the dropReason of customReserved15 (the link)
   heldByAge @39 :List(UInt32);      # @26 by the age of that answer: 1, 2, 3 and 4 frames
   pathLatAccel @40 :Float32;        # m/s2: the largest difference of the two models' paths (orientationRate x speed) in the first 0.8 s. The car steers with it
+  waitPossible @41 :Bool;           # modeld could wait for an answer since the message before. @32 = 0 then means that each one was there already
 }
 
 # vtsc (ces2xnor): Vision Turn Speed Control decision, logged for drive analysis.
@@ -241,8 +242,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   maxRoundTripMs @16 :Float32;    # the longest since the message before
   bigShouldStop @17 :Bool;        # jlswitch2pnw
   practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
-  fillMs @19 :Float32;            # jlswitch2pnw: the time to fill this answer's modelV2, on the comma
-  timestampEof @20 :UInt64;       # jlswitch2pnw: of the same camera frame, modeld counts the answer's age from it
+  timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame, modeld counts the answer's age from it
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on
@@ -257,6 +257,7 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
   smallCurvature @7 :Float32;
   smallAcceleration @8 :Float32;
   timestampEof @9 :UInt64;        # jlswitch2pnw: the camera's end of this frame, ns
+  steeredCurvature @10 :Float32 = nan;  # jlswitch2pnw: controlsState.curvature while openpilot does not steer, from which modeld starts its curvature. Else NaN
 }
 
 # mapd2pnw: official pfeiferj mapd v2.0.6 cereal types, copied VERBATIM (same @IDs) from
