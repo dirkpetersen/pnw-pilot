@@ -149,11 +149,11 @@ def near_rate(model_v2) -> list[float]:
 
 def path_difference(big: Sequence[float], small: Sequence[float], v_ego: float) -> float:
   """m/s2: how far the two paths are apart to the side in the part that the car steers with. At RAIL_SPEED under it, like the action."""
-  return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(RAIL_SPEED, v_ego)
+  return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(RAIL_SPEED, v_ego) if math.isfinite(v_ego) else math.inf
 
 
 def lateral_room(v_ego: float) -> float:
-  return RAIL_LAT / max(RAIL_SPEED, v_ego) ** 2   # in this order a speed that is not a number is none
+  return RAIL_LAT / max(RAIL_SPEED, v_ego) ** 2 if math.isfinite(v_ego) else 0.0
 
 
 def to_the_rail(values: Values, small: Values, v_ego: float) -> Values:
@@ -191,10 +191,11 @@ class Choice:
     self.new = False          # the answer to this frame is there
     self.missing = True       # no usable answer at this frame
     self.held = ""            # the rails that held the big model's values at this frame
+    self.path = math.nan      # path_difference() that `held` comes from; NaN: nothing was compared
     self.far = 0              # frames in a row on a rail, at RAIL_SPEED or faster
     self.practice_until = 0   # ns: until then what is missing is a practice fault
     self.practice = False     # it is one now
-    self.uncounted = False    # the change to the small model was a practice fault: count it when the answers do not come back
+    self.excused = 0          # after a change by a practice fault: so many more frames without an answer, outside its time, and it is a real one
     self.frame = 0
     self.falls: deque[int] = deque()
     self.changes = 0          # real ones, big to small
@@ -217,11 +218,12 @@ class Choice:
     path: path_difference() of the answer. earlier: the answers that came before it since the last frame, the oldest first."""
     ready = self.ready   # as ModeldSwitch.choose() saw it
     self.frame += 1
-    before = self.big, self.reason, self.held
+    before, before_path = (self.big, self.reason, self.held), self.path
     fresh = [x for x in (*earlier, a) if x is not None and (self.seen is None or (x.frame_id, x.made_ns) != (self.seen.frame_id, self.seen.made_ns))]
     self.new = bool(fresh) and a.frame_id == frame_id
-    if self.pending and not any(x.frame_id == self.asked[0] for x in fresh):
-      self.good = 0   # none came to the frame before
+    never_came = self.pending and not any(x.frame_id == self.asked[0] for x in fresh)   # the one to the frame before
+    if never_came:
+      self.good = 0
     proof, unfit_now, before_held = self.new and not a.drop, "", ""
     for x in fresh:
       unfit_now = unfit_now or unfit(x, v_ego)
@@ -229,7 +231,7 @@ class Choice:
         continue   # below
       # nobody waits for a model that is not ready. The answer to the frame before counts when it came before the wait would have ended
       came = self.came(x)
-      before_held = self.held_before(x) if came else ""
+      before_held, before_path = (self.held_before(x), x.path) if came else ("", math.nan)
       if came:   # the link is good, whatever the answer says
         self.pending = False
         proof |= not ready
@@ -252,7 +254,7 @@ class Choice:
     self.practice = marked or now_ns < self.practice_until   # the one rule for what is practice, also for Loss and the log
     # Jetlink's rule. The way back needs all of GOOD_FRAMES without a gap, so a link that would fail in PROVING_FRAMES does not come so far
     late = self.gap > (HOLDS if self.big and self.drives >= PROVING_FRAMES else 0) or a is not None and not in_time(a, frame_id, now_ns)
-    why, big, self.held = refuse(a, frame_id, late, v_ego) or unfit_now, small, ""
+    why, big, self.held, self.path = refuse(a, frame_id, late, v_ego) or unfit_now, small, "", math.nan
     if unasked and why in (LATE, OLD_FRAME):
       why = LANE_CHANGE   # nobody waited for it
     if small is None:
@@ -262,9 +264,10 @@ class Choice:
     self.missing = why not in ("", LANE_CHANGE)
     if not why and not self.big and not self.new:
       # against the small model's values of its own frame: those of now are other ones. No new answer: as before
-      self.held = before_held if fresh else before[2]
+      self.held, self.path = before_held if fresh else before[2], before_path
     elif not why:
       big, self.held = rails((a.curvature, a.acceleration, a.stop, *a.rates), small, v_ego, path)
+      self.path = path
       if self.new:
         self.good, self.good_ns = min(self.good + 1, GOOD_FRAMES), now_ns
     usable = big if self.new and not why and "lateral" not in self.held else None
@@ -301,14 +304,13 @@ class Choice:
     changed = self.big != before[0]
     if changed and not self.big:
       self.since_good_ms = (now_ns - self.good_ns) * 1e-6
-      self.uncounted = self.practice
-      if not self.uncounted and why not in (LANE_CHANGE, SLOW_FAR):
+      self.excused = 1 + round(PRACTICE_SLACK_S / DT_MDL) if self.practice else 0
+      if not self.practice and why not in (LANE_CHANGE, SLOW_FAR):
         self.count()
-    elif self.uncounted and not self.missing:
-      self.uncounted = False
-    elif self.uncounted and now_ns > self.practice_until + PRACTICE_SLACK_S * 1e9:   # the fault is over and the answers are not back
-      self.uncounted = False
-      self.count()
+    elif self.excused and (self.missing or never_came) and not self.practice:   # good answers between them do not take any away
+      self.excused = max(0, self.excused - self.missing - never_came)
+      if not self.excused:
+        self.count()
     self.fade(big if self.big else small, small if self.big else usable, small, changed, v_ego)
     return (self.big, self.reason, self.held) != before
 
@@ -336,8 +338,9 @@ class Choice:
 
   def came(self, x: Answer) -> bool:
     """This answer to the frame before came in time for wait(). Only that: it is what says if the link is good."""
-    frame_id, eof_ns, _, small = self.asked   # a frame that the big model did not get early, or a bad one of the small model, has none in time
-    return eof_ns > 0 and small is not None and x.frame_id == frame_id and 0 <= x.made_ns - eof_ns < WAIT_UNTIL_S * 1e9 and not x.drop
+    # a frame that the big model did not get early, or a bad one of the small model, or one without a speed, has none in time
+    frame_id, eof_ns, v_ego, small = self.asked
+    return eof_ns > 0 and small is not None and math.isfinite(v_ego) and x.frame_id == frame_id and 0 <= x.made_ns - eof_ns < WAIT_UNTIL_S * 1e9 and not x.drop
 
   def held_before(self, x: Answer) -> str:
     """The rails that would have held it at that frame."""
@@ -367,15 +370,15 @@ class Choice:
       self.old = old
     self.old_now = old
     steps = (DT_MDL * min(1 / FADE_S, FADE_JERK / k / max(abs(old[n] - source[n]), 1e-9)) for n, k in enumerate((v2, 1.0)))
-    self.left = tuple(max(0.0, left - step) for left, step in zip(self.left, steps, strict=True))
+    self.left = tuple(max(0.0, round(left - step, 9)) for left, step in zip(self.left, steps, strict=True))
     part = self.left[0]   # one for all 11
     curvature, *rates = (s + part * (o - s) for s, o in zip((source[0], *source[3:]), (old[0], *old[3:]), strict=True))
     acceleration = source[1] + self.left[1] * (old[1] - source[1])
     # never more than both models want now, so the small model's braking comes at once, also when what was sent last was less
     acceleration = min(acceleration, max(source[1], small[1]))
     top = last[1] + FADE_JERK * DT_MDL if fading else math.inf
-    self.capped = acceleration > top   # and this limit goes on until the source is reached: its end may not be a step
-    self.out = curvature, min(acceleration, top), source[2], *rates
+    self.capped = acceleration > top + 1e-9   # and this limit goes on until the source is reached: its end may not be a step
+    self.out = curvature, top if self.capped else acceleration, source[2], *rates
     if changed:
       v2 = v_ego ** 2
       self.jump = ((source[0] - last[0]) * v2, (curvature - last[0]) * v2, source[1] - last[1], self.out[1] - last[1])
@@ -432,7 +435,6 @@ class ModeldSwitch:
     self.free = self.choice if drives else Choice(gives_up=False)   # what a dry run would do without the pause of RETRY_FRAMES
     self.answer: Answer | None = None   # the newest
     self.fresh: list[Answer] = []       # all that came since the frame before
-    self.path = 0.0           # path_difference() at this frame
     self.asked: tuple | None = None   # number, near_rate() and speed of the small model's frame before
     self.small: Values = (0.0, 0.0, False)
     self.changed = False
@@ -476,16 +478,13 @@ class ModeldSwitch:
       self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop), *rate
       signal = signal or model_v2.meta.laneChangeState != "off"
       self.new_frame(frame_id)
-      if eof_ns and self.waits and self.free.ready and not signal and \
+      if eof_ns and self.waits and (self.choice.ready or self.free.ready) and not signal and \
          time.monotonic_ns() > self.choice.practice_until - PRACTICE_SLACK_S * 1e9:   # else the small model drives in any case
         self.could_wait = True
         self.wait(frame_id, eof_ns * 1e-9)
-      self.path = 0.0
-      if self.answer is not None and self.answer.rates:   # while it does not drive, only one frame's values are held against each other
-        own = self.answer.frame_id == frame_id or self.free.big
-        self.path = path_difference(self.answer.rates, rate, float(v_ego)) if own else self.answer.path
+      path = path_difference(self.answer.rates, rate, float(v_ego)) if self.answer is not None and self.answer.rates else math.nan
       self.asked = frame_id, rate, float(v_ego)
-      self.step(frame_id, v_ego, self.small, signal, good_run >= FULL_FRAMES, eof_ns)
+      self.step(frame_id, v_ego, self.small, signal, good_run >= FULL_FRAMES, eof_ns, path)
       if self.drives:
         curvature, acceleration, stop, *rates = self.choice.out
         if not all(map(math.isfinite, self.choice.out)):
@@ -558,11 +557,11 @@ class ModeldSwitch:
                            r.timestampEof, path, rates)
       self.fresh.append(self.answer)
 
-  def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0) -> None:
+  def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:
     self.now_ns = time.monotonic_ns()
-    self.changed = self.choice.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, self.path, self.fresh[:-1])
+    self.changed = self.choice.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1])
     if self.free is not self.choice:
-      self.changed |= self.free.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, self.path, self.fresh[:-1])
+      self.changed |= self.free.step(self.answer, frame_id, self.now_ns, float(v_ego), small, lane_change, full, eof_ns, path, self.fresh[:-1])
     self.drove, self.freely = ((bits << 1 | c.big) & 0xFFFFFFFF for bits, c in ((self.drove, self.choice), (self.freely, self.free)))
     self.counted = True
     if self.free.gap and not self.gap:
@@ -691,7 +690,7 @@ class ModeldSwitch:
         s.answerAge = max(-1000, min(frame_id - a.frame_id, 1_000_000))
       s.bigCurvature, s.bigAcceleration, s.bigShouldStop = a.curvature, a.acceleration, a.stop
     s.jumpLatAccel, s.fadedLatAccel, s.jumpAccel, s.fadedAccel = c.jump
-    s.pathLatAccel = self.path
+    s.pathLatAccel = c.path
     s.sinceGoodMs, s.switchMs = c.since_good_ms, self.longest * 1e3
     s.waitMs, s.answerWaitMs, s.waitEndMs, s.waits = self.longest_wait * 1e3, self.longest_asleep * 1e3, self.latest_awake * 1e3, self.waits
     s.waitPossible = self.could_wait

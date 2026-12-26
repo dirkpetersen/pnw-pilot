@@ -54,8 +54,10 @@ class MainLayout(Widget):
     example "Disengage to Reboot"."""
     sm = ui_state.sm
     gear = car.CarState.GearShifter
-    in_gear = ui_state.started and sm.alive["carState"] and sm["carState"].gearShifter not in (gear.park, gear.unknown)
-    driving = in_gear, in_gear and not sm["carState"].standstill, ui_state.started and sm["selfdriveState"].enabled, ui_state.started and sm["madsState"].active
+    # not alive: the last message of the drive before
+    driving = tuple(ui_state.started and sm.alive[s] and on for s, on in (
+      ("carState", sm["carState"].gearShifter not in (gear.park, gear.unknown)), ("carState", not sm["carState"].standstill),
+      ("selfdriveState", sm["selfdriveState"].enabled), ("madsState", sm["madsState"].active)))
     if any(now and not was for now, was in zip(driving, self._was_driving, strict=True)) and isinstance(dialog := gui_app.get_active_widget(), ConfirmDialog):
       cloudlog.warning("ui: a dialog was open when the car began to drive, closed as Cancel")
       dialog._cancel_button_callback()

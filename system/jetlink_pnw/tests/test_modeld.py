@@ -138,8 +138,13 @@ class Clock:
     self.now += self.step
     return self.now
 
+  CLOCK_BOOTTIME = 7
+
   def monotonic_ns(self):
     return int(self.now * 1e9)
+
+  def clock_gettime_ns(self, clock):
+    return self.monotonic_ns()
 
 
 @pytest.fixture

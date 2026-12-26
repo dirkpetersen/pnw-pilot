@@ -32,7 +32,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
 5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`, each behind a rail. All the rest of `modelV2` is always the small model's:
    [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
-   answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
+   answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back; camerad's clock also counts the time that
+   the comma slept, so `tap.py` changes it to the monotonic clock first): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
    camerad has started again and modeld forgets the answers.
 7. After 5 changes back to the small model within 5 minutes (practice faults do not count) the small model stays for 10 minutes.
 
@@ -61,7 +62,7 @@ At a change the output is `new + w x (old - new)`, and w goes from 1 to 0. So it
 - To the side `old` is moved into the rail around the small model of **this frame** before it is mixed, and it stays where the rail put it. So the output is always inside the rail, and the fade
   goes on when the small model turns away. The two ends are then at most 1 m/s2 apart, so 3 m/s3 never makes this fade longer. **A loss is over to the side in 0.5 s: from the 10th frame
   with small model values on, the output is the small model's**, whatever that does. A new change in this time starts a new 0.5 s.
-- When the speed is not a finite number, the small model's values go out unchanged, without a fade.
+- When the speed is not a finite number, the small model's values go out unchanged, without a fade, and no answer to that frame counts for the way back.
 
 ## Where the rules come from
 
@@ -103,8 +104,9 @@ camera pixels, and the big model has its own history.
 
 Only in the dry run. About once a minute `jetlink_shadowd` makes one fault, in turn: answers held back for 0.1, 0.5 and 3 s, one not finite, one out of limits. The one of 0.1 s
 is bridged by the last answer: no change, only `heldByAge` and the gap in the log show it. The computer still
-calculates, so its history stays full. Each is marked in `practice`, for its planned time only: when the answers are not back 0.4 s after it, the fault is
-real and counts. Do not touch the cable while driving.
+calculates, so its history stays full. Each is marked in `practice`, for its planned time and 0.2 s only: when 5 more
+frames after that have no usable answer before the big model is back, the fault is real and counts, also when good answers come between them.
+With `JetlinkDrive` ON there are none: `jetlink_shadowd` makes none, and an answer with a mark is refused and counts as real. Do not touch the cable while driving.
 
 ## The sign and the tone
 
@@ -139,7 +141,7 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `reused`, `heldByAge` | how many frames used the last answer again, and how old it was: 1, 2, 3 or 4 frames |
 | `gapFrames`, `gapOpen`, `gapReason` | every gap in the answers: length and cause (frame not handed over early, answer late, link) |
 | `droveWithoutPause` | dry run: as `drove`, but nothing ever gives up. The difference is what the 10 minute pause costs |
-| `pathLatAccel` | how far the two models' paths are apart to the side in the first 0.8 s, m/s2. Over 0.5: the small model drives |
+| `pathLatAccel` | how far the two models' paths are apart to the side in the first 0.8 s, m/s2. Over 0.5: the small model drives. It belongs to `held` of the same message; NaN: nothing was compared |
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
@@ -256,7 +258,7 @@ refused for more than 10 s for one of the other reasons, also before it ever dro
 again at `Jetlink`, the car and Park. The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
 time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, it is dead, or it cannot tell", and without frames "no frames, modeld is too late or gave up".
 
-A dialog that was opened in Park is closed as Cancel when the car leaves Park or starts to move, or when openpilot or MADS starts to drive, and the driving view comes back
+A dialog that was opened in Park is closed as Cancel when the car leaves Park or starts to move (in any gear), or when openpilot or MADS starts to drive, and the driving view comes back
 (`selfdrive/ui/layouts/main.py`, for every `ConfirmDialog` of the screen): on this screen it would hide the driving view and its alerts. One that the driver opens after that stays.
 
 Panda, controls and all limits are unchanged.

@@ -350,6 +350,23 @@ def test_rare_changes_do_not_end_it():
   assert not r.c.gave_up and r.c.changes == 3 * S.GIVE_UP
 
 
+@pytest.mark.parametrize("fault, held", [("not finite", 0), ("held back 0.5 s", 10)])
+@pytest.mark.parametrize("after", [dict(curvature=math.nan), dict(made_ns=None), dict(every=2), dict(every=4), dict(drop="link lost: x")])
+def test_a_real_loss_after_a_practice_fault_counts_also_when_answers_come(fault, held, after):
+  """Carbon 2 of round 5: bad or late answers, or every second one, and the change was never counted."""
+  r = Road().to_big().go(practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
+  assert not r.c.big and r.c.changes == 0
+  for _ in range(30):   # late: 55 ms after its camera frame
+    r.go(**({"made_ns": (r.frame + 1) * FRAME_NS + 15_000_000} if "made_ns" in after else after))
+  assert not r.c.big and r.c.changes == 1
+  assert r.go(30, **({"every": 2} if "made_ns" in after else after)).c.changes == 1, "once"
+
+
+def test_a_missing_answer_on_the_way_back_from_a_practice_fault_is_no_real_loss():
+  r = Road().to_big().go(practice="held back 0.5 s").go(10, age=None).go(5).go(2, age=None).to_big()
+  assert r.c.changes == 0 and r.go(6, age=None).c.changes == 1
+
+
 def test_practice_faults_do_not_count_as_flapping():
   r = Road()
   for _ in range(3 * S.GIVE_UP):
@@ -1132,7 +1149,7 @@ def test_the_path_that_the_car_steers_with_has_the_same_rail(v, rate, big):
   frames(t, pm, 60, v=v)
   answer(pm, 61, path=[rate] * S.PATH_POINTS)
   m = with_frame(t, 61, v)
-  assert t.choice.big is big and t.path == pytest.approx(abs(rate) * max(v, 5.)) and not t.dead
+  assert t.choice.big is big and t.choice.path == pytest.approx(abs(rate) * max(v, 5.)) and not t.dead
   part = 1 - t.choice.left[0] if big else t.choice.left[0]
   assert 0 < part <= 1 and rate_of(m) == pytest.approx(rate * part if big else 0)
   assert big or t.choice.reason == (S.TOO_FAR if v > 5 else S.SLOW_FAR) and "lateral" in t.choice.held
@@ -1836,19 +1853,42 @@ def test_only_values_of_one_frame_are_compared_on_the_way_back(monkeypatch, driv
 def test_the_path_in_the_log_is_of_one_frame_too(monkeypatch):
   w = Waiting(monkeypatch).go(3, ms=42.)
   w.go(ms=42., path=[.1] * S.PATH_POINTS)
-  assert w.t.path == 0., "the answer before it"
+  assert w.t.choice.path == 0., "the answer before it"
   w.go(ms=42.)
-  assert w.t.path == pytest.approx(2.)
+  assert w.t.choice.path == pytest.approx(2.)
   w = Waiting(monkeypatch).go(3, ms=42.)
   w.rate = .1   # the small model of now, against the answer to the frame before
-  assert w.go(ms=42.).t.path == 0.
+  assert w.go(ms=42.).t.choice.path == 0.
+
+
+def test_the_choice_waits_and_compares_also_when_only_the_one_with_the_pause_drives(monkeypatch):
+  """Carbon 3 of round 5, dry run: the one without it had too many old answers in the time that the other one had its pause."""
+  for ms in (43., None):
+    w = driving(monkeypatch, drives=False)
+    w.t.free.big, w.t.free.good = False, 0
+    w.rate = 0. if ms else .03   # 0.6 m/s2
+    w.go(ms=ms)
+    assert w.naps and w.t.choice.big is bool(ms) and w.t.choice.new is bool(ms)
+  assert w.t.choice.reason == S.TOO_FAR and w.t.choice.path == pytest.approx(.6)
+
+
+def test_the_path_in_the_log_belongs_to_the_rail_in_the_log(monkeypatch):
+  monkeypatch.setattr(S, "LOG_EVERY", 1)
+  w = Waiting(monkeypatch).go(3, ms=36.).go(ms=36., path=[.06] * S.PATH_POINTS)
+  assert w.got[-1].held == "lateral" and w.got[-1].pathLatAccel == pytest.approx(1.2)
+  w.go(ms=42.)
+  assert w.got[-1].held == "lateral" and w.got[-1].pathLatAccel == pytest.approx(1.2), "no answer is new, both are as before"
+  w.go(ms=36.)
+  assert w.got[-1].held == "" and w.got[-1].pathLatAccel == 0.
+  w.go(dropReason="link lost: x")
+  assert w.got[-1].held == "" and math.isnan(w.got[-1].pathLatAccel), "nothing was compared"
 
 
 def test_the_path_of_a_held_answer_is_compared_with_the_small_model_of_now(monkeypatch):
   w = driving(monkeypatch)
   w.rate = .03   # 0.6 m/s2
   w.go(ms=None)
-  assert not w.t.choice.big and w.t.choice.reason == S.TOO_FAR and w.t.path == pytest.approx(.6)
+  assert not w.t.choice.big and w.t.choice.reason == S.TOO_FAR and w.t.choice.path == pytest.approx(.6)
 
 
 @pytest.mark.parametrize("big", [dict(bigAcceleration=.5), dict(bigAcceleration=-1.8), dict(bigCurvature=.002)])
@@ -2545,6 +2585,9 @@ class Waiting:
     Params().put_bool("Jetlink", True)
     Params().put_bool("JetlinkDrive" if drives else "JetlinkSwitchTest", True)
     monkeypatch.setattr(J, "link_is_up", lambda: False)
+    # camerad's clock is ahead by `boot` seconds
+    monkeypatch.setattr(tap, "time", SimpleNamespace(CLOCK_BOOTTIME=7, monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9),
+                                                     clock_gettime_ns=lambda clock: round(self.now * 1e9) + round(self.boot * 1e9)))
     self.tap = tap.FrameTap(LIGHTNING.as_reader())
     self.t = self.tap.switch
     self.t.sock = SimpleNamespace(receive=self.receive)
@@ -2554,7 +2597,7 @@ class Waiting:
     self.now += s + self.over
 
   over = 0.   # a sleep takes so much longer
-  v = 20.
+  v, boot = 20., 0.
   tick = 0.   # and a look at the clock
 
   def clock(self):
@@ -2577,7 +2620,7 @@ class Waiting:
       self.now, self.naps = max(self.now, eof + .038), []
       m = small_v2()
       m.action.desiredCurvature, m.orientationRate.z = self.curvature, [self.rate] * 33
-      self.tap.arrived(round(eof * 1e9))
+      self.tap.arrived(round(eof * 1e9) + round(self.boot * 1e9))
       self.tap.early.done = self.frame if early else None
       small = log.ModelDataV2.Action(desiredCurvature=self.curvature, desiredAcceleration=0., shouldStop=False)
       self.took = self.tap.choose(m, self.frame, self.v, small, self.cs, 100)
@@ -2800,6 +2843,7 @@ class Drives:
     speed_up, ramp, small_a, big_a = 0., 0., 0., 0.
     outage = gap = blink = 0
     last = start = small = None
+    known, was_unknown = 0, False   # frames since one without a speed
     was, count, gone = False, 0, []   # gone: the big model's values that were good since the last change, any of them may be held
     for _ in range(frames):
       frame, self.now = frame + 1, self.now + .05
@@ -2838,7 +2882,8 @@ class Drives:
         assert not t.choice.big and not t.dead
         continue
       good_run += 1
-      no_speed = rng.random() < .002
+      no_speed = rng.random() < .004
+      known = 0 if no_speed else known + 1
       z = [*small[3:], *(7.,) * 23]
       action = SimpleNamespace(desiredCurvature=small[0], desiredAcceleration=small[1], shouldStop=small[2])
       m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=SimpleNamespace(**vars(action)), meta=SimpleNamespace(laneChangeState="off"))
@@ -2852,9 +2897,11 @@ class Drives:
       start = last if count == 1 or start is None else start
       if no_speed:
         assert out == small and not is_big
+        was_unknown = True
         last, was, start, gone, count = out, is_big, out, [], self.FADE   # nothing is left of the fade
         seen["no speed"] += 1
         continue
+      assert not is_big or not was_unknown or known >= S.GOOD_FRAMES, "the answer to a frame without a speed counts for nothing"
       gone = gone[-1:] if count == 1 or count > self.FADE else gone
       start, gone = self.inside(start, small, kv), [self.inside(x, small, kv) for x in gone]   # what is held stays where the rail puts it
       self.check(small, out, kv, is_big, t, last, start, gone, count, twin and v)
@@ -2894,6 +2941,7 @@ class Drives:
     seen["held"] += is_big and not t.choice.new
     if count >= self.FADE:
       seen["ends"] += count == self.FADE
+      assert is_big or (out[0], *out[3:]) == (small[0], *small[3:]), "exactly: a rest of 1e-16 is a fade that goes on"
       assert all(abs(o - x) <= eps for o, x, _ in self.sides(out, source, kv)), ("the fade is not over", count)
     if twin:
       seen["twins"] += count < self.FADE
@@ -2925,7 +2973,7 @@ def test_a_loss_is_over_in_half_a_second_also_when_the_small_model_goes_on_turni
 
 
 def test_a_speed_that_is_not_a_number_gives_the_small_model(monkeypatch):
-  """Neon 3: max(nan, 5) is nan, and then there was no rail."""
+  """Neon 3 of round 4, 2 of round 5."""
   w = driving(monkeypatch)
   w.curvature, w.rate = .0005, .01
   w.go(bigCurvature=.0009, path=[.02] * S.PATH_POINTS)
@@ -2933,11 +2981,17 @@ def test_a_speed_that_is_not_a_number_gives_the_small_model(monkeypatch):
   w.go(bigCurvature=.0009, path=[.02] * S.PATH_POINTS)
   assert not w.t.choice.big and w.t.choice.reason == S.NO_SPEED and not w.t.dead
   assert w.sent.action.desiredCurvature == pytest.approx(.0005) and rate_of(w.sent) == pytest.approx(.01)
-  assert all(map(math.isfinite, (w.got[-1].pathLatAccel, w.got[-1].fadedLatAccel, w.got[-1].jumpLatAccel)))
+  assert math.isnan(w.got[-1].pathLatAccel) and math.isfinite(w.got[-1].fadedLatAccel) and math.isfinite(w.got[-1].jumpLatAccel)
   w.v = 20.
   w.go(bigCurvature=.0009)
   assert w.sent.action.desiredCurvature == pytest.approx(.0005), "nothing is left of the fade"
-  assert S.lateral_room(math.nan) == S.lateral_room(0.) and math.isfinite(S.path_difference([1.], [0.], math.nan))
+  for v in (math.nan, math.inf):
+    assert S.lateral_room(v) == 0. and S.path_difference([0.], [0.], v) == math.inf, "no speed, no rail: nothing fits"
+  r = Road().go(5)
+  for v in (20., math.nan):
+    r.v = v
+    r.go(age=None)
+    assert r.c.came(r.answer._replace(frame_id=r.frame, eof_ns=r.c.asked[1], made_ns=r.c.asked[1] + 42_000_000)) is (v == 20.)
 
 
 @pytest.mark.parametrize("v, loss", [(4.9, False), (5., True)])
@@ -3007,6 +3061,17 @@ def test_each_gap_has_its_own_message(monkeypatch):
   assert [m.frameId for m in got if m.gapFrames and not m.gapOpen and m.frameId > 60] == [62, 64]
 
 
+@pytest.mark.parametrize("boot", [.02, 10.])
+def test_the_clock_of_camerad_is_ahead_when_the_comma_has_slept(monkeypatch, boot):
+  """Neon 1: with 20 ms it waited until 66 ms and said 46; with 10 s no answer was ever in time."""
+  monkeypatch.setattr(Waiting, "boot", boot)
+  w = driving(monkeypatch).go(ms=43.)
+  assert w.t.choice.big and w.t.choice.new and w.end == pytest.approx(43., abs=.6)
+  w.go(ms=None)
+  assert w.end == pytest.approx(46., abs=.1) and w.t.latest_awake * 1e3 == pytest.approx(w.end, abs=.1)
+  assert w.tap.eof_ns == pytest.approx(w.eof * 1e9, abs=2)
+
+
 def test_modeld_waits_only_for_a_frame_that_went_out_early(test_on):
   t, eofs = tap.FrameTap(LIGHTNING.as_reader()), []
   t.arrived(10**9)
@@ -3014,7 +3079,7 @@ def test_modeld_waits_only_for_a_frame_that_went_out_early(test_on):
   t.early.done = 5
   for frame in (5, 6):
     t.choose(None, frame, 20., ACTION, Car(), 100)
-  assert eofs == [10**9, 0]
+  assert eofs == [t.eof_ns, 0] and t.eof_ns == pytest.approx(10**9, abs=5e8)
 
 
 def test_answers_that_come_just_before_or_just_after_modelv2_are_all_good(monkeypatch):
@@ -3112,7 +3177,8 @@ def early(monkeypatch, tmp_path, test_on):
   monkeypatch.setattr(E, "OFF", tmp_path / "off")
   J.beat("test")
   w = SimpleNamespace(broken=False, now=100., warp_ms=8., line=[7, 7], sent=[], order=[], logs=[])
-  clock = SimpleNamespace(monotonic=lambda: w.now, monotonic_ns=lambda: int(w.now * 1e9), sleep=lambda s: setattr(w, "now", w.now + s))
+  clock = SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime_ns=lambda clock: int(w.now * 1e9),
+                          monotonic=lambda: w.now, monotonic_ns=lambda: int(w.now * 1e9), sleep=lambda s: setattr(w, "now", w.now + s))
   for m in (tap, E):
     monkeypatch.setattr(m, "time", clock)
   log = SimpleNamespace(**dict.fromkeys(("warning", "error", "exception"), w.logs.append))
@@ -3486,6 +3552,19 @@ def parked(monkeypatch, tmp_path, capsys):
     assert not (tmp_path / "off").exists(), "no file is left behind"
     return code, capsys.readouterr().out, trucks[-1]
   return run
+
+
+@pytest.mark.parametrize("boot", [20_000_000, 10**10])
+def test_the_script_knows_that_camerad_has_another_clock(parked, monkeypatch, boot):
+  ns = time.monotonic_ns
+  monkeypatch.setattr(tap, "time", SimpleNamespace(CLOCK_BOOTTIME=7, monotonic_ns=ns, clock_gettime_ns=lambda clock: ns() + boot))
+  update = ParkedTruck.update
+  def later(truck, timeout):
+    update(truck, timeout)
+    truck["modelV2"].timestampEof = boot
+  monkeypatch.setattr(ParkedTruck, "update", later)
+  line = next(x for x in parked()[1].splitlines() if "modelV2 stamp" in x)
+  assert float(line.split("p50")[1].split()[0]) == pytest.approx(40., abs=.5)
 
 
 def test_the_script_for_the_parked_comma(parked):

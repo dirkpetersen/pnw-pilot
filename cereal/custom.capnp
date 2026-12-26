@@ -83,7 +83,7 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   gapOpen @37 :Bool;
   gapReason @38 :Text;              # at its first frame: "answer late", "frame not handed over early", or the dropReason of customReserved15 (the link)
   heldByAge @39 :List(UInt32);      # @26 by the age of that answer: 1, 2, 3 and 4 frames
-  pathLatAccel @40 :Float32;        # m/s2: the largest difference of the two models' paths (orientationRate x speed) in the first 0.8 s. The car steers with it
+  pathLatAccel @40 :Float32;        # m/s2: the largest difference of the two models' paths (orientationRate x speed) in the first 0.8 s. The car steers with it. NaN: not compared
   waitPossible @41 :Bool;           # modeld could wait for an answer since the message before. @32 = 0 then means that each one was there already
 }
 
@@ -242,7 +242,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   maxRoundTripMs @16 :Float32;    # the longest since the message before
   bigShouldStop @17 :Bool;        # jlswitch2pnw
   practice @18 :Text;             # jlswitch2pnw: the practice fault that this answer has, or that starts right after it (answers held back)
-  timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame, modeld counts the answer's age from it
+  timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame (customReserved16), modeld counts the answer's age from it
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on
@@ -256,7 +256,7 @@ struct CustomReserved16 @0xfc6241ed8877b611 {
   skipped @6 :UInt32;
   smallCurvature @7 :Float32;
   smallAcceleration @8 :Float32;
-  timestampEof @9 :UInt64;        # jlswitch2pnw: the camera's end of this frame, ns
+  timestampEof @9 :UInt64;        # jlswitch2pnw: the camera's end of this frame, ns of the monotonic clock. modelV2's is the boot clock
   steeredCurvature @10 :Float32 = nan;  # jlswitch2pnw: controlsState.curvature while openpilot does not steer, from which modeld starts its curvature. Else NaN
 }
 

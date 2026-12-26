@@ -12,7 +12,7 @@ GEAR = car.CarState.GearShifter
 
 
 class Sm(dict):
-  alive = {"carState": True}
+  alive: dict[str, bool] = {}
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def screen(monkeypatch):
   """The real nav stack and tick, with a MainLayout that draws nothing."""
   sm = Sm(carState=SimpleNamespace(gearShifter=GEAR.park, standstill=True), selfdriveState=SimpleNamespace(enabled=False),
           madsState=SimpleNamespace(active=False))
-  monkeypatch.setattr(sm, "alive", {"carState": True}, raising=False)
+  monkeypatch.setattr(sm, "alive", dict.fromkeys(sm, True), raising=False)
   monkeypatch.setattr(L, "ui_state", SimpleNamespace(sm=sm, started=True, prime_state=None))
   monkeypatch.setattr(gui_app, "_nav_stack", [])
   monkeypatch.setattr(gui_app, "_nav_stack_ticks", [])
@@ -83,6 +83,24 @@ def test_a_dialog_from_a_red_light_closes(screen, how):
   drive(screen, how)
   assert screen.frame() is screen.layout and answers == [DialogResult.CANCEL]
   assert screen.layout._current_mode == L.MainState.ONROAD, "the settings hid the driving view too"
+
+
+def test_a_car_that_moves_closes_it_in_any_gear(screen):
+  screen.sm["carState"].gearShifter = GEAR.unknown
+  gui_app.push_widget(Dialog(answers := []))
+  screen.frame()
+  drive(screen, "moves")
+  assert screen.frame() is screen.layout and answers == [DialogResult.CANCEL]
+
+
+@pytest.mark.parametrize("how, service", [("engaged", "selfdriveState"), ("MADS", "madsState")])
+def test_an_old_state_of_the_drive_before_counts_for_nothing(screen, how, service):
+  screen.sm.alive[service] = False
+  gui_app.push_widget(dialog := Dialog(answers := []))
+  drive(screen, how)
+  assert screen.frame() is dialog and answers == [], "no Cancel in Park at ignition"
+  screen.sm.alive[service] = True
+  assert screen.frame() is screen.layout and answers == [DialogResult.CANCEL], "and now it does drive"
 
 
 @pytest.mark.parametrize("why", ["no carState", "unknown gear", "ignition off", "no dialog"])

@@ -37,6 +37,12 @@ def reserve_queue(service: str = SERVICE) -> None:
     os.close(fd)
 
 
+def to_monotonic(eof_ns: int) -> int:
+  """camerad stamps a frame with CLOCK_BOOTTIME, which also counts the time that the comma slept. All of this folder uses time.monotonic()."""
+  now = time.monotonic_ns()   # first: a stop between the two makes the frame older, never newer
+  return max(0, eof_ns - (time.clock_gettime_ns(time.CLOCK_BOOTTIME) - now))   # 0: no real stamp, far too old for everything
+
+
 class FrameTap:
   def __init__(self, CP):
     self.sock = self.early = self.switch = None
@@ -88,7 +94,8 @@ class FrameTap:
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that
     waited for modeld counts from its real arrival and not from now."""
-    self.eof, self.eof_ns = timestamp_eof * 1e-9, timestamp_eof
+    self.eof_ns = to_monotonic(timestamp_eof)
+    self.eof = self.eof_ns * 1e-9
     self.delay = min(self.delay, time.monotonic() - self.eof)
 
   def age(self) -> float:

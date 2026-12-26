@@ -13,6 +13,7 @@ import numpy as np
 from openpilot.cereal import car, messaging
 from openpilot.system.jetlink_pnw import adapter as J, switch
 from openpilot.system.jetlink_pnw.early import OFF, OFF_S, START_S, switch_off
+from openpilot.system.jetlink_pnw.tap import to_monotonic
 
 SETTLE_S = 2.0   # after each change
 START_WAIT_S = 3.0   # customReserved8 comes every 0.2 s
@@ -61,7 +62,7 @@ def collect(sm, seconds, got, missed, early: bool) -> str | None:
     if sm.updated["modelV2"]:
       m = sm["modelV2"]
       got["small"].append(m.modelExecutionTime * 1e3)
-      got["out"].append((sm.logMonoTime["modelV2"] - m.timestampEof) * 1e-6)
+      got["out"].append((sm.logMonoTime["modelV2"] - to_monotonic(m.timestampEof)) * 1e-6)
       got["ids"].append(m.frameId)
     if sm.updated["driverStateV2"]:
       got["dm"].append(sm["driverStateV2"].modelExecutionTime * 1e3)
