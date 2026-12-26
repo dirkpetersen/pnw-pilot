@@ -147,6 +147,12 @@ DESCRIPTIONS = {
     "down. It does not see stop signs or red lights: be ready to brake. It stays below the slowdowns for speed limits, police, " +
     "curves and cars ahead. Turn this ON to disable it: the driving model then chooses the speed."
   ),
+  # wheelnoise2pnw: smoothed P term in longcontrol. Runs by default; this is the opt-OUT toggle.
+  "DisableSmoothSpeedControl": tr_noop(
+    "By default openpilot smooths the measured acceleration of the truck, so that noise from the wheels does not move the gas and " +
+    "brake. When it wants to brake harder than lightly, nothing is smoothed. Turn this ON to disable it and compare. It changes " +
+    "within about 2 seconds, also while driving. F-150 Lightning with Alpha Long only."
+  ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
     "Test only: run the big driving model on a computer connected to the comma's USB-C port, with the Jetlink server running on " +
@@ -348,6 +354,7 @@ CAR_GATED = {
   "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
+  "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -368,6 +375,16 @@ def sleep_status_text(disabled: bool, raw) -> str:
   if raw and raw.startswith("off") == disabled:  # a status from before the toggle was flipped is not shown
     return raw
   return "off, sleep is only logged" if disabled else "on"
+
+
+def smooth_p_status_text(disabled: bool, started: bool, live) -> str:
+  """wheelnoise2pnw: the live line under Disable Smoother Speed Control. live = controlsd's SteerLimitStatus."""
+  if not started:   # controlsd does not run
+    return "off" if disabled else "on at the next drive"
+  on = live.get("lpOn") if isinstance(live, dict) else None
+  if on is None:
+    return "error no live state from controlsd"
+  return ("on" if on else "off") + (", changing" if on == disabled else "")
 
 
 FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FALLBACK
@@ -440,6 +457,8 @@ class TogglesLayout(Widget):
     self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
     self._sleep_text_v = ""
     self._ford_bit_text: dict[str, tuple[float, tuple[str, str]]] = {}  # lkafwd2pnw / lanechgui2pnw: param -> (read at, status)
+    self._smooth_p_read_at = -1e9  # wheelnoise2pnw: throttle for the status line
+    self._smooth_p_text_v = ""
     self._jetlink_read_at = -1e9  # jetlink2pnw: throttle for the status line
     self._jetlink_text_v = ""
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
@@ -637,6 +656,13 @@ class TogglesLayout(Widget):
       "DisableSetSpeedAssist": (
         lambda: tr("Disable Speed Assist"),
         DESCRIPTIONS["DisableSetSpeedAssist"],
+        "speed_limit.png",
+        False,
+      ),
+      # wheelnoise2pnw: opt-OUT (default OFF = P is smoothed); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableSmoothSpeedControl": (
+        lambda: tr("Disable Smoother Speed Control"),
+        DESCRIPTIONS["DisableSmoothSpeedControl"],
         "speed_limit.png",
         False,
       ),
@@ -870,6 +896,10 @@ class TogglesLayout(Widget):
       if param == "DisableSleepDetection":
         toggle.set_description(lambda: tr(DESCRIPTIONS["DisableSleepDetection"]) + "\n\nStatus: " + self._sleep_text())
 
+      if param == "DisableSmoothSpeedControl":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._smooth_p_suffix()
+                               + self._grey_suffix("DisableSmoothSpeedControl"))
+
       # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
       if param == "AllowFordLkaFallback":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
@@ -952,6 +982,23 @@ class TogglesLayout(Widget):
       except UnknownKeyName as e:
         self._sleep_text_v = f"error status unavailable ({e})"
     return self._sleep_text_v
+
+  def _smooth_p_suffix(self) -> str:
+    """Status under Disable Smoother Speed Control, re-read at most every 2 s. A greyed row has no status."""
+    if self._grey_reason.get("DisableSmoothSpeedControl"):
+      return ""
+    now = time.monotonic()
+    if now - self._smooth_p_read_at > 2.0:
+      self._smooth_p_read_at = now
+      try:
+        self._smooth_p_text_v = smooth_p_status_text(self._params.get_bool("DisableSmoothSpeedControl"), ui_state.started,
+                                                     Params("/dev/shm/params").get("SteerLimitStatus"))
+      except Exception as e:  # the status line must not take the UI down
+        text = f"error status unavailable ({type(e).__name__})"
+        if text != self._smooth_p_text_v:
+          cloudlog.exception("toggles: no status for DisableSmoothSpeedControl")
+        self._smooth_p_text_v = text
+    return "\n\nStatus: " + self._smooth_p_text_v
 
   def _jetlink_text(self) -> str:
     """Status under the Jetlink toggle, re-read at most every 2 s."""
@@ -1075,7 +1122,7 @@ class TogglesLayout(Widget):
     self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
-                  "DisableGasSpeedHold", "DisableSetSpeedAssist"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

@@ -100,6 +100,8 @@ class Controls:
     self.calibrated_pose: Pose | None = None
 
     self.LoC = LongControl(self.CP)
+    self._smooth_p_frame = 0        # wheelnoise2pnw: the toggle DisableSmoothSpeedControl is read at ~1 Hz
+    self._smooth_p_err_logged = False
     self.VM = VehicleModel(self.CP)
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
@@ -283,6 +285,22 @@ class Controls:
         self._lane_centering_enabled = False
     self._lane_centering_frame += 1
 
+  def _read_smooth_p_on(self) -> None:
+    """wheelnoise2pnw: LoC.smooth_p_on = NOT DisableSmoothSpeedControl, at ~1 Hz. LongControl moves the P term over slowly.
+    Unreadable: the last value read stays (before any: the default, on), logged once per episode."""
+    if self.LoC.smooth_p and self._smooth_p_frame % max(1, int(1.0 / DT_CTRL)) == 0:
+      try:
+        off = self.params.get("DisableSmoothSpeedControl", return_default=True)
+        if off is None:
+          raise ValueError("no value and no registered default")
+        self.LoC.smooth_p_on = not off
+        self._smooth_p_err_logged = False
+      except Exception:
+        if not self._smooth_p_err_logged:
+          self._smooth_p_err_logged = True
+          cloudlog.exception(f"wheelnoise2pnw: DisableSmoothSpeedControl unreadable, smoothing stays {'on' if self.LoC.smooth_p_on else 'off'}")
+    self._smooth_p_frame += 1
+
   def lat_authorised(self) -> bool:
     """madsop2pnw: may openpilot command lateral this frame?
 
@@ -387,6 +405,7 @@ class Controls:
       self.LoC.reset()
 
     # accel PID loop
+    self._read_smooth_p_on()
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     actuators.accel = float(self.LoC.update(CC.longActive, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits))
 
@@ -649,6 +668,9 @@ class Controls:
           steer_limit_status.update(coop_telemetry_fields(self._coop_res, CS.steeringTorque,
                                                           getattr(CS, "steeringRateDeg", None),
                                                           actuating=self._coop_enabled, applied_deg=self._coop_applied))
+        if self.LoC.smooth_p:   # wheelnoise2pnw: toggle state, today's P and the P in use (ces_pnw copies these names)
+          steer_limit_status.update({"lpOn": bool(self.LoC.smooth_p_on), "lpRaw": round(float(self.LoC.p_raw), 4),
+                                     "lpUsed": round(float(self.LoC.pid.p), 4)})
         self._mem_params.put_nonblocking("SteerLimitStatus", steer_limit_status)
 
         # steerevent2pnw: PURE OBSERVATION flight-recorder burst (LANE-DEPARTURE-LOGGING-PROPOSALS.md

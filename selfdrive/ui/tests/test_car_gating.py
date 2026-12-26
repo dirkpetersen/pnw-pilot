@@ -36,6 +36,7 @@ OPERABLE_ON = {
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "Jetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "JetlinkSwitchTest": {"lightning"},  # jlswitch2pnw
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
@@ -128,7 +129,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableFordLaneChangeDisplay", "Jetlink", "JetlinkSwitchTest"):
+                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordLaneChangeDisplay", "Jetlink", "JetlinkSwitchTest"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -302,6 +303,40 @@ def test_set_speed_assist_row_exists_defaults_off_and_is_registered():
   i = init.index('"DisableSetSpeedAssist": (')
   block = init[i:init.index("\n      ),", i)]
   assert 'tr("Disable Speed Assist")' in block and block.rstrip().rstrip(",").endswith("False")
+
+
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("can_ford", True, False), ("lightning", True, True), ("lightning", False, False)])
+def test_smooth_speed_control_row_is_lightning_with_alpha_long_only(monkeypatch, car, op_long, want):
+  """wheelnoise2pnw: greyed with a reason elsewhere, and then without a status line"""
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, car, op_long=op_long)
+  assert me._toggles["DisableSmoothSpeedControl"].enabled is want and params.writes == []
+  assert me._grey_reason["DisableSmoothSpeedControl"] == (None if want else "F-150 Lightning with Alpha Long only")
+  if not want:
+    assert T.TogglesLayout._smooth_p_suffix(me) == ""
+
+
+def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_state(monkeypatch):
+  """wheelnoise2pnw: what controlsd runs, not what the switch says"""
+  import inspect
+  from openpilot.common.params import Params
+  assert Params().get("DisableSmoothSpeedControl", return_default=True) is False
+  assert "Turn this ON to disable it" in T.DESCRIPTIONS["DisableSmoothSpeedControl"]
+  init = inspect.getsource(T.TogglesLayout.__init__)
+  i = init.index('"DisableSmoothSpeedControl": (')
+  block = init[i:init.index("\n      ),", i)]
+  assert 'tr("Disable Smoother Speed Control")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
+  assert "self._smooth_p_suffix()" in init
+  text = T.smooth_p_status_text
+  assert (text(False, False, None), text(True, False, {"lpOn": True})) == ("on at the next drive", "off")
+  assert (text(False, True, {"lpOn": True}), text(True, True, {"lpOn": False})) == ("on", "off")
+  assert (text(True, True, {"lpOn": True}), text(False, True, {"lpOn": False})) == ("on, changing", "off, changing")
+  assert text(False, True, None).startswith("error") and text(False, True, {}).startswith("error")
+
+  monkeypatch.setattr(ui_state, "started", True, raising=False)
+  me = SimpleNamespace(_grey_reason={}, _smooth_p_read_at=-1e9, _smooth_p_text_v="", _params=_Params())
+  monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: {"lpOn": True} if key == "SteerLimitStatus" else None))
+  assert T.TogglesLayout._smooth_p_suffix(me) == "\n\nStatus: on"
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():
@@ -531,7 +566,7 @@ def test_lka_fallback_title_fits_next_to_the_switch():
   assert words == {"", "active", "later", "still on", "idle", "error"}, words
   for w in words:
     for title in ("Allow Ford lane keeping as fallback" + (f" - {w}" if w else ""),
-                  "No Lane Change Display" + (f" - display {w}" if w else "")):
+                  "No Lane Change Display" + (f" - display {w}" if w else ""), "Disable Smoother Speed Control"):
       assert font.getlength(title) <= room, title
 
 

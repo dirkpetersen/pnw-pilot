@@ -61,7 +61,7 @@ Stock openpilot toggles keep their stock semantics (see the audit table) and are
 
 - One table, `CAR_GATED` in `selfdrive/ui/layouts/settings/toggles.py`: `param -> (capability predicate on PnwVehicle,
   reason)`. `car_gate(veh, param)` is the pure function behind it; `_update_toggles` applies it. Rows today:
-  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (Lightning), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control),
+  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (Lightning), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control), `DisableSmoothSpeedControl` (Lightning with openpilot longitudinal, `smooth_long_p`),
   `NudgeForLaneChange` (both cars), `DisengageOnBrake` (both cars, plus its MADS-panda condition). The reason is
   appended to the description (`Greyed out: Ford F-150 Lightning only.`).
 - Greying is **display only**. The stored param is never written by it. Two older forced *displays* are kept as they were
@@ -159,6 +159,7 @@ Bool toggles in `TogglesLayout._toggle_defs`. "Default" is the `params_keys.h` v
 | `DisableCurveDbAutoInstall` (curvedbpull2pnw, 2026-10-19) | 0 | both, device-wide (never greyed) | yes | opt-out of the device pulling the approved curve-DB table; the row shows the live `CurveDbAutoInstallStatus`; see CURVEDB-AUTOINSTALL.md |
 | `DisableGasSpeedHold` (gashold2pnw, 2026-12-24) | 0 | Tesla with openpilot longitudinal (greyed elsewhere, `gas_speed_hold`) | yes | opt-out of holding the release speed after gas during a speed-limit slowdown |
 | `DisableSetSpeedAssist` (ssaactive2pnw, 2026-12-24) | 0 | openpilot longitudinal: Tesla, Lightning with Alpha Long (greyed with stock ACC, `op_long`) | yes | opt-out by design (owner 2026-12-24): by default the plan speeds up toward the set speed in Experimental; unreadable = no lift until it can be read again (it speeds the car up); every car logs the lift whatever the toggle says |
+| `DisableSmoothSpeedControl` (wheelnoise2pnw, 2026-12-26) | 0 | Lightning with Alpha Long (greyed elsewhere, `smooth_long_p`) | yes | opt-out of the smoothed P term in `longcontrol.py`; read at 1 Hz, moves over 1 s, no restart; the row shows what controlsd runs; see WHEELNOISE2PNW.md |
 | `DisableSleepDetection` (sleep2pnw, 2026-12-20) | 0 | both (never greyed) | yes | opt-out of the DM sleep alerts, forceDecel and lockout; sleep is still logged (`dmSleep`); the row shows the live `SleepDetectionStatus`; see DM-CURRENT.md |
 
 ### Stock openpilot toggles (stock semantics, NOT changed)

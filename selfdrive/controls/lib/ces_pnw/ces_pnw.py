@@ -2819,6 +2819,7 @@ ICBM_RATCHET_CONFIRM_S = 0.6                             # s; ~2-3 ticks at 4 Hz
 # satele2pnw: every key SpeedAdjustController._publish_status() emits, forwarded into the ces_events tick
 # record as "sa<Key>". A module constant so a test can assert publisher keys == forwarded keys against
 # the REAL published dict -- a key published to /dev/shm but missing here silently evaporates.
+LONG_P_TELE_KEYS = ("lpOn", "lpRaw", "lpUsed")   # wheelnoise2pnw, from SteerLimitStatus. None = the car does not smooth P
 # stopgo2pnw: the StopGoStatus mem-param fields (plannerd) that reach ces_events verbatim. ADD A KEY IN longitudinal_planner._stopgo_publish ->
 # ADD IT HERE, or it evaporates in /dev/shm (test_stopgo_telemetry pins both directions).
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
@@ -5254,7 +5255,9 @@ class CESController:
       self._cp_act = bool(cp_act) if cp_act is not None else None
       cp_app = sl.get("cpApp")
       self._cp_app = round(float(cp_app), 3) if cp_app is not None else None
+      self._long_p_tele = {k: sl.get(k) for k in LONG_P_TELE_KEYS}
     except Exception:
+      self._long_p_tele = {}
       self._sl_curv_lim = self._sl_safe_lim = self._sl_sat = False
       self._sl_ang_des = self._sl_ang_act = self._sl_ang_err = None
       self._sl_lat_dem = self._sl_lat_max = self._sl_curv_max = None
@@ -5712,6 +5715,7 @@ class CESController:
         "cpOff": self._cp_off, "cpTgt": self._cp_tgt, "cpCap": self._cp_cap, "cpWhy": self._cp_why,
         "cpTq": self._cp_tq, "cpRate": self._cp_rate, "cpCmd": self._cp_cmd,
         "cpAct": self._cp_act, "cpApp": self._cp_app,
+        **(getattr(self, "_long_p_tele", None) or {}),   # wheelnoise2pnw
         # steerpower2pnw: LOGGING ONLY — delivered lateral accel (m/s^2, signed) + 8-pt compass
         # heading, to measure the truck's true hands-off steering capability by direction. I4 review
         # fix: heading nulls (not "N") when there's no current GPS fix, rather than _compass()
@@ -7028,6 +7032,7 @@ class CESController:
       "cpOff": self._cp_off, "cpTgt": self._cp_tgt, "cpCap": self._cp_cap, "cpWhy": self._cp_why,
       "cpTq": self._cp_tq, "cpRate": self._cp_rate, "cpCmd": self._cp_cmd,
       "cpAct": self._cp_act, "cpApp": self._cp_app,
+      **(getattr(self, "_long_p_tele", None) or {}),   # wheelnoise2pnw
       # steerpower2pnw: LOGGING ONLY — delivered lateral accel (m/s^2, signed) + 8-pt compass heading,
       # to measure the truck's true hands-off steering capability by direction (see module docstring
       # near _ach_lat/_compass).
