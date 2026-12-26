@@ -1152,6 +1152,10 @@ def main(exit_event: threading.Event | None = None) -> None:
     set_core_affinity([0, 1, 2, 3])
   except Exception:
     cloudlog.exception("failed to set core affinity")
+  try:
+    os.nice(19)   # jlswitch2pnw: never compete with the driving processes for the CPU. Threads started after this inherit it
+  except OSError as e:
+    cloudlog.warning(f"uploader: cannot renice: {e}")
 
   clear_locks(Paths.log_root())
 
