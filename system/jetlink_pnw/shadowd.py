@@ -8,9 +8,11 @@ import capnp
 import numpy as np
 
 from openpilot.cereal import log, messaging
+from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.jetlink_pnw.switch import Practice
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
@@ -37,6 +39,7 @@ class Shadow:
     self.last_id: int | None = None
     self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
+    self.path = True     # put the path into the log
     self.longest = 0.0   # round trip in ms, since the last message that was logged
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
@@ -77,6 +80,7 @@ class Shadow:
       out.dropReason = "not finite"
       self.history = 0
       self.bad += 1
+    msg.logMonoTime = time.monotonic_ns()   # the answer is complete now; modeld counts its age from here
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg
@@ -90,7 +94,9 @@ class Shadow:
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
-    out.bigX, out.bigY, out.bigV = path.T.tolist()
+    out.bigShouldStop = action.shouldStop
+    if self.path:
+      out.bigX, out.bigY, out.bigV = path.T.tolist()
     return True
 
 
@@ -116,6 +122,7 @@ def serve(shadow: Shadow, sock, pm) -> None:
 
 
 def answer(shadow: Shadow, sock, pm) -> None:
+  practice = Practice() if Params().get_bool("JetlinkSwitchTest") else None   # jlswitch2pnw
   answers, said, silent = 0, None, False
   while True:
     dat = sock.receive()
@@ -128,12 +135,14 @@ def answer(shadow: Shadow, sock, pm) -> None:
       shadow.client.ping(timeout=2.0)
       J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
       continue
+    shadow.path = practice is None or answers % LOG_EVERY == 0
     with log.Event.from_bytes(dat) as event:
       msg = shadow.run(event.customReserved16)
     silent = False
     r = msg.customReserved15
-    if answers % LOG_EVERY == 0 or r.dropReason != said:
-      pm.send("customReserved15", msg)
+    if practice is not None or answers % LOG_EVERY == 0 or r.dropReason != said:   # modeld needs each answer
+      if practice is None or practice.apply(r):
+        pm.send("customReserved15", msg)
       said, shadow.longest = r.dropReason, 0.0
     answers += 1
     J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad")

@@ -27,7 +27,7 @@ def _widget(st):
   w = object.__new__(lss.LocationServicesStatusRenderer)
   w._st = st
   w._banner_active, w._banner_uuid, w._banner_start = False, None, 0.0
-  w.speed_warning_active = False
+  w.speed_warning_active = w.jetlink_lost_active = False
   w._cached_layout = ([], 48, 60, 100, 100)
   w.font = w.font_bold = "font"
   w._juice_key, w._juice_shown, w._juice_last, w._juice_cache = None, None, None, None

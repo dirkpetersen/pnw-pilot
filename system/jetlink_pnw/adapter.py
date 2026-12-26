@@ -26,6 +26,7 @@ USB_DEVICES = Path("/sys/bus/usb/devices")
 PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0xddcc)} | {(0x0483, 0xdf11)})
 
 READY = Path("/dev/shm/pnw_jetlink_shadow")   # beat() of jetlink_shadowd while it has a link: modeld copies no frame without it
+LOST = Path("/dev/shm/pnw_jetlink_lost")   # tell_lost() of modeld, for the sign on the screen and the tone
 BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
 # policy_engine's and the USB controller's switch that keep the comma a USB device, as jetlink-root.sh names them
 USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Path("/sys/devices/platform/soc/a600000.ssusb/usb_compliance_mode")]
@@ -132,16 +133,38 @@ def should_run(started: bool, params, CP) -> bool:
 
 def beat(text: str) -> None:
   """jetlink_shadowd, at least once in BEAT_S: the link is up. `text` is for the settings row. The time is CLOCK_MONOTONIC."""
-  new, now = READY.with_suffix(".new"), time.monotonic_ns()
+  _write(READY, text)
+
+
+def _write(path: Path, text: str) -> None:
+  new, now = path.with_suffix(".new"), time.monotonic_ns()
   new.write_text(text)
   os.utime(new, ns=(now, now))
-  new.replace(READY)   # whole, or a reader could meet it half made
+  new.replace(path)   # whole, or a reader could meet it half made
+
+
+def tell_lost(drove: bool) -> None:
+  """modeld: the big model is lost. `drove`: it really drove, this was no dry run."""
+  _write(LOST, "drove" if drove else "dry run")
+
+
+def lost() -> tuple[int, bool] | None:
+  """The last loss: its CLOCK_MONOTONIC time in ns, which is also its name, and tell_lost()'s `drove`. Raises when it cannot be read."""
+  try:
+    with LOST.open() as f:
+      at, text = os.fstat(f.fileno()).st_mtime_ns, f.read()
+  except FileNotFoundError:
+    return None
+  if text not in ("drove", "dry run"):
+    raise ValueError(f"{LOST} holds {text[:40]!r}")
+  return at, text == "drove"
 
 
 def link_is_up() -> bool:
   """Is there a live jetlink_shadowd with a link? One stat: modeld asks at every frame."""
   try:
-    return 0 <= time.monotonic_ns() - os.stat(READY).st_mtime_ns < BEAT_S * 1e9
+    written = os.stat(READY).st_mtime_ns   # before the clock: it can be written between the two
+    return 0 <= time.monotonic_ns() - written < BEAT_S * 1e9
   except OSError:
     return False
 

@@ -149,6 +149,13 @@ DESCRIPTIONS = {
     "After use, restart the comma before you use that port for another device. " +
     "F-150 Lightning only, and it can be switched only in Park."
   ),
+  # jlswitch2pnw: opt-IN
+  "JetlinkSwitchTest": tr_noop(
+    "Test only, works only with Jetlink ON: practice the change between the big model and the model on the comma, and log which one would " +
+    "drive. The model on the comma drives as always. About once a minute the answers of the big model are held back or wrong on purpose. " +
+    "Now and then a sign that starts with PRACTICE and a short tone come with it; " +
+    "you need not do anything. F-150 Lightning only, and it can be switched only in Park."
+  ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
     "switch to Experimental Mode only for tight curves, low-speed/city driving, stop lights, and when closing " +
@@ -343,6 +350,7 @@ CAR_GATED = {
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
   "Jetlink": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, the Tesla needs this USB port")),
+  "JetlinkSwitchTest": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, it needs Jetlink")),
   "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
 
@@ -394,6 +402,9 @@ def car_gate(veh, param: str) -> tuple[bool, str | None]:
     return True, None
   pred, reason = CAR_GATED[param]
   return (True, None) if pred(veh) else (False, reason)
+
+
+JETLINK_TOGGLES = ("Jetlink", "JetlinkSwitchTest")   # both restart openpilot, with the same lock
 
 
 def jetlink_restart_block(sm) -> str | None:
@@ -689,6 +700,13 @@ class TogglesLayout(Widget):
       "Jetlink": (
         lambda: tr("Jetlink: Log a Big Model (Test)"),
         DESCRIPTIONS["Jetlink"],
+        "network.png",
+        True,
+      ),
+      # jlswitch2pnw: opt-IN, the same rules as Jetlink above
+      "JetlinkSwitchTest": (
+        lambda: tr("Jetlink: Practice the Switch (Test)"),
+        DESCRIPTIONS["JetlinkSwitchTest"],
         "network.png",
         True,
       ),
@@ -1053,8 +1071,9 @@ class TogglesLayout(Widget):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 
-    if "Jetlink" in self._toggles:  # asked at every frame, not only when the panel opens: the switch restarts openpilot
-      self._toggles["Jetlink"].action_item.set_enabled(lambda: car_ok["Jetlink"] and jetlink_restart_block(ui_state.sm) is None)
+    for param in JETLINK_TOGGLES:  # asked at every frame, not only when the panel opens: the switch restarts openpilot
+      if param in self._toggles:
+        self._toggles[param].action_item.set_enabled(lambda p=param: car_ok[p] and jetlink_restart_block(ui_state.sm) is None)
 
     if "RefreshLocationMap" in self._toggles:
       covered = self._params.get_bool("MapForLocationCovered")
@@ -1118,8 +1137,8 @@ class TogglesLayout(Widget):
   def _toggle_callback(self, state: bool, param: str):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
-    if param == "Jetlink" and (why := jetlink_restart_block(ui_state.sm)) is not None:
-      cloudlog.warning(f"toggles: Jetlink not switched: {why}")
+    if param in JETLINK_TOGGLES and (why := jetlink_restart_block(ui_state.sm)) is not None:
+      cloudlog.warning(f"toggles: {param} not switched: {why}")
       self._toggles[param].action_item.set_state(not state)
       return
     self._params.put_bool(param, state)

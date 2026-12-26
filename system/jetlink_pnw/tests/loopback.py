@@ -52,11 +52,19 @@ class Server:
     self.listener = TcpTransport.listen('127.0.0.1', 0)
     self.port = self.listener.getsockname()[1]
     self.connections, self.frames, self.resets, self.desires, self.images = 0, 0, 0, [], []
-    threading.Thread(target=self._serve, daemon=True).start()
+    self.thread = threading.Thread(target=self._serve, daemon=True)
+    self.thread.start()
 
   def close(self):
     self.listener.shutdown(socket.SHUT_RDWR)   # wakes the accept, which a close alone does not
     self.listener.close()
+    # and both ends of every connection: the garbage collector reports an open one in the middle of a later test, which then fails
+    end = time.monotonic() + 10
+    while self.thread.is_alive() and time.monotonic() < end:
+      self.close_clients()
+      self.thread.join(0.05)
+    self.close_clients()
+    assert not self.thread.is_alive()
 
   def close_clients(self):
     for client in self.clients:
@@ -236,6 +244,7 @@ class ShadowProcess:
     monkeypatch.setattr(J, 'READY', ready)
     monkeypatch.setattr(shadowd, 'LOG_EVERY', 1)
     monkeypatch.setattr(shadowd, 'FRAME_TIMEOUT_MS', 100)
+    monkeypatch.setattr(shadowd, 'RESET_GAP', 10**6)   # and a gap of 10 frames is normal at this pace. It has its own test
     for limit in ('LATE_S', 'END_S', 'COPY_S', 'SEND_S'):
       monkeypatch.setattr(tap, limit, 10.)   # a busy laptop is not a slow comma
 
@@ -254,7 +263,8 @@ class ShadowProcess:
       if self.stopping:
         raise Done
       time.sleep(0.01)
-    monkeypatch.setattr(shadowd, 'time', SimpleNamespace(sleep=sleep, perf_counter=time.perf_counter, monotonic=time.monotonic))
+    monkeypatch.setattr(shadowd, 'time', SimpleNamespace(sleep=sleep, perf_counter=time.perf_counter, monotonic=time.monotonic,
+                                                         monotonic_ns=time.monotonic_ns))
 
     class Pub:
       def __init__(self, services):

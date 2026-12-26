@@ -85,6 +85,8 @@ class LocationServicesStatusRenderer(Widget):
     self._banner_uuid = None
     self._banner_start = 0.0
     self._cached_layout = None            # (lines, fs, line_h, box_w, box_h) — rebuilt at poll time, not per frame
+    self.police_drawn = False             # read by augmented_road_view: the police banner is up (also in its dark half)
+    self.jetlink_lost_active = False      # jlswitch2pnw, set by augmented_road_view each frame: "BIG MODEL LOST" goes before the price box
     self.speed_warning_active = False     # set by augmented_road_view each frame (red speed-limit banner up)
     # price box: key, seconds on screen so far (None = never drawn), last frame drawn, cached layout
     self._juice_key, self._juice_shown, self._juice_last, self._juice_cache = None, None, None, None
@@ -288,6 +290,7 @@ class LocationServicesStatusRenderer(Widget):
 
   # ---- render --------------------------------------------------------------
   def _render(self, rect: rl.Rectangle):
+    self.police_drawn = False
     if self._cached_layout is None or not self._st.get("enabled"):
       return
     # Track the price box key BEFORE the alert gate below: an alert covering its whole window must still log.
@@ -318,7 +321,6 @@ class LocationServicesStatusRenderer(Widget):
     # NOTE: dist_mi rounds to 0.0 when very close (falsy), so test `is not None`, never `or 99.0`.
     # Blink for at most _POLICE_BANNER_MAX_S (15 s) per report, then stop (driver req); a NEW report
     # (different uuid) or a fresh appearance restarts the window.
-    police_drawn = False
     p = self._st.get("police", {})
     # policetier2pnw: the big flashing banner is the most intrusive channel we have, so it follows the
     # CONTROL channel (`cap` = nearest CONFIRMED report), not the displayed line -- which is
@@ -333,14 +335,14 @@ class LocationServicesStatusRenderer(Widget):
         self._banner_uuid = uuid
       self._banner_active = True
       if time.monotonic() - self._banner_start < _POLICE_BANNER_MAX_S:
-        police_drawn = True
+        self.police_drawn = True
         # Render the CONFIRMED report end to end. Taking only its distance and inheriting dir/town
         # from the proximity-picked display line spliced two different reports into one banner.
         self._draw_police_banner(rect, {**p, **{k: v for k, v in cap.items() if k != "key"}}
                                  if cap is not p else p)
     else:
       self._banner_active = False
-    if key is not None and not police_drawn and not self.speed_warning_active:
+    if key is not None and not self.police_drawn and not self.speed_warning_active and not self.jetlink_lost_active:
       # 15 s of time ON SCREEN: hidden frames (police, speed-limit warning, alert) pause the count; a frame gap
       # (onroad view not rendered) counts at most 0.2 s
       now = time.monotonic()

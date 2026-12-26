@@ -5,6 +5,7 @@ import time
 
 from openpilot.cereal import log, messaging
 from openpilot.cereal.services import SERVICE_LIST
+from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.system.jetlink_pnw import adapter as J
@@ -24,20 +25,21 @@ SLOW_MAX = 5          # frames over COPY_S or SEND_S, then no more shadow frames
 GIVEN_UP_MAX = 100    # the same when so many more copies were given up than sent: at END_S they are under COPY_S, and cost core 7 time too
 
 
-def reserve_queue() -> None:
-  """Take the queue's memory now. msgq maps a sparse file: with /dev/shm full, a later write to it is a SIGBUS, which kills modeld and
-  cannot be caught. Here it is an OSError."""
+def reserve_queue(service: str = SERVICE) -> None:
+  """Take the queue's memory now, before a socket opens it: a subscriber writes into it too.
+  msgq maps a sparse file: with /dev/shm full, a later write to it is a SIGBUS, which kills modeld and cannot be caught. Here it is an
+  OSError."""
   prefix = os.getenv("OPENPILOT_PREFIX")   # as msgq_new_queue names it
-  fd = os.open("/dev/shm/msgq_" + (f"{prefix}/" if prefix else "") + SERVICE, os.O_RDWR | os.O_CREAT, 0o664)
+  fd = os.open("/dev/shm/msgq_" + (f"{prefix}/" if prefix else "") + service, os.O_RDWR | os.O_CREAT, 0o664)
   try:
-    os.posix_fallocate(fd, 0, SERVICE_LIST[SERVICE].queue_size + 4096)   # and msgq's header, which is smaller; msgq cuts the rest off
+    os.posix_fallocate(fd, 0, SERVICE_LIST[service].queue_size + 4096)   # and msgq's header, which is smaller; msgq cuts the rest off
   finally:
     os.close(fd)
 
 
 class FrameTap:
   def __init__(self, CP):
-    self.sock = None
+    self.sock = self.early = self.switch = None
     if PnwVehicle(CP).jetlink:   # the toggle is stored across cars
       reserve_queue()
       self.sock = messaging.pub_sock(SERVICE)
@@ -48,6 +50,20 @@ class FrameTap:
     self.frame = bytearray()   # used again for each frame: new memory can take 20 ms when the comma is short of it
     self.eof = 0.0
     self.delay = float("inf")
+    if self.sock is not None:
+      self.start_switch_test()
+
+  def start_switch_test(self) -> None:
+    """jlswitch2pnw. An error here costs only the test, not the shadow."""
+    try:
+      if Params().get_bool("JetlinkSwitchTest"):
+        from openpilot.system.jetlink_pnw.early import Early
+        from openpilot.system.jetlink_pnw.switch import SwitchTest
+        self.early, self.switch = Early(self), SwitchTest()
+        cloudlog.warning("jetlink switch test: dry run, the small model drives")
+    except Exception:
+      self.early = self.switch = None
+      cloudlog.exception("jetlink switch test: it does not run in this drive")
 
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that
@@ -58,8 +74,24 @@ class FrameTap:
   def age(self) -> float:
     return time.monotonic() - self.eof - self.delay
 
+  def before(self, model, inputs, frame_id: int, v_ego: float) -> None:
+    """Right before the small model runs on the frame. Never raises."""
+    if self.early is not None:
+      self.early.before(model, inputs, frame_id, v_ego)
+
   def send(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
-    """After modeld has published the frame. Never raises."""
+    """After modeld has published the frame. Never raises, gives nothing back."""
+    if self.switch is None:
+      self.send_late(model, inputs, frame_id, v_ego, action)
+      return
+    answer = self.switch.take()   # first: the copy takes 2.4 ms, and an answer that comes in that time is late
+    if self.early.done != frame_id:
+      self.send_late(model, inputs, frame_id, v_ego, action)
+    self.switch.look(answer, frame_id, v_ego, action, self.early)
+    if self.switch.dead and not self.early.dead:   # nobody uses or logs the early way any more
+      self.early.stop("the switch test ended", error=False)
+
+  def send_late(self, model, inputs, frame_id: int, v_ego: float, action) -> None:
     if self.sock is None:
       return
     try:
@@ -76,19 +108,7 @@ class FrameTap:
         self.skip()
       else:
         limit = SEND_S
-        # field by field: new_message(**kwargs) of pycapnp 2.2.2 leaves reference cycles, and modeld has the garbage collector off.
-        # The comma's 2.1.0 leaves none
-        msg = log.Event.new_message()
-        msg.valid, msg.logMonoTime = True, time.monotonic_ns()
-        s = msg.init(SERVICE)
-        s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, bytes(self.frame)   # 2.1.0 takes no memoryview
-        s.desire, s.trafficConvention, s.actionT = (inputs[k].tolist() for k in ("desire_pulse", "traffic_convention", "action_t"))
-        s.smallCurvature, s.smallAcceleration = action.desiredCurvature, action.desiredAcceleration
-        dat = msg.to_bytes()
-        if 3 * (len(dat) + 16) > SERVICE_LIST[SERVICE].queue_size:   # msgq asserts this, which would kill modeld
-          raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
-        self.sock.send(dat)
-        self.late, self.given_up = 0, max(0, self.given_up - 1)
+        self.post(inputs, frame_id, v_ego, action)
       if time.monotonic() - start > limit:
         self.slow += 1
       if self.slow >= SLOW_MAX or self.given_up >= GIVEN_UP_MAX:
@@ -101,6 +121,23 @@ class FrameTap:
         cloudlog.exception("jetlink: the frame copy failed, no shadow frames this drive")
       except Exception:
         pass   # the log itself is broken, and modeld must live. jetlink_shadowd then logs "no frames from modeld"
+
+  def post(self, inputs, frame_id: int, v_ego: float, action) -> None:
+    """self.frame to jetlink_shadowd."""
+    # field by field: new_message(**kwargs) of pycapnp 2.2.2 leaves reference cycles, and modeld has the garbage collector off.
+    # The comma's 2.1.0 leaves none
+    msg = log.Event.new_message()
+    msg.valid, msg.logMonoTime = True, time.monotonic_ns()
+    s = msg.init(SERVICE)
+    s.frameId, s.vEgo, s.skipped, s.frame = frame_id, float(v_ego), self.skipped, bytes(self.frame)   # 2.1.0 takes no memoryview
+    s.desire, s.trafficConvention, s.actionT = (inputs[k].tolist() for k in ("desire_pulse", "traffic_convention", "action_t"))
+    small = (float("nan"),) * 2 if action is None else (action.desiredCurvature, action.desiredAcceleration)   # early: not known yet
+    s.smallCurvature, s.smallAcceleration = small
+    dat = msg.to_bytes()
+    if 3 * (len(dat) + 16) > SERVICE_LIST[SERVICE].queue_size:   # msgq asserts this, which would kill modeld
+      raise ValueError(f"a frame of {len(dat)} bytes does not fit the queue")
+    self.sock.send(dat)
+    self.late, self.given_up = 0, max(0, self.given_up - 1)
 
   def skip(self) -> None:
     self.skipped += 1
