@@ -110,6 +110,28 @@ def test_an_alert_goes_first_and_the_sign_comes_after_it(world):
   assert world.frames(1000) == 0 and len(world.lines) == 1, "never shown: that is said in the log"
 
 
+def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
+  """Review finding 1: modeld writes the file while the UI reads it."""
+  real = J.lost
+
+  def lost():
+    world.now[0] += .00005
+    J.tell_lost(drove=True)
+    monkeypatch.setattr(J, "lost", real)
+    return real()
+  monkeypatch.setattr(J, "lost", lost)
+  assert world.frames(1000) >= 4 * FPS - 2
+
+
+def test_a_sign_that_began_late_is_shown_to_its_end(world):
+  """Review finding 4: police for 14.8 s, then 0.2 s of the sign."""
+  J.tell_lost(drove=True)
+  world.sign.covered = True
+  world.frames(round((L.OLD_S - .3) * FPS))
+  world.sign.covered = False
+  assert world.frames(1000) >= 4 * FPS - 2 and world.lines == []
+
+
 def test_a_file_that_cannot_be_read_is_logged_once(world):
   J.LOST.mkdir()
   assert world.frames(200) == 0 and len(world.lines) == 1

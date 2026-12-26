@@ -130,9 +130,10 @@ class Soundd:
         return
       self.last_lost_check = now
       lost = jetlink.lost()
-      if lost is not None and lost[0] != self.tone_id:
+      age = time.monotonic_ns() - lost[0] if lost is not None else -1   # after lost(): the file can come between two reads of the clock
+      if age >= 0 and lost[0] != self.tone_id:
         self.tone_id = lost[0]
-        if 0 <= now - lost[0] * 1e-9 <= LOST_OLD_S:
+        if age <= LOST_OLD_S * 1e9:
           self.tone_frame = 0
     except Exception:
       self.tone_sound = self.tone_frame = None

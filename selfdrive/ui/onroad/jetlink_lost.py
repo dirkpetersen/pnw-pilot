@@ -43,9 +43,8 @@ class JetlinkLostRenderer(Widget):
 
   def _update_state(self):
     now = time.monotonic()
-    if self._left > 0 and now - self._id * 1e-9 > OLD_S:
-      if self._left == SHOW_S:
-        cloudlog.warning("jetlink: the sign for the lost big model was never shown, something else covered it")
+    if self._left == SHOW_S and now - self._id * 1e-9 > OLD_S:   # one that began is shown for all of SHOW_S
+      cloudlog.warning("jetlink: the sign for the lost big model was never shown, something else covered it")
       self._left = 0.0
     if now - self._read_at < REFRESH_S:
       return
@@ -58,10 +57,11 @@ class JetlinkLostRenderer(Widget):
         self._logged = repr(e)
         cloudlog.exception("jetlink: the file for a lost big model cannot be read, no sign")
       return
-    if got is not None and got[0] != self._id:
+    age = time.monotonic_ns() - got[0] if got is not None else -1   # after lost(): the file can come between two reads of the clock
+    if age >= 0 and got[0] != self._id:
       self._id, drove = got
       self._texts = TEXTS[drove]
-      self._left = SHOW_S if 0 <= now - self._id * 1e-9 <= OLD_S else 0.0   # else from an earlier drive
+      self._left = SHOW_S if age <= OLD_S * 1e9 else 0.0   # else from an earlier drive
 
   def _render(self, rect: rl.Rectangle):
     if self._left <= 0:

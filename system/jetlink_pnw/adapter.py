@@ -152,9 +152,12 @@ def lost() -> tuple[int, bool] | None:
   """The last loss: its CLOCK_MONOTONIC time in ns, which is also its name, and tell_lost()'s `drove`. Raises when it cannot be read."""
   try:
     with LOST.open() as f:
-      return os.fstat(f.fileno()).st_mtime_ns, f.read() == "drove"
+      at, text = os.fstat(f.fileno()).st_mtime_ns, f.read()
   except FileNotFoundError:
     return None
+  if text not in ("drove", "dry run"):
+    raise ValueError(f"{LOST} holds {text[:40]!r}")
+  return at, text == "drove"
 
 
 def link_is_up() -> bool:

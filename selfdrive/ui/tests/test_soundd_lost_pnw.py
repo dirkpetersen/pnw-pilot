@@ -90,6 +90,25 @@ def test_a_loss_during_an_alert_is_played_after_it_only_when_it_is_still_new(wor
     assert world.play(3).any() == plays
 
 
+def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
+  """Review finding 1: modeld writes the file while soundd reads it."""
+  real = J.lost
+
+  def lost():
+    world.now[0] += .00005
+    J.tell_lost(drove=True)
+    monkeypatch.setattr(J, "lost", real)
+    return real()
+  monkeypatch.setattr(J, "lost", lost)
+  assert world.play(3).any()
+
+
+def test_a_time_from_the_future_is_judged_later(world):
+  J.tell_lost(drove=True)
+  world.now[0] -= 1
+  assert not world.play(.5).any() and world.play(2).any()
+
+
 def test_an_old_file_at_the_start_is_silent(world):
   J.tell_lost(drove=True)
   world.now[0] += 100
