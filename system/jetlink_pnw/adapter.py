@@ -264,9 +264,10 @@ def _owner_class():
       if self.why is not None:
         return
       if self.tuned is None:
-        # on AGNOS 20.8 it always fails, for a debug log switch that the link does not need. These two are what the link needs
-        if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT) and (kept := [gadget.read(p) for p in USB_KEPT]) != ["Y", "1"]:
-          _log().error("jetlink: `udc apply` failed, the link can come up late or not at all: usb_compliance_mode reads %s, not ['Y', '1']", kept)
+        # on AGNOS 20.8 it always fails, for a debug log switch that the link does not need. These two are what the link needs;
+        # both read Y there, also the one that is written as 1
+        if not root.run("udc", "apply", timeout=root.PORT_TIMEOUT) and not {*(kept := [gadget.read(p) for p in USB_KEPT])} <= {"Y", "1"}:
+          _log().error("jetlink: `udc apply` failed, the link can come up late or not at all: usb_compliance_mode reads %s, not Y or 1", kept)
         # Jetlink does this and `vm apply` at the end of its step. Not `vm`: it moves openpilot's memory use nearer to its alert
         self.tuned = "usb"
       super().step()

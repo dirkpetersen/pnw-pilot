@@ -185,7 +185,7 @@ def test_a_second_jetlinkd_waits_and_says_so(world):
   assert done == []
 
 
-@pytest.mark.parametrize("policy, controller, loud", [("Y", "1", False), ("N", "1", True), ("Y", "0", True), ("Y", None, True)])
+@pytest.mark.parametrize("policy, controller, loud", [("Y", "Y", False), ("Y", "1", False), ("N", "Y", True), ("Y", "N", True), ("Y", None, True)])
 def test_a_failed_udc_apply_is_in_the_drive_log_when_the_link_needs_it(world, monkeypatch, tmp_path, policy, controller, loud):
   from jetlink.comma import root
   o, now, done, _ = world
