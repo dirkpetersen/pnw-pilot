@@ -29,7 +29,8 @@ A second toggle, "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`), uses the s
    On that way nobody waits, so an answer that came within the 46 ms counts also when it was after `modelV2`. Else the small model drives, at this same frame.
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
    and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is late or missing takes 4 off the count, and the third in a row all:
-   with 10 % late it takes about 4 s, with 18 % about 20 s, with much more it never comes. One outside the limits or on a rail starts from zero; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
+   with 10 % late it takes about 4 s, with 18 % about 20 s, with much more it never comes. That is only for an answer with nothing wrong but its time: one
+   outside the limits, on a rail of its own frame, dropped, too old to be compared, or with a wrong clock starts from zero, also when it is late, and so does a turn signal; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
 5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`, each behind a rail. All the rest of `modelV2` is always the small model's:
    [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
