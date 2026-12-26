@@ -51,8 +51,8 @@ def main():
   if TICI:
     make_renderer_realtime()
 
-  # only the 20 fps screen (tizi): the others draw at 60 fps
-  camera_phase = CameraPhase() if TICI and gui_app.target_fps == FPS else None
+  # only where raylib itself waits for 20 fps (tizi), so not on mici or OFFSCREEN
+  camera_phase = CameraPhase() if TICI and gui_app.paced_fps == FPS else None
 
   for should_render in gui_app.render():
     if should_render and camera_phase is not None:

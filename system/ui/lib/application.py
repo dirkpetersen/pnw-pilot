@@ -220,6 +220,7 @@ class GuiApplication:
     self._ffmpeg_stop_event: threading.Event | None = None
     self._textures: dict[str, rl.Texture] = {}
     self._target_fps: int = _DEFAULT_FPS
+    self.paced_fps: int = 0
     self._last_fps_log_time: float = time.monotonic()
     self._frame = 0
     self._window_close_requested = False
@@ -318,7 +319,8 @@ class GuiApplication:
 
       # four display runs slightly faster than 60 FPS, let it dictate rate so we don't drift and drop frames
       vblank_control = HARDWARE.get_device_type() == 'mici'
-      rl.set_target_fps(0 if OFFSCREEN or vblank_control else fps)
+      self.paced_fps = 0 if OFFSCREEN or vblank_control else fps  # 0: raylib does not wait
+      rl.set_target_fps(self.paced_fps)
 
       self._target_fps = fps
       self._set_styles()

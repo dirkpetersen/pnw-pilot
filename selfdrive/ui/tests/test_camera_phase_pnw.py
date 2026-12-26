@@ -6,14 +6,16 @@ import pytest
 
 from openpilot.selfdrive.ui import ui
 from openpilot.selfdrive.ui.lib import camera_phase
-from openpilot.selfdrive.ui.lib.camera_phase import BAD, FPS, CameraPhase
+from openpilot.selfdrive.ui.lib.camera_phase import FPS, CameraPhase
+from openpilot.system.ui.lib import application
 
 ARRIVAL = 2.1  # ms, camera frame to message, measured
 AFTER_DRAW = 2.0  # ms, state update and buffer swap
 
 
-def in_bad_place(place):
-  return BAD[0] <= place % 50 <= BAD[1]
+def in_bad_place(place, camera=50.0):
+  """-8 to +4 ms around a camera frame. On its own numbers, not on those of the code."""
+  return (place + 8) % camera <= 12
 
 
 class Sim:
@@ -28,11 +30,10 @@ class Sim:
     self.phase = CameraPhase() if locked else None
     self.log = mocker.patch.object(camera_phase, "cloudlog")
     self.rl = mocker.patch.object(camera_phase, "rl", mocker.Mock(set_target_fps=self.set_target_fps))
-    mocker.patch.object(camera_phase, "time", SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime_ns=self.clock))
+    mocker.patch.object(camera_phase, "time", SimpleNamespace(CLOCK_BOOTTIME=7, CLOCK_MONOTONIC=1, clock_gettime_ns=self.clock))
 
   def clock(self, clk):
-    assert clk == 7  # not CLOCK_MONOTONIC
-    return int(self.now * 1e6)
+    return int((self.now - {7: 0, 1: 5000}[clk]) * 1e6)  # the device slept 5 s
 
   def set_target_fps(self, fps):
     self.calls.append(fps)
@@ -60,7 +61,7 @@ class Sim:
     return self
 
   def bad(self, skip=0):
-    return sum(map(in_bad_place, self.places[skip:])) / len(self.places[skip:])
+    return sum(in_bad_place(p, self.camera) for p in self.places[skip:]) / len(self.places[skip:])
 
 
 def jitter(i):  # most drawings about 19 ms, all 15 to 30
@@ -72,7 +73,7 @@ def uniform(i):
 
 
 # ppm: the ui's clock against the camera. 2000 ppm = 0.1 ms in each drawing, more than any drive showed
-@pytest.mark.parametrize("draw, limit", [(jitter, 0.01), (uniform, 0.05)])
+@pytest.mark.parametrize("draw, limit", [(jitter, 0.015), (uniform, 0.05)])
 @pytest.mark.parametrize("camera, ppm", [(50.0, 0), (50.0, 20), (50.0, -20), (50.0, 300), (50.0, -300), (50.0, 2000), (50.0, -2000),
                                          (1000 / 20.1, 0), (1000 / 19.9, 0)])
 def test_drift(mocker, camera, ppm, draw, limit):
@@ -137,6 +138,16 @@ def test_long_drawing(mocker):
   assert all(30 <= p <= 38 for i, p in enumerate(s.places) if i > 20 and not 50 <= i % 100 <= 65)
 
 
+@pytest.mark.parametrize("place, bad", [(-8.1, 0), (-8, 1), (-0.1, 1), (0, 1), (2, 1), (4, 1), (4.1, 0), (32, 0)])
+def test_bad_place_counter(mocker, place, bad):
+  s = Sim(mocker)
+  s.now = 1e6 + 1000 + place
+  s.ui_state.sm["roadCameraState"].timestampEof = int((1e6 + 950) * 1e6)
+  s.phase.update(s.ui_state)
+  assert (s.phase.locked, s.phase.bad) == (1, bad)
+  assert in_bad_place(place) == bad
+
+
 def test_offroad_is_untouched_also_with_a_running_camera(mocker):
   s = Sim(mocker, start=0.0)
   s.ui_state.started = False
@@ -160,14 +171,72 @@ def test_error_is_logged_once_and_todays_pacing(mocker):
   s.log.exception.assert_called_once()
 
 
+@pytest.mark.parametrize("log_fails", [False, True])
+def test_set_target_fps_fails_ui_goes_on(mocker, capsys, log_fails):
+  s = Sim(mocker, start=0.0).run(1)
+  s.rl.set_target_fps = mocker.Mock(side_effect=RuntimeError("raylib"))
+  if log_fails:
+    s.log.exception.side_effect = OSError("log")
+  s.run(5)
+  assert s.phase.failed
+  assert s.rl.set_target_fps.call_count == 2  # the correction and the way back
+  assert s.rl.set_trace_log_level.call_args.args == (s.rl.TraceLogLevel.LOG_DEBUG,)
+  s.log.exception.assert_called_once()
+  assert "RuntimeError" in s.log.exception.call_args.args[0]
+  assert ("could not log it" in capsys.readouterr().err) == log_fails
+
+
+def test_log_fails_still_todays_pacing(mocker, capsys):
+  s = Sim(mocker, start=0.0).run(3)
+  assert s.fps != FPS
+  s.log.exception.side_effect = OSError("log")
+  del s.ui_state.sm["roadCameraState"]
+  s.phase.update(s.ui_state)
+  assert s.fps == FPS and "could not log it" in capsys.readouterr().err
+
+
 def test_log_once_a_minute(mocker):
   s = Sim(mocker, draw=jitter).run(2400)
   assert s.log.info.call_count == 2
-  print(s.log.info.call_args.args[0])
-  assert "without a camera frame 0" in s.log.info.call_args.args[0]
+  line = s.log.info.call_args.args[0]
+  print(line)
+  assert "no new camera frame 0, wrong age 0" in line and "boot clock ahead by 5000.0 ms" in line
+  s.log.warning.assert_not_called()
 
 
-@pytest.mark.parametrize("tici, fps, used", [(True, 20, True), (True, 60, False), (False, 20, False)])
+@pytest.mark.parametrize("wrong_clock", [True, False])
+def test_minute_without_a_usable_camera_time_is_a_warning(mocker, wrong_clock):
+  s = Sim(mocker, start=20.0, shift=(lambda t: 7000.0) if wrong_clock else (lambda t: 0.0), lost=lambda t: not wrong_clock)
+  if wrong_clock:
+    clock = s.clock
+    camera_phase.time.clock_gettime_ns = lambda clk: clock(clk) - int(9000 * 1e6)
+  s.run(1200)
+  s.log.info.assert_not_called()
+  s.log.warning.assert_called_once()
+  line = s.log.warning.call_args.args[0]
+  print(line)
+  assert ("no new camera frame 1, wrong age 1199, last rejected age -8" if wrong_clock else "no new camera frame 1200, wrong age 0,") in line
+  assert s.calls == []
+
+
+@pytest.mark.parametrize("device, offscreen, paced", [("tizi", False, 20), ("tizi", True, 0), ("mici", False, 0)])
+def test_paced_fps_is_what_raylib_gets(mocker, device, offscreen, paced):
+  mocker.patch.object(application, "rl")
+  mocker.patch.object(application, "OFFSCREEN", offscreen)
+  mocker.patch.object(application, "HARDWARE", mocker.Mock(get_device_type=lambda: device))
+  mocker.patch.object(application, "PC", True)
+  mocker.patch.object(application.signal, "signal")
+  mocker.patch.object(application.atexit, "register")
+  mocker.patch.object(application.GuiApplication, "_calculate_auto_scale", return_value=1.0)
+  app = application.GuiApplication(100, 100)
+  for name in ("_set_styles", "_load_fonts", "_patch_text_functions", "_patch_scissor_mode"):
+    mocker.patch.object(app, name)
+  app.init_window("test", 20)
+  application.rl.set_target_fps.assert_called_once_with(paced)
+  assert app.paced_fps == paced
+
+
+@pytest.mark.parametrize("tici, fps, used", [(True, 20, True), (True, 60, False), (True, 0, False), (False, 20, False)])
 def test_ui_uses_it_only_on_the_20_fps_screen_before_the_state_update(mocker, tici, fps, used):
   calls = mocker.Mock()
   for name in ("MainLayout", "MiciMainLayout", "make_renderer_realtime", "use_helper_cores", "pin_renderer", "gc"):
@@ -175,7 +244,7 @@ def test_ui_uses_it_only_on_the_20_fps_screen_before_the_state_update(mocker, ti
   mocker.patch.object(ui, "TICI", tici)
   mocker.patch.object(ui, "ui_state", calls.state)
   mocker.patch.object(ui, "CameraPhase", return_value=calls.phase)
-  mocker.patch.object(ui, "gui_app", mocker.Mock(target_fps=fps, render=lambda: iter([True, False])))
+  mocker.patch.object(ui, "gui_app", mocker.Mock(target_fps=20, paced_fps=fps, render=lambda: iter([True, False])))
   ui.main()
   names = [c[0] for c in calls.mock_calls]
   assert names == (["phase.update"] if used else []) + ["state.update"] * 2

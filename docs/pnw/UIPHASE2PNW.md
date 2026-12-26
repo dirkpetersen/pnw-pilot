@@ -28,7 +28,8 @@ Why 32 and not 34 (the middle of the best 30 to 38): long drawings end up to 10 
   (`403266fdb1`). That was about which picture is shown, not when it is drawn.
 
 **When it does nothing** (fixed 20 fps, as before): offroad, no camera frame for 300 ms, a time stamp from the future, and after an error
-(logged once, until `ui` restarts). It runs only on the 20 fps screen of the comma 3X. A settings screen opened while onroad also follows the camera.
+(logged once, until `ui` restarts; the error handling itself cannot stop `ui`). It runs only where raylib itself waits for 20 fps (`gui_app.paced_fps`): the comma 3X, not the
+comma four and not with `OFFSCREEN`. A settings screen opened while onroad also follows the camera.
 
 **Clock.** camerad's time stamp is `CLOCK_BOOTTIME` (`nanos_since_boot()`; `spectra.cc` compares the two directly). Python's
 `time.monotonic()` is another clock, equal only if the device never slept. The code reads `CLOCK_BOOTTIME`.
@@ -43,8 +44,12 @@ frame before. This was already so in the normal place (20 to 30 ms). Compared wi
 | Case | Bad place before | after |
 |---|---|---|
 | 9 segments of 2026-12-25 (8,942 drawings): real camera times and real drawing times, new pacing | 19.8 % | 0.2 % |
-| simulation, drawings 15 to 30 ms, most about 19 ms; clocks 0 to 2000 ppm apart, camera 19.9 or 20.1 Hz | 15 to 71 % | 0.2 to 0.9 % |
-| the same, all lengths from 15 to 30 ms equally often (worse than any drive) | 15 to 54 % | 1.1 to 3.8 % |
+| simulation, drawings 15 to 30 ms, most about 19 ms; clocks 0 to 2000 ppm apart, camera 19.9 or 20.1 Hz | 23 to 95 % | 0.2 to 1.2 % |
+| the same, all lengths from 15 to 30 ms equally often (worse than any drive) | 23 to 81 % | 0.8 to 4.4 % |
+
+The first commit had lower numbers in the two simulation rows (15 to 71 %, 0.2 to 0.9 %; 15 to 54 %, 1.1 to 3.8 %): its test did not count
+0 to +4 ms. The first row always counted the full -8 to +4 ms and was calculated again with the same result (19.82 % to 0.21 %).
+The worst "after" value of the two simulation rows is a camera at 20.1 Hz.
 
 The first row assumes that a drawing takes the same time at the new place. Tests: `selfdrive/ui/tests/test_camera_phase_pnw.py`.
 
@@ -52,9 +57,13 @@ The first row assumes that a drawing takes the same time at the new place. Tests
 
 1. Ignition on, shifter in Park, driving screen visible for 3 minutes.
 2. `grep -h "drawing ends after the camera frame" /data/log/swaglog.*` gives one line for each minute onroad, for example
-   `ui: drawing ends after the camera frame: mean 32.3 ms, in the bad place 4 of 1200, without a camera frame 0`.
-   Good: mean 30 to 36, bad place under 1 %, without a frame near 0. No line at all is a failure, not a good result.
-3. `grep -h "no longer follows the camera" /data/log/swaglog.*` must give nothing.
+   `ui: drawing ends after the camera frame: mean 32.3 ms, in the bad place 4 of 1200, no new camera frame 0, wrong age 0, last rejected age 0 ms, boot clock ahead by 0.0 ms`.
+   Good: mean 30 to 36, bad place under 1 %, the two rejected counts near 0. No line at all is a failure, not a good result.
+3. `grep -hE "no longer follows the camera|does not follow the camera" /data/log/swaglog.*` must give nothing. The second text is a warning for each
+   minute without a usable camera time. "No new camera frame" means that the camera stands still; "wrong age" means that frames come with a time
+   of another clock.
 
-For a drive: `logMonoTime` of `uiDebug` minus the last `roadCameraState.timestampEof` gives the place of each drawing in the full log. Then compare
+For a drive, from the full log: place = `uiDebug.logMonoTime` + offset - the last `roadCameraState.timestampEof` before it. `uiDebug` is stamped with
+`CLOCK_MONOTONIC` and the camera with `CLOCK_BOOTTIME`, so the offset is needed: it is "boot clock ahead by" in the minute line of the same drive
+(0 if the device did not sleep since it started; the `clocks` message has no boot time). Then compare
 `modelV2.modelExecutionTime` and the time of `driverStateV2` with the drive of 2026-12-25. This also shows if the place is really the cause.
