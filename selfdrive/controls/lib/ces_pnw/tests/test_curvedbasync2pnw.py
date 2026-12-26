@@ -64,7 +64,8 @@ def test_observation_enqueue_is_fast_even_when_the_writer_is_blocked(rig):
     t0 = time.monotonic()
     assert sh._write(_obs(t=T0 + i))
     durs.append(time.monotonic() - t0)
-  assert max(durs) < 0.005 and sorted(durs)[len(durs) // 2] < 0.001, durs
+  # loose max: one scheduler pause is no fault, a wait for the stuck writer is 5 s
+  assert max(durs) < 0.5 and sorted(durs)[len(durs) // 2] < 0.001, durs
   release.set()
   assert c.flush_events(5.0)
   assert [r["t"] for r in _obs_lines(obs_path)] == [T0 + i for i in range(20)]
