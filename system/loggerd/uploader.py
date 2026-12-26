@@ -306,9 +306,9 @@ def effective_metered(network_type: int, metered: bool, at_home: bool) -> bool:
   return metered and not (at_home and network_type in PASS2_NETWORK_TYPES)
 
 
-# uploadpref2pnw: how long an OnPriorityNetwork that was already 1 when the Wi-Fi address changed is not believed: the arbiter's
-# 20 s poll + its slowest single nmcli call (15 s) + a margin. It can describe the network before the change.
-LINK_SETTLE_S = 45.0
+# uploadpref2pnw: how long an OnPriorityNetwork that was already 1 when the Wi-Fi address changed is not believed: it can still
+# describe the network before. 90 s = the arbiter's 20 s sleep + four nmcli calls that each run into their 15 s timeout.
+LINK_SETTLE_S = 90.0
 LINK_CHECK_S = 1.0   # how often a running upload checks its link
 
 
@@ -319,12 +319,13 @@ class UploadLinkLost(Exception):
 class UploadLink:
   """uploadpref2pnw: may drive files go on the link as it is NOW? upload_pause_reason with fresh inputs, plus a wait when the
   Wi-Fi changed under a param that was already 1 (home to a phone hotspot: networkType stays wifi and the param is stale).
-  Arriving at home needs no wait: the param was 0 on the way, so a 1 is new. A blip to LTE and back to the same address neither.
+  No wait after the param was seen at 0, on any link: the next 1 is new. So none on arrival at home. A blip to LTE and back to
+  the same address needs none either.
   The route is read from HARDWARE, not deviceState: no msgq subscription, so athenad's threads can share one object."""
   def __init__(self) -> None:
     self._params = Params()
     self._lock = threading.RLock()
-    self._wifi_ip: str | None = None
+    self._wifi_ip: str | None = None   # where the param was last seen at 1; "" = it was 0 since, None = never looked
     self._settled_at = 0.0
     self._checked = float("-inf")
     self._reason: str | None = None
@@ -333,12 +334,12 @@ class UploadLink:
     with self._lock:
       network_type = int(NetworkType.wifi) if force_wifi else int(HARDWARE.get_network_type())
       now = time.monotonic()
-      reason = upload_pause_reason(network_type, self._params.get_bool("OnPriorityNetwork"))
-      if network_type in PASS2_NETWORK_TYPES:
-        ip = _get_local_ip()
-        if reason is not None:
-          self._settled_at = now   # the param is 0 on this Wi-Fi: the next 1 is new
-        elif ip != self._wifi_ip:
+      at_home = self._params.get_bool("OnPriorityNetwork")
+      reason = upload_pause_reason(network_type, at_home)
+      if not at_home:
+        self._wifi_ip, self._settled_at = "", now
+      elif reason is None and (ip := _get_local_ip()):   # no address = a failed read, not another network
+        if self._wifi_ip not in ("", ip):
           self._settled_at = now + LINK_SETTLE_S
         self._wifi_ip = ip
       if reason is None and now < self._settled_at:
@@ -949,7 +950,7 @@ class Uploader:
       if stream:
         stream.close()
 
-  def upload(self, name: str, key: str, fn: str, network_type: int, metered: bool) -> bool | None:
+  def upload(self, name: str, key: str, fn: str, network_type: int, metered: bool) -> bool:
     try:
       sz = os.path.getsize(fn)
     except OSError:
@@ -972,9 +973,9 @@ class Uploader:
       try:
         stat = self.do_upload(key, fn)
       except UploadLinkLost as e:
-        # uploadpref2pnw: not a failed upload. No cooldown and no backoff: only the link rule holds the file
+        # uploadpref2pnw: not a failed upload (no cooldown) and not an empty queue either: main() starts its loop again
         cloudlog.event("upload_stopped", key=key, fn=fn, reason=str(e))
-        return None
+        raise
       except Exception as e:
         last_exc = (e, traceback.format_exc())
 
@@ -1176,25 +1177,29 @@ def main(exit_event: threading.Event | None = None) -> None:
                      reason=reason, network_type=network_type_raw, metered=metered)
       pause_reason = reason
 
-    p1 = None
-    if reason is None:
-      p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
-      uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
-    elif reason == "link_settling":
-      uploader.set_pass1_active(False)   # perhaps home: do not spend the metered budget on it
-    else:
-      # cesarchive2pnw: not a preferred Wi-Fi = METERED. No drive file, ever -- only the small device logs, within the
-      # persisted 50 MB/Pacific-day budget. Not shown as pass-1 progress (GREEN means drive files move).
-      uploader.set_pass1_active(False)
-      p1 = uploader.step_metered(network_type_raw)
+    p1 = p2 = None
+    try:
+      if reason is None:
+        p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
+        uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
+      elif reason == "link_settling":
+        uploader.set_pass1_active(False)   # perhaps home: do not spend the metered budget on it
+      else:
+        # cesarchive2pnw: not a preferred Wi-Fi = METERED. No drive file, ever -- only the small device logs, within the
+        # persisted 50 MB/Pacific-day budget. Not shown as pass-1 progress (GREEN means drive files move).
+        uploader.set_pass1_active(False)
+        p1 = uploader.step_metered(network_type_raw)
 
-    # uploadpref2pnw: PASS 2 (rlog + HD video) ONLY on a preferred Wi-Fi, driving or parked.
-    # cesarchive2pnw: pass 2 runs ONLY when pass 1 has nothing eligible left (p1 is None): every log
-    # (small logs, qlog, qcamera) precedes any rlog/video. No interleave (owner decision 2026-09-23).
-    # Pass 1 must have been allowed in THIS iteration, and the link is read again: pass 1 may have taken a while.
-    p2 = None
-    if reason is None and p1 is None and link.pause_reason() is None:
-      p2 = uploader.step(network_type_raw, False, pass2=True)   # False: as in pass 1
+      # uploadpref2pnw: PASS 2 (rlog + HD video) ONLY on a preferred Wi-Fi, driving or parked.
+      # cesarchive2pnw: pass 2 runs ONLY when pass 1 has nothing eligible left (p1 is None): every log
+      # (small logs, qlog, qcamera) precedes any rlog/video. No interleave (owner decision 2026-09-23).
+      # Pass 1 must have been allowed in THIS iteration, and the link is read again: pass 1 may have taken a while.
+      if reason is None and p1 is None and link.pause_reason() is None:
+        p2 = uploader.step(network_type_raw, False, pass2=True)   # False: as in pass 1
+    except UploadLinkLost:   # so pass 2 does not run before pass 1 is empty, and no 60 s sleep with a file waiting
+      if allow_sleep:
+        time.sleep(5)
+      continue
 
     # backoff from the combined outcome: None=nothing to do anywhere; True=made progress; False=failure
     results = [r for r in (p1, p2) if r is not None]

@@ -895,6 +895,20 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
         _metered_states([current_active], {active_ssid_now})
         active_metered = _metered_cache.get(active_ssid_now)
 
+      # firehose2pnw: expose "connected to a priority (home / geo-gated) WiFi" so the uploader can run
+      # pass-2 (rlog/HD) even while onroad. An EV (Lightning / Tesla) parked and CHARGING keeps
+      # ignitionLine on -> onroad True, which would otherwise forbid the best upload window (parked for
+      # hours on home WiFi). It is an SSID match, so it does not depend on GPS.
+      # uploadpref2pnw: published BEFORE the scan and everything else that can be slow.
+      # netrank2pnw: a configured entry that is NOT explicitly metered (see on_priority_network). Was:
+      # membership alone, exact case -- which let a configured, explicitly metered link authorise 75 MB
+      # uploads over it. The uploader consumes this as `at_home`.
+      on_priority = on_priority_network(active_ssid_now, net_ssids, active_metered) and not tick_failed
+      tick_failed = False
+      if on_priority != prev_on_priority:
+        params.put_bool("OnPriorityNetwork", on_priority)
+        prev_on_priority = on_priority
+
       # netscanpin2pnw: the driver's manual pick. Read failures and damaged values are logged and change
       # NOTHING -- they are not evidence that a pin ended, nor that a new one began.
       try:
@@ -996,20 +1010,6 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
             break
       if active_entry is not None and active_entry["ssid"] not in scan:
         scan = [*scan, active_entry["ssid"]]
-
-      # firehose2pnw: expose "connected to a priority (home / geo-gated) WiFi" so the uploader can run
-      # pass-2 (rlog/HD) even while onroad. An EV (Lightning / Tesla) parked and CHARGING keeps
-      # ignitionLine on -> onroad True, which would otherwise forbid the best upload window (parked for
-      # hours on home WiFi). active_entry is non-None only when we're actually joined to one of our
-      # priority SSIDs, so this is a strong SSID-match signal (no GPS-cold-start dependency).
-      # netrank2pnw: a configured entry that is NOT explicitly metered (see on_priority_network). Was:
-      # membership alone, exact case -- which let a configured, explicitly metered link authorise 75 MB
-      # uploads over it. The uploader consumes this as `at_home`.
-      on_priority = on_priority_network(active_ssid_now, net_ssids, active_metered) and not tick_failed
-      tick_failed = False
-      if on_priority != prev_on_priority:
-        params.put_bool("OnPriorityNetwork", on_priority)
-        prev_on_priority = on_priority
 
       # pick the first configured network that is both in range and has a saved NM connection.
       saved = _saved_connections()      # netcosttier2pnw: ONE read per tick, shared below
@@ -1272,6 +1272,10 @@ def _arbiter_loop(lte_guard: dict) -> NoReturn:
         except Exception as e:
           cloudlog.exception("network_arbiterd: could not explain the fallback choice; joining it anyway")
           why = f"reason unavailable: {type(e).__name__}"
+      if prev_on_priority and action in ("up_priority", "up_fallback", "up_hotspot"):
+        # uploadpref2pnw: we leave a preferred network now; the next tick would say so 20 s or more after the change
+        params.put_bool("OnPriorityNetwork", False)
+        prev_on_priority = False
       join_cls, join_rc, join_err = _apply(action, target_ssid, current_active, active_read_ok, why)
       expected = _expected_active(action, target_ssid)
       if expected is not None:

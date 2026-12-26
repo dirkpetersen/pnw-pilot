@@ -15,13 +15,14 @@ video over it while driving.
 `uploader.UploadLink` asks it with fresh inputs, for the uploader, the athena queue and the swaglog forward:
 
 - The link type is read from the default route at that moment, not from `deviceState`.
-- `link_settling`: when the Wi-Fi address changed while `OnPriorityNetwork` was already 1, drive files wait 45 s, because the param
-  can still describe the network before (20 s poll + 15 s for one slow nmcli call + a margin). Arriving at home has no such wait:
-  the param was 0 on the way, so files go as soon as the arbiter sees the network. A short drop to mobile data and back to the same
-  address has no wait either. In this time the small device logs wait too, so home does not use the metered budget.
+- `link_settling`: when the Wi-Fi address changed while `OnPriorityNetwork` stayed at 1, drive files wait 90 s, because the param can
+  still describe the network before. There is no wait once the param was seen at 0, so none on arrival at home, and none after a
+  short drop to mobile data and back to the same address. The small device logs wait too, so home does not use the metered budget.
+  Cost: 90 s once when the uploader or athenad starts with the param already at 1, and on a change between two preferred networks.
 - A running drive file checks the link once per second and stops when it is lost (`upload_stopped` in the log). That is not a failed
-  upload: no 15 minute wait, it goes again when the link is back. Small device logs are not stopped.
+  upload: no 15 minute wait. The loop starts again after 5 s, with pass 1. Small device logs are not stopped.
 - While the link holds files, or there is no network, the uploader looks again after 5 to 10 s, also offroad (it was 60 to 120 s).
+  Cost: more wake-ups while parked away from home, also when nothing waits.
 - Pass 2 runs only when pass 1 was allowed and found nothing in the same loop, and after a new look at the link.
 
 | Link | Drive files | Small device logs |
@@ -53,18 +54,20 @@ The locator ping (about 1 KB in 5 minutes) goes on every link.
 
 ## Limits
 
-- `OnPriorityNetwork` is written every 20 s. It falls to 0 when nmcli gives no answer, when the metered mark could not be read since
-  the start, when a pass of the `network_arbiterd` loop fails (it stays 0 while each pass fails), and when the process exits.
+- `OnPriorityNetwork` is checked every 20 s, before the Wi-Fi scan. It falls to 0 when nmcli gives no answer, when the metered mark could not be read since
+  the start, when a pass of the `network_arbiterd` loop fails (it stays 0 while each pass fails), when the process exits, and before the arbiter itself
+  leaves a preferred network.
 - What can still leak, at 20 Mbit/s (2.5 MB/s):
   - Direct change from home to another Wi-Fi: nothing new starts. If both networks give the comma the SAME address, the change is not
     seen: until the next poll, about 50 MB.
   - Home for only a few seconds, then another Wi-Fi within the same arbiter pass: the 1 is new but already wrong, about 50 MB.
   - The owner takes the network he is on out of the list, or marks it as metered: until the next poll plus 1 s, about 50 MB.
   - Wi-Fi to mobile data: at most 1 s of the running file, about 2.5 MB.
-  - `network_arbiterd` hangs (does not fail) for more than 45 s, or is killed and not started again: not limited until it runs again.
+  - `network_arbiterd` hangs or is slow (more than four nmcli timeouts in a row) for more than 90 s, or is killed and not started again: not limited until it runs again.
 - A preferred network whose NetworkManager profile was not made in the openpilot settings (the name does not start with
   `openpilot connection`) is not recognised as preferred, so it does not upload.
-- The settings row does not know `link_settling`: it can show `ACTIVE` in the 45 s before the first file.
+- The settings row does not know `link_settling`: it can show `ACTIVE` in the 90 s before the first file.
+- athena: the written queue has the items in work too, so a restart sends a file that was nearly done once more.
 - Storage: the deleter is not changed and does not read this gate. Waiting files are not marked as uploaded. When space is short
   (less than 10 % or 5 GB free) it deletes uploaded segments first, then the HD video of the oldest waiting segments, then whole
   waiting segments. The loss shows as an offroad alert and a `deleterLoss` record.

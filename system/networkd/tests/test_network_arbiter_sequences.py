@@ -672,6 +672,25 @@ class TestOnPriorityNetworkMeaning:
     nm.scan = [VISITOR]
     return nm
 
+  def test_it_is_published_before_the_scan(self, monkeypatch, events):
+    """A scan can run into its 15 s timeout; the uploader must not wait for it to hear that home is gone."""
+    nm, params, at_scan = self._home(), self._Writes(), []
+    real = nm.nmcli
+    monkeypatch.setattr(nm, "nmcli", lambda a: (at_scan.append(params.get("OnPriorityNetwork")) if "list" in a else None, real(a))[1])
+    run_loop(monkeypatch, nm, ticks=3, near_home=True, priority=(VISITOR,), mobile=(), params=params)
+    assert at_scan and at_scan[0] is True
+
+  def test_the_arbiter_leaving_home_clears_it_before_the_switch(self, monkeypatch, events):
+    nm, params, at_up = self._home(), self._Writes(), []
+    real = d._apply
+    monkeypatch.setattr(d, "_apply", lambda action, *a: (at_up.append(params["OnPriorityNetwork"]) if action != "noop" else None, real(action, *a))[1])
+
+    def dead(nm, tk):
+      if tk == 2:
+        nm.ip[ID_VISITOR] = ""      # home has no address any more: the ladder moves on
+    run_loop(monkeypatch, nm, ticks=12, near_home=True, priority=(VISITOR,), mobile=(), params=params, hooks=[dead])
+    assert params.seen[0] is True and at_up and at_up[0] is False
+
   @pytest.mark.parametrize("read", ["--active", "connection.metered"])
   def test_nmcli_without_an_answer_is_not_preferred(self, monkeypatch, events, read):
     nm, params = self._home(), self._Writes()

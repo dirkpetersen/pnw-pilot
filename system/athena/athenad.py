@@ -172,8 +172,11 @@ class UploadQueueCache:
   @staticmethod
   def cache(upload_queue: Queue[UploadItem]) -> None:
     try:
-      queue: list[UploadItem | None] = list(upload_queue.queue)
-      items = [asdict(i) for i in queue if i is not None and (i.id not in cancelled_uploads)]
+      # uploadpref2pnw: with the items in work, or a restart loses them. The queue is read before and after them because a held
+      # item moves between the two all the time.
+      queue: list[UploadItem | None] = [*upload_queue.queue, *list(cur_upload_items.values()), *upload_queue.queue]
+      unique = {(i.id, i.url): i for i in queue if i is not None and (i.id not in cancelled_uploads)}
+      items = [asdict(replace(i, current=False, progress=0)) for i in unique.values()]
       Params().put("AthenadUploadQueue", items)
     except Exception:
       cloudlog.exception("athena.UploadQueueCache.cache.exception")
@@ -327,6 +330,7 @@ def upload_handler(end_event: threading.Event) -> None:
           else:
             cloudlog.event("athena.upload_handler.success", fn=fn, sz=sz, network_type=network_type, metered=metered)
 
+        cur_upload_items[tid] = None   # done, so not in the written queue
         UploadQueueCache.cache(upload_queue)
       except (requests.exceptions.Timeout, requests.exceptions.ConnectionError, requests.exceptions.SSLError):
         cloudlog.event("athena.upload_handler.timeout", fn=fn, sz=sz, network_type=network_type, metered=metered)

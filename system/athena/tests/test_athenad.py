@@ -321,6 +321,18 @@ class TestAthenadMethods:
     assert "athena.upload_handler.hold_ended" in [c.args[0] for c in event.call_args_list]
     assert _wait_until(lambda: self.params.get("AthenadUploadQueue") == [])
 
+  def test_the_written_queue_has_the_items_in_work(self):
+    a, b = (athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id=i) for i in "ab")
+    athenad.cur_upload_items[1] = replace(a, current=True, progress=0.5)   # a thread holds or sends it
+    athenad.cur_upload_items[2] = None
+    athenad.upload_queue.put_nowait(b)
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    assert sorted(self.params.get("AthenadUploadQueue"), key=lambda i: i["id"]) == [asdict(a), asdict(b)]
+
+    athenad.upload_queue.put_nowait(a)                                     # put back, not cleared yet: only once
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    assert len(self.params.get("AthenadUploadQueue")) == 2
+
   def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
     mocker.patch.object(athenad.upload_link, 'lost', return_value="not_wifi")
     item = athenad.UploadItem(path="", url="", headers={}, created_at=0, id='', allow_cellular=False)
