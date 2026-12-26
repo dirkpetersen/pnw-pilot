@@ -57,6 +57,15 @@ _TRUCK_GAP_SLEW_S_PER_S = 0.2
 _TRUCK_GAP_LOST_S = 5.0              # no valid value for this long = unknown (FordLatStatus is published at 4 Hz)
 _TRUCK_GAP_UNKNOWN = 3               # the setting in force while the truck's own is unknown, or the last one if that is 4
 
+# stopgap2pnw: distance (m) to a stopped lead for the truck's gap setting; 4 and unknown keep the MPC's 6 m (docs/pnw/STOPGAP2PNW.md)
+_TRUCK_GAP_STOP_M = {1: 4.0, 2: 4.0 + 2 / 3, 3: 4.0 + 4 / 3}
+_STOP_BONUS_BP = [2.0, 4.0]          # m/s: all of it below, nothing above, so the following gap while driving stays
+_STOP_BONUS_RATE = 1.0               # m/s: never a step in the plan
+_STOP_BONUS_MIN_ACCEL = -1.0         # m/s2: while braking harder it does not grow, so a hard stop keeps all its room (zoompilot 6c3b4ce39)
+_STOP_BONUS_MOVING_V = 0.3           # m/s: below this it never grows, so the truck does not move off for it
+_STOP_BONUS_LEAD_STOPPED_V = 0.5     # m/s
+_STOP_BONUS_CLOSE_GAIN = 2.0         # m less per m that the lead is nearer than the wanted stop distance
+
 
 class TruckGap:
   """fordgap2pnw: the truck's own gap setting (1 to 4) from the FordLatStatus mem-param (opendbc ford carcontroller). plannerd
@@ -1096,6 +1105,7 @@ class PnwVehicle:
     # brakelamp2pnw: the motor slows alone while it can (toggle FordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
     self.motor_first_braking: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
+    self._stop_bonus: float = 0.0            # stopgap2pnw: m
     # slew/stability state for aggressive_t_follow (reset whenever the override is not applicable)
     self._tight_stable_s: float = 0.0
     self._tight_prev_drel: float | None = None
@@ -1595,3 +1605,25 @@ class PnwVehicle:
     step = _TRUCK_GAP_SLEW_S_PER_S * dt
     self._truck_gap_t = _clamp(target, cur - step, cur + step)
     return self._truck_gap_t
+
+  def truck_gap_stop_bonus(self, gap: int | None, leads, v_ego: float, a_target: float, stop_distance: float, dt: float) -> float:
+    """stopgap2pnw: how much closer (m) than stop_distance to stop behind a lead with this gap setting. gap None = unknown = 0.
+    0 on every other car."""
+    if not self.truck_gap:
+      return 0.0
+    cur, step = self._stop_bonus, _STOP_BONUS_RATE * dt
+    lo, hi = _STOP_BONUS_BP
+    stop = _TRUCK_GAP_STOP_M.get(gap, stop_distance)
+    target = (stop_distance - stop) * _clamp((hi - v_ego) / (hi - lo), 0.0, 1.0)
+    if v_ego < _STOP_BONUS_MOVING_V or a_target < _STOP_BONUS_MIN_ACCEL:
+      target = min(target, cur)
+    bonus = _clamp(target, cur - step, cur + step)
+    near = min((lead for lead in leads if lead.status), key=lambda lead: lead.dRel, default=None)
+    if near is not None:
+      if near.dRel < stop:       # already nearer than wanted (a cut-in): at once back to the plan of before
+        bonus = _clamp(stop_distance - stop - _STOP_BONUS_CLOSE_GAIN * (stop - near.dRel), 0.0, bonus)
+      if v_ego < _STOP_BONUS_MOVING_V and near.vLead < _STOP_BONUS_LEAD_STOPPED_V:
+        # standing behind a stopped lead: where the truck stopped is the stop distance, else it creeps up later
+        bonus = _clamp(stop_distance - near.dRel, 0.0, bonus)
+    self._stop_bonus = bonus
+    return bonus

@@ -15,7 +15,7 @@ Before this change openpilot stepped its own 3 personalities at the same time an
 
 ## The four gaps
 
-The planner keeps `T x speed + 6 m`. The gaps are from the simulation (`test_fordgap_pnw.py`) and agree with this formula within 0.05 s.
+The planner keeps `T x speed + 6 m` (below 4 m/s settings 1 to 3 come closer: [STOPGAP2PNW.md](STOPGAP2PNW.md)). The gaps are from the simulation (`test_fordgap_pnw.py`) and agree with this formula within 0.05 s.
 
 | Setting | T | Gap at 45 / 62 / 74 mph | Ford stock ACC (measured, median) |
 |---|---|---|---|

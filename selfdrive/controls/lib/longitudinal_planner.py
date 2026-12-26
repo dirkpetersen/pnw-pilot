@@ -11,7 +11,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource, STOP_DISTANCE
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW  # tightfollow2pnw v2
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan
@@ -130,6 +130,7 @@ class LongitudinalPlanner:
     self._truck_gap_park_t = -math.inf       # last read in Park
     self._truck_gap_fault: str | None = None  # how this loss was logged: "info" (Park) or "error"
     self.t_follow: float | None = None     # the T_FOLLOW given to the MPC, for the log
+    self.stop_bonus = 0.0                  # stopgap2pnw: m closer than STOP_DISTANCE, given to the MPC
 
     self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -219,7 +220,8 @@ class LongitudinalPlanner:
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
-        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
+        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
+        "gapStop": round(STOP_DISTANCE - self.stop_bonus, 2)})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -246,7 +248,8 @@ class LongitudinalPlanner:
       fault = "error" if now - self._truck_gap_park_t >= _TRUCK_GAP_LOST_S else "info"
       if self._truck_gap_fault not in (fault, "error"):
         self._truck_gap_fault = fault
-        text = f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}"
+        text = (f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}, " +
+                f"stop distance {STOP_DISTANCE:.0f} m")
         if fault == "error":
           cloudlog.error(text)
         else:
@@ -410,6 +413,10 @@ class LongitudinalPlanner:
       active=enabled and not just_set,
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
+    # stopgap2pnw: a shorter gap setting also stops closer behind a lead. An unknown setting is None here: 6 m
+    radar = sm['radarState']
+    self.stop_bonus = self.veh.truck_gap_stop_bonus(self.truck_gap.last if self.truck_gap_ok else None, (radar.leadOne, radar.leadTwo),
+                                                    sm['carState'].vEgo, self.output_a_target, STOP_DISTANCE, self.dt)
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
@@ -428,7 +435,7 @@ class LongitudinalPlanner:
         self.model_lead_ok = model_ok
       model_v2 = sm['modelV2'] if model_ok else None
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                     t_follow_override=t_follow_override, model_v2=model_v2)
+                     t_follow_override=t_follow_override, model_v2=model_v2, stop_bonus=self.stop_bonus)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)

@@ -406,7 +406,7 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None):
+  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None, stop_bonus=0.0):
     # tightfollow2pnw: optional per-car override of the personality's T_FOLLOW target (e.g. the
     # Lightning's Aggressive gap vs. its stock ACC). None (every other caller/car) = unchanged
     # upstream behavior; gated at the planner layer via the PnwVehicle capability, never here.
@@ -425,6 +425,12 @@ class LongitudinalMpc:
     # and then treat that as a stopped car/obstacle at this new distance.
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    # stopgap2pnw: stop this much (m) closer than STOP_DISTANCE, which is compiled into the solver. Real leads only: the fake one of
+    # process_lead can limit a free road. FCW above keeps the real position.
+    if radarstate.leadOne.status:
+      lead_0_obstacle += stop_bonus
+    if radarstate.leadTwo.status:
+      lead_1_obstacle += stop_bonus
 
     # Fake an obstacle for cruise, this ensures smooth acceleration to set speed
     # when the leads are no factor.
