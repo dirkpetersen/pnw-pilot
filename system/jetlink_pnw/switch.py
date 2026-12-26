@@ -27,7 +27,7 @@ LOG_EVERY = 4           # frames, 5 Hz
 SLOW_S, SLOW_MAX = 0.002, 20   # the choice took longer than this so often: no more of it in this drive
 # the driver is told about a loss (Loss): the sign on the screen and one tone
 LOST_FRAMES = 10            # more than 0.5 s in all without a usable answer. A gap of one frame changes to the small model too, for 2 s, but is only logged
-BACK_FRAMES = 80            # or 4 s of usable answers and still not back: too many of them are old. A link that is good enough is back sooner
+OUT_S = 6.0                 # or the big model is out for this long, whatever the reason: then it is lost
 TELL_S, TELL_PRACTICE_S = 30.0, 300.0   # not more often
 
 PRACTICE_SLACK_S = 0.2   # the answers must be back so long after the planned end of a practice fault, else it is a real one
@@ -169,26 +169,29 @@ class Loss:
   """Which changes to the small model the driver is told about, by the sign and the tone. No I/O and no clock."""
   def __init__(self):
     self.open = False      # the big model drove, and its loss is not told yet
-    self.bad = 0           # frames without a usable answer in this loss, the practice ones and the real ones apart
-    self.usable = 0        # frames since the last one of them
-    self.practice = False
+    self.since: float | None = None   # when this outage began
+    self.practice = False  # it began with a practice fault, and that is still all it is
+    self.missing = 0       # frames without a usable answer in this outage; good ones between them do not take any away
+    self.real = 0          # those outside the time of a practice fault
     self.told = {True: -math.inf, False: -math.inf}   # by practice
 
   def step(self, choice: Choice, now_s: float) -> bool:
     """One frame, after choice.step(). True: tell it now."""
     if choice.big:
-      self.open, self.bad, self.usable = True, 0, 0
+      self.open, self.since = True, None
       return False
-    if not self.open:
-      return False
-    practice = choice.practice
-    if practice != self.practice:
-      self.practice, self.bad, self.usable = practice, 0, 0
-    self.bad += choice.missing
-    self.usable = 0 if choice.missing else self.usable + 1
-    if not (self.bad > LOST_FRAMES or self.usable > BACK_FRAMES or choice.gave_up) or now_s - self.told[practice] < (TELL_PRACTICE_S if practice else TELL_S):
+    if self.since is None:
+      if not self.open:
+        return False   # it never drove
+      self.since, self.practice, self.missing, self.real = now_s, choice.practice, 0, 0
+    self.missing += choice.missing
+    self.real += choice.missing and not choice.practice
+    if self.practice and (self.real > LOST_FRAMES or choice.gave_up):
+      self.practice, self.open = False, True   # told again, if it was told as practice
+    lost = self.missing > LOST_FRAMES or choice.gave_up or now_s - self.since > OUT_S
+    if not self.open or not lost or now_s - self.told[self.practice] < (TELL_PRACTICE_S if self.practice else TELL_S):
       return False   # too soon after the last one: told later, if it is still lost then
-    self.open, self.told[practice] = False, now_s
+    self.open, self.told[self.practice] = False, now_s
     return True
 
 

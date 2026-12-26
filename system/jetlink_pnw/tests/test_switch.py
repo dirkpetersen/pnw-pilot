@@ -274,39 +274,68 @@ def test_a_link_that_loses_every_second_frame_is_told():
   """Review 3, finding 3: it changed to the small model for good and said nothing."""
   r = Told().go(S.GOOD_FRAMES, age=0)
   r.go(200, age=0, every=2)
-  fell = next(n for n, (big, _) in enumerate(r.said) if n > S.GOOD_FRAMES and not big) + 1001
-  assert len(r.told) == 1 and 0 < (r.told[0] - fell) * DT_MDL <= 5
+  assert len(r.told) == 1 and out_for(r) == pytest.approx(S.OUT_S, abs=.11)
 
 
-def healthy(r, n):
-  """The early way with a link that is just good enough: every sixth answer comes after modelV2 and is used one frame later."""
+def out_for(r):
+  """Seconds from the last frame of the big model to the first sign."""
+  return (r.told[0] - 1000 - max(n for n, (big, _) in enumerate(r.said) if big) - 1) * DT_MDL
+
+
+@pytest.mark.parametrize("rhythm", ["every second frame, and one more in 81", "one in 39, late copy"])
+def test_missing_frames_now_and_then_do_not_delay_the_sign(rhythm):
+  """Review 5, finding 1: 44.5 and 19.6 s without a word."""
+  r = Told()
+  if "second" in rhythm:
+    r.go(S.GOOD_FRAMES, age=0).go(100, age=0, every=2)
+    while len(r.said) < 500:
+      r.go(80, age=0, every=2).go(3, age=None)
+  else:
+    r.to_big()
+    while len(r.said) < 500:
+      r.go(age=None).go(38)
+  assert not r.c.big and len(r.told) == 1 and out_for(r) <= S.OUT_S + .11
+
+
+def healthy(r, n, new=5):
+  """The early way with a link that is good enough: one answer in new + 1 comes after modelV2 and is used one frame later."""
   for _ in range(n):
-    r.go(5, age=0).go(age=None)
+    r.go(new, age=0).go(age=None)
   return r
 
 
-def test_a_short_gap_on_a_link_with_some_late_answers_is_silent():
-  """Review 4, finding 1: a used answer that is not new counted as a lost frame."""
+@pytest.mark.parametrize("new", [4, 5])
+def test_a_short_gap_on_a_link_with_some_late_answers_is_silent(new):
+  """Reviews 4 and 5: a used answer that is not new counted as a lost frame, or the way back was 0.7 s too long."""
   for gap in (2, S.LOST_FRAMES):
-    r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10)
+    r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10, new)
     assert r.c.big
     r.go(gap, age=None)
     assert not r.c.big
-    healthy(r, 13)
+    healthy(r, 20, new)
     assert r.c.big and r.told == []
   r.go(S.LOST_FRAMES + 2, age=None)
   assert len(r.told) == 1, "a full loss: at once"
 
 
-@pytest.mark.parametrize("fault", [{"practice": "not finite", "curvature": math.nan}, {"practice": "held back 0.5 s"}])
-def test_a_practice_loss_does_not_turn_into_a_real_one(fault):
-  """Review 4, finding 1: 60 s after the last practice sign, and good answers right after the fault."""
-  r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10)
+@pytest.mark.parametrize("new", [4, 5])
+@pytest.mark.parametrize("fault, held", [("not finite", 0), ("out of limits", 0), ("held back 0.1 s", 2), ("held back 0.5 s", 10), ("held back 3 s", 60)])
+def test_a_practice_loss_does_not_turn_into_a_real_one(fault, held, new):
+  """Reviews 4 and 5: 60 s after the last practice sign, and good answers right after the fault."""
+  r = healthy(Told().go(S.GOOD_FRAMES, age=0), 10, new)
   r.loss.told[True] = r.frame * DT_MDL
-  r.go(age=0, **fault).go(0 if "curvature" in fault else 10, age=None)
+  r.go(age=0, practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
   assert not r.c.big
-  healthy(r, 14)
+  healthy(r, 20, new)
   assert r.c.big and r.told == [] and r.c.changes == 0
+
+
+def test_a_link_that_dies_in_a_practice_fault_is_told_as_real_too():
+  """After the practice sign, and once."""
+  r = Told().to_big()
+  at = r.go(practice="held back 3 s").frame
+  r.go(400, age=None)
+  assert r.told == [at + S.LOST_FRAMES + 1, at + 63 + S.LOST_FRAMES + 1] and r.loss.practice is False
 
 
 @pytest.mark.parametrize("made_ns", [10**15, 1])
