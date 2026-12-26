@@ -537,10 +537,14 @@ def test_modelv2_is_the_same_bytes_with_the_test_on(monkeypatch, tmp_path, gpu, 
   monkeypatch.setattr(S, "HISTORY", 20)   # so that the big model "drives" soon
   monkeypatch.setattr(S, "GOOD_FRAMES", 5)
   monkeypatch.setattr(S, "MAX_LAT_ACCEL", 1e9)
-  monkeypatch.setattr(S, "MAX_AGE", 3)    # a busy laptop
+  # a busy laptop: old answers may be used, and practice starts after the big model "drove". The rules have their own tests
+  monkeypatch.setattr(S, "MAX_AGE", 8)
+  monkeypatch.setattr(S, "MAX_AGE_NS", 10**9)
+  monkeypatch.setattr(S, "HELD_COSTS", 0)
   if fault == "practice":
-    monkeypatch.setattr(S.Practice, "EVERY_S", .3)
-    monkeypatch.setattr(S.Practice, "READY", 25)
+    monkeypatch.setattr(S, "FAULTS", (("held back 0.5 s", .5),))
+    monkeypatch.setattr(S.Practice, "EVERY_S", 1.)
+    monkeypatch.setattr(S.Practice, "READY", 40)
   if hand_over == "late":
     monkeypatch.setattr(E, "switched_off", lambda: True)
   off = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model).run()
