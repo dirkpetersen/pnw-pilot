@@ -528,6 +528,9 @@ def _drive(monkeypatch, tmp_path, *, points, anchors, fp=LIGHTNING, brand="ford"
     def put(self, k, v):
       self.puts.append((k, copy.deepcopy(v)))
 
+    def get_param_path(self, k):
+      return str(tmp_path / "mem_params" / k)   # never written: no SteerEvent
+
   params = _P(clock, mode=lambda t: 2, extra={"CESButtonState": "0"})
   c = m.CESController(FakeCP(fp, brand, op_long), params=params)
   c.mem_params = Mem()

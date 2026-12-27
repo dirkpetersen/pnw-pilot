@@ -15,6 +15,7 @@ import numpy as np
 import requests
 
 import openpilot.cereal.messaging as messaging
+from openpilot.common.api import API_HOST
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.navigation.mapsd import MapsD
 from openpilot.selfdrive.navigation.navd import REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
@@ -285,7 +286,7 @@ class TestRouteEngine(unittest.TestCase):
 
   def test_request_and_instruction(self):
     get = self.load_route()
-    self.assertEqual(get.call_args.args[0], 'https://api.commadotai.com/v1/nav/directions/v5/mapbox/driving-traffic/0,0;0.002,0')
+    self.assertEqual(get.call_args.args[0], f'{API_HOST}/v1/nav/directions/v5/mapbox/driving-traffic/0,0;0.002,0')
     options = get.call_args.kwargs['params']
     self.assertEqual((options['access_token'], options['bearings'], options['language']), ('test-token', '90,90;', 'en'))
     self.assertEqual(len(self.last_message('navRoute').navRoute.coordinates), 5)

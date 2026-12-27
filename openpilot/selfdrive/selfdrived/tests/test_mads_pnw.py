@@ -855,7 +855,7 @@ int main() {
         assert last(2., **off) == b"0", off
     finally:
       proc.kill()
-      proc.wait()
+      proc.communicate()   # also closes the pipe: an open one fails the test (ResourceWarning)
 
   def test_pandad_publishes_the_pandas_lateral_authority(self):
     src = (self.PANDAD / "pandad.cc").read_text()
