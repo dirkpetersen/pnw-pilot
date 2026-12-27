@@ -262,6 +262,7 @@ def test_git_lfs_missing_alerts_at_once_and_never_sets_connectivity_needed(mocke
   mocker.patch.object(updated, "repair_ownership")
   mocker.patch.object(updated, "init_overlay")
   mocker.patch.object(updated.Updater, "check_for_update")
+  mocker.patch.object(updated.Updater, "fetch_needed", True)   # the branch has a new commit
   mocker.patch.object(updated, "find_git_lfs", return_value=None)
   _, seen, alert = _run_main(mocker, tmp_path, run=lambda cmd, cwd=None: "")
   assert [n for n, _ in seen] == [0, 1, 2, 3, 4]  # the first_run wait, then 4 failed passes
