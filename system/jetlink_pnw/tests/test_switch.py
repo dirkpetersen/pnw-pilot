@@ -39,7 +39,6 @@ def lost_file(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "LOST", tmp_path / "lost")
   monkeypatch.setattr(J, "DRIVES", tmp_path / "drives")
   monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
-  monkeypatch.setattr(J, "SOON", tmp_path / "soon")
 
 
 class Clock:
@@ -4880,44 +4879,3 @@ def test_a_big_model_without_the_raw_wish_is_logged_once(monkeypatch, raw, lines
   """Neon r15, 4 and Carbon r15, 3."""
   w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 100, bigAccelerationRaw=raw)
   assert w.t.choice.big and w.lines.count(f"jetlink switch: {S.NO_RAW}") == lines
-
-
-# -- jlblink2pnw: the mark says that it comes back soon ------------------------------------------
-
-def test_modeld_says_when_the_big_model_only_needs_some_more_good_answers(monkeypatch):
-  Params().put("CarParams", LIGHTNING.copy().to_bytes())
-  monkeypatch.setattr(J, "READY", J.REFUSED.with_name("ready"))
-  w = Waiting(monkeypatch)
-  J.beat(J.RUNS)
-  told, real = [], J.tell_soon
-  monkeypatch.setattr(J, "tell_soon", lambda soon: (told.append(soon), real(soon)))
-  mark = lambda: J.ui_mark(Params())   # noqa: E731
-  assert w.go(5) and mark() == "ready"
-  assert w.go(S.GOOD_FRAMES + 30).t.choice.big and mark() == "drives" and told == [True, False], "written at a change only"
-  w.cs["carState"].leftBlinker = True
-  assert not w.go(20).t.choice.big and mark() == "runs", "a lane change is not blinking"
-  w.cs["carState"].leftBlinker = False
-  assert w.go(2).t.choice.reason == S.COMING_BACK and mark() == "ready"
-  w.go(S.GOOD_FRAMES + 30)
-  w.go(20, bigCurvature=.01)
-  assert w.t.choice.reason == S.TOO_FAR and mark() == "runs"
-  w.go(2)
-  assert w.t.choice.reason == S.COMING_BACK and mark() == "ready"
-
-
-def test_the_dry_run_and_a_full_disk_change_nothing(monkeypatch):
-  monkeypatch.setattr(J, "tell_soon", lambda soon: pytest.fail("the dry run has no mark of its own"))
-  assert Waiting(monkeypatch, drives=False).go(100).t.choice.big
-
-  def full(soon):
-    raise OSError(28, "No space left on device")
-  monkeypatch.setattr(J, "tell_soon", full)
-  w = Waiting(monkeypatch)
-  S.cloudlog.exception = w.lines.append
-  assert w.go(100).t.choice.big and not w.t.dead, "only the mark is wrong, the big model drives as before"
-  assert len([x for x in w.lines if "JL mark cannot be told" in x]) == 2
-
-
-def test_the_mark_knows_the_reasons_of_the_choice():
-  assert S.GAVE_UP.startswith(S.ENDED) and {J.LATE, J.OLD_FRAME, J.TOO_MANY_HELD, J.NOT_FULL} == set(J.BY_LATE)
-  assert not {*S.COMES_SOON} & {J.LATE, J.TOO_FAR, J.SLOW_FAR, J.GAVE_UP, S.LANE_CHANGE, S.START, ""}

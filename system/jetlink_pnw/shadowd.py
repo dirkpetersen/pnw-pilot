@@ -37,6 +37,7 @@ NO_FRAMES = "no frames, modeld is too late or gave up"
 LATE_MS = 35.0
 SLOW_FRAMES = 200               # the memory: 10 s
 SLOW_ON, SLOW_OFF = 20, 10      # frames of it without an answer in time: 10 % and it is too slow, until it is 5 % again
+FILL_FRAMES = 3 * HISTORY       # so many answers without a full history: it is lost again and again, and that is an error
 SLOW_ANSWERS = 3                # and from so many late answers: one long stop, as when the computer wakes up, is not a slow computer
 
 
@@ -78,6 +79,7 @@ class Shadow:
     self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
     self.lost = 0        # the sum of these
     self.too_slow = False
+    self.filling = 0     # answers since the history was full
     from jetlink.comma import gadget
     from jetlink.transport.base import USB_MEDIA
     self.usb = USB_MEDIA.get(gadget.usb_speed(), "")   # "usb3", or empty: not known
@@ -119,13 +121,14 @@ class Shadow:
       out.serverMs = self.client.last_timings[2] / 1e3
       self.late += out.roundTripMs > FRAME_MS
       self.longest = max(self.longest, out.roundTripMs)
-      self.note(f.frameId, out.roundTripMs)
+    self.note(f.frameId, out.roundTripMs)   # not for a lost link
     if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
       self.history += 1
     else:
       out.dropReason = "not finite"
       self.history = 0
       self.bad += 1
+    self.filling = 0 if self.history >= HISTORY else self.filling + 1
     msg.logMonoTime = time.monotonic_ns()   # the answer is complete now
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
@@ -133,12 +136,14 @@ class Shadow:
 
   def note(self, frame_id: int, ms: float) -> None:
     """The one rule for "too slow". Display only: switch.py has its own rules for who drives."""
-    if ms > LATE_MS:
-      self.lates.append((frame_id, max(1, int(ms // FRAME_MS))))   # the frames that came while the link was busy are lost too
     while self.lates and self.lates[0][0] <= frame_id - SLOW_FRAMES:
       self.lates.popleft()
-    self.lost, was = sum(frames for _, frames in self.lates), self.too_slow
-    self.too_slow = self.lost > SLOW_OFF if was else self.lost >= SLOW_ON and len(self.lates) >= SLOW_ANSWERS
+    was = self.too_slow
+    stays = was and len(self.lates) > 0   # after a restart or a pause it begins again
+    if ms > LATE_MS:
+      self.lates.append((frame_id, max(1, int(ms // FRAME_MS))))   # the frames that came while the link was busy are lost too
+    self.lost = sum(frames for _, frames in self.lates)
+    self.too_slow = self.lost > SLOW_OFF if stays else self.lost >= SLOW_ON and len(self.lates) >= SLOW_ANSWERS
     if self.too_slow != was:
       cloudlog.warning(f"jetlink: {self.state()}" if self.too_slow else "jetlink: the computer is fast enough again")
 
@@ -148,6 +153,8 @@ class Shadow:
       usb = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
       todo = "use a USB 3 cable and port" if self.usb == "usb2" else "close other programs on it"
       return f"{J.SLOW}{usb}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s, {todo}"
+    if self.filling > FILL_FRAMES:
+      return "the big model loses its history again and again"
     return J.RUNS if self.history >= HISTORY else J.GETS_READY
 
   def read(self, out, raw, f) -> bool:
@@ -326,6 +333,7 @@ def run() -> None:
   finally:
     try:
       J.READY.unlink(missing_ok=True)   # first: the close can take seconds, and modeld would go on copying
+      parts.progress.clear()   # else the JL mark goes on to say that the model loads
       link.close()
     finally:
       if link.loan is not None:

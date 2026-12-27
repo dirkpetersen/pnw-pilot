@@ -38,7 +38,8 @@ USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Pa
 RUNS = "the big model runs"         # answers come, are good, and in time
 GETS_READY = "the big model gets ready"   # no frame yet, or its history is not full
 SLOW = "the computer is too slow"   # Shadow.note() in shadowd.py has the rule
-SOON = Path("/dev/shm/pnw_jetlink_soon")   # tell_soon() of modeld
+# the stages of JetlinkProgress in which the computer gets the model ready (jetlink/client.py ensure_engine(), PROGRESS_CODES in status.py)
+LOADS = ("connect", "download", "upload", "patch", "parse", "convert", "compile", "build", "load", "warm")
 # the reasons of switch.py that the mark must know
 LATE, OLD_FRAME, TOO_MANY_HELD = "no answer in time", "answer to a frame too long ago", "too many late answers"
 NOT_FULL, GAVE_UP = "its history is not full", "gave up: too many changes"
@@ -169,14 +170,6 @@ def tell_drives(big: bool, but: str = "") -> None:
     _write(DRIVES, but)
   else:
     DRIVES.unlink(missing_ok=True)
-
-
-def tell_soon(soon: bool) -> None:
-  """modeld, at each change: the big model does not drive, but nothing is wrong, it only needs some more good answers. For the JL mark."""
-  if soon:
-    SOON.touch()
-  else:
-    SOON.unlink(missing_ok=True)
 
 
 def tell_refused(why: str) -> None:
@@ -479,44 +472,45 @@ def hooks():
 
 # -- the mark on the driving screen ---------------------------------------------------
 
-def _mark_without_link() -> str:
+def _mark_without_link(params) -> str:
   """ui_mark() while there is no heartbeat. Jetlink's own status, made for a UI that asks 5 times a second."""
+  if start_block(True, params) is not None:   # ADB, a USB panda: Jetlink may not run, whatever is plugged in
+    return "dropped"
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
-  stage = (s.progress or {}).get("stage")
-  if not s.present or stage in (None, "", "connect"):
+  if not s.present or not s.progress:   # no computer, or it has not answered yet
     return "no link"
-  return "dropped" if stage == "failed" else "ready"   # a computer is there: it cannot be used, or it loads the model
+  return "ready" if s.progress.get("stage") in LOADS else "dropped"   # else it failed, or nobody knows what this is
 
 
 def ui_mark(params) -> str | None:
   """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (the computer is too slow), "dropped"
   (something is wrong, or the big model refuses to drive), "no link", or None: the toggle is off, or the car has no Jetlink or is not
-  identified yet. Raises when the state cannot be read. Cheap: the UI asks up to 5 times a second, so it does not ask the start lock why."""
+  identified yet. Raises when the state cannot be read. The UI asks up to 5 times a second."""
   if not params.get_bool(TOGGLE):
     return None
   cp_bytes = params.get("CarParams")
   if not cp_bytes or _car_block(cp_bytes) is not None:
     return None
-  try:
+  live = False
+  with contextlib.suppress(FileNotFoundError):
     with READY.open() as f:   # one open file: beat() replaces it, and old text must not get the new time
       text, age = f.read(), time.monotonic_ns() - os.fstat(f.fileno()).st_mtime_ns
-  except FileNotFoundError:
-    return _mark_without_link()
-  if not 0 <= age < BEAT_S * 1e9:   # as link_is_up()
-    return _mark_without_link()
-  if big := drives():
+    live = 0 <= age < BEAT_S * 1e9   # as link_is_up()
+  if not live:
+    state = _mark_without_link(params)
+  elif big := drives():
     return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
-  state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow")) if text.startswith(start)), "dropped")
-  if params.get_bool("JetlinkDrive"):
-    if state == "runs" and SOON.exists():
-      state = "ready"
-    why = refused()
-    passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or state == "slow" and why == GAVE_UP
-    if not passes:   # None too: nobody knows
-      return "dropped"
-  return state
+  else:
+    state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow")) if text.startswith(start)), "dropped")
+  if state in ("no link", "dropped") or not params.get_bool("JetlinkDrive"):
+    return state
+  why = refused()
+  if why is None:   # nobody knows if it may drive. But at the start of a drive the computer may load before modeld has said anything
+    return state if not live and not REFUSED.exists() else "dropped"
+  passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or state == "slow" and why == GAVE_UP
+  return state if passes else "dropped"
 
 
 # -- the settings rows --------------------------------------------------------------

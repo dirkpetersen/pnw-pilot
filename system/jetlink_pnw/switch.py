@@ -91,7 +91,6 @@ NO_WAIT = ENDED + "the wait for the answers ends too late"
 NOT_WHOLE = "its path is not whole"
 NO_SPEED = "the speed is not known"
 SMALL_BAD, SMALL_NEW = "the small model's frame is bad", "the small model's history is not full"
-COMES_SOON = (NOT_YET, NOT_FULL, SMALL_NEW, COMING_BACK)   # nothing is wrong, it needs some more good frames: the JL mark blinks green
 
 
 # What a model wants at a frame, "values" from here on: curvature, acceleration, shouldStop, and near_rate(), which is empty in a test of Choice alone
@@ -572,7 +571,6 @@ class ModeldSwitch:
     self.longest = 0.0
     self.now_ns = 0           # the one clock read of a frame
     self.told_reason = ""     # why it does not drive, as the driver can read it now
-    self.told_soon: bool | None = None   # the last tell_soon()
     self.out_frames, self.refusal = 0, ""   # frames without the big model, and the last reason
     self.logged: set[str] = set()   # those reasons
     self.failed: Exception | None = None   # in choose(): report() logs it, modelV2 does not wait for that
@@ -739,12 +737,6 @@ class ModeldSwitch:
         J.tell_lost(self.drives)
       if self.drives and (self.changed or self.choice.big and self.frames % MARK_EVERY == 0):
         J.tell_drives(self.choice.big, self.choice.reason)
-      if self.drives and (soon := self.choice.reason in COMES_SOON) is not self.told_soon:
-        self.told_soon = soon
-        try:
-          J.tell_soon(soon)
-        except OSError:   # only the look of the mark: no reason to end the choice
-          cloudlog.exception("jetlink switch: the JL mark cannot be told if the big model comes back soon")
       if self.changed or self.frames % LOG_EVERY == 0:
         self.log(frame_id, early)
       why = self.why_refused()

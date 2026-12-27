@@ -722,3 +722,58 @@ def test_the_heartbeat_says_ready_then_runs_then_slow(monkeypatch, tmp_path):
   serve(monkeypatch, tmp_path, [message(i) for i in range(1, 201)], client)
   kinds = [next(k for k in (J.GETS_READY, J.RUNS, J.SLOW) if text.startswith(k)) for text in said]
   assert kinds == [J.GETS_READY] * (shadowd.HISTORY - 1) + [J.RUNS] * (150 - shadowd.HISTORY + shadowd.SLOW_ON) + [J.SLOW] * (51 - shadowd.SLOW_ON)
+
+
+@pytest.mark.parametrize("first", [1, 1300])
+def test_a_restart_or_a_pause_forgets_too_slow(shadow, first):
+  """Neon 5 A: one wake-up of 600 ms kept it on for 10 s more."""
+  feed(shadow, [40.] * 30, first=971)
+  assert shadow.too_slow
+  shadow.last_id = 1000
+  if first == 1:
+    shadow.run(frame(1))
+  assert feed(shadow, [600.] + [24.] * 100, first=first + (first == 1))[1] == ([] if first == 1 else [first])
+  assert not shadow.too_slow and shadow.lost == 12
+
+
+def test_a_lost_link_is_no_slow_computer(shadow):
+  """Neon 5 B."""
+  from jetlink.transport.base import LinkError
+  feed(shadow, [36.] * 2)
+
+  def dead(*args, **kw):
+    raise LinkError("pulled")
+  shadow.client.infer = dead
+  shadow.note = lambda *args: pytest.fail("no answer came")
+  with pytest.raises(LinkError):
+    shadow.run(frame(3))
+
+
+def test_a_history_that_never_fills_is_an_error(shadow):
+  """Frames are missing again and again: "gets ready, nothing to do" may not stay for ever."""
+  shadow.history, frame_id, said = 0, 0, []
+  for i in range(shadowd.FILL_FRAMES + 50):
+    frame_id += 1 + (i % 50 == 49) * shadowd.RESET_GAP
+    shadow.run(frame(frame_id))
+    said.append(shadow.state())
+  assert said == [J.GETS_READY] * shadowd.FILL_FRAMES + ["the big model loses its history again and again"] * 50
+  for i in range(1, shadowd.HISTORY + 1):
+    shadow.run(frame(frame_id + i))
+  assert shadow.state() == J.RUNS
+
+
+def test_the_end_of_the_process_takes_the_progress_away(monkeypatch, tmp_path):
+  """Neon 3 B: SIGINT in the middle of open_link()."""
+  from jetlink.openpilot import link
+  server = Server()
+  ShadowProcess(monkeypatch, server, tmp_path)
+
+  def stopped(parts, _):
+    parts.progress.report("load", .5)
+    assert Params().get("JetlinkProgress")["stage"] == "load"
+    raise KeyboardInterrupt
+  monkeypatch.setattr(link, "open_link", stopped)
+  with pytest.raises(KeyboardInterrupt):
+    shadowd.run()
+  assert Params().get("JetlinkProgress") is None
+  server.close()
