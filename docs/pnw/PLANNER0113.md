@@ -5,7 +5,8 @@ Files: `openpilot/selfdrive/controls/{plannerd,radard}.py`, `lib/longitudinal_pl
 | Part | Upstream 0.11.3 | Ours | Why |
 |---|---|---|---|
 | Chill | gone (0d57eadd7) | the MPC alone when `selfdriveStatePnw.experimentalMode` is false | the driver uses it |
-| Experimental | lowest of cruise, leads (MPC), model + CurveSpeed | lowest of MPC (leads and cruise) and model + CurveSpeed | see the next row |
+| Experimental | lowest of cruise, leads (MPC), model + CurveSpeed | lowest of MPC (leads and cruise) and the model | see the next row |
+| CurveSpeed | Experimental: up to 0.5 m/s2 less from 2.8 m/s2 of side acceleration in the next 6 s | off for the Lightning and the Raven (`PnwVehicle.own_curve_speed`) | VTSC, the curve brain and CES do this; the Raven's curves are tuned for more than 2.8 |
 | Cruise speed | own candidate, brakes at most 0.5 m/s2 (736f3b1a0, 263e8d196) | an obstacle in the MPC, as in 0.11.1 | curves, posted limits and police lower the cruise speed and need the braking of today |
 | Acceleration limits | ACCEL_MAX and a jerk table | the table of long2pnw, turn limit, coast limit, soft launch | tuned on the road |
 | AccelBoost | on, by personality | not used | Set Speed Assist does this |
@@ -21,7 +22,7 @@ Services beyond upstream's, each in the ignore lists of plannerd, so a missing o
 |---|---|
 | `selfdriveStatePnw` | the mode is unknown: the plan keeps the model's limits and stops, no Set Speed Assist, no hand-off, no auto start; logged |
 | `mapdOut` | no cap of the map |
-| `carStatePnw` | no auto start (logged after 5 s), no speed limit of the car's camera |
+| `carStatePnw` | dead or invalid: no auto start (logged after 5 s), no speed limit of the car's camera (logged) |
 | `customReserved6` | never sent: Set Speed Assist takes the confidence of `modelV2`. Lost while in use: no Set Speed Assist, logged |
 
 Test that the slowdowns brake as before: `lib/tests/test_slowdown_strength_pnw.py`.

@@ -27,10 +27,11 @@ _noted_fails: set = set()
 
 def note_fail(who: str, what: str) -> None:
   """Rule 2: call inside an `except`. The caller keeps its fallback, but a renamed message field, service or param now says so: one
-  line per place, error type and process (callers run at up to 100 Hz). A value that is not there yet (None) is no failure."""
+  line per place, error type and process (callers run at up to 100 Hz). A missing value (None) counts apart, so that one at the start
+  does not hide a wrong name later."""
   e = sys.exc_info()[1]
-  key = (who, what, type(e).__name__)
-  if key in _noted_fails or "NoneType" in str(e):
+  key = (who, what, type(e).__name__, "NoneType" in str(e))
+  if key in _noted_fails:
     return
   _noted_fails.add(key)
   cloudlog.exception(f"{who}: {what} FAILED ({key[2]}: {e}) -- its fallback is in use; logged once")
@@ -1133,6 +1134,9 @@ class PnwVehicle:
     # its aEgo reaches the brakes through P.
     self.smooth_long_p: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self.long_tuning: LongTuning | None = LONG_TUNING.get(fp)   # port0113: None = upstream's speed loop
+    # port0113: these cars slow down for curves with VTSC, the curve brain and CES, tuned on the road. Upstream's CurveSpeed (0.11.3, up to
+    # -0.5 m/s^2 more in Experimental from 2.8 m/s^2 on) would brake below the curve speed that the owner chose, so it is off for them.
+    self.own_curve_speed: bool = fp in ("FORD_F_150_LIGHTNING_MK1", "TESLA_MODEL_S_HW3")
     # brakelamp2pnw: the motor slows alone while it can (opt-out toggle DisableFordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
     self.motor_first_braking: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     # autostart2pnw: starts by itself from a stop (opt-out toggle DisableAutoStart). Mirrors opendbc/car/pnw_vehicle.py.

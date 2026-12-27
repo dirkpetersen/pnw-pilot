@@ -437,3 +437,15 @@ def test_ces_and_vtsc_read_the_same_position_with_or_without_fix_ts():
   assert fix_ts_read == [None, 4.43], "ces_pnw _read_map did not take fix_ts from the blob"
   assert PnwVehicle(SimpleNamespace(carFingerprint="TESLA_MODEL_S_HW3", brand="tesla", openpilotLongitudinalControl=True,
                                     dashcamOnly=False)).ces_shadow is False
+
+
+def test_no_signals_ends_the_episode_and_clears_the_target(monkeypatch):
+  """port0113 review: with sig None the step raised before the reset and the clear, so the truck kept the last target until it was 2 s old."""
+  failed = []
+  monkeypatch.setattr(m.cloudlog, "exception", lambda msg, *a, **k: failed.append(msg))
+  pubs, resets = [], []
+  cls = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_icbm_step"))
+  c = SimpleNamespace(mem_params=SimpleNamespace(put=lambda k, v: pubs.append((k, v))), _icbm_last_pub=-1e9)
+  c._icbm_ep = SimpleNamespace(phase="idle", reset=lambda: resets.append(1))
+  cls._icbm_step.__get__(c)(None, active=False)
+  assert pubs == [("IcbmTarget", {})] and resets == [1] and failed == []

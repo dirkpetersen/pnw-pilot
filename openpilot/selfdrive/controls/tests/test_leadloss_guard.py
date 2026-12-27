@@ -14,7 +14,7 @@ import pytest
 from opendbc.car.structs import car
 from openpilot.common.swaglog import cloudlog
 
-_ACADOS = "openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.c_generated_code.acados_ocp_solver_pyx"
+_ACADOS = "openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.acados_ocp_solver_pyx"
 
 
 class _Records(logging.Handler):

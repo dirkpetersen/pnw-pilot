@@ -7,6 +7,7 @@ from openpilot.selfdrive.controls import plannerd
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import N
 from openpilot.selfdrive.controls.lib.tests.test_setspeed_shadow_pnw import _planner, _truck, build_sm
+from openpilot.selfdrive.modeld.constants import ModelConstants
 
 OURS = {'selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6'}
 
@@ -75,3 +76,22 @@ def test_the_stop_speed_of_the_car(car, limit):
     p.update(build_sm(v_ego=v if car == "another" else 1., experimental=False))
     got.append(p.output_should_stop)
   assert got == [True, False]
+
+
+@pytest.mark.parametrize("experimental", [True, False], ids=["experimental", "chill"])
+@pytest.mark.parametrize("car", ["lightning", "raven", "another"])
+def test_upstreams_curve_speed_does_not_brake_our_cars(car, experimental):
+  """A curve of 3.2 m/s^2 at 20 m/s (over upstream's 2.8, under the 3.3 or more of the Raven). 3devpnw gives the model's own value."""
+  p = _planner(_truck() if car == "lightning" else None)
+  if car == "another":
+    p.veh.own_curve_speed = False
+  p._set_speed_assist_on = lambda: False
+  out = []
+  for yaw_rate in (0., 0.16):
+    for _ in range(60):
+      sm = build_sm(v_ego=20., yaw_rate=yaw_rate, a_model=-0.4, experimental=experimental)
+      sm['modelV2'].position.t = [float(t) for t in ModelConstants.T_IDXS]
+      p.update(sm)
+    out.append(p.output_a_target)
+  drop = out[0] - out[1]
+  assert drop == pytest.approx(0.5 if car == "another" and experimental else 0., abs=0.02)

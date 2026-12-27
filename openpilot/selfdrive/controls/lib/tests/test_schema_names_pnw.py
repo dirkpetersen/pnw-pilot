@@ -161,19 +161,41 @@ def test_lateral_control_state_members():
   assert [m for m in ces_pnw.CESController._SAT_UNION_MEMBERS if m not in members] == []
 
 
-def test_note_fail_logs_a_wrong_name_once_and_a_missing_value_never(monkeypatch):
+def test_note_fail_logs_each_place_once_also_for_a_missing_value(monkeypatch):
   """The run time half: an `except` with a fallback calls note_fail, so a wrong name is in the log once, not at 100 Hz and not silent."""
   from openpilot.selfdrive.controls.lib import pnw_vehicle
   logged = []
   monkeypatch.setattr(pnw_vehicle, "_noted_fails", set())
   monkeypatch.setattr(pnw_vehicle.cloudlog, "exception", logged.append)
   cs = car.CarState.new_message()
-  for read in (lambda: cs.noSuchField, lambda: cs.noSuchField, lambda: float(None)):
+  for read in (lambda: None.x, lambda: None.x, lambda: cs.noSuchField, lambda: cs.noSuchField):   # a None at the start does not hide the wrong name
     try:
       read()
     except Exception:
       pnw_vehicle.note_fail("t", "carState")
-  assert len(logged) == 1 and "noSuchField" in logged[0], logged
+  assert len(logged) == 2 and "NoneType" in logged[0] and "noSuchField" in logged[1], logged
+
+
+def test_each_ces_toggle_that_cannot_be_read_is_logged(monkeypatch):
+  from openpilot.selfdrive.controls.lib import pnw_vehicle
+  from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw
+  logged = []
+  monkeypatch.setattr(pnw_vehicle, "_noted_fails", set())
+  monkeypatch.setattr(pnw_vehicle.cloudlog, "exception", logged.append)
+  for _ in range(2):
+    ces_pnw._toggles_from_params(None)
+  assert len(logged) == 5 and all(sum(k in m for m in logged) == 1 for k in ("CESCurves", "CESStops", "CESLowSpeed", "CESLead", "CESTurns"))
+
+
+def test_a_model_without_a_path_says_that_the_curve_slowdown_is_off(monkeypatch):
+  from openpilot.selfdrive.controls.lib import pnw_vehicle
+  from openpilot.selfdrive.controls.lib.vtsc_pnw import vtsc_pnw
+  logged = []
+  monkeypatch.setattr(pnw_vehicle, "_noted_fails", set())
+  monkeypatch.setattr(pnw_vehicle.cloudlog, "exception", logged.append)
+  for _ in range(2):
+    assert vtsc_pnw.curvatures_from_model(object()) == ([], []) and vtsc_pnw.apex_turn_direction(object()) == 0
+  assert len(logged) == 2, logged
 
 
 def test_ces_reads_the_real_messages_without_a_fallback(monkeypatch):

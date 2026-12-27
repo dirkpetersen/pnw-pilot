@@ -40,7 +40,7 @@ from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw_constants as CES
 from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import icbm_passed_points   # vtscpass2pnw: the ONE passed-point geometry
 from openpilot.selfdrive.controls.lib.ces_pnw.curve_brain import (   # curvebrain2b2pnw; dbfirst2pnw: parse_coverage
   parse_entry as parse_curve_brain_entry, parse_coverage, parse_ww)
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle   # curveslow-lightning
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, note_fail   # curveslow-lightning
 from openpilot.selfdrive.controls.lib.ww_price_pnw import offset_speed, raven_clamp_vm   # wheelweight2pnw stage 2
 
 # twistyr2pnw (Rule 2): a failing twisty-descent cap is logged -- the first failure at once, then at most one line per
@@ -68,6 +68,7 @@ class VTSCController:
     try:   # in-memory store for the UI overlay (same channel CES uses)
       self.mem_params = Params("/dev/shm/params") if platform.system() != "Darwin" else self.params
     except Exception:
+      note_fail("vtsc", "the mem-param store (no map curves, no curve brain, no overlay)")
       self.mem_params = None
     self._long_ok = bool(getattr(CP, 'openpilotLongitudinalControl', False))
     # curveslow-lightning: per-car curve-speed penalty (Lightning enters curves slower; Tesla -> 0.0)
@@ -661,6 +662,7 @@ class VTSCController:
     try:
       model = sm['modelV2']
     except Exception:
+      note_fail("vtsc", "modelV2: NO curve slowdown")
       self._cb_applied = None
       self._ww_applied = None   # wheelweight2pnw stage 2
       return self._finish(v_cruise, v_cruise, v_ego, 0.0, -1.0, float('inf'), now)
@@ -674,6 +676,7 @@ class VTSCController:
       if len(ned) == 3:
         pitch = float(ned[1])
     except Exception:
+      note_fail("vtsc", "carControl.orientationNED")
       pitch = None
     # vtsctele2pnw: reset per-cycle telemetry; pitch is recorded whether or not a curve binds
     self._tele_pen = 0.0

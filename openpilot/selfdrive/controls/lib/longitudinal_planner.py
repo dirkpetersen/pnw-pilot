@@ -29,7 +29,8 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 # port0113, how this planner differs from upstream's (docs/pnw/PLANNER0113.md):
-#   Chill (ExperimentalMode off) = the MPC alone, Experimental = the lower of the MPC and the model, as upstream does it with CurveSpeed.
+#   Chill (ExperimentalMode off) = the MPC alone, Experimental = the lower of the MPC and the model, as upstream does it
+#   (upstream's CurveSpeed is off for our two cars).
 #   The cruise speed is an obstacle in the MPC (long_mpc.py) and the acceleration limits below stay: Chill, Set Speed Assist and our lowered
 #   speeds (curves, posted limits, police) are tuned with them. Upstream's own cruise limit (0.5 m/s^2) and its AccelBoost are not used.
 
@@ -100,7 +101,7 @@ class LongitudinalPlanner:
     self.allow_throttle = True
     self.vtsc = VTSCController(CP)   # vtsc: curve speed control, default OFF (behavior-neutral)
     self.veh = PnwVehicle(CP)   # standstillsoft2pnw: Lightning gentle standstill-launch accel cap (Tesla -> inf)
-    self.curve_speed = CurveSpeed(dt)   # upstream: at most -0.5 m/s^2 on the model's candidate before a sharp curve
+    self.curve_speed = CurveSpeed(dt)   # upstream: at most -0.5 m/s^2 on the model's candidate before a sharp curve. Off with veh.own_curve_speed
     self.mode_known = True   # port0113: last state of the selfdriveStatePnw gate, to log its transitions
     self.model_lead_ok = True  # lead2pnw: last state of the modelV2 alive/valid gate, to log its transitions
     # lead2pnw: opt-out toggle "Disable Model Lead Prediction", re-read at 1 Hz (no restart). A failed read keeps the
@@ -529,7 +530,9 @@ class LongitudinalPlanner:
     else:   # as in 0.11.1: from the planned speed, with the car's own limit
       output_should_stop_mpc = bool(self.v_desired_trajectory[0] < self.veh.long_tuning.v_ego_stopping and output_a_target_mpc < 0.1)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
-    a_e2e_curve = output_a_target_e2e + self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+    a_e2e_curve = output_a_target_e2e
+    if not self.veh.own_curve_speed:
+      a_e2e_curve += self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     # stopgo2pnw: while a lead is demonstrably pulling away from a standstill the MPC's stop decision replaces the e2e veto (stopgo_pnw);

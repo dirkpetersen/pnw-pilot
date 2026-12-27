@@ -4465,7 +4465,7 @@ def _toggles_from_params(params) -> dict:
     try:
       return params.get_bool(k)
     except Exception:
-      note_fail("ces_pnw", "CES condition params")
+      note_fail("ces_pnw", f"CES condition param {k}")
       return default
   # ces2core2pnw: "turns" (CESTurns) is the CES2 turn-signal condition — default OFF (study §5.2
   # rule 3: ships dark for the first drives), unlike the four v1 conditions which default ON.
@@ -6104,7 +6104,7 @@ class CESController:
         self._icbm_firm_t, self._icbm_late_t, self._icbm_late_vmax_t, self._icbm_start_why = None, None, None, None   # icbmlatestart2pnw: per-tick only
         self._icbm_late_latch = False
         self._icbm_late_hold_t, self._icbm_late_anchor, self._icbm_late_anchor_t = None, None, None
-        if sig.get("has_lead", False):
+        if sig is not None and sig.get("has_lead", False):   # None: no signals this tick. The target must still be cleared below
           self._icbm_lead_seen_t = now      # a lead seen during a Chill interlude still counts
         self._icbm_gps_age = None         # gpslag2pnw
         self._icbm_stale_hold = None      # gpsdrgate2pnw

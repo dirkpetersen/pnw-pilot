@@ -12,6 +12,7 @@ Default OFF; the wrapper/toggle live in Phase 2.
 """
 import math
 
+from openpilot.selfdrive.controls.lib.pnw_vehicle import note_fail
 from openpilot.selfdrive.controls.lib.vtsc_pnw import vtsc_constants as C
 
 
@@ -101,6 +102,7 @@ def curvatures_from_model(model):
     px = list(model.position.x)
     tb = list(model.orientationRate.t)
   except Exception:
+    note_fail("vtsc", "the model path for the curve speed: NO vision curve slowdown")
     return [], []
   curvs, dists = [], []
   n = min(len(orz), len(vx), len(px), len(tb))
@@ -133,6 +135,7 @@ def apex_turn_direction(model, lookahead_max_s: float = C.LOOKAHEAD_MAX_S) -> in
     vx = list(model.velocity.x)
     tb = list(model.orientationRate.t)
   except Exception:
+    note_fail("vtsc", "the model path for the turn direction")
     return 0
   best_k, best_z = 0.0, 0.0
   n = min(len(orz), len(vx), len(tb))

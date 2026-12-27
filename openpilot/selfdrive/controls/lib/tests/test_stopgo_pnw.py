@@ -20,7 +20,7 @@ from opendbc.car.structs import car
 from openpilot.selfdrive.controls.lib import stopgo_pnw as sg
 
 DT = 0.05
-_ACADOS = "openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.c_generated_code.acados_ocp_solver_pyx"
+_ACADOS = "openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.acados_ocp_solver_pyx"
 
 
 def lead(d=10.0, vl=1.0, y=0.0, mp=0.9, radar=True, status=True):
