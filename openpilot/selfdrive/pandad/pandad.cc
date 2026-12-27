@@ -77,9 +77,13 @@ Panda *connect(std::string serial="", uint32_t index=0) {
 
   // madsheartbeat2pnw: refuse a panda with another health_t layout. Only a complete answer of another size sets the flag,
   // a comms error does not, so a bad link alone never gets here
-  panda->get_state();
+  const bool has_state = panda->get_state().has_value();
   if (panda->health_packet_mismatch) {
     throw std::runtime_error("Panda health packet layout mismatch, see the log line before this one. Reflash the panda.");
+  }
+  if (!has_state) {
+    LOGW("panda %s: no health packet, connecting again", panda->hw_serial().c_str());
+    return nullptr;  // the layout is not proven yet; the caller tries again
   }
 
   return panda.release();
@@ -524,8 +528,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
     rk.keepTime();
   }
 
-  // Close relay on exit to prevent a fault
-  if (is_onroad && !engaged) {
+  // Close relay on exit to prevent a fault. Not while openpilot steers, also in steering only mode (madsop2pnw)
+  if (is_onroad && !engaged && !engaged_mads) {
     for (auto &p : pandas) {
       if (p->connected()) {
         p->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);

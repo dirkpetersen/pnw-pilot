@@ -15,6 +15,7 @@ The load-bearing claims under test:
 """
 import ast
 import pathlib
+import re
 import importlib.util
 import inspect
 import textwrap
@@ -801,6 +802,17 @@ class TestPandadHeartbeatPlumbing:
     assert 'sm["madsState"].getMadsState().getAvailable()' in src
     assert 'sm.allAliveAndValid({"madsState"})' in src, "a stale madsState must revoke, not grant"
     assert "panda->send_heartbeat(engaged, engaged_mads);" in src
+
+  def test_exit_in_steering_only_mode_keeps_the_safety_model(self):
+    src = (self.PANDAD / "pandad.cc").read_text()
+    relay = src[src.index("// Close relay on exit"):]
+    assert relay.index("if (is_onroad && !engaged && !engaged_mads) {\n") < relay.index("SafetyModel::NO_OUTPUT")
+
+  def test_connect_needs_a_health_packet(self):
+    """Without one the layout is not checked, and pandad would then drop each packet for ever."""
+    src = (self.PANDAD / "pandad.cc").read_text()
+    body = src[src.index("Panda *connect("):src.index("return panda.release();")]
+    assert re.search(r"has_state = panda->get_state\(\)\.has_value\(\);.*if \(!has_state\) \{[^}]*return nullptr;", body, re.S)
 
   def test_selfdrived_stops_then_pandad_sends_no_lateral_intent(self, tmp_path):
     """pandad's own expression with the real C++ SubMaster: true while madsState comes, false when it stops, is invalid,
