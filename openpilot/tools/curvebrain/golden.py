@@ -368,6 +368,7 @@ class Env:
     # corpus can reach 5 ms and print 0.01 -- a wall-clock value inside the golden (the 2026-09-29 two-process sha flake).
     for mod in (m, C, cl, cds):
       p(mod, "time", self.clock)
+    p(pv, "_noted_fails", set())   # port0113: note_fail logs once per process, a second run in it must log the same lines
     p(pv, "CURVE_CONFIG_PATH", os.path.join(self.tmp, "absent-curve.json"))
     p(pv, "RAIN_CONFIG_PATH", os.path.join(self.tmp, "absent-rain.json"))
     ovr = OVERRIDES_FILE
