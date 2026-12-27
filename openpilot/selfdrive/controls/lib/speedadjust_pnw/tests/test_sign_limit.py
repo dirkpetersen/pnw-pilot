@@ -84,6 +84,7 @@ class _SM:
     if with_sign:
       self.pnw.speedLimitSign, self.pnw.speedLimitSignStatus = 0.0, "stale"
     self.cs = types.SimpleNamespace(gasPressed=False, brakePressed=False, cruiseState=cruise)
+    self.alive, self.valid = {"carStatePnw": True}, {"carStatePnw": True}
 
   def cam(self, mph, status="valid"):
     self.pnw.speedLimitSign = float(mph) if status == "valid" else 0.0
@@ -655,3 +656,17 @@ class TestToggleRegistration:
     from pathlib import Path
     src = Path(sa.__file__).with_name("speedadjust_controller.py").read_text()
     assert 'params.get("DisableFordSignSpeedLimit"' in src and 'params.get("FordSignSpeedLimit"' not in src
+
+
+@pytest.mark.parametrize("flag,status", [("alive", "notAlive"), ("valid", "notValid")])
+def test_a_frozen_sign_value_is_not_used(monkeypatch, flag, status):
+  """port0113: the sign fields moved from carState to carStatePnw, which plannerd ignores when it is dead or invalid."""
+  r = Rig(monkeypatch)
+  r.run(10.0, map_mph=25, cam=25)
+  getattr(r.sm, flag)["carStatePnw"] = False     # city street: the last message says 25 and stays in the SubMaster
+  r.run(20.0, map_mph=65)
+  assert r.limit == 65 and r.c._sign.src == "map" and r.c._sign.cam is None
+  assert len([w for w in r.warnings if status in w]) == 1 and r.errors == []
+  getattr(r.sm, flag)["carStatePnw"] = True      # back: the camera counts again
+  r.run(SIGN_CONFIRM_S + 5.0, cam=55)
+  assert r.limit == 55

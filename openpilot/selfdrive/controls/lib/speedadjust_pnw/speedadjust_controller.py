@@ -558,8 +558,16 @@ class SpeedAdjustController:
         self._sign_on_err_n = 0
     num, st = 0.0, "unreadable"
     try:
-      cs = self._sign_sm['carStatePnw']
-      num, st = float(cs.speedLimitSign), str(cs.speedLimitSignStatus)   # capnp enum str() is the bare name
+      # port0113: these fields were in carState, and plannerd's plan is not valid without that. plannerd ignores a dead or invalid
+      # carStatePnw, so check it here: a frozen sign value must not hold the speed down (or up). The selector logs this status.
+      sm = self._sign_sm
+      if not sm.alive['carStatePnw']:
+        st = "notAlive"
+      elif not sm.valid['carStatePnw']:
+        st = "notValid"
+      else:
+        cs = sm['carStatePnw']
+        num, st = float(cs.speedLimitSign), str(cs.speedLimitSignStatus)   # capnp enum str() is the bare name
     except Exception as e:
       # Rule 2: an unreadable camera is not "no camera" -- the selector treats it as stale (map only) and it is logged.
       self._sign_cs_err_n += 1
