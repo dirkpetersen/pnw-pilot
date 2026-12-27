@@ -12,12 +12,13 @@ from collections import deque
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ces_pnw.green_light import GL_EV_GREEN, GL_EV_LEAD, GL_FIRED, GL_MIN_STOP_S, GL_NO_LEAD_S, GreenLightDetector
-from openpilot.selfdrive.controls.lib.stopgo_pnw import ACCEL_CAP, REARM_V, RELEASE_V, START_V
+from openpilot.selfdrive.controls.lib.stopgo_pnw import REARM_V, RELEASE_V, START_V
 
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
-GO_ACCEL = 0.6         # m/s^2: the least accel of a green / lead / greenPath GO (gentle_launch_accel at 0 m/s has the same value)
+GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
 MODEL_BRAKE_A = -0.3   # m/s^2: a model accel below this ends a GO
 FORD_NEAR_M = 14.0     # m: Ford's object stood at most this far ahead (it says 1 to 2 m more than the camera) ...
+FORD_FAR_M = 17.0      # m: before a start: further away than this it is no longer the car that stood near us
 FORD_STOOD_S = 1.0     # s: ... for this long, within FORD_STILL
 FORD_STILL = 0.5       # m
 FORD_REF_S = 3.0       # s: its place is compared with the nearest one of this time: a standing object drifts away, 0.7 m in 12 s at 16:08
@@ -37,10 +38,13 @@ class FordLead:
   def __init__(self):
     self.dist: float | None = None   # m now, None = no object
     self.n = 0                       # another number = not the same object
+    self.last = self.prev = math.nan   # m: the last distance of this object and of the one before it
     self._new()
 
   def _new(self):
     self.n += 1
+    if math.isfinite(self.last):
+      self.prev = self.last
     self.stood_s = self.gap_s = self.ego = 0.0
     self.last = math.nan
     self.top = -math.inf
@@ -58,6 +62,8 @@ class FordLead:
       self.gap_s += dt
       if self.gap_s > FORD_GAP_S:
         self._new()
+      elif self.places:
+        self.places.append(self.places[-1])   # one value a tick, so that the windows are real time
       return False
     if abs(ford - self.last) > FORD_JUMP:
       self._new()
@@ -73,10 +79,11 @@ class FordLead:
     return self.stood_s >= FORD_STOOD_S and gain >= FORD_GAIN and grows
 
   def ended(self, n: int) -> str:
-    """Why the start behind object n is over. Another object or none: nothing."""
-    if n != self.n or not self.places:
+    """Why the start behind object n is over. No object, or another one that is further away and drives: nothing."""
+    if not self.places:
       return ""
-    return "fordBack" if self.places[-1] < self.top - FORD_BACK else "fordStopped" if self._moved(FORD_STOP_S) < FORD_GROW else ""
+    why = "fordBack" if self.places[-1] < self.top - FORD_BACK else "fordStopped" if self._moved(FORD_STOP_S) < FORD_GROW else ""
+    return why if n == self.n else "fordOther" if why or self.last < self.prev else ""
 
 
 class AutoStart:
@@ -95,6 +102,7 @@ class AutoStart:
     self.held_s = self.open_s = self.shut_s = 0.0
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
+    end_x = end_x if math.isfinite(end_x) else 0.0
     has = bool(lead.status)
     fired = self.detector.state == GL_FIRED
     ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, lead.dRel if has else 0., lead.vLead if has else 0.)
@@ -116,10 +124,11 @@ class AutoStart:
     """ford: m, Ford's object, NaN = none. -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not active or gas or v_ego > REARM_V:
       self.used = False
-      self.held_s = self.open_s = 0.0   # a path that opened before openpilot was on starts nothing
+      self.held_s = self.open_s = 0.0   # a path that opened before openpilot was on starts nothing ...
+      self.ford._new()                  # ... nor does a car that stood there before
     if stale:
       self.open_s = 0.0
-    if self.path is None and v_ego >= START_V:
+    if self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
       self.ford._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
@@ -139,9 +148,7 @@ class AutoStart:
         self._ford_n = self.ford.n
         cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, x=round(self.path_x, 1),
                        a_mpc=round(float(a_mpc), 2), a_model=round(float(a_model), 2))
-    if self.path is None:
-      return None
-    return ACCEL_CAP if self.path == "ford" else GO_ACCEL
+    return None if self.path is None else GO_ACCEL
 
   def stop(self, end: str, v_ego: float = math.nan) -> None:
     if self.path is not None:

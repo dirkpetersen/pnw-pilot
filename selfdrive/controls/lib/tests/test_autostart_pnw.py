@@ -92,7 +92,8 @@ def off(d=10., v=1.5, secs=1.5):
 def test_fords_object_alone_starts():
   t, a = ford(STOOD + off())
   assert (t - 40) * DT == pytest.approx(au.FORD_GAIN / 1.5, abs=.06) and a.path == "ford"
-  assert step(a, ford=11.8) == sg.ACCEL_CAP
+  assert step(a, ford=11.8) == au.GO_ACCEL
+  assert ford([14.] * 40 + off(14.))[0] is not None
   assert ford([10. + .06 * i * DT for i in range(1200)])[0] is None, "a standing object drifts"
   assert ford(STOOD + [FAR] * 4 + off())[0] is not None, "a hole of 0.2 s"
 
@@ -116,14 +117,17 @@ def test_ford_needs_a_new_standing_object_after_driving():
 
 def test_a_ford_start_ends_when_the_object_stops_or_comes_back_and_not_when_it_is_lost():
   go = STOOD + off()
-  for more, end in (([12.25] * 60, "fordStopped"), ([12.25 - .3 * i for i in range(30)], "fordBack"), ([FAR] * 60, ""), ([30.] * 60, "")):
+  for more, end in (([12.25] * 60, "fordStopped"), ([12.25 - .3 * i for i in range(30)], "fordBack"), ([FAR] * 60, ""),
+                    ([5.] * 9, "fordOther"), ([FAR] * 7 + [11.] * 9, "fordOther"), ([FAR] * 20 + [11.] * 9, "fordOther"),
+                    ([30.] * 60, "fordOther"), (off(30.), ""), ([FAR] * 7 + off(12.5), ""),
+                    ([d for i in range(10) for d in [12.25] + [FAR] * 4], "fordStopped")):
     _, a = ford(go)
     assert a.path == "ford"
     ford(more[:50], a)
     assert a.end == end and (a.path is None) is bool(end), end
   _, a = ford(go)
   for _ in range(40):   # the truck follows it at its speed: the distance does not change, the object still drives
-    assert step(a, ford=12.25, v_ego=1.2) == sg.ACCEL_CAP
+    assert step(a, ford=12.25, v_ego=1.2) == au.GO_ACCEL
 
 
 def paths(seq, a=None, **o):
@@ -149,7 +153,7 @@ def test_green_path_starts_half_a_second_after_the_path_opens(red):
 @pytest.mark.parametrize("name,seq,o", [
   ("it never ended near", [(9., 56.)], {}), ("21 m is no hold", [(3., 21.), (9., 56.)], {}), ("near for 0.9 s only", [(3., 25.), (.9, 5.), (9., 56.)], {}),
   ("0.0 is no data", [(3., 0.), (9., 56.)], {}), ("29 m is not open", [(3., 5.), (9., 29.)], {}),
-  ("flicker", [(3., 5.)] + [(.4, 56.), (.05, 5.)] * 20, {}), ("no number", [(3., 5.), (9., math.nan)], {}),
+  ("flicker", [(3., 5.)] + [(.4, 56.), (.05, 5.)] * 20, {}), ("no number", [(3., 5.), (9., math.nan)], {}), ("infinite", [(3., 5.), (9., math.inf)], {}),
   ("a lead", [(3., 5.), (9., 56.)], dict(lead=lead(d=6., vl=0.))), ("it moves", [(3., 5.), (9., 56.)], dict(v_ego=.2))])
 def test_green_path_no_start(name, seq, o):
   assert paths(seq, **o)[0] is None, name
@@ -188,6 +192,22 @@ def test_the_start_ends_when_the_path_is_shut_again_also_while_it_rolls(path, en
     assert (step(a, v_ego=.8) is None) is (end and ends) and a.end == ("pathShut" if end and ends else "")
 
 
+@pytest.mark.parametrize("o", [dict(active=False), dict(gas=True)])
+def test_a_car_that_stood_there_before_openpilot_was_on_starts_nothing(o):
+  _, a = ford(STOOD, **o)
+  assert ford(off(), a)[0] is None and a.n == 0
+
+
+def test_a_car_that_crept_far_away_starts_nothing():
+  creep = [10. + .25 * i * DT for i in range(2000)]   # to 35 m, never fast enough to count as leaving
+  t, a = ford(STOOD + creep + off(35.))
+  assert t is None and a.n == 0
+
+
+def test_a_slow_drift_with_holes_is_no_departure():
+  assert ford(STOOD + [10. + .11 * i * DT if i % 6 == 0 else FAR for i in range(1200)])[0] is None
+
+
 # ---------------------------------------------------------------- planner wiring
 
 def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"0"):  # noqa: F811
@@ -200,16 +220,21 @@ def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"
   return p
 
 
-def _run(p, seq, ford=lambda d: d, stop=True, x=5.):
+LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "selfdriveState")
+
+
+def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None):
   out = []
   for d, v in seq:
     s = _sm(lead(d=d, vl=v, radar=False))
     s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]))
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d))
-    s.alive |= {"modelV2": True, "carStatePnw": True}
-    s.valid["carStatePnw"] = True
+    s.alive |= dict.fromkeys(LIVE, True)
+    s.valid |= dict.fromkeys(LIVE, True)
+    if dead:
+      getattr(s, dead[0])[dead[1]] = False
     assert p._stopgo_step(s, 0., False, False) is False
-    out.append(p._autostart_step(s, 0., True, False, 0., 1., False))
+    out.append(p._autostart_step(s, 0., active, False, 0., 1., False))
   return out
 
 
@@ -233,6 +258,22 @@ def test_the_planner_starts_on_the_path_while_the_model_says_stop(lp, monkeypatc
 def test_toggle_off_or_damaged_is_no_start(lp, logs, monkeypatch, tmp_path, toggle, on):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path, toggle=toggle)
   assert not any(_run(p, STANDS + leaves(7.5))) and p.autostart_on is on
+  assert sum("DisableAutoStart unreadable" in r.getMessage() for r in logs.records) == (on is None)
+
+
+@pytest.mark.parametrize("which", ["alive", "valid"])
+@pytest.mark.parametrize("name", ["modelV2", "radarState", "carState", "controlsState", "selfdriveState"])
+def test_a_dead_or_invalid_input_ends_the_go(lp, monkeypatch, tmp_path, name, which):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  p.autostart.path = "lead"
+  assert _run(p, [(6., 0.)]) == [au.GO_ACCEL]
+  assert _run(p, [(6., 0.)], dead=(which, name)) == [None] and p.autostart.end == "stale"
+
+
+@pytest.mark.parametrize("toggle,on", [(b"0", True), (b"1", False), (b"x", None)])
+def test_the_toggle_is_read_while_parked(lp, logs, monkeypatch, tmp_path, toggle, on):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, toggle=toggle)
+  assert _run(p, [(6., 0.)] * 3, active=False) == [None] * 3 and p.autostart_on is on
   assert sum("DisableAutoStart unreadable" in r.getMessage() for r in logs.records) == (on is None)
 
 

@@ -526,7 +526,8 @@ def test_auto_start_status(monkeypatch, tmp_path):
   assert (text(False, True), text(True, False), text(True, True), text(False, False)) == ("on", "off", "on, changing", "off, changing")
   assert (text(False, True, False), text(True, True, False)) == ("on at the next drive", "off")
   assert {text(False, None), text(False, True, now=104.), T.auto_start_status_text(False, True, None, 0.),
-          T.auto_start_status_text(False, True, {"auto": None}, 0.)} == {"error no live state from the planner"}
+          *(T.auto_start_status_text(False, True, {"auto": a}, 1.) for a in (None, {}, {"on": True}, {"on": True, "mono": None}))} == {
+            "error no live state from the planner"}
   monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
   monkeypatch.setattr(ui_state, "started", False, raising=False)
   me = SimpleNamespace(_grey_reason={}, _auto_start_read_at=-1e9, _auto_start_text_v="", _params=real_params(), _ford_bit_text={},

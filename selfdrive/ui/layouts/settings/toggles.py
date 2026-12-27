@@ -436,9 +436,10 @@ def auto_start_status_text(disabled: bool, started: bool, live, now: float) -> s
   if not started:
     return "off" if disabled else "on at the next drive"
   auto = live.get("auto") if isinstance(live, dict) else None
-  if not isinstance(auto, dict) or auto["on"] is None or not 0. <= now - auto["mono"] < SMOOTH_P_LIVE_S:
+  on = auto.get("on") if isinstance(auto, dict) else None
+  if on is None or not 0. <= now - (auto.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from the planner"
-  return ("on" if auto["on"] else "off") + (", changing" if auto["on"] == disabled else "")
+  return ("on" if on else "off") + (", changing" if on == disabled else "")
 
 
 def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> str:

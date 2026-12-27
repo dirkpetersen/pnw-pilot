@@ -243,14 +243,15 @@ class LongitudinalPlanner:
     if self.autostart is None:
       return None
     try:
+      on = self._auto_start_on()   # also when not active: the row and the log show the live state while parked
       model, CS, lead = sm['modelV2'], sm['carState'], sm['radarState'].leadOne
-      stale = not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState'))
+      stale = not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
       event = None
       if not stale:
         end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
       ford = sm['carStatePnw'].fordLeadDist if sm.alive['carStatePnw'] and sm.valid['carStatePnw'] else math.nan
-      return self.autostart.step(active and self._auto_start_on(), stale, v_ego, event, ford, bool(CS.brakePressed),
+      return self.autostart.step(active and on, stale, v_ego, event, ford, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
     except Exception:
       self.autostart.stop("error")
