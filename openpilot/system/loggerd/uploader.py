@@ -440,6 +440,7 @@ class Uploader:
     self._412_streak_start: float | None = None
     self._pnw_log_state: dict = {}   # ceslogup2pnw: change-only state for _pnw_log_note, per channel
     self._metered_full_day: str | None = None   # cesarchive2pnw: PT date the metered budget ran out
+    self._toggle_errs: set[str] = set()
     self._clock_wait_logged = False   # uploadauth2pnw: 'waiting for a valid clock' logged once per wait
     self._clock_wait_start: float | None = None   # monotonic start of the current invalid-clock wait
     # clear any stale hard-error tag from a previous process run so the CES overlay never shows a ghost
@@ -777,14 +778,14 @@ class Uploader:
   def list_upload_files(self, metered: bool, pass2: bool = False) -> Iterator[tuple[str, str, str]]:
     r = self.params.get("AthenadRecentlyViewedRoutes")
     requested_routes = [] if r is None else [route for route in r.split(",") if route]
-    try:
-      self._defer_hd = self.params.get_bool(DEFER_HD_PARAM)   # refresh once per listing
-    except Exception:
-      self._defer_hd = False
-    try:
-      self._skip_wide = self.params.get_bool(SKIP_WIDE_PARAM)  # uploadprio2pnw, same cadence
-    except Exception:
-      self._skip_wide = False
+    for attr, key in (("_defer_hd", DEFER_HD_PARAM), ("_skip_wide", SKIP_WIDE_PARAM)):   # refresh once per listing
+      try:
+        setattr(self, attr, self.params.get_bool(key))
+      except Exception:
+        setattr(self, attr, False)
+        if key not in self._toggle_errs:   # once, not per listing
+          self._toggle_errs.add(key)
+          cloudlog.exception(f"uploader: {key} cannot be read and counts as OFF: more video than wanted may be uploaded")
 
     # uploadretry2pnw: drop lapsed retry-cooldowns (those files become eligible again) — keeps the map
     # bounded to files that failed within the last RETRY_COOLDOWN_S.
