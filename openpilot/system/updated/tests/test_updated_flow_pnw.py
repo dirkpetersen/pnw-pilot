@@ -387,6 +387,23 @@ def test_the_branch_goes_back_to_a_commit_between_installed_and_staged(device, n
   device.play(test)
 
 
+@pytest.mark.parametrize("damage", ["url empty", "url damaged", "config empty", "config lock"])
+def test_a_damaged_overlay_never_asks_for_internet(device, damage):
+  """Offroad_ConnectivityNeeded blocks onroad"""
+  def test(d):
+    yield {}
+    d.params.put("UptimeOnroad", 100 * 3600.0, block=True)
+    d.params.put("RouteCount", 200, block=True)
+    DAMAGE[damage](Path(updated.OVERLAY_MERGED, ".git"), None)
+    updated.run.reset_mock()
+    updated.set_offroad_alert.reset_mock()
+    yield {}
+    assert d.params.get("UpdateFailedCount") == 1
+    assert not any(c.args[0][:2] == ["git", "ls-remote"] for c in updated.run.call_args_list)
+    assert not [c for c in updated.set_offroad_alert.call_args_list if c.args[1]]
+  device.play(test)
+
+
 def test_a_staged_tree_that_is_installed_already_is_withdrawn(device):
   """The branch goes back between `git ls-remote` and `git fetch`"""
   def test(d):
@@ -408,14 +425,22 @@ def test_the_installed_tree_still_gets_its_agnos(device, mocker):
   mocker.patch.object(updated.HARDWARE, "get_os_version", return_value="1")
   mocker.patch.object(agnos, "get_target_slot_number", return_value=1)
   flash = mocker.patch.object(agnos, "flash_agnos_update", side_effect=Exception("Maximum retries exceeded"))
-  finalize = mocker.spy(updated, "finalize_update")
+  finalize, states = mocker.spy(updated, "finalize_update"), []
   def test(d):
+    d.params.put_bool("IsOffroad", True, block=True)
     (d.base / "launch_env.sh").write_text("export AGNOS_VERSION=2")
     for failed in (1, 2, 3):
       yield {}
       assert flash.call_count == failed == d.params.get("UpdateFailedCount") and d.wait == 300 * 2**(failed - 1)
-    flash.side_effect = None
+    events = mocker.spy(updated.cloudlog, "event")
+    flash.side_effect = lambda *args: states.append(d.params.get("UpdaterState"))
+    d.params.put_bool("IsOffroad", False, block=True)
     yield {}
+    assert flash.call_count == 3 and d.params.get("UpdateFailedCount") == 0, "not in a drive"
+    d.params.put_bool("GearPark", True, block=True)   # parked and charging
+    yield {}
+    assert states == ["downloading..."]
+    assert {"version", "metered", "network_type"} == set(events.call_args_list[-1].kwargs)
     assert flash.call_count == 4 and d.params.get("UpdateFailedCount") == 0
     assert flash.call_args.args[0].startswith(updated.BASEDIR)
     updated.HARDWARE.get_os_version.return_value = "2"

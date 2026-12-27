@@ -413,6 +413,13 @@ def handle_agnos_update(tree: str) -> None:
   if cur_version == updated_version:
     return
 
+  # Rule 2: say which link the download is spending
+  params = Params()
+  network_type = HARDWARE.get_network_type()
+  cloudlog.event("updated: fetching AGNOS", version=updated_version, metered=params.get_bool("NetworkMetered"),
+                 network_type=NETWORK_TYPE_NAMES.get(network_type, network_type))
+  params.put("UpdaterState", "downloading...", block=True)
+
   # prevent an openpilot getting swapped in with a mismatched or partially downloaded agnos
   set_consistent_flag(False)
 
@@ -572,17 +579,20 @@ class Updater:
 
     excluded_branches = ('release2', 'release2-staging')
 
+    # a damaged overlay config must not look like a lost link: that keeps the overlay, and no internet would fix it
+    self.local_failure = True
+    setup_git_options(OVERLAY_MERGED)
+    url_overlay, url = (run(["git", "config", "--get-all", "remote.origin.url"], path) for path in (OVERLAY_MERGED, BASEDIR))
+    if url_overlay != url:
+      raise RuntimeError(f"overlay .git/config is damaged, origin is {url_overlay!r}")
+    self.local_failure = False
+
     try:
       run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
       self._has_internet = True
     except subprocess.CalledProcessError:
       self._has_internet = False
 
-    setup_git_options(OVERLAY_MERGED)
-    # a damaged overlay config must not look like a lost link, which keeps the overlay
-    url_overlay, url = (run(["git", "config", "--get-all", "remote.origin.url"], path) for path in (OVERLAY_MERGED, BASEDIR))
-    if url_overlay != url:
-      raise RuntimeError(f"overlay .git/config is damaged, origin is {url_overlay!r}")
     output = run(["git", "ls-remote", "--heads", "origin"], OVERLAY_MERGED)
 
     self.branches.clear()
@@ -740,8 +750,11 @@ def main() -> None:
         elif not updater.update_available:
           cloudlog.info("skipping fetch, the target commit is installed or staged")
           if AGNOS and updater.staged is None:  # the installed tree can still wait for its AGNOS, e.g. after an offline boot
-            fetch_started = True  # a failed download backs off like a failed fetch
-            handle_agnos_update(BASEDIR)
+            if not params.get_bool("IsOffroad") and not params.get_bool("GearPark"):
+              cloudlog.info("skipping the AGNOS check, the car is being driven")
+            else:
+              fetch_started = True  # a failed download backs off like a failed fetch
+              handle_agnos_update(BASEDIR)
         else:
           # Rule 2: say which link the fetch is spending, on every fetch, so "metered" is never a guess.
           network_type = HARDWARE.get_network_type()
