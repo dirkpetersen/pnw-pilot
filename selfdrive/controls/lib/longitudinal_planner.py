@@ -258,7 +258,7 @@ class LongitudinalPlanner:
       if ford_msg:
         ford, obstacle = sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle
         self._ford_dead_s = 0.0
-      elif on:
+      elif on and active:   # not in Park or while charging, where the camera sleeps
         self._ford_dead_s += self.dt
         if FORD_DEAD_S <= self._ford_dead_s < FORD_DEAD_S + self.dt:
           cloudlog.error(f"autostart2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']} for {FORD_DEAD_S:.0f} s: no auto start")

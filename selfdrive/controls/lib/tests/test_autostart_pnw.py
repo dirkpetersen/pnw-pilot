@@ -255,26 +255,50 @@ def test_an_alert_that_the_gate_holds_back_starts_when_it_opens(path, late):
   assert (first - 80) * DT == pytest.approx(late + au.CLEAR_S, abs=.06)
 
 
-@pytest.mark.parametrize("name,o,stop", [("the gate opens too late", dict(stop_mpc=True), False), ("the model stops again", {}, True)])
-def test_a_waiting_alert_is_dropped(name, o, stop):
+def _held_back(path, at=None, ev=None, st=None, late=.2, until=None):
+  """The alert fires in tick 85, the gate opens in tick 93. From tick `at` to `until` (None = one tick) ev and st are different."""
   a = new()
-  a.clear_s = 0.
-  a.model_stop = False
-  step(a, "lead", **o)
-  a.model_stop = stop
-  for _ in range(20):
-    assert step(a, **o) is None
-  assert a.pending is None or not stop
-  assert [step(a) for _ in range(30)] == [None] * 30
+  for t in range(180):
+    go, bad = t >= 80, at is not None and at <= t < (until or at + 1)
+    e = dict(v_ego=0., model_stop=not go, end_x=60. if go else 20., lead=NO if path == "green" else lead(d=9., vl=1.) if go else lead(d=5., vl=0.))
+    s = dict(stop_mpc=t < 80 + round(late / DT))
+    if bad:
+      e, s = e | (ev or {}), s | (st or {})
+    event = None if s.get("stale") else a.event(DT, e["v_ego"], False, e["model_stop"], e["end_x"], e["lead"])
+    step(a, event, v_ego=e["v_ego"], **s)
+    assert t != 87 or a.pending == path, "it waits"
+  return a.n
 
 
-@pytest.mark.parametrize("o", [dict(active=False), dict(gas=True)])
-def test_a_waiting_alert_does_not_live_through_off_or_gas(o):
+@pytest.mark.parametrize("path", ["lead", "green"])
+@pytest.mark.parametrize("ev,st", [
+  (dict(end_x=7.5), {}), (dict(end_x=30.), {}), (dict(model_stop=True), {}), (dict(end_x=math.nan), {}), (dict(v_ego=.2), {}),
+  (dict(lead=lead(d=8.5, vl=0.)), {}), ({}, dict(stale=True)), ({}, dict(brake=True)), ({}, dict(force_decel=True)), ({}, dict(obstacle=True)),
+  ({}, dict(ford_msg=False)), ({}, dict(a_model=-.31)), ({}, dict(a_model=-.31, stop_mpc=True)), ({}, dict(active=False)), ({}, dict(gas=True))])
+def test_one_tick_without_the_conditions_of_the_alert_drops_the_waiting_one(path, ev, st):
+  assert _held_back(path) == 1
+  assert _held_back(path, 88, ev, st) == 0
+
+
+def test_a_waiting_green_is_dropped_by_any_lead_and_by_fords_car():
+  for ev, st in ((dict(lead=lead(d=12., vl=1.)), {}), ({}, dict(ford=10.))):
+    assert _held_back("green", 88, ev, st) == 0 and _held_back("lead", 88, ev, st) == 1
+
+
+def test_the_lead_stops_again_or_the_path_closes_while_the_alert_waits():
+  assert _held_back("lead", 88, dict(lead=lead(d=8.5, vl=0.), end_x=7.5), dict(ford=8.5, a_model=-.2), until=180) == 0
+  assert _held_back("green", 88, dict(lead=lead(d=12., vl=1.), end_x=12.), dict(a_model=-.25), until=180) == 0
+
+
+def test_a_waiting_alert_lives_for_a_second():
+  assert _held_back("lead", late=.7) == 1 and _held_back("lead", late=1.) == 0
+
+
+@pytest.mark.parametrize("path", ["lead", "green", "greenPath"])
+def test_no_start_on_a_path_that_is_shut(path):
   a = new()
-  a.clear_s, a.model_stop = 0., False
-  assert step(a, "lead") is None and a.pending == "lead"
-  step(a, **o)
-  assert [step(a) for _ in range(30)] == [None] * 30
+  a.shut_s = DT
+  assert step(a, path) is None and a.why == "pathShut" and a.n == 0
 
 
 def test_the_car_behind_the_one_that_left_ends_the_start_after_0_3_s():
@@ -405,11 +429,15 @@ def test_the_toggle_is_read_while_parked(lp, logs, monkeypatch, tmp_path, toggle
 def test_an_exception_is_no_go_and_is_logged(lp, logs, monkeypatch, tmp_path):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path)
   p.autostart.path = "green"
-  p.autostart.open_s = 1.
+  p.autostart.open_s = p.autostart.held_s = p.autostart.no_car_s = p.autostart.ford.stood_s = 1.
+  p.autostart.pending = "lead"
+  detector = p.autostart.detector
   p.autostart.event = None
   p._stopgo_err_t = lp.time.monotonic()   # another log line of the hand-off does not hide it
   assert _run(p, [(6., 0.)] * 3) == [None] * 3 and p.autostart.path is None
-  assert p.autostart.clear_s == p.autostart.open_s == 0. and p.autostart.why == "error"
+  a = p.autostart
+  assert (a.clear_s, a.open_s, a.held_s, a.no_car_s, a.ford.stood_s, a.pending, a.why) == (0., 0., 0., 0., 0., None, "error")
+  assert a.detector is not detector
   assert sum("autostart2pnw: step FAILED" in r.getMessage() and r.exc_info is not None for r in logs.records) == 1
 
 
@@ -421,6 +449,12 @@ def test_a_dead_ford_message_is_logged_once(lp, logs, monkeypatch, tmp_path):  #
   assert said() == 0
   _run(p, [(6., 0.)] * 200, dead=("alive", "carStatePnw"))
   assert said() == 1
+
+
+def test_a_dead_ford_message_in_park_is_not_logged(lp, logs, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(6., 0.)] * 300, dead=("valid", "carStatePnw"), active=False)
+  assert not any("carStatePnw alive=" in r.getMessage() for r in logs.records)
 
 
 def test_the_raven_has_none_of_it(lp, monkeypatch, tmp_path):  # noqa: F811

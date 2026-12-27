@@ -11,14 +11,15 @@ from collections import deque
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.controls.lib.ces_pnw.green_light import GL_EV_GREEN, GL_EV_LEAD, GL_FIRED, GL_MIN_STOP_S, GL_NO_LEAD_S, GreenLightDetector
+from openpilot.selfdrive.controls.lib.ces_pnw.green_light import (GL_EV_GREEN, GL_EV_LEAD, GL_FIRED, GL_LEAD_MOVING_V, GL_LEAD_NEAR_M, GL_MIN_STOP_S,
+                                                                  GL_MOVING_V, GL_NO_LEAD_S, GL_X_GO_M, GreenLightDetector)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import REARM_V, RELEASE_V, START_V
 
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
 GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
 MODEL_BRAKE_A = -0.3   # m/s^2: a model accel below this ends a GO
 CLEAR_S = 0.5          # s: no start before every reason against it is gone for this long, so a flicker or the first tick after it starts nothing
-PEND_S = 1.0           # s: the alert fires once. When a reason or CLEAR_S holds it back, it waits this long
+PEND_S = 1.0           # s: the alert fires once. When the MPC or CLEAR_S holds it back, it waits this long
 FORD_NEAR_M = 14.0     # m: Ford's object stood at most this far ahead (it says 1 to 2 m more than the camera) ...
 FORD_FAR_M = 17.0      # m: before a start: further away than this it is no longer the car that stood near us
 # Once near, a car counts as near up to FORD_FAR_M
@@ -109,14 +110,22 @@ class AutoStart:
     self.clear_s = 0.0              # since the last reason against a GO
     self.no_car_s = 0.0             # since Ford's last vehicle near us
     self.near = False               # Ford has a vehicle near us
-    self.model_stop = True
     self.pending: str | None = None   # the alert's event that waits
     self.pend_s = 0.0
 
+  def _new(self) -> None:
+    """What happened before now starts nothing."""
+    self.detector = GreenLightDetector()
+    self.ford._new()
+    self.held_s = self.open_s = self.no_car_s = 0.0
+    self.pending = None
+
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
     end_x = end_x if math.isfinite(end_x) else 0.0
-    self.model_stop = model_stop
     has = bool(lead.status)
+    lead_blocks = has and (self.pending == GL_EV_GREEN or 0. <= lead.dRel < GL_LEAD_NEAR_M and lead.vLead < GL_LEAD_MOVING_V)
+    if model_stop or not end_x > GL_X_GO_M or lead_blocks or not v_ego <= GL_MOVING_V:   # the detector's own conditions, in every tick
+      self.pending = None
     fired = self.detector.state == GL_FIRED
     ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, lead.dRel if has else 0., lead.vLead if has else 0.)
     if ev is None and not fired and self.detector.state == GL_FIRED:   # a "lead" whose ding is held back by the cooldown
@@ -142,13 +151,11 @@ class AutoStart:
       self.pending, self.pend_s = event, 0.0
     elif self.pending is not None:
       self.pend_s += dt
-      if self.model_stop or self.pend_s > PEND_S + 1e-6:
+      if self.pend_s > PEND_S + 1e-6:
         self.pending = None
     if not active or gas or v_ego > REARM_V:
-      self.used, self.pending = False, None
-      self.held_s = self.open_s = 0.0   # what happened before openpilot was on starts nothing
-      self.detector = GreenLightDetector()
-      self.ford._new()
+      self.used = False
+      self._new()
     if stale or obstacle:
       self.open_s = 0.0   # held_s stays: who crosses while it turns green only delays the start
     if obstacle or self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
@@ -159,8 +166,10 @@ class AutoStart:
     if self.near:
       self.open_s = 0.0
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
-             "noFordMsg" if not ford_msg else "fordObstacle" if obstacle else "mpc" if stop_mpc or not a_mpc >= 0. else
-             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
+             "noFordMsg" if not ford_msg else "fordObstacle" if obstacle else
+             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "mpc" if stop_mpc or not a_mpc >= 0. else "")
+    if block not in ("", "mpc"):
+      self.pending = None
     self.clear_s = 0.0 if block else self.clear_s + dt
     block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
@@ -172,10 +181,12 @@ class AutoStart:
         self.stop(end, v_ego)
     else:
       event = self.pending or event
-      no_way = self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath")
+      no_way = "pathShut" if event and self.shut_s > 0. else "fordCar" if self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath") else ""
+      if no_way:
+        self.pending = None
       path = event if event and not no_way else "ford" if leaves else None
       self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
-                           "" if path else "fordCar" if no_way else "noFordObject" if self.ford.dist is None else
+                           "" if path else no_way if no_way else "noFordObject" if self.ford.dist is None else
                            "fordNotStood" if self.ford.stood_s < FORD_STOOD_S else "")
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
@@ -192,7 +203,8 @@ class AutoStart:
   def error(self) -> None:
     """An exception in this tick: no GO, and the next start needs all its time again."""
     self.stop("error")
-    self.clear_s, self.open_s, self.pending, self.why = 0.0, 0.0, None, "error"
+    self._new()
+    self.clear_s, self.why = 0.0, "error"
 
   def status(self) -> dict:
     return {"go": self.path, "last": self.last, "n": self.n, "end": self.end, "why": self.why,
