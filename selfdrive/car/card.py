@@ -621,6 +621,7 @@ class Car:
       msg.carStatePnw.pscmLatCtlLimSeen = val is not None
       msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
       msg.carStatePnw.fordLeadDist = self.CI.CS.lead_object_dist   # autostart2pnw
+      msg.carStatePnw.fordObstacle = self.CI.CS.lead_obstacle
       self.pm.send('carStatePnw', msg)
     except Exception:
       # never into card; selfdrived logs the dead service too (its Take Control check goes dark)

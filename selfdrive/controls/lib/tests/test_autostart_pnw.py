@@ -13,7 +13,7 @@ NO = SimpleNamespace(status=False)
 
 
 def step(a, event=None, **o):
-  k = dict(active=True, stale=False, v_ego=0., event=event, ford=math.nan, brake=False, gas=False, force_decel=False,
+  k = dict(active=True, stale=False, v_ego=0., event=event, ford=math.nan, obstacle=False, brake=False, gas=False, force_decel=False,
            a_model=0., a_mpc=1., stop_mpc=False, dt=DT) | o
   return a.step(**k)
 
@@ -46,17 +46,17 @@ def test_a_start_holds_through_a_flicker_up_to_the_time_limit_once_per_stop():
 
 
 ABORTS = [("gas", dict(gas=True)), ("brake", dict(brake=True)), ("off", dict(active=False)), ("forceDecel", dict(force_decel=True)),
-          ("stale", dict(stale=True)),
+          ("stale", dict(stale=True)), ("fordObstacle", dict(obstacle=True)),
           ("mpc", dict(stop_mpc=True)), ("mpc", dict(a_mpc=-.01)), ("mpc", dict(a_mpc=math.nan)), ("modelBrakes", dict(a_model=-.31)),
           ("modelBrakes", dict(a_model=math.nan)), ("released", dict(v_ego=sg.RELEASE_V)), ("released", dict(v_ego=math.nan))]
 
 
 @pytest.mark.parametrize("why,o", ABORTS)
 def test_every_abort_ends_the_go_at_once_and_blocks_a_start(why, o):
-  for path in ("green", "ford"):
+  for path in ("green", "lead", "greenPath", "ford"):
     a, go = ford(STOOD + off(secs=.65))[1], dict(ford=11.05)
-    if path == "green":
-      a, go = au.AutoStart(), dict(event="green")
+    if path != "ford":
+      a, go = au.AutoStart(), dict(event=path)
     assert a.n == 0
     assert step(a, **go) is not None and step(a, v_ego=1.2, a_model=-.29, a_mpc=0.) is not None and a.path == path
     assert step(a, **o) is None and a.end == why
@@ -177,6 +177,12 @@ def test_each_stop_needs_its_own_near_path():
   assert paths([(9., 56.)], a)[0] is None
 
 
+def test_the_path_must_be_open_for_half_a_second_after_an_obstacle():
+  _, a = paths([(3., 5.), (3., 56.)])
+  assert step(a, "greenPath", obstacle=True) is None and a.why == "fordObstacle"
+  assert paths([(3., 56.)], a)[0] == pytest.approx(au.PATH_GO_S, abs=.06)
+
+
 def test_a_car_that_only_ford_sees_stops_the_path_start():
   _, a = paths([(3., 5.)])
   step(a, ford=au.FORD_NEAR_M)
@@ -223,12 +229,12 @@ def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"
 LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "selfdriveState")
 
 
-def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None):
+def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False):
   out = []
   for d, v in seq:
     s = _sm(lead(d=d, vl=v, radar=False))
     s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]))
-    s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d))
+    s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
     s.valid |= dict.fromkeys(LIVE, True)
     if dead:
@@ -268,6 +274,13 @@ def test_a_dead_or_invalid_input_ends_the_go(lp, monkeypatch, tmp_path, name, wh
   p.autostart.path = "lead"
   assert _run(p, [(6., 0.)]) == [au.GO_ACCEL]
   assert _run(p, [(6., 0.)], dead=(which, name)) == [None] and p.autostart.end == "stale"
+
+
+def test_fords_obstacle_ends_the_go_and_a_dead_service_is_none(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  p.autostart.path = "lead"
+  assert _run(p, [(6., 0.)], obstacle=True, dead=("valid", "carStatePnw")) == [au.GO_ACCEL]
+  assert _run(p, [(6., 0.)], obstacle=True) == [None] and p.autostart.end == "fordObstacle"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"0", True), (b"1", False), (b"x", None)])

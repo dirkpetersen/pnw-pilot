@@ -31,6 +31,9 @@ flag alone does not stop a running GO, only an accel below -0.3 or a path under 
 +0.2 m), at one only when the car left (-0.7 m), at two never while standing, although the camera had the lead at 5 to 11 m. Then only the alert (`lead`)
 can start the truck. Class and confidence were always 1 (vehicle, low), so a higher confidence limit would switch `ford` off.
 
+**Ford's obstacle.** A pedestrian, bicycle or unknown object of Ford at most 14 m ahead and 1.5 m to the side (`carStatePnw.fordObstacle`) blocks every start
+and ends a running one (`fordObstacle`). No message = no obstacle. In the rlogs of 2026-12-26 Ford never reported one of these classes.
+
 **Ford's object.** `carstate.py` reads it (nan frequency, never touches `canValid`), card sends it as `carStatePnw.fordLeadDist` (NaN = none). It goes to the
 planner only, not to `radard`. Nothing is sent on CAN, the panda is unchanged.
 
@@ -53,6 +56,7 @@ and `pathX` (m, the end of the path). Also cloudlog `auto_start` at each start a
 | 09:35:42 | none: Ford's object came when the car already drove | | 44.40 | 43.90 |
 
 In the recordings the truck does not move, so a GO runs into its time limit. On the road it ends at 1.3 m/s. At 08:01:12 and 09:34:30 the video shows the light
-turning green in the same half second as the path opens. At 16:10:55 the start comes 8.9 s before the driver's gas, and the lamp was not checked there.
+turning green in the same half second as the path opens. At 16:10:55 the lamp was
+red until 55.2 and green from 55.7 (video), so the start at 55.99 is right, 8.9 s before the driver's gas.
 
 Constants: top of `selfdrive/controls/lib/autostart_pnw.py`.

@@ -120,19 +120,21 @@ class AutoStart:
     behind_ford = self.ford.last <= FORD_NEAR_M   # Ford sees a car that the comma's camera does not: not a free path
     return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled and not behind_ford else None
 
-  def step(self, active, stale, v_ego, event, ford, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
-    """ford: m, Ford's object, NaN = none. -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
+  def step(self, active, stale, v_ego, event, ford, obstacle, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
+    """ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
+    -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not active or gas or v_ego > REARM_V:
       self.used = False
       self.held_s = self.open_s = 0.0   # a path that opened before openpilot was on starts nothing ...
       self.ford._new()                  # ... nor does a car that stood there before
-    if stale:
+    if stale or obstacle:
       self.open_s = 0.0
     if self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
       self.ford._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
-             "released" if not v_ego < RELEASE_V else "mpc" if stop_mpc or not a_mpc >= 0. else "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
+             "fordObstacle" if obstacle else "released" if not v_ego < RELEASE_V else "mpc" if stop_mpc or not a_mpc >= 0. else
+             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
     if self.path is not None:
       self.t += dt
       end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else

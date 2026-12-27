@@ -250,8 +250,10 @@ class LongitudinalPlanner:
       if not stale:
         end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
-      ford = sm['carStatePnw'].fordLeadDist if sm.alive['carStatePnw'] and sm.valid['carStatePnw'] else math.nan
-      return self.autostart.step(active and on, stale, v_ego, event, ford, bool(CS.brakePressed),
+      ford, obstacle = math.nan, False
+      if sm.alive['carStatePnw'] and sm.valid['carStatePnw']:
+        ford, obstacle = sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle
+      return self.autostart.step(active and on, stale, v_ego, event, ford, obstacle, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
     except Exception:
       self.autostart.stop("error")
