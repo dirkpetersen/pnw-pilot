@@ -28,7 +28,7 @@ class Feed:
       ld.x, ld.y, ld.v, ld.a = [30.0] * 6, [0.0] * 6, [20.0] * 6, [0.0] * 6
       ld.xStd, ld.yStd, ld.vStd = [1.0] * 6, [1.0] * 6, [1.0] * 6
       for k, v in (bad or {}).items():
-        setattr(ld, k, v if k == "prob" else [v] * 6)
+        setattr(ld, k, v if k == "prob" else [] if v is None else [v] * 6)
     cs = messaging.new_message('carState', valid=True)
     cs.carState.vEgo = v_ego
     lt = messaging.new_message('radarTracks')
@@ -178,8 +178,8 @@ def finite(lead):
   return all(np.isfinite(getattr(lead, k)) for k in ("dRel", "yRel", "vRel", "vLead", "vLeadK", "aLeadK", "aLeadTau", "modelProb"))
 
 
-@pytest.mark.parametrize("bad", BAD)
-@pytest.mark.parametrize("field", ["x", "y", "v", "a", "xStd", "yStd", "vStd", "prob"])
+@pytest.mark.parametrize("field,bad", [(f, b) for f in ("x", "y", "v", "a", "xStd", "yStd", "vStd", "prob") for b in BAD + [None]   # None: empty
+                                       if (f, b) != ("prob", None)])
 @pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
 @pytest.mark.parametrize("warm", [True, False], ids=["warm", "first frame"])
 def test_a_bad_model_lead_costs_only_its_own_frame(rd, said, warm, radar, field, bad):
@@ -222,3 +222,25 @@ def test_a_bad_model_speed_falls_back_to_the_speed_of_the_car(rd, said, bad):
   lead = run(rd, Feed(), 3, model_v=bad, radarFault=True)
   assert lead.present and lead.vRel == pytest.approx(0.0) and lead.vLead == pytest.approx(20.0)
   assert len(said) == 1
+
+
+@pytest.mark.parametrize("bad", BAD)
+@pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
+def test_a_bad_speed_of_the_car_does_not_stay_in_the_leads(rd, said, radar, bad):
+  feed, kw = Feed(), {} if radar else {"radarFault": True}
+  before = run(rd, feed, 40, **kw)
+  for v_ego in (bad, 20.0, 20.0):
+    lead = feed.tick(rd, v_ego=v_ego, **kw)
+    assert lead.present and finite(lead) and lead.vLeadK == pytest.approx(before.vLeadK, abs=1e-3)
+  assert len(said) == 1
+
+
+@pytest.mark.parametrize("streaks,comes_back", [([1], True), ([radard.BAD_LEAD_RESET_N - 1] * 2, True), ([radard.BAD_LEAD_RESET_N], False)])
+def test_a_lead_that_went_away_during_a_long_bad_streak_does_not_come_back(rd, said, streaks, comes_back):
+  feed = Feed()
+  for n in streaks:   # a good frame between two streaks starts the count again
+    run(rd, feed, 40, radarFault=True)
+    run(rd, feed, n, bad={"x": float("nan")}, radarFault=True)
+  assert (rd.vision_lead_filters[0].kf is not None) == comes_back
+  assert feed.tick(rd, bad={"prob": 0.0}, radarFault=True).present == comes_back   # the filter lets a good lead fade, as before
+  assert feed.tick(rd, radarFault=True).present
