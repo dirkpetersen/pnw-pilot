@@ -126,11 +126,15 @@ def test_an_old_file_at_the_start_is_silent(world):
   assert not world.play(3).any()
 
 
-@pytest.mark.parametrize("fault", ["no sound file", "file cannot be read", "read raises", "bad frame", "bad sound"])
+@pytest.mark.parametrize("fault", ["no sound file", "no params", "file cannot be read", "read raises", "bad frame", "bad sound"])
 def test_no_fault_stops_an_openpilot_sound(world, monkeypatch, fault):
   J.tell_lost()
   if fault == "no sound file":
     monkeypatch.setattr(soundd, "LOST_FILE", "missing.wav")
+    world.s = Soundd()
+  elif fault == "no params":
+    real = soundd.Params
+    monkeypatch.setattr(soundd, "Params", lambda *path: real(*path) if path else 1 / 0)
     world.s = Soundd()
   elif fault == "file cannot be read":
     J.LOST.unlink()

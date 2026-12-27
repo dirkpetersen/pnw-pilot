@@ -96,7 +96,6 @@ class Soundd:
     self.siren_uuid = None           # last police report we chirped for (one chirp per report)
     self.siren_near = False          # were we within range last check (handles uuid=None re-trigger)
     self.last_police_check = 0.0
-    self.params = Params()
     try:
       self.mem = Params("/dev/shm/params")
     except Exception:
@@ -113,6 +112,7 @@ class Soundd:
     self.tone_id = 0                     # the last loss it was played for, or that was too old
     self.last_lost_check = 0.0
     try:
+      self.params = Params()   # before the sound: without it there is no tone
       with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + LOST_FILE, 'r') as wf:
         assert wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == SAMPLE_RATE
         self.tone_sound = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / (2**16/2)

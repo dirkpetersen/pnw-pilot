@@ -198,6 +198,7 @@ def test_jetlink_restarts_openpilot_only_in_park_with_nothing_in_control(monkeyp
   T.TogglesLayout._toggle_callback(me, state, param)
   if why is None:
     assert params.writes == [(param, state), ("OnroadCycleRequested", True)], "at once, no dialog"
+    assert me._jetlink_read_at == -1e9, "the status line is read again at once"
   else:
     assert params.writes == [] and item.state is not state
     assert why in T.jetlink_restart_block(ui_state.sm)

@@ -108,6 +108,9 @@ def test_off_loads_no_tap(monkeypatch, why):
 
 @pytest.mark.parametrize("why", ["package missing", "toggle unreadable"])
 def test_a_tap_that_cannot_start_does_not_stop_modeld(on, monkeypatch, why):
+  taps, lines, start = [], [], M.jetlink_tap
+  monkeypatch.setattr(M, "jetlink_tap", lambda CP: taps.append(start(CP)) or taps[-1])
+  monkeypatch.setattr(M.cloudlog, "exception", lines.append)
   if why == "package missing":
     monkeypatch.setitem(sys.modules, "openpilot.system.jetlink_pnw.tap", None)
   else:
@@ -117,10 +120,11 @@ def test_a_tap_that_cannot_start_does_not_stop_modeld(on, monkeypatch, why):
       def __getattr__(self, name):
         return getattr(real(), name)
 
-      def get_bool(self, key):
+      def get_param_path(self, key):
         raise RuntimeError(key)
     monkeypatch.setattr(M, "Params", Broken)
   assert [s for _, s, _ in Drive(monkeypatch, frames=10).run().sent] == STOCK_SERVICES * 10
+  assert taps == [None] and len(lines) == 1 and "the small model drives alone" in lines[0]
 
 
 def test_the_demo_has_no_tap(on, monkeypatch):

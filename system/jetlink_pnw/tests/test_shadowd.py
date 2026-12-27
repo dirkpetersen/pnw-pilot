@@ -371,6 +371,21 @@ def test_no_computer_is_asked_ever_slower_and_said_once(monkeypatch, tmp_path):
   assert len(lines) == 1 and "no jetson attached" in lines[0]
 
 
+def test_a_truck_without_a_computer_writes_its_progress_once(monkeypatch):
+  """Neon: a write with fsync to the flash every minute, also parked and charging."""
+  from jetlink.comma import gadget
+  from jetlink.openpilot.parts import for_this_process
+  monkeypatch.setattr(gadget, "cc_orientation", lambda: 0)
+  monkeypatch.setattr(shadowd, "time", SimpleNamespace(sleep=lambda s: None))
+  progress, path = for_this_process(J.adapter()).progress, Params().get_param_path("JetlinkProgress")
+  files = []
+  for why in ["no jetson attached"] * 5 + ["jetlinkd lent no link"]:
+    shadowd.pause(progress, why, 60.)
+    files.append(os.stat(path).st_ino)   # a put makes a new file
+    assert Params().get("JetlinkProgress")["msg"] == why
+  assert len(set(files[:5])) == 1 and files[5] != files[0]
+
+
 def test_the_log_size():
   """docs/pnw/JETLINK2PNW.md states it: per hour at 20 Hz, uncompressed."""
   shadow = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())

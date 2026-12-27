@@ -1305,6 +1305,7 @@ class TogglesLayout(Widget):
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same
     self._brake_lamp_read_at = -1e9  # brakelamp2pnw: the same
     self._auto_start_read_at = -1e9  # autostart2pnw: the same
+    self._jetlink_read_at = -1e9  # jltoggle2pnw: the same
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

@@ -334,7 +334,9 @@ def _adapter_class():
       return Path(Paths.comma_home()) / "media" / "0" / "models" if PC else Path("/data/media/0/models")
 
     def put(self, key: str, value, *, block: bool = False) -> None:
-      self._params().put(key, value)   # ours always blocks
+      params = self._params()
+      if params.get(key) != value:   # each put is an fsync on the flash, and a truck without a computer says the same every minute
+        params.put(key, value)   # ours always blocks
 
   return Adapter
 

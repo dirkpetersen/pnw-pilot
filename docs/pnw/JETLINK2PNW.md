@@ -155,6 +155,7 @@ No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change, no JL mark, 
 and loads neither the tap nor the choice; the same on a Tesla. `adapter.disabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
 Only a whole `0` on the disk means that Jetlink works. A file that is missing (manager writes the default at its start), damaged or not readable is as `DisableJetlink` ON,
 with one line in the log, and the Status line says "error toggle file missing or damaged ...". Repair: switch the toggle ON and OFF.
+Known limit: manager takes a file of 0 bytes for one that was never set and writes the default `0` at the next boot. Params writes are atomic, so only a broken disk makes such a file.
 
 The toggle restarts openpilot. Onroad it can be switched only in Park, at standstill, with openpilot and MADS off; the test is made again
 at the tap, and an unknown state is a no.
