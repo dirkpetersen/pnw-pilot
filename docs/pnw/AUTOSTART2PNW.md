@@ -45,11 +45,12 @@ starts the truck. Class and confidence were always 1 (vehicle, low), so a higher
 **A car that never stood (`fordRoll`, `camRoll`, 2026-12-27).** At 11:59:20 PT the car ahead slowed to 0.35 m/s and drove on. We stopped, and stood for 6 s
 until the driver's gas, because `ford` and `cam` ask for a car that stood for 1 s. Now a car that rolled also starts us when:
 
-- it is the same object since the truck still drove (over 0.5 m/s). A car that comes into the lane while we stand must stand first, as before;
+- it is the same object since the truck still drove (over 0.5 m/s, openpilot on, no gas, no obstacle, no old message). A car that comes into the lane while we stand must stand first, as before;
 - its nearest place of the last 3 s is at most 14 m away, it is 1.5 m further than that, and it moved at least 0.5 m in the last 0.5 s;
-- the end of the model's path is 30 m or more away. It is a condition for Ford's object too: the car ahead may pass a light that is red for us.
+- the end of the model's path is 30 m or more away for 0.3 s without a break. It is a condition for Ford's object too: the car ahead may pass a light that is red for us.
 
-All other rules of `ford` and `cam` stay. Such a GO also ends when the path ends under 10 m for 0.3 s (`pathShut`): the car turned off on red, or the queue stands.
+All other rules of `ford` and `cam` stay. Such a GO also ends when the path ends under 20 m for 0.3 s (`pathShut`): the car turned off on red (a red light
+held the path at 12 to 19 m), or the queue stands. The other starts keep their 10 m.
 `why` is `fordRolls` / `camRolls` while the car has not moved enough, and `...RollsPathNear` while the path is too short.
 
 Replay on all Lightning rlogs (41 drives, 3.2 h, 84 stops, 42 with a car within 17 m), as if engaged at every stop. False = the car is not 1.5 m further 3 s later:

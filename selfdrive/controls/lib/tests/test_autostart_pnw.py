@@ -638,13 +638,78 @@ def test_a_start_behind_a_rolling_car_ends(kind):
   a = rolling(kind, R[:20])[1]
   assert a.path == kind and None not in then(a, 11.1)
   a = rolling(kind, R[:20])[1]
-  a.shut_s = au.PATH_SHUT_S   # it turned off on red, or it closes up in a queue
+  a.short_s = au.PATH_SHUT_S   # it turned off on red, or it closes up in a queue
   assert then(a, 11.1)[0] is None and a.end == "pathShut"
   a = rolling(kind, R[:20])[1]
   assert then(a, 11., 0.).index(None) * DT <= au.FORD_STOP_S and a.end == kind + "Stopped"
   a = (ford(STOOD + off()) if kind == "ford" else cam(CAM_STOOD + CAM_OFF))[1]
-  a.shut_s = au.PATH_SHUT_S
+  a.short_s = a.shut_s = au.PATH_SHUT_S
   assert then(a, a.status()[kind] + .1)[0] == au.GO_ACCEL and a.last == kind, "behind a car that stood the path is no condition"
+
+
+def _stops(kind, last=None, before=9., seq=None):
+  """before: the distance while the truck still drives, last: what is different in its last driving tick."""
+  a = new()
+  a.path_x = 56.
+  for i, d in enumerate([before] * 20 + (seq or R)):
+    k = dict(v_ego=.55 if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(*((d,) if isinstance(d, float) else d), 2., 0.)[:3] + (True,)))
+    step(a, **k | (last or {} if i == 19 else {}))
+  return a
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("last", [dict(active=False), dict(gas=True), dict(stale=True), dict(obstacle=True), dict(v_ego=math.nan)])
+def test_a_reason_in_the_last_driving_tick_is_no_stop_behind_a_car(kind, last):
+  assert _stops(kind).path == kind
+  a = _stops(kind, last)
+  assert a.n == 0 and a.why == kind + "NotStood"
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("hole", range(6))
+def test_a_lane_changer_after_an_empty_road_must_stand_first(kind, hole):
+  a = _stops(kind, before=FAR, seq=[FAR] * hole + R)
+  assert a.n == 0 and a.why == kind + "NotStood"
+  if kind == "cam":   # it was beside our lane until we stopped
+    assert _stops(kind, before=(9., 2., 2.5), seq=[(9., 2., 2.5)] * hole + R).n == 0
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("ticks", [1, 5, 6])
+def test_the_path_must_be_far_for_0_3_s_behind_a_rolling_car(kind, ticks):
+  for o in (None, dict(obstacle=True), dict(stale=True)):   # far_s starts anew after these
+    a = new()
+    for i, d in enumerate([9.] * 20 + R[:20]):
+      a.path_x = 56. if o or i >= 40 - ticks else 19.
+      k = dict(v_ego=.55 if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(d, 2., 0., True)))
+      step(a, **k)
+      if o and i == 39 - ticks:
+        a.far_s = 9.
+        step(a, **k | o)
+        assert a.far_s == 0.
+        break
+    assert o or a.n == (ticks == 6)
+  a.far_s = 9.
+  step(a, gas=True)
+  assert a.far_s == DT, "anew"
+
+
+@pytest.mark.parametrize("x,secs,end", [(12., .3, True), (19., .3, True), (19., .25, False), (21., 1., False), (0., .3, True)])
+def test_a_red_light_that_holds_the_path_ends_a_start_behind_a_rolling_car(x, secs, end):
+  a = rolling("ford", R[:20])[1]
+  assert a.path == "ford"
+  paths([(secs, x)], a, v_ego=.8)
+  assert (step(a, ford=11.1, v_ego=.8) is None) is end and a.end == ("pathShut" if end else "")
+  _, a = ford(STOOD + off())
+  paths([(secs, x)], a, v_ego=.8)
+  assert step(a, ford=11.6, v_ego=.8) == au.GO_ACCEL
+
+
+def test_a_car_far_ahead_in_the_last_driving_tick_is_not_the_one_we_stop_behind():
+  for d in (17., 17.1):
+    a = new()
+    step(a, v_ego=.55, ford=d, cam=(d, 2., 0., True))
+    assert a.ford.met is a.cam.met is (d <= au.FORD_FAR_M)
 
 
 def test_ford_holds_a_camera_start_behind_a_rolling_car():
