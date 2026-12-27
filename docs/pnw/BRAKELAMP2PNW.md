@@ -22,7 +22,8 @@ The rule (`opendbc/car/ford/carcontroller.py`):
 | Brake bit on | request below -0.5, or request with slope below `T` |
 | Brake bit off | request with slope above `T + 0.3` **and** request above -0.3, on every road |
 | Gas under the brake bit | off when the request is below -0.2 and below 0 with slope; back at a request of 0 or above 0.2 with slope. No regen bias |
-| ABS or stability control active | `cap` = 0 at once, back at 1000 Nm/s; the slope still counts |
+| ABS or stability control active, or the brake module cuts the motor (`PrplDrgCtlActv_B_Actl`) | `cap` = 0 at once, back at 1000 Nm/s; the slope still counts |
+| Battery over 95 % (back at 93 %), under 8 C (back over 10 C), or its message `0x24C` missing, older than 5 s or invalid | the stock rule, same bytes. It changes over like the toggle: not in the middle of a braking |
 | Slope or speed unknown | `T` = 0: the stock rule on the sent brake value, without slope if that is the unknown one; request below -0.5 still sets the bit |
 | Log | reason for the stock thresholds, at most one line per 10 s, only while the rule runs |
 
@@ -31,11 +32,11 @@ The rule (`opendbc/car/ford/carcontroller.py`):
 - StarPilot PR #385 (open, not merged, read 2026-12-26) has the same idea for the Lightning: precharge at -0.42, brake bit at -0.50, both off above
   -0.15, all with slope. Ours: both bits together at -0.43 with slope or at a request of -0.50, off above a request of -0.30 and `T` + 0.3 (-0.13)
   with slope. They have no motor limit and no stock threshold at low speed, and they keep the gas request under the brake bit; we cut it.
-- `0x167` was never recorded above 95 % charge or below 8 C battery temperature. There its value is not proven: **switch the feature off
-  in those conditions** until a log shows it.
-- Also switch it off when towing or with a heavy load (the motor alone slows a heavier truck less, and a nose-up truck reads as uphill), and on
-  snow or ice. There the brake module can cut the motor braking without ABS (`PrplDrgCtlActv_B_Actl`), `0x167` may not show it, and **the rule
-  does not read this signal**. In our logs it was 0 all the time (65 minutes of driving, 7 recordings), and so
+- `0x167` was never recorded above 95 % charge or below 8 C battery temperature. There its value is not proven: the stock rule runs
+  there by itself (brakelamplimits2pnw). `0x24C` comes at 10 Hz; checked on 2026-12-26: battery 14.5 C, its coolant 15.5 C, outside air 7.25 C.
+- Switch it off when towing or with a heavy load (the motor alone slows a heavier truck less, and a nose-up truck reads as uphill), and on
+  snow or ice. There the brake module can cut the motor braking without ABS (`PrplDrgCtlActv_B_Actl`) and `0x167` may not show it. The rule
+  reads this signal, but nothing before the wheels slip. In our logs it was 0 all the time (65 minutes of driving, 7 recordings), and so
   were ABS and stability control: no log shows what happens on a slippery road. If the motor gives less than `0x167` says, light slowing
   comes late, until the request is below -0.5. From there on the brakes work as always.
 - Known limit, long steep climb (about 10 %): below -0.5 the brake bit always comes, the stock rule almost never sets it there. The recorded requests
@@ -50,9 +51,10 @@ The rule (`opendbc/car/ford/carcontroller.py`):
 **Switch while driving.** The carcontroller reads the toggle once per second. During a slowdown it changes over only when both rules want the same
 brake bit, or when the request is above 0. So a switch never drops the brakes. It can take longer than 1 s in a long light slowdown.
 
-**Telemetry.** `ces_events.jsonl`, about 1 Hz: `blOn` (rule in force, not the switch), `blBit` (brake bit), `blCap` (Nm), `blT` (m/s2). The
+**Telemetry.** `ces_events.jsonl`, about 1 Hz: `blOn` (rule in force, not the switch), `blBit` (brake bit), `blCap` (Nm), `blT` (m/s2). The reason (`blWhy`) is only in `FordLatStatus`. The
 rlog has each frame: `sendcan` 0x186, `can` 0x167. `carlog` has a line at each change of the rule.
-**Status line** under the toggle, from `FordLatStatus`: the rule in force, `changing`, or an error when the car controller does not report it.
+**Status line** under the toggle, from `FordLatStatus`: the rule in force with the reason
+(`off (battery over 95 %)`), `changing`, or an error when the car controller does not report it or the toggle file is damaged.
 
 **Test.** Section 6 of the analysis: off, on, on, off, 2 minutes each, after three normal stops with the foot over the brake.
 **Turn it off:** Settings, Toggles, Disable Smoother Brake Lights = ON.

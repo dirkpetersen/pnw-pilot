@@ -3,7 +3,10 @@ import time
 
 import pytest
 
+from opendbc.can import CANPacker
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.can_definitions import CanData
+from opendbc.car.carlog import carlog
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.ford.values import CAR as FORD
 from opendbc.car.tesla.values import CAR as TESLA
@@ -54,7 +57,8 @@ KEY = "DisableFordSmootherBrakeLights"
 def _controller(car, alpha_long=True):
   CI = interfaces[car]
   ci = CI(CI.get_params(car, gen_empty_fingerprint(), [], alpha_long, False, False))
-  ci.update([])
+  battery = CANPacker("ford_lincoln_base_pt").make_can_msg("Battery_Traction_4_FD1", 0, {"BattTracSoc2_Pc_Actl": 58., "BattTrac_Te_Actl": 14.5})
+  ci.update([(10_000_000, [CanData(*battery)])])   # no other car has a use for it
   cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
   cc.actuators.accel = 0.5
   for i in range(110):
@@ -62,18 +66,21 @@ def _controller(car, alpha_long=True):
   return ci.CC
 
 
-@pytest.mark.parametrize("stored,runs", [("default", True), (True, False), (False, True), (None, False), (b"x", False)])
-def test_the_real_param_runs_the_rule_by_default(stored, runs):
-  """default: what manager writes at every start. None: no file, b"x": a damaged file. Both are an error and give the stock rule"""
+@pytest.mark.parametrize("stored,runs", [("default", True), (True, False), (False, True), (None, False), (b"", False), (b"x", False), (b"1\n", False)])
+def test_the_real_param_runs_the_rule_by_default(monkeypatch, stored, runs):
+  """default: what manager writes at every start. None: no file; bytes: a damaged file. All are an error and give the stock rule"""
   params = Params()
   assert params.get_default_value(KEY) is False
   params.remove(KEY)
-  if stored == b"x":
+  if isinstance(stored, bytes):
     with open(params.get_param_path(KEY), "wb") as f:
       f.write(stored)
   elif stored is not None:
     params.put(KEY, params.get_default_value(KEY) if stored == "default" else stored)
+  errors = []
+  monkeypatch.setattr(carlog, "exception", lambda m, *a: errors.append(m))
   assert _controller(FORD.FORD_F_150_LIGHTNING_MK1)._motor_first is runs
+  assert len([e for e in errors if KEY in e]) == (stored is None or isinstance(stored, bytes))   # else it looks like a normal opt-out
 
 
 @pytest.mark.parametrize("car,alpha_long", [(FORD.FORD_F_150_LIGHTNING_MK1, False), (FORD.FORD_MUSTANG_MACH_E_MK1, True), (FORD.FORD_F_150_MK14, True)])

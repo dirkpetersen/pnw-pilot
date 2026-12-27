@@ -458,12 +458,16 @@ def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
     assert T.TogglesLayout._brake_lamp_suffix(me) == ""
 
 
-def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatch):
+def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatch, tmp_path):
   """brakelamp2pnw"""
+  from openpilot.common.params import Params as real_params
   live = {"blOn": True, "mono": 100.}
   def text(wanted, started=True, live=live, now=101.):
     return T.brake_lamp_status_text(not wanted, started, live, now)
   assert (text(True, False, None), text(False, False)) == ("on at the next drive", "off")
+  high = {"blWhy": "battery over 95 %"}
+  assert (text(True, live=live | {"blOn": False} | high), text(True, live=live | high), text(False, live=live | {"blOn": False} | high)) == \
+         ("off (battery over 95 %)", "on (battery over 95 %)", "off")
   assert (text(True), text(False, live=live | {"blOn": False}), text(False), text(True, live=live | {"blOn": False})) == \
          ("on", "off", "on, changing", "off, changing")
   for bad in (None, {}, {"mono": 100.}, live | {"mono": None}, live | {"mono": 97.}, live | {"mono": 102.}):   # {"mono"}: opendbc without the rule
@@ -472,16 +476,24 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
   monkeypatch.setattr(ui_state, "started", True, raising=False)
   mem = live | {"mono": T.time.monotonic()}
   monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: mem if key == "FordLatStatus" else None))
-  params = _Params({"DisableFordSmootherBrakeLights": False})
-  params.get = params.vals.get
+  monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
+  params = real_params()   # the bytes on disk count
+  params.put_bool("DisableFordSmootherBrakeLights", False)
   me = SimpleNamespace(_grey_reason={}, _brake_lamp_read_at=-1e9, _brake_lamp_text_v="", _params=params, _ford_bit_text={},
                        _toggle_defs={"DisableFordSmootherBrakeLights": (None, None, None, False)})
   assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on"
   T.TogglesLayout._toggle_callback(me, True, "DisableFordSmootherBrakeLights")
   assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on, changing", "the tap shows at once"
-  del params.vals["DisableFordSmootherBrakeLights"]
-  me._brake_lamp_read_at = -1e9
-  assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: error status unavailable (OSError)"
+  for bad in (None, b"", b"x", b"1\n"):
+    if bad is None:
+      params.remove("DisableFordSmootherBrakeLights")
+    else:
+      with open(params.get_param_path("DisableFordSmootherBrakeLights"), "wb") as f:
+        f.write(bad)
+    for started in (False, True):
+      monkeypatch.setattr(ui_state, "started", started, raising=False)
+      me._brake_lamp_read_at = -1e9
+      assert T.TogglesLayout._brake_lamp_suffix(me).startswith("\n\nStatus: error toggle file missing or damaged")
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

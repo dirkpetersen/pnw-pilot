@@ -159,9 +159,9 @@ DESCRIPTIONS = {
   "DisableFordSmootherBrakeLights": tr_noop(
     "By default openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
     "weak. The brake lights then flash less: they stay off in light slowing, so the cars behind do not see it, and the brakes are not " +
-    "already on before a stronger braking: be ready to brake. Turn this ON to disable it on snow or ice, with a trailer or a heavy " +
-    "load, above 95 % charge, or with a battery colder than 46 F (8 C): it is not tested there. It changes within about a second, " +
-    "also while driving; during a slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
+    "already on before a stronger braking: be ready to brake. Turn this ON to disable it on snow or ice, and with a trailer or a heavy " +
+    "load: it is not tested there. Above 95 % charge or with a battery colder than 46 F (8 C) it goes off by itself. It changes within " +
+    "about a second, also while driving; during a slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
   ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
@@ -415,6 +415,15 @@ FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FAL
 FORD_SAFETY_LANE_CHANGE_UI = 0x4000  # lanechgui2pnw: opendbc FordSafetyFlags.LANE_CHANGE_UI
 
 
+def strict_param_bool(params, key: str) -> bool:
+  """The bytes on disk: get() and get_bool() give False for a damaged file. The Ford carcontroller reads this toggle the same way."""
+  try:
+    with open(params.get_param_path(key), "rb") as f:
+      return {b"0": False, b"1": True}[f.read(2)]
+  except (OSError, KeyError) as e:
+    raise ValueError("toggle file missing or damaged, stock brakes: switch the toggle ON and OFF") from e
+
+
 def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> str:
   """brakelamp2pnw: the live line under Disable Smoother Brake Lights. live = the Ford carcontroller's FordLatStatus, now = time.monotonic()."""
   if not started:
@@ -422,7 +431,9 @@ def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> s
   on = live.get("blOn") if isinstance(live, dict) else None
   if on is None or not 0. <= now - (live.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from the car controller"
-  return ("on" if on else "off") + (", changing" if on == disabled else "")
+  why = live.get("blWhy")   # brakelamplimits2pnw: why the motor is not trusted now
+  changing = on == disabled and (on or not why)
+  return ("on" if on else "off") + (", changing" if changing else "") + (f" ({why})" if why and not disabled else "")
 
 
 def lka_fallback_status(toggle_on: bool, started: bool, panda_states, bit: int = FORD_SAFETY_LKA_FALLBACK) -> tuple[str, str]:
@@ -1070,12 +1081,11 @@ class TogglesLayout(Widget):
     if now - self._brake_lamp_read_at > 2.0:
       self._brake_lamp_read_at = now
       try:
-        if (disabled := self._params.get("DisableFordSmootherBrakeLights")) is None:
-          raise OSError("toggle file missing or empty")
+        disabled = strict_param_bool(self._params, "DisableFordSmootherBrakeLights")
         self._brake_lamp_text_v = brake_lamp_status_text(disabled, ui_state.started, Params("/dev/shm/params").get("FordLatStatus"),
                                                          time.monotonic())
       except Exception as e:  # the status line must not take the UI down
-        text = f"error status unavailable ({type(e).__name__})"
+        text = f"error {e}"
         if text != self._brake_lamp_text_v:
           cloudlog.exception("toggles: no status for DisableFordSmootherBrakeLights")
         self._brake_lamp_text_v = text
