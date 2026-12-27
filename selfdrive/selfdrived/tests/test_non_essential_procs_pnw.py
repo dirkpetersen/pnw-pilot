@@ -7,7 +7,7 @@ from openpilot.selfdrive.selfdrived.events import EventName
 
 @pytest.mark.parametrize("name, blocks", [
   *((n, False) for n in ("mapd", "mapd_configd", "location_servicesd", "tailscale_pnw", "jetlinkd", "jetlink_shadowd",
-                            "updated", "network_arbiterd")),
+                            "updated", "network_arbiterd", "curvedb_updated")),
   *((n, True) for n in ("card", "modeld", "dmonitoringd")),
 ])
 def test_a_crashed_process(name, blocks):
