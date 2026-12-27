@@ -806,10 +806,10 @@ def _watch(rows, dt=DT):
   w, now, out, n = sg.WouldStart(), dict(on=False, v_ego=0.0, d=9.0, vl=1.0, y=0.1, mp=0.9, model_stop=True, gas=False, status=True), [], 0
   for secs, change in rows:
     now |= change
-    for _ in range(round(secs / dt)):
+    for _ in range(max(round(secs / dt), 1)):
       last, n = w.last, n + 1
       ld = lead(d=now["d"], vl=now["vl"], y=now["y"], mp=now["mp"], radar=False, status=now["status"]) if now["status"] is not None else None
-      w.step(now["on"], now["v_ego"], ld, now["model_stop"], now["gas"], 1000.0 + n * dt, 77.06 + n * dt, dt)
+      w.step(now["on"], now["v_ego"], ld, now["model_stop"], now["gas"], 1000.0 + n * dt, 77.06 + n * dt)
       assert len(w._before) <= 2
       if w.last is not last:
         out.append(w.last)
@@ -836,6 +836,31 @@ def test_would_start_null_for_what_is_not_there(change, lead_part):
   r, = _watch([(2.0, {}), (1.0, dict(on=True)), (9.0, change)])
   assert r["s"][-1] == [6.0, *lead_part, 0.0, 1, 0]
   json.dumps(r, allow_nan=False)
+
+
+def test_would_start_a_short_gas_tap_between_two_samples_counts_once():
+  r, = _watch([(2.0, {}), (1.05, dict(on=True)), (0.4, dict(gas=True)), (9.0, dict(gas=False))])
+  assert [x[0] for x in r["s"] if x[7]] == [1.5]
+
+
+def test_would_start_the_sample_times_are_real_time():
+  """Round 6: they came from the count of the ticks, so a slow or stalled modeld made them wrong."""
+  r, = _watch([(2.0, {}), (20.0, dict(on=True))], dt=0.1)
+  assert [x[0] for x in r["s"]] == [-1.0, -0.5] + [n / 2 for n in range(13)]
+  w = sg.WouldStart()
+  for mono in (10.0, 10.049, 10.53, 13.6, 13.7, 16.1):   # a stall of 3 s; ticks that come a bit early
+    w.step(mono > 10.01, 0.0, None, True, False, 1000.0 + mono, mono)
+  assert [x[0] for x in w.last["s"]] == [-0.05, 0.0, 0.48, 3.55, 6.05]
+
+
+def test_would_start_no_word_of_the_model_is_null(lp):
+  r, = _watch([(2.0, {}), (1.0, dict(on=True)), (9.0, dict(model_stop=None))])
+  assert [x[6] for x in r["s"]] == [1] * 4 + [None] * 11
+  p = _planner(lp, radar_unavailable=True)
+  for valid in (True, False):
+    p.would_start = sg.WouldStart()
+    p._stopgo_step(_sm(lead(radar=False), valid=valid), 0.0, False, False)
+    assert p.would_start._before[-1][1][5] == (1 if valid else None)
 
 
 def test_a_second_would_start_closes_the_first():

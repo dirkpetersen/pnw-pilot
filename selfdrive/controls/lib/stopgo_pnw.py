@@ -251,37 +251,39 @@ class WouldStart:
   writes down raw samples, from 1 s before to 6 s after, and a script on the laptop decides later (docs/pnw/STOPGO-HANDOFF.md)."""
   EVERY_S = 0.5
   AFTER_S = 6.0
+  SLACK_S = 0.02   # the 20 Hz ticks are not exact
 
   def __init__(self):
     self.last: dict | None = None        # the last complete record
     self._rec: dict | None = None
     self._before: deque = deque(maxlen=2)
-    self._t = self._t0 = 0.0
+    self._t0 = 0.0
     self._t_last = -math.inf             # time of the last sample
-    self._was = False
+    self._was = self._gas = False
 
-  def step(self, on: bool, v_ego: float, lead, model_stop: bool, gas: bool, wall: float, mono: float, dt: float):
+  def step(self, on: bool, v_ego: float, lead, model_stop: bool | None, gas: bool, wall: float, mono: float):
     begins, self._was = on and not self._was, on
-    self._t += dt
+    self._gas = self._gas or gas   # a short tap between two samples counts
     if begins:
       self._close(mono)   # a second start within 6 s: the first record is shorter
-      self._t0 = self._t
+      self._t0 = mono
       self._rec = {"start": round(wall, 2), "s": [[round(t - self._t0, 2), *x] for t, x in self._before]}
-    if not begins and self._t - self._t_last < self.EVERY_S - 1e-6:
+    if not begins and mono - self._t_last < self.EVERY_S - self.SLACK_S:
       return
-    self._t_last = self._t
+    self._t_last = mono
     lead = lead if lead is not None and bool(getattr(lead, "status", False)) else None
     nums = [float(getattr(lead, k, math.nan)) for k in ("dRel", "yRel", "vLead", "modelProb")] + [float(v_ego)]
-    x = [round(n, 2) if math.isfinite(n) else None for n in nums] + [int(model_stop), int(gas)]
-    self._before.append((self._t, x))
+    x = [round(n, 2) if math.isfinite(n) else None for n in nums] + [None if model_stop is None else int(model_stop), int(self._gas)]
+    self._gas = False
+    self._before.append((mono, x))
     if self._rec is not None:
-      self._rec["s"].append([round(self._t - self._t0, 2), *x])
-      if self._t - self._t0 >= self.AFTER_S - 1e-6:
+      self._rec["s"].append([round(mono - self._t0, 2), *x])
+      if mono - self._t0 >= self.AFTER_S - self.SLACK_S:
         self._close(mono)
 
   def _close(self, mono: float):
     if self._rec is not None:
-      self.last, self._rec = self._rec | {"mono": mono}, None   # mono: ces_pnw refuses an old record
+      self.last, self._rec = self._rec | {"mono": mono}, None   # mono: ces_pnw refuses a record of the drive before
 
 
 def combine_stop_plan(experimental: bool, handoff: bool, a_e2e: float, stop_e2e: bool, a_mpc: float, stop_mpc: bool):

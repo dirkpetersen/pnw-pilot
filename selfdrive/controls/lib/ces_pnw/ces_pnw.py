@@ -2827,7 +2827,6 @@ BRAKE_LAMP_TELE_KEYS = ("blOn", "blBit", "blCap", "blT")
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
                     # fordgap2pnw: the truck's gap setting (1 to 4), whether it is valid now, and the T_FOLLOW in force (s)
                     "gapSet", "gapOk", "gapT")
-WOULD_START_FRESH_S = 30.0   # stopgotruck2pnw: this is read about once a second
 SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise", "lastSet",
                 "ovr", "eng", "polLatch", "polSupp", "polKey", "polAhead", "polTgt", "epLim", "noRst", "zoneTgt", "zoneN", "zoneLast",
                 "icbmHold", "inst",
@@ -4641,6 +4640,7 @@ class CESController:
     self._sa_tele: dict = {}     # satele2pnw: speedadjust forensics from SpeedAdjustStatus
     self._stopgo_tele: dict = {}  # stopgo2pnw: stop/launch forensics from StopGoStatus
     self._would_start: dict | None = None  # stopgotruck2pnw: the last record that was written
+    self._would_start_after = time.monotonic()  # stopgotruck2pnw: an older record is of the drive before
     # lanecenter2pnw telemetry: lane-centering trim status (from LaneCenterStatus, published by
     # controlsd — see selfdrive/controls/lib/lane_centering.py) — logging only, never gates control
     # here. Defaulted so a missing/never-published param (feature disabled, or before the first
@@ -5618,14 +5618,13 @@ class CESController:
 
   def _would_start_line(self, would) -> None:
     """stopgotruck2pnw, log only: one line per start that the hand-off would have made on the truck (stopgo_pnw.WouldStart). StopGoStatus lives
-    until the manager starts again, so a record of the drive before is still there: only a fresh one counts."""
+    until the manager starts again, so a record of the drive before is still there: one from before the start of this selfdrived does not count."""
     if would == self._would_start:
       return
     self._would_start = would
     try:
-      age = time.monotonic() - would["mono"]
-      if not -0.2 <= age < WOULD_START_FRESH_S:
-        cloudlog.warning(f"stopgotruck2pnw: wouldStart record refused, {age:.1f} s old (over {WOULD_START_FRESH_S:.0f} s = the drive before)")
+      if not would["mono"] >= self._would_start_after:   # "not >=": no number is refused too
+        cloudlog.warning(f"stopgotruck2pnw: wouldStart record refused, closed at {would['mono']:.1f} s, before this start at {self._would_start_after:.1f} s")
         return
       now_wall = time.time()  # noqa: TID251 -- wall clock, for route/time correlation
       rec = {"t": round(now_wall, 1), "ev": "wouldStart", "car": self._car, **would}

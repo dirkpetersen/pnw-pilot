@@ -206,8 +206,9 @@ class LongitudinalPlanner:
         driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
         driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
       if not radar:
-        self.would_start.step(on, v_ego, lead, bool(sm['modelV2'].action.shouldStop), bool(sm['carState'].gasPressed),
-                              time.time(), time.monotonic(), self.dt)  # noqa: TID251 -- wall clock, to find the stop in the logs
+        model_stop = bool(sm['modelV2'].action.shouldStop) if sm.valid['modelV2'] else None
+        self.would_start.step(on, v_ego, lead, model_stop, bool(sm['carState'].gasPressed),
+                              time.time(), time.monotonic())  # noqa: TID251 -- wall clock, to find the stop in the logs
       return on and radar
     except Exception:
       self.stopgo.active = False

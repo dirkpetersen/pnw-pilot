@@ -14,6 +14,7 @@ import pytest
 
 from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw as m
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields import _record
+from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_curvelead2pnw import FakeCP
 
 BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": False, "stopHand": True, "stopHandWhy": "handoff", "junk": 1,
         "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}},   # ssashadow2pnw: nested, must arrive whole
@@ -56,6 +57,7 @@ def _would(*records, tele=True):
   cls = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_read_map"))
   g, lines, errors = _read_map(None), [], []
   g._would_start, g._append_event, g._car = None, lines.append, "truck"
+  g._would_start_after = time.monotonic() - 100.0
   g._would_start_line = cls._would_start_line.__get__(g)
   with pytest.MonkeyPatch.context() as mp:
     mp.setattr(m.cloudlog, "error", errors.append)
@@ -68,26 +70,34 @@ def _would(*records, tele=True):
   return [x for x in lines if x["ev"] == "wouldStart"], [e for e in errors if "wouldStart" in e]
 
 
-def _rec(start=1.79e9, age=1.0):
+NOW = time.time()  # noqa: TID251 -- a wall clock that is set
+
+
+def _rec(start=NOW, age=1.0):
   return {"start": start, "s": [[0.0, 9.1, None, 1.0, 0.9, 0.0, 1, 0]], "mono": time.monotonic() - age}
 
 
 def test_the_trucks_would_start_becomes_one_line():
   assert "wouldStart" not in m.STOPGO_TELE_KEYS, "not in every tick record"
-  lines, errors = _would(None, _rec(), None, _rec(1.79e9 + 60), None)
-  assert [(x["start"], x["s"], x["car"]) for x in lines] == [(t, _rec()["s"], "truck") for t in (1.79e9, 1.79e9 + 60)]
+  lines, errors = _would(None, _rec(), None, _rec(NOW + 60), None)
+  assert [(x["start"], x["s"], x["car"]) for x in lines] == [(t, _rec()["s"], "truck") for t in (NOW, NOW + 60)]
   assert not {"lat", "lon", "clockBad"} & set(lines[0]) and not errors
 
 
 def test_a_would_start_of_the_drive_before_is_refused_and_says_so():
-  lines, log = _would(_rec(age=m.WOULD_START_FRESH_S + 1), _rec(age=-5.0), _rec() | {"mono": math.nan})
-  assert lines == [] and len(log) == 3 and all("refused" in x for x in log)
+  lines, log = _would(_rec(age=101.0), _rec() | {"mono": math.nan})
+  assert lines == [] and len(log) == 2 and all("refused" in x for x in log)
 
 
-def test_a_would_start_that_was_just_closed_is_written():
+def test_every_would_start_of_this_drive_is_written():
   """Round 5: mono was rounded up, so half of the records came from the future and were lost."""
-  lines, log = _would(*(_rec(1.79e9 + n, age=-0.01 * n) for n in range(10)))
-  assert len(lines) == 10 and log == []
+  lines, log = _would(*(_rec(NOW + n, age=age) for n, age in enumerate((99.0, 31.0, 0.0, -0.01, -0.09))))
+  assert len(lines) == 5 and log == []
+
+
+def test_the_start_of_the_controller_is_the_limit():
+  before = time.monotonic()
+  assert before <= m.CESController(FakeCP("TOYOTA_COROLLA", "toyota", False))._would_start_after <= time.monotonic()
 
 
 def test_a_would_start_before_the_clock_is_set_says_so():

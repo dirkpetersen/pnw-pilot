@@ -6,10 +6,12 @@ cycles, 14.8 m in 30 s). The scenarios below are the review's; the e2e model is 
 
 import functools
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from openpilot.selfdrive.controls.lib import longitudinal_planner
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import lead_profile, metrics, run
 from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import lightning_cp
@@ -98,6 +100,9 @@ def test_radar_noise_on_a_moving_lead_does_not_bring_the_lunges_back():
 
 # ---------------------------------------------------------------- the Lightning: log only
 
+CLOCK = SimpleNamespace(now=0.0, monotonic=lambda: CLOCK.now, time=lambda: 1000.0 + CLOCK.now)   # the drive goes faster than the real time
+
+
 def _truck_plans(on, accel, boom=None):
   """The real planner of the truck: 3 s behind a standing lead that then leaves, the driver's gas 3 s later. -> its outputs, the planner."""
   p = LongitudinalPlanner(lightning_cp())
@@ -110,6 +115,7 @@ def _truck_plans(on, accel, boom=None):
   out, d, v, active = [], 6.0, 0.0, False
   for i in range(round(14 / DT)):
     t = i * DT
+    CLOCK.now = 100.0 + t
     vl = min(max(t - 3.0, 0.0) * 1.2, 6.0)
     v = min(max(t - 8.0, 0.0), 5.0)
     d += (vl - v) * DT
@@ -126,7 +132,8 @@ def _truck_plans(on, accel, boom=None):
   ("normal", lambda t: -0.1, None), ("the model goes", lambda t: 0.5 if t > 7 else -0.1, None),
   ("no number from the start", lambda t: math.nan, None), ("no number for a moment", lambda t: math.nan if 6 < t < 6.2 else -0.1, None),
   ("the gate raises", lambda t: -0.1, ("stopgo", "update")), ("the log raises", lambda t: -0.1, ("would_start", "step"))])
-def test_the_trucks_plan_is_the_same_with_and_without_the_gate(name, accel, boom):
+def test_the_trucks_plan_is_the_same_with_and_without_the_gate(name, accel, boom, monkeypatch):
+  monkeypatch.setattr(longitudinal_planner, "time", CLOCK)
   off, _, _ = _truck_plans(False, accel)
   on, p, active = _truck_plans(True, accel, boom)
   np.testing.assert_array_equal(on, off)

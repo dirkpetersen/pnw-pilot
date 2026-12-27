@@ -79,9 +79,12 @@ New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `l
 Lightning: `stopHand` is always false and `stopHandWhy` begins with `log only:`. Each start that the handoff would have made gives one line
 `{"ev": "wouldStart"}` in `ces_events` 6 s later, without coordinates:
 
-- `start`: time of the would-start, UTC epoch. `mono`: when the record was closed; ces_pnw refuses one that is older than 30 s (the drive before) and logs it.
-- `s`: at most 15 samples, every 0.5 s from 1 s before to 6 s after, each `[t, dRel, yRel, vLead, modelProb, vEgo, model says stop, gas]`. Null = not there or
-  no number. Fewer samples after 0 = a new would-start came first.
+- `start`: time of the would-start, UTC epoch. `mono`: when the record was closed; ces_pnw refuses one from before its own start (the drive before) and logs it.
+- `s`: at most 15 samples, every 0.5 s from 1 s before to 6 s after, each `[t, dRel, yRel, vLead, modelProb, vEgo, model says stop, gas]`. Null = not there, no
+  number, or `modelV2` not valid. `t` is real time, so a slow `modeld` gives fewer samples. `gas` = pressed at any time since the sample before.
+  Fewer samples after 0 can also mean that a new would-start came first.
+- Known limit: ces_pnw reads about once a second. When the next record closes within that second (would-starts
+  about 1 s apart), the first one is lost without a log line.
 
 The model has no stop flag at 0.3 m/s or more: "no stop" there says nothing. The camera's gap of a real lead makes steps of 2 to 4 m, so one step is no proof of
 another car. The small and the big model apart: `customReserved8` in the qlog at the same time (5 Hz: `smallShouldStop`, `bigShouldStop`).
