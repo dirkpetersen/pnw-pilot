@@ -50,8 +50,9 @@ after 13:30 PT the model had already released the stop itself, 0.25 to 0.95 s ea
 0.3 m/s the model has no stop flag and wants about 0, so a truck that the handoff brought to 1.3 m/s rolls on when the lead turns right on red. A guard
 against that (`d8600049b`) was removed after the third BLOCK of the reviews.
 
-**Decide with the log.** Count the records where `release` is empty or over 2 s, and `gas` is empty or over 2 s. Then look at `lost` and `jump`:
-these are the false starts.
+**Decide with the log.** Count the would-starts where the model still says stop and the driver has not pressed the gas 2 s later. Then look at the lead in the
+samples: is it lost, beside our lane, or another car? These are the false starts. The truck judges nothing itself: two reviews found wrong flags, and a
+script on the laptop can be corrected without a new version.
 
 #### Cases that a later design must handle
 
@@ -76,26 +77,14 @@ New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `l
 `stopHand`, `stopHandWhy` (why the handoff started or ended).
 
 Lightning: `stopHand` is always false and `stopHandWhy` begins with `log only:`. Each start that the handoff would have made gives one line
-`{"ev": "wouldStart"}` in `ces_events`, without coordinates, 6 to 60 s later:
+`{"ev": "wouldStart"}` in `ces_events` 6 s later, without coordinates:
 
-| Field | Meaning (times in s after the would-start, null = did not happen) |
-|---|---|
-| `start` | time of the would-start, UTC epoch |
-| `gap`, `vLead`, `yRel` | the lead at that time |
-| `release` | the model that drives released its stop below 0.3 m/s; negative = before the would-start. Null when the truck rolled first |
-| `gas`, `rolls` | the driver's gas; the truck is over 0.3 m/s |
-| `ended`, `endWhy` | when and why the handoff would have ended |
-| `lost` | in the first 6 s: for 0.2 s no lead that is in our lane and clearly seen |
-| `jump` | in the first 6 s: another car: the gap is 2 m off from what the lead's speed explains, or it made a step of 1 m to the side |
-| `offBy`, `offTo` | in the first 6 s: the biggest step of the gap against what the lead's speed explains (m, + = farther), and the gap after it. See below |
-| `closed` | `done`; `60 s` = the driver still waited; `next` = a new would-start came first |
-| `mono` | the time when the record was closed; ces_pnw drops one that is older than 30 s (the drive before) |
+- `start`: time of the would-start, UTC epoch. `mono`: when the record was closed; ces_pnw refuses one that is older than 30 s (the drive before) and logs it.
+- `s`: at most 15 samples, every 0.5 s from 1 s before to 6 s after, each `[t, dRel, yRel, vLead, modelProb, vEgo, model says stop, gas]`. Null = not there or
+  no number. Fewer samples after 0 = a new would-start came first.
 
-**`jump` alone is no proof of another car.** In 14 recorded 20 Hz segments the camera's gap of leads at 5 to 30 m made such steps 25 times in about 150 s below
-5 m/s, in bursts in 5 of the segments, mostly 2 to 4 m, at most 6.2 m. Nobody checked
-which of them were a real change of the car. So take `offBy` over 5 m as another car, and look at the rlog for the rest.
-
-The small and the big model apart: `customReserved8` in the qlog at the same time (5 Hz: `smallShouldStop`, `bigShouldStop`). plannerd does not get it.
+The model has no stop flag at 0.3 m/s or more: "no stop" there says nothing. The camera's gap of a real lead makes steps of 2 to 4 m, so one step is no proof of
+another car. The small and the big model apart: `customReserved8` in the qlog at the same time (5 Hz: `smallShouldStop`, `bigShouldStop`).
 
 ## Kill switch
 

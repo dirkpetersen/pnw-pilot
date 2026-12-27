@@ -5623,7 +5623,9 @@ class CESController:
       return
     self._would_start = would
     try:
-      if not 0.0 <= time.monotonic() - would["mono"] < WOULD_START_FRESH_S:
+      age = time.monotonic() - would["mono"]
+      if not -0.2 <= age < WOULD_START_FRESH_S:
+        cloudlog.warning(f"stopgotruck2pnw: wouldStart record refused, {age:.1f} s old (over {WOULD_START_FRESH_S:.0f} s = the drive before)")
         return
       now_wall = time.time()  # noqa: TID251 -- wall clock, for route/time correlation
       rec = {"t": round(now_wall, 1), "ev": "wouldStart", "car": self._car, **would}

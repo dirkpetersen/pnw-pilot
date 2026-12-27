@@ -132,6 +132,6 @@ def test_the_trucks_plan_is_the_same_with_and_without_the_gate(name, accel, boom
   np.testing.assert_array_equal(on, off)
   assert len(on) == 280 and np.isfinite(on[:, 2:]).all()
   if boom is None and name != "no number from the start":
-    assert active and p.would_start.last["gap"] > 8, "the gate really ran"
+    assert active and p.would_start.last["s"][2][1] > 8, "the gate really ran"
   if boom:
     assert p._stopgo_err_t is not None and p.would_start.last is None

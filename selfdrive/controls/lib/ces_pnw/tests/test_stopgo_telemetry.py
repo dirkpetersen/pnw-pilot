@@ -6,6 +6,7 @@ ends: _read_map ingests exactly STOPGO_TELE_KEYS, and the real _event_record car
 import inspect
 import json
 import logging
+import math
 import time
 from collections import deque
 
@@ -51,13 +52,14 @@ def test_read_map_ingests_exactly_the_listed_keys():
 
 
 def _would(*records, tele=True):
-  """Each record read twice in a row. -> the wouldStart lines, the error log. The tick fields must live on."""
+  """Each record read twice in a row. -> the wouldStart lines, the log. The tick fields must live on."""
   cls = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_read_map"))
   g, lines, errors = _read_map(None), [], []
   g._would_start, g._append_event, g._car = None, lines.append, "truck"
   g._would_start_line = cls._would_start_line.__get__(g)
   with pytest.MonkeyPatch.context() as mp:
     mp.setattr(m.cloudlog, "error", errors.append)
+    mp.setattr(m.cloudlog, "warning", errors.append)
     for r in records:
       for _ in range(2):
         g.mem_params = _Mem(json.dumps(BLOB | {"wouldStart": r}))
@@ -67,18 +69,25 @@ def _would(*records, tele=True):
 
 
 def _rec(start=1.79e9, age=1.0):
-  return {"start": start, "gap": 9.1, "gas": 0.8, "rolls": None, "mono": time.monotonic() - age}
+  return {"start": start, "s": [[0.0, 9.1, None, 1.0, 0.9, 0.0, 1, 0]], "mono": time.monotonic() - age}
 
 
 def test_the_trucks_would_start_becomes_one_line():
   assert "wouldStart" not in m.STOPGO_TELE_KEYS, "not in every tick record"
   lines, errors = _would(None, _rec(), None, _rec(1.79e9 + 60), None)
-  assert [(x["start"], x["gap"], x["rolls"], x["car"]) for x in lines] == [(1.79e9, 9.1, None, "truck"), (1.79e9 + 60, 9.1, None, "truck")]
+  assert [(x["start"], x["s"], x["car"]) for x in lines] == [(t, _rec()["s"], "truck") for t in (1.79e9, 1.79e9 + 60)]
   assert not {"lat", "lon", "clockBad"} & set(lines[0]) and not errors
 
 
-def test_a_would_start_of_the_drive_before_is_not_written_again():
-  assert _would(_rec(age=m.WOULD_START_FRESH_S + 1), _rec(age=-5.0)) == ([], [])
+def test_a_would_start_of_the_drive_before_is_refused_and_says_so():
+  lines, log = _would(_rec(age=m.WOULD_START_FRESH_S + 1), _rec(age=-5.0), _rec() | {"mono": math.nan})
+  assert lines == [] and len(log) == 3 and all("refused" in x for x in log)
+
+
+def test_a_would_start_that_was_just_closed_is_written():
+  """Round 5: mono was rounded up, so half of the records came from the future and were lost."""
+  lines, log = _would(*(_rec(1.79e9 + n, age=-0.01 * n) for n in range(10)))
+  assert len(lines) == 10 and log == []
 
 
 def test_a_would_start_before_the_clock_is_set_says_so():
