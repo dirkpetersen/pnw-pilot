@@ -1,0 +1,47 @@
+{
+  "note": "Stations the owner named. Prices are the owner's figures, not checked against the network app.",
+  "stations": [
+    {
+      "id": "lake_oswego_chargepoint",
+      "name": "ChargePoint, Lake Oswego (AAA, 6 Centerpointe Dr)",
+      "network": "ChargePoint Network",
+      "lat": 45.42149,
+      "lon": -122.73999,
+      "location_source": "geocoded from street address (OpenStreetMap building)",
+      "dc_fast": true,
+      "max_kw": 125,
+      "usd_per_kwh": 0.25,
+      "max_kw_source": "owner, 2026-11-29",
+      "max_kw_shared": 62,
+      "max_kw_note": "Owner: 125 kW alone, drops to 62 kW when a second car charges."
+    },
+    {
+      "id": "first_alternative_corvallis_chargepoint",
+      "name": "ChargePoint, First Alt Co-op Corvallis (1007 SE 3rd St)",
+      "network": "ChargePoint Network",
+      "lat": 44.553799,
+      "lon": -123.264575,
+      "location_source": "coordinates from Open Charge Map POI 371964",
+      "dc_fast": true,
+      "max_kw": 62,
+      "usd_per_kwh": 0.26,
+      "session_fee_usd": 0.99
+    },
+    {
+      "id": "cowlitz_crossing_evcs",
+      "name": "EVCS, Cowlitz Crossing Convenience, Ridgefield",
+      "network": "EVCS",
+      "lat": 45.85074,
+      "lon": -122.70424,
+      "location_source": "Cowlitz Crossing Convenience, 31801 NW 31st Ave, Ridgefield (OpenStreetMap address match; owner-supplied)",
+      "dc_fast": true,
+      "dc_ports": 8,
+      "max_kw": null,
+      "usd_per_kwh": 0.3,
+      "price_note": "Shown at $0.30/kWh, the rate with a $200 purchase (the plan used in the commute model). Standard rate $0.59/kWh.",
+      "usd_per_kwh_with_200_purchase": 0.3,
+      "status": "owner-supplied, new station",
+      "usd_per_kwh_standard": 0.59
+    }
+  ]
+}

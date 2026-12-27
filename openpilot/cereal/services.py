@@ -95,6 +95,28 @@ _services: dict[str, tuple] = {
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "customReservedRawData0": (True, 0.),
+  "vtscState": (True, 20., 5),      # vtsc (ces2xnor): curve speed control decision, logged @ 20 Hz
+  "selfdriveStatePnw": (True, 100., 10),  # port0113: experimentalMode, beside selfdriveState
+  "madsState": (True, 100., 10),    # madsop2pnw: parallel lateral authority, published beside selfdriveState
+  # capnpfork2pnw: the fork's own events/panda fields, moved OUT of upstream's log.capnp (see
+  # docs/pnw/CAPNP-FORK-ORDINALS.md). Same rate and decimation as the upstream message each one
+  # accompanies, so a qlog holds them wherever it holds onroadEvents / pandaStates.
+  "onroadEventsPnw": (True, 1., 1),
+  "pandaStatesPnw": (True, 10., 1),
+  "carStatePnw": (True, 100., 10),  # pscmtakecontrol2pnw: card, beside carState (every car)
+  "customReserved15": (True, 5., 5),  # jetlink2pnw: jetlink_shadowd, every 4th answer of the big model, only while the link is up
+  "customReserved8": (True, 5., 1),  # jlswitch2pnw: modeld, which model drives, or WOULD drive; only with JetlinkDrive or JetlinkSwitchTest
+  "customReserved7": (False, 20.),  # jlswitch2pnw: jetlink_shadowd's answers for modeld, never logged
+  "customReserved6": (False, 20.),  # jlball2pnw: modeld, whose values are in this modelV2 and the big model's confidence; only with JetlinkDrive
+  "customReserved16": (False, 20., None, QueueSize.MEDIUM),  # jetlink2pnw: modeld's warped frame for jetlink_shadowd, never logged
+  "radarStatePnw": (True, 20., 5),  # radarvision2pnw: radard's debounced vision-only state, beside radarState
+  # mapd2pnw: official pfeiferj mapd v2.0.6 services. Queue size MUST be MEDIUM (2MB) to match the
+  # binary's settings/const.go (QUEUE_SIZE_MEDIUM). mapdOut @ 20 Hz (primary driving output),
+  # mapdExtendedOut @ 1 Hz (download progress + path; not logged, per mapd outputs.md), mapdIn is
+  # openpilot -> mapd settings/triggers (event-driven). Legacy sunnypilot liveMapDataSP removed.
+  "mapdOut": (True, 20., 20, QueueSize.MEDIUM),
+  "mapdExtendedOut": (False, 1., None, QueueSize.MEDIUM),
+  "mapdIn": (True, 0., None, QueueSize.MEDIUM),
 }
 SERVICE_LIST = {name: Service(*vals) for
                 idx, (name, vals) in enumerate(_services.items())}

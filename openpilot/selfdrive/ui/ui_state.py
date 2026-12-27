@@ -9,9 +9,11 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.selfdrive.ui.lib.notifications import Notifications
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id, usb_host_connected
 from openpilot.selfdrive.modeld.helpers import chestnut_compiled
@@ -57,6 +59,7 @@ class UIState:
         "onroadEvents",
         "extrinsicsCalibration",
         "radarState",
+        "radarStatePnw",  # radarvision2pnw: debounced vision-only state for the lower-right box
         "deviceState",
         "pandaStates",
         "carParams",
@@ -76,6 +79,10 @@ class UIState:
         "vehicleParameters",
         "testJoystick",
         "rawAudioData",
+        "mapdOut",  # mapd2pnw: official mapd OSM speed limits + road name for the on-road display/warning
+        "madsState",  # madsop2pnw: MADS is holding lateral alone -- must not paint "disengaged"
+        "selfdriveStatePnw",  # port0113: experimentalMode, which upstream's selfdriveState has only as a deprecated field
+        "customReserved6",  # jlball2pnw: the big model's confidence for the ball. Not there without JetlinkDrive, nothing checks that it is alive
       ]
     )
 
@@ -92,6 +99,8 @@ class UIState:
     # Core state variables
     self.is_metric: bool = self.params.get_bool("IsMetric")
     self.initial_cruise_speed: int = self.params.get("InitialCruiseSpeedKph", return_default=True)
+    self.show_speed_limit: bool = not self.params.get_bool("NoSpeedLimitDisplay")  # mapd2xnor / toggles-invert2pnw (opt-out, default OFF = shown)
+    self.show_road_name: bool = self.params.get_bool("ShowRoadName")      # mapd2xnor
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
     self.navigation_enabled: bool = self.params.get_bool("NavigationEnabled")
@@ -114,6 +123,13 @@ class UIState:
     self.has_longitudinal_control: bool = False
     self.personality_param: int = log.LongitudinalPersonality.standard
     self.is_body: bool | None = False
+    # oplongexp2pnw (F5): PnwVehicle(CP).op_long_native computed ONCE here (update_params, ~5 Hz max)
+    # and cached -- callers that need it per-tap/per-frame (e.g. exp_button.py's mouse-release
+    # handler) should read this instead of constructing a fresh PnwVehicle() themselves, which does
+    # file I/O (curve.json/rain.json) on every construction.
+    self.op_long_native: bool = False
+    self._caps_cp_bytes: bytes | None = None   # the CarParams that the two capabilities here were made from
+    self.icbm_display_ceiling: bool = False   # uimax2pnw: PnwVehicle capability, set in update_params
     self.CP: car.CarParams | None = None
     self.light_sensor: float = -1.0
 
@@ -160,6 +176,7 @@ class UIState:
     device.update()
 
   def _params_refresh_worker(self):
+    use_helper_cores()
     drop_realtime()
     while True:
       self.update_params()
@@ -200,7 +217,14 @@ class UIState:
       ss = self.sm["selfdriveState"]
       state = ss.state
 
-      if state in (log.SelfdriveState.OpenpilotState.preEnabled, log.SelfdriveState.OpenpilotState.overriding):
+      # madsop2pnw: openpilot's own engagement is gone but MADS is still steering. Paint the
+      # OVERRIDE (grey) state, never DISENGAGED -- a car that is steering itself must never show a
+      # UI that says openpilot is off. Guarded on `available` so this is dead code on every car
+      # without the flashed MADS panda, and falls through to the stock branch below.
+      mads = self.sm["madsState"]
+      if mads.available and mads.lateralOnly:
+        self.status = UIStatus.OVERRIDE
+      elif state in (log.SelfdriveState.OpenpilotState.preEnabled, log.SelfdriveState.OpenpilotState.overriding):
         self.status = UIStatus.OVERRIDE
       else:
         self.status = UIStatus.ENGAGED if ss.enabled else UIStatus.DISENGAGED
@@ -253,11 +277,31 @@ class UIState:
     CP_bytes = self.params.get("CarParamsPersistent")
     if CP_bytes is not None:
       self.CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
-      if self.CP.alphaLongitudinalAvailable:
+      # oplongfix2pnw (docs/pnw/op-long-features.md §6): native op-long (e.g. Tesla) must win
+      # regardless of alphaLongitudinalAvailable. The Tesla sets BOTH openpilotLongitudinalControl
+      # =True AND alphaLongitudinalAvailable=True unconditionally (opendbc's tesla
+      # _get_params_sx), so checking alphaLongitudinalAvailable first (the pre-fix order) wrongly
+      # put the Tesla on the alpha branch and made has_longitudinal_control mirror
+      # AlphaLongitudinalEnabled -- degrading the exp-button/CES capability (lost forced-Experimental)
+      # whenever that param read False. op_long_native is a per-platform constant, not session
+      # state, so a bare PnwVehicle(self.CP) (no live_op_long) is correct here. oplongexp2pnw (F5):
+      # cache it on self so other UI code (exp_button.py's per-tap handler) doesn't have to
+      # construct its own PnwVehicle() -- that does file I/O (curve.json/rain.json) on every call.
+      # Only for a new CarParams: update_params runs 5 times a second.
+      if CP_bytes != self._caps_cp_bytes:
+        veh = PnwVehicle(self.CP)
+        self.op_long_native = veh.op_long_native
+        self.icbm_display_ceiling = veh.icbm_display_ceiling   # uimax2pnw
+        self._caps_cp_bytes = CP_bytes
+      if self.op_long_native:
+        self.has_longitudinal_control = True
+      elif self.CP.alphaLongitudinalAvailable:
         self.has_longitudinal_control = self.params.get_bool("AlphaLongitudinalEnabled")
       else:
         self.has_longitudinal_control = self.CP.openpilotLongitudinalControl
 
+    self.show_speed_limit = not self.params.get_bool("NoSpeedLimitDisplay")  # mapd2pnw / toggles-invert2pnw (opt-out, default OFF = shown)
+    self.show_road_name = self.params.get_bool("ShowRoadName")      # mapd2pnw
     self.recording_audio = self.params.get_bool("RecordAudio") and self.started
     self.is_metric = self.params.get_bool("IsMetric")
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
@@ -342,6 +386,7 @@ class Device:
       self._brightness_thread.start()
 
   def _brightness_worker(self):
+    use_helper_cores()
     drop_realtime()
     while True:
       self._brightness_event.wait()

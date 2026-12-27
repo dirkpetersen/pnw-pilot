@@ -44,6 +44,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH
+from openpilot.system.loggerd.uploader import UploadLink
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
@@ -65,12 +66,16 @@ RETRY_DELAY = 10  # seconds
 MAX_RETRY_COUNT = 30  # Try for at most 5 minutes if upload fails immediately
 MAX_AGE = 31 * 24 * 3600  # seconds
 WS_FRAME_SIZE = 4096
-DEVICE_STATE_UPDATE_INTERVAL = 1.0  # in seconds
 DEFAULT_UPLOAD_PRIORITY = 99  # higher number = lower priority
 CLIP_CHUNK_SIZE = 512 * 1024
 
 SEND_PRIORITY_HIGH = 0
 SEND_PRIORITY_LOW = 1
+
+# athenalogmeter2pnw: how long log_handler sleeps between re-checks while forwarding is paused.
+# The loop already rescans the swaglog directory on a 10 s cadence when idle, so a paused loop
+# ticking at the same rate costs no more than an idle unmetered one.
+LOG_FORWARD_RECHECK_S = 10.0
 
 # https://bytesolutions.com/dscp-tos-cos-precedence-conversion-chart,
 # https://en.wikipedia.org/wiki/Differentiated_services
@@ -277,31 +282,36 @@ def finish_upload(tid: int) -> None:
   UploadQueueCache.cache(upload_queue)
 
 
-def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = True) -> None:
+def retry_upload(tid: int, end_event: threading.Event, increase_count: bool = True, cache: bool = True) -> None:
   item = cur_upload_items[tid]
   retry = item is not None and item.retry_count < MAX_RETRY_COUNT
   with UploadQueueCache.lock:  # move it back atomically
     if retry:
       upload_queue.put_nowait(replace(item, retry_count=item.retry_count + increase_count, progress=0, current=False))
     cur_upload_items[tid] = None
-  UploadQueueCache.cache(upload_queue)
+  if cache or not retry:
+    UploadQueueCache.cache(upload_queue)
   if retry:
     end_event.wait(RETRY_DELAY)
 
 
-def network_metered() -> bool:
-  # not deviceState, it lags a network change by up to 10 s. unknown might be a modem that hasn't reported in yet
-  network_type = HARDWARE.get_network_type()
-  return network_type == NetworkType.none or HARDWARE.get_network_metered(network_type)
+# uploadpref2pnw: the uploader's rule. One object for the upload and swaglog threads of a session.
+upload_link = UploadLink()
+hold_reason: str | None = None   # why queued files wait, as last logged
 
 
-def cb(sm, item, tid, sz: int, cur: int) -> None:
-  # Abort transfer if connection changed to metered after starting upload
-  if not item.allow_cellular:
-    if (time.monotonic() - sm.recv_time['deviceState']) > DEVICE_STATE_UPDATE_INTERVAL:
-      sm.update(0)
-      if sm['deviceState'].networkMetered and network_metered():
-        raise AbortTransferException
+def note_hold(reason: str | None, item: UploadItem) -> None:
+  # Rule 2: a queue that waits must say so, once per change and not every 10 s from each of the 4 threads
+  global hold_reason
+  if reason != hold_reason:
+    hold_reason = reason
+    cloudlog.event("athena.upload_handler.hold" if reason is not None else "athena.upload_handler.hold_ended", reason=reason, fn=item.path)
+
+
+def cb(item, tid, sz: int, cur: int) -> None:
+  # Abort transfer if the preferred Wi-Fi was lost after starting upload
+  if not item.allow_cellular and upload_link.lost() is not None:
+    raise AbortTransferException
 
   cur_upload_items[tid] = replace(item, progress=cur / sz if sz else 1)
 
@@ -334,10 +344,13 @@ def upload_handler(end_event: threading.Event) -> None:
 
       # Check if uploading over metered connection is allowed
       sm.update(0)
-      metered = network_metered()
+      reason = upload_link.pause_reason()
+      metered = reason is not None
       network_type = sm['deviceState'].networkType.raw
+      if not item.allow_cellular:
+        note_hold(reason, item)
       if metered and (not item.allow_cellular):
-        retry_upload(tid, end_event, False)
+        retry_upload(tid, end_event, False, cache=False)   # nothing changed: no flash write every 10 s
         continue
 
       try:
@@ -349,10 +362,15 @@ def upload_handler(end_event: threading.Event) -> None:
 
         cloudlog.event("athena.upload_handler.upload_start", fn=fn, sz=sz, network_type=network_type, metered=metered, retry_count=item.retry_count)
 
-        with _do_upload(item, partial(cb, sm, item, tid)) as response:
+        with _do_upload(item, partial(cb, item, tid)) as response:
           if response.status_code not in (200, 201, 401, 403, 412):
             cloudlog.event("athena.upload_handler.retry", status_code=response.status_code, fn=fn, sz=sz, network_type=network_type, metered=metered)
             retry_upload(tid, end_event)
+          elif response.status_code in (401, 403, 412):
+            # not sent and not marked as uploaded (only the uploader marks, on a 2xx): the URL is of no more use, so connect must ask again
+            cloudlog.event("athena.upload_handler.refused", status_code=response.status_code, fn=fn, sz=sz, network_type=network_type,
+                           metered=metered, error=True)
+            finish_upload(tid)
           else:
             cloudlog.event("athena.upload_handler.success", fn=fn, sz=sz, network_type=network_type, metered=metered)
             finish_upload(tid)
@@ -906,6 +924,9 @@ def log_handler(end_event: threading.Event) -> None:
   if PC:
     return
 
+  pause_reason: str | None = None
+  paused_since = 0.
+
   log_files = []
   last_scan = 0.
   while not end_event.is_set():
@@ -914,6 +935,28 @@ def log_handler(end_event: threading.Event) -> None:
       if curr_scan - last_scan > 10:
         log_files = get_logs_to_send_sorted()
         last_scan = curr_scan
+
+      # athenalogmeter2pnw: hold the forward while the link may not upload. After a reconnect the backlog can be
+      # 200 MiB, and it goes over the websocket, not through upload_handler. uploadpref2pnw: the uploader's rule,
+      # so only on a preferred Wi-Fi. Placed AFTER the scan so
+      # `pending` is a true backlog count and not a stale one, and BEFORE the send so at most the
+      # one file already in flight goes on the new link. Nothing else changes: log_files keeps
+      # its order, no xattr is written while paused, and un-acked files stay un-acked, so a pause
+      # neither loses a file nor causes one to be sent twice.
+      reason = upload_link.pause_reason()
+      if reason != pause_reason:
+        # Rule 2: a forward that quietly stops is indistinguishable from one that has nothing to
+        # send, so both edges are logged once.
+        if reason is None:
+          cloudlog.event("athena.log_handler.forward_resumed", was=pause_reason, pending=len(log_files),
+                         paused_s=round(time.monotonic() - paused_since, 1))
+        else:
+          cloudlog.event("athena.log_handler.forward_paused", reason=reason, pending=len(log_files))
+          paused_since = time.monotonic()
+        pause_reason = reason
+      if reason is not None:
+        end_event.wait(LOG_FORWARD_RECHECK_S)
+        continue
 
       # send one log
       curr_log = None

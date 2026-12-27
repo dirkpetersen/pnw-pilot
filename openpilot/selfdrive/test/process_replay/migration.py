@@ -3,11 +3,16 @@ from collections.abc import Callable
 from typing import cast
 import capnp
 import functools
-import traceback
+import os
+import re
+import subprocess
 import sys
+import traceback
 import argparse
+import warnings
 
-from openpilot.cereal import messaging, log
+from openpilot.cereal import custom, messaging, log
+from openpilot.common.basedir import BASEDIR
 from opendbc.car.structs import car
 from opendbc.car.fingerprints import MIGRATION
 from opendbc.car.toyota.values import CAR as TOYOTA, EPS_SCALE, ToyotaSafetyFlags
@@ -47,6 +52,10 @@ def migrate_all(lr: LogIterable, manager_states: bool = False, panda_states: boo
     migrate_driverAssistance,
     migrate_drivingModelData,
     migrate_onroadEvents,
+    migrate_pnwOnroadEvents,  # capnpfork2pnw: always on -- an unmigrated old log names the wrong events
+    migrate_pnwCarState,  # port0113
+    migrate_pnwSelfdriveState,  # port0113
+    migrate_pnwPandaSafetyModel,  # port0113
     migrate_driverMonitoringState,
     migrate_longitudinalPlan,
   ]
@@ -416,6 +425,11 @@ def migrate_cameraStates(msgs):
   return [], add_ops, del_ops
 
 
+# port0113: the fork's 0.11.1 opendbc had mg @35 and teslaLegacy @36, which upstream gave to byd and volvo. The brand tells
+# them apart: no build ever ran a Tesla with the volvo safety model.
+PNW_OLD_SAFETY_MODELS = {("tesla", "volvo"): "teslaLegacy", ("mg", "byd"): "mg"}
+
+
 @migration(inputs=["carParams"])
 def migrate_carParams(msgs):
   ops = []
@@ -431,6 +445,8 @@ def migrate_carParams(msgs):
     CP.carParams.carFingerprint = MIGRATION.get(CP.carParams.carFingerprint, CP.carParams.carFingerprint)
     for car_fw in CP.carParams.carFw:
       car_fw.brand = CP.carParams.brand
+    for sc in CP.carParams.safetyConfigs:
+      sc.safetyModel = PNW_OLD_SAFETY_MODELS.get((CP.carParams.brand, str(sc.safetyModel)), sc.safetyModel)
     ops.append((index, as_reader(CP)))
   return ops, [], []
 
@@ -534,6 +550,233 @@ def migrate_driverMonitoringState(msgs):
     ops.append((index, as_reader(new_msg)))
 
   return ops, [], []
+
+
+# ---------------------------------------------------------------------------------------------------
+# capnpfork2pnw: logs recorded BEFORE the fork's own events left log.capnp.
+#
+# Until capnpfork2pnw the fork put six events at log.capnp OnroadEvent.EventName @99-@104. Upstream
+# has since allocated every one of those ordinals (@99 lateralManeuver in 0.11.1, @100-@103
+# bigModel*/carNotReady in 0.11.2, @104 userBookmarkNotPaired on master). The events now live in
+# custom.capnp (OnroadEventPnw) on their own service, onroadEventsPnw. An old log still carries them
+# as raw @99-@104 inside onroadEvents, and this schema silently reads them as the WRONG event: @102, the
+# MADS safety event madsControlsMismatchLateral, as bigModelFailed. This migration moves them to onroadEventsPnw.
+#
+# WHO WROTE THE LOG decides it, and it is never guessed from the content: after a rebase an old
+# @99 is a perfectly valid upstream enumerant. The writer is identified by initData.gitCommit, and
+# the answer is the writer's OWN log.capnp, read from git. Anything that stops that from being
+# certain -- no initData, several commits, a dirty tree, a commit git does not have, an ordinal the
+# writer's schema does not define -- raises PnwLogSchemaError. docs/pnw/CAPNP-FORK-ORDINALS.md.
+
+# EventName of the 0.11.1 base ended at @98 (stockLkas). Nothing below @99 was ever the fork's; from @99 on both used it.
+PNW_FIRST_FORK_ORDINAL = 99
+
+# The ONE assignment any pnw-pilot build ever used: every fork branch among the ~195 local + origin branch
+# refs (2026-09-21) carries a prefix of it, and all 115 writer commits in the 09-05+ corpus agree (xnor-era
+# writer commits are not in this repo; such logs raise below rather than migrate). A writer schema that
+# disagrees is a build nobody audited, and raises. Also what the explicit override below asserts.
+PNW_FORK_V1_ORDINALS = {
+  99: "greenLight",
+  100: "leadDeparting",
+  101: "madsLateralOnly",
+  102: "madsControlsMismatchLateral",
+  103: "cruiseOffRequested",
+  104: "madsResumeSetTooHigh",
+}
+
+# For a log whose writer git cannot resolve (a commit that was never pushed, a foreign clone). A human
+# asserting what wrote it -- never a default. "fork-v1": the writer used PNW_FORK_V1_ORDINALS.
+# "upstream": its @99+ are not the fork's. Every use is warned about.
+PNW_WRITER_SCHEMA_ENV = "PNW_LOG_WRITER_SCHEMA"
+
+_ONROAD_EVENT_FLAGS = ("enable", "noEntry", "warning", "userDisable", "softDisable", "immediateDisable",
+                       "preEnable", "permanent", "overrideLateral", "overrideLongitudinal")
+
+
+class PnwLogSchemaError(Exception):
+  """The migration cannot establish which schema wrote this log. Never guessed."""
+
+
+def _parse_event_names(text: str, where: str) -> dict[int, str]:
+  m = re.search(r"struct OnroadEvent @0x[0-9a-f]+ \{.*?enum EventName(?: @0x[0-9a-f]+)? \{(.*?)\}", text, re.S)
+  if m is None:
+    raise PnwLogSchemaError(f"{where}: no OnroadEvent.EventName enum found")
+  entries = re.findall(r"^\s*(\w+)\s*@(\d+)\s*;", m.group(1), re.M)
+  names = {int(o): n for n, o in entries}
+  if len(names) != len(entries) or sorted(names) != list(range(len(names))):
+    raise PnwLogSchemaError(f"{where}: EventName did not parse as contiguous ordinals 0..N ({len(entries)} entries)")
+  return names
+
+
+@functools.cache
+def pnw_writer_event_names(git_commit: str) -> dict[int, str]:
+  """{ordinal: name} of OnroadEvent.EventName as the build at `git_commit` defined it."""
+  errs = []
+  for path in ("cereal/log.capnp", "openpilot/cereal/log.capnp"):  # 0.11.1 layout, 0.11.2 layout
+    r = subprocess.run(["git", "-C", BASEDIR, "show", f"{git_commit}:{path}"], capture_output=True, text=True)
+    if r.returncode == 0:
+      return _parse_event_names(r.stdout, f"{git_commit[:12]}:{path}")
+    errs.append(r.stderr.strip())
+  raise PnwLogSchemaError(f"the log's writer commit {git_commit} cannot be read from the git repo at {BASEDIR} " +
+                          f"({'; '.join(errs)}). Fetch it, or set {PNW_WRITER_SCHEMA_ENV} if you KNOW what wrote the log.")
+
+
+def _pnw_fork_ordinals(msgs, present: set[int]) -> dict[int, str]:
+  """raw ordinal -> fork event name, for the contested ordinals `present` in this log.
+
+  Raises PnwLogSchemaError rather than guess."""
+  override = os.environ.get(PNW_WRITER_SCHEMA_ENV)
+  if override is not None:
+    msg = f"capnpfork2pnw: {PNW_WRITER_SCHEMA_ENV}={override!r} -- the writer schema is ASSERTED, not established"
+    warnings.warn(msg, stacklevel=2)
+    # warnings.warn is shown once per call site per process by the default filter, so on its own it would
+    # go quiet after the first log of a batch. The doc promises a warning on EVERY use: print it too.
+    print(msg, file=sys.stderr)
+    if override == "fork-v1":
+      unknown = present - PNW_FORK_V1_ORDINALS.keys()
+      if unknown:
+        raise PnwLogSchemaError(f"{PNW_WRITER_SCHEMA_ENV}=fork-v1, but the log has @{sorted(unknown)}, which fork-v1 never defined")
+      return {o: PNW_FORK_V1_ORDINALS[o] for o in present}
+    if override == "upstream":
+      return {}
+    raise PnwLogSchemaError(f"{PNW_WRITER_SCHEMA_ENV} must be 'fork-v1' or 'upstream', got {override!r}")
+
+  inits = [m.initData for _, m in msgs if m.which() == "initData"]
+  where = f"onroadEvents carry EventName @{sorted(present)}, but"
+  if not inits:
+    raise PnwLogSchemaError(f"{where} the log has no initData, so its writer is unknown")
+  commits = {i.gitCommit for i in inits}
+  if len(commits) != 1 or "" in commits:
+    raise PnwLogSchemaError(f"{where} its initData names {len(commits)} writer commit(s) {sorted(commits)}; need exactly one")
+  commit = commits.pop()
+  if any(i.dirty for i in inits):
+    raise PnwLogSchemaError(f"{where} its writer {commit[:12]} ran a DIRTY tree, so git cannot say what schema it ran")
+
+  writer = pnw_writer_event_names(commit)
+  reader = {v: k for k, v in log.OnroadEvent.EventName.schema.enumerants.items()}
+  fork_names = custom.OnroadEventPnw.EventName.schema.enumerants
+  fork = {}
+  for o in sorted(present):
+    name = writer.get(o)
+    if name is None:
+      raise PnwLogSchemaError(f"{where} writer {commit[:12]}'s own schema has no @{o} -- this log does not match its initData")
+    if name in fork_names:
+      if PNW_FORK_V1_ORDINALS.get(o) != name:
+        raise PnwLogSchemaError(f"writer {commit[:12]} put fork event {name} at @{o}; no audited build did -- audit it first")
+      fork[o] = name
+    elif reader.get(o) != name:
+      raise PnwLogSchemaError(f"{where} writer {commit[:12]} calls @{o} {name!r}, which is neither a fork event nor " +
+                              f"what this schema calls @{o} ({reader.get(o)!r})")
+  return fork
+
+
+@migration(inputs=["initData", "onroadEvents"], product="onroadEventsPnw")
+def migrate_pnwOnroadEvents(msgs):
+  onroad = [(i, m) for i, m in msgs if m.which() == "onroadEvents"]
+  present = {e.name.raw for _, m in onroad for e in m.onroadEvents if e.name.raw >= PNW_FIRST_FORK_ORDINAL}
+  if not present:
+    return [], [], []  # nothing at a contested ordinal: the result is the same whoever wrote the log
+  fork = _pnw_fork_ordinals(msgs, present)
+  if not fork:
+    return [], [], []  # the writer's @99+ are upstream's and this schema agrees on every one
+
+  pnw_ordinal = custom.OnroadEventPnw.EventName.schema.enumerants
+  replace_ops, add_ops = [], []
+  for index, msg in onroad:
+    kept = [e for e in msg.onroadEvents if e.name.raw not in fork]
+    moved = [e for e in msg.onroadEvents if e.name.raw in fork]
+    if moved:
+      new_msg = messaging.new_message('onroadEvents', len(kept), valid=msg.valid, logMonoTime=msg.logMonoTime)
+      new_msg.onroadEvents = [e.as_builder() for e in kept]
+      replace_ops.append((index, new_msg.as_reader()))
+    # One onroadEventsPnw per onroadEvents, as a post-fix selfdrived publishes them.
+    pnw_msg = messaging.new_message('onroadEventsPnw', valid=msg.valid, logMonoTime=msg.logMonoTime)
+    events = pnw_msg.onroadEventsPnw.init('events', len(moved))
+    for j, e in enumerate(moved):
+      events[j].name = pnw_ordinal[fork[e.name.raw]]
+      for flag in _ONROAD_EVENT_FLAGS:
+        setattr(events[j], flag, getattr(e, flag))
+    add_ops.append(pnw_msg.as_reader())
+  return replace_ops, add_ops, []
+
+
+@migration(inputs=["pandaStates", "carParams"])
+def migrate_pnwPandaSafetyModel(msgs):
+  brand = next((m.carParams.brand for _, m in msgs if m.which() == "carParams"), None)
+  ops = []
+  for index, msg in msgs:
+    if msg.which() == "pandaStates" and any((brand, str(ps.safetyModel)) in PNW_OLD_SAFETY_MODELS for ps in msg.pandaStates):
+      new_msg = msg.as_builder()
+      for ps in new_msg.pandaStates:
+        ps.safetyModel = PNW_OLD_SAFETY_MODELS.get((brand, str(ps.safetyModel)), ps.safetyModel)
+      ops.append((index, as_reader(new_msg)))
+  return ops, [], []
+
+
+@functools.cache
+def _pnw_old_carstate_schema():
+  # loaded on use: only logs of the fork's 0.11.1 builds need it
+  return capnp.load(os.path.join(os.path.dirname(__file__), "pnw_old_carstate.capnp"))
+
+
+@migration(inputs=["initData", "carState", "carStatePnw"])
+def migrate_pnwCarState(msgs):
+  """port0113: teslaAutopilot, speedClusterUnit, speedLimitSign and speedLimitSignStatus were in car.capnp's CarState on 0.11.1.
+  They are in carStatePnw now. The present CarState has nothing at their place in the message, so it reads old logs right, only
+  without them. This puts them into the carStatePnw messages, or makes those if the log has none."""
+  old_schema = _pnw_old_carstate_schema()
+  has_pnw = any(m.which() == "carStatePnw" for _, m in msgs)
+  replace_ops, add_ops = [], []
+  found, values = False, (0, 0, 0., 0)
+  for index, msg in msgs:
+    if msg.which() == "carState":
+      with old_schema.OldEvent.from_bytes(msg.as_builder().to_bytes()) as old:
+        cs = old.carState
+        values = (cs.teslaAutopilot, cs.cruiseState.speedClusterUnit, cs.cruiseState.speedLimitSign, cs.cruiseState.speedLimitSignStatus)
+      found = found or any(values)
+    if msg.which() == ("carStatePnw" if has_pnw else "carState"):
+      new_msg = msg.as_builder() if has_pnw else messaging.new_message("carStatePnw", valid=msg.valid, logMonoTime=msg.logMonoTime)
+      pnw = new_msg.carStatePnw
+      pnw.teslaAutopilot, pnw.speedClusterUnit, pnw.speedLimitSign, pnw.speedLimitSignStatus = values
+      if has_pnw:
+        replace_ops.append((index, as_reader(new_msg)))
+      else:
+        add_ops.append(as_reader(new_msg))
+  if not found:
+    return [], [], []  # a log of this base, or of a build before these fields
+
+  # something is at the old place: take it only from a build with the old layout, a later upstream field may be there too
+  if not _pnw_written_by_0111(msgs):
+    print("migrate_pnwCarState: teslaAutopilot, speedClusterUnit and speedLimitSign are NOT migrated: the writer of this log is " +
+          "not known as a 0.11.1 build", file=sys.stderr)
+    return [], [], []
+  return replace_ops, add_ops, []
+
+
+@migration(inputs=["initData", "selfdriveState"], product="selfdriveStatePnw")
+def migrate_pnwSelfdriveState(msgs):
+  """port0113: selfdriveState.experimentalMode is deprecated and nothing fills it now. Only for a build that did fill it, else each
+  drive of another build would read as Chill."""
+  if not _pnw_written_by_0111(msgs):
+    return [], [], []
+  ops = []
+  for _, msg in msgs:
+    if msg.which() == "selfdriveState":
+      new_msg = messaging.new_message("selfdriveStatePnw", valid=msg.valid, logMonoTime=msg.logMonoTime)
+      new_msg.selfdriveStatePnw.experimentalMode = msg.selfdriveState.deprecated.experimentalMode
+      ops.append(as_reader(new_msg))
+  return [], ops, []
+
+
+def _pnw_written_by_0111(msgs) -> bool:
+  commits = {m.initData.gitCommit for _, m in msgs if m.which() == "initData"}
+  return len(commits) == 1 and _pnw_is_old_layout(commits.pop())
+
+
+@functools.cache
+def _pnw_is_old_layout(git_commit: str) -> bool:
+  return git_commit != "" and subprocess.run(["git", "-C", BASEDIR, "cat-file", "-e", f"{git_commit}:cereal/log.capnp"],
+                                             capture_output=True).returncode == 0
 
 
 if __name__ == '__main__':

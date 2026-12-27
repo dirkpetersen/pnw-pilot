@@ -22,7 +22,7 @@ CARDS = [
   tr_noop("More data means bigger models, which means better driving."),
   tr_noop("For maximum effectiveness, bring your device inside weekly."),
   tr_noop("Connect it to a good USB-C adapter and Wi-Fi."),
-  tr_noop("Firehose Mode can also work while you're driving if connected to a hotspot or unlimited SIM card."),
+  tr_noop("Firehose Mode also works while you're driving, but only on a Wi-Fi in your list of preferred networks."),
 ]
 
 class FirehoseLayoutBase(Widget):
@@ -38,6 +38,9 @@ class FirehoseLayoutBase(Widget):
     self._params = Params()
     self._session = requests.Session()  # reuse session to reduce SSL handshake overhead
     self._segment_count = self._get_segment_count()
+
+    self._status: tuple[str, rl.Color] | None = None
+    self._status_t = 0.0
 
     self._running = True
     self._update_thread = threading.Thread(target=self._update_loop, daemon=True)
@@ -61,16 +64,29 @@ class FirehoseLayoutBase(Widget):
       cloudlog.exception(f"Failed to decode firehose stats: {stats}")
       return 0
 
-  @staticmethod
-  def _is_active() -> bool:
-    # connected to an unmetered network
-    return not ui_state.sm["deviceState"].networkMetered and ui_state.sm["deviceState"].networkType != 0
-
   def _get_status(self) -> tuple[str, rl.Color]:
-    if self._is_active():
-      return tr("ACTIVE"), self.GREEN
-    else:
-      return tr("INACTIVE: connect to an unmetered network"), self.RED
+    # uploadgate2pnw2: called more than once per drawn frame, and it reads params: 1 Hz is enough
+    now = time.monotonic()
+    if self._status is None or now - self._status_t >= 1.0:
+      self._status, self._status_t = self._compute_status(), now
+    return self._status
+
+  def _compute_status(self) -> tuple[str, rl.Color]:
+    # uploadgate2pnw2: report the gate that ACTUALLY runs (uploader.upload_pause_reason), not comma's stock
+    # metered-and-connected check: that painted a green "ACTIVE" on links where drive files are in fact held.
+    network_type = ui_state.sm["deviceState"].networkType
+    if network_type == 0:
+      return tr("INACTIVE: not connected"), self.RED
+
+    try:
+      from openpilot.system.loggerd.uploader import upload_pause_reason
+      if upload_pause_reason(network_type.raw, self._params.get_bool("OnPriorityNetwork")) is not None:
+        return tr("INACTIVE: waits for a preferred Wi-Fi (one not marked as metered)"), self.RED
+    except Exception:
+      # never let the settings panel raise, and never call an unknown state active
+      cloudlog.exception("firehose status check failed")
+      return tr("UNKNOWN: status check failed"), self.RED
+    return tr("ACTIVE"), self.GREEN
 
   def _fetch_firehose_stats(self):
     try:
@@ -144,8 +160,8 @@ class FirehoseLayout(NavScroller, FirehoseLayoutBase):
   def _update_state(self):
     super()._update_state()
 
-    self._status_card.active = self._is_active()
-    status_text = tr("active") if self._status_card.active else tr("connect to an\nunmetered network")
+    status_text, color = self._get_status()
+    self._status_card.active = color is self.GREEN
     if self._status_card.get_value() != status_text:
       self._status_card.set_value(status_text)
 

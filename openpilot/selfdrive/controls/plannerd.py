@@ -18,9 +18,15 @@ def main():
 
   ldw = LaneDepartureWarning()
   longitudinal_planner = LongitudinalPlanner(CP)
-  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'])
-  sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters'],
-                           poll='modelV2')
+  # Our extra inputs. Each has its own handling when it is missing, so none of them may make the plan invalid (that ends the drive):
+  #   selfdriveStatePnw: Experimental or Chill. Missing = the model's limits stay on, nothing speeds up, logged (LongitudinalPlanner)
+  #   mapdOut: mapd's suggested speed. Missing = no cap from it
+  #   carStatePnw: Ford's own lead object and the camera's speed limit. Missing = no auto start and no camera limit, logged
+  #   customReserved6: jlball2pnw, does the big model drive, and its confidence. Never sent = the small model drives; lost = no Set Speed Assist, logged
+  pnw = ['selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6']
+  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState
+  sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters'] + pnw,
+                           poll='modelV2', ignore_alive=pnw, ignore_avg_freq=pnw, ignore_valid=pnw)
 
   while True:
     sm.update()

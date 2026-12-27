@@ -1,6 +1,8 @@
+import ast
 import copy
 import json
 import os
+import pathlib
 import random
 
 from openpilot.common.test import OpenpilotTestCase
@@ -94,3 +96,20 @@ class TestAlerts(OpenpilotTestCase):
       written_alert = params.get(a)
       assert "a"*i == written_alert['extra']
       assert alert["text"] == written_alert['text']
+
+  def test_offroad_alert_text_shows_the_extra_text(self):
+    """pnw: an alert that the code gives a text must have %1 in the json, or the driver never sees that text."""
+    calls = set()
+    for path in pathlib.Path(BASEDIR, "openpilot").rglob("*.py"):
+      if "tests" in path.parts or "set_offroad_alert" not in (src := path.read_text()):
+        continue
+      tree = ast.parse(src)
+      consts = {t.id: n.value.value for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+                for t in n.targets if isinstance(t, ast.Name)}
+      for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and getattr(n.func, "id", "").startswith("set_offroad_alert") and \
+           (len(n.args) > 2 or any(k.arg == "extra_text" for k in n.keywords)):
+          calls.add(n.args[0].value if isinstance(n.args[0], ast.Constant) else consts.get(n.args[0].id))
+    calls.discard(None)  # hardwared's wrapper passes its own argument on; its callers are found by themselves
+    assert {"Offroad_UpdateFailed", "Offroad_UnuploadedDataDeleted", "Offroad_TemperatureTooHigh"} <= calls
+    assert [a for a in calls if "%1" not in self.offroad_alerts[a]["text"]] == []

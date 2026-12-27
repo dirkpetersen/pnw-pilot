@@ -2,11 +2,11 @@ from openpilot.selfdrive.ui.mici.layouts.settings.network import EsimNetworkButt
 from openpilot.selfdrive.ui.mici.layouts.settings.network.esim_ui import EsimUI
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigMultiToggle, BigParamControl, BigToggle
-from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
+from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog, BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.cellular_manager import CellularManager
-from openpilot.system.ui.lib.wifi_manager import WifiManager, Network, MeteredType
+from openpilot.system.ui.lib.wifi_manager import WifiManager, Network, MeteredType, valid_apn
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 
@@ -104,6 +104,8 @@ class NetworkLayoutMici(NavScroller):
       # */
     ])
 
+    # agnos20pnw: GsmRoaming/GsmApn/GsmMetered are read by AGNOS 20's modem.py and hardware.py, no NM gsm profile
+
   def _update_state(self):
     super()._update_state()
 
@@ -133,8 +135,10 @@ class NetworkLayoutMici(NavScroller):
       apn = apn.strip()
       if apn == "":
         ui_state.params.remove("GsmApn")
+      elif not valid_apn(apn):
+        gui_app.push_widget(BigDialog("invalid APN", "use only letters, digits, '.', '-' and '_'"))
       else:
-        ui_state.params.put("GsmApn", apn)
+        ui_state.params.put("GsmApn", apn, block=True)
 
     current_apn = ui_state.params.get("GsmApn") or ""
     dlg = BigInputDialog("enter APN...", current_apn, minimum_length=0, confirm_callback=update_apn)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import sys
+import hashlib
 import os
 import re
 import datetime
@@ -12,6 +12,7 @@ import threading
 from collections import defaultdict
 from pathlib import Path
 
+from openpilot.cereal import log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.time_helpers import system_time_valid
@@ -29,6 +30,7 @@ OVERLAY_MERGED = os.path.join(STAGING_ROOT, "merged")
 FINALIZED = os.path.join(STAGING_ROOT, "finalized")
 
 OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
+NETWORK_TYPE_NAMES = {v: k for k, v in log.DeviceState.NetworkType.schema.enumerants.items()}
 
 # do not allow to engage after this many hours onroad and this many routes
 HOURS_NO_CONNECTIVITY_MAX = 27
@@ -67,8 +69,26 @@ def write_time_to_param(params, param) -> None:
   t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
   params.put(param, t, block=True)
 
+# updlfs2pnw: AGNOS 20 has git-lfs only in the venv, not on the system PATH
+VENV_GIT_LFS = "/usr/local/venv/bin/git-lfs"
+GIT_LFS_MISSING = "updated: git-lfs not found"
+
+
+def find_git_lfs() -> str | None:
+  return shutil.which("git-lfs") or (VENV_GIT_LFS if os.access(VENV_GIT_LFS, os.X_OK) else None)
+
+
 def run(cmd: list[str], cwd: str | None = None) -> str:
-  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8')
+  # updlfs2pnw: never wait for a password on a tty (a 401 from a portal or the LFS server must fail, not hang the
+  # updater), and put git-lfs on git's PATH (`git lfs ...` and the LFS filter commands run it by name)
+  # GIT_ASKPASS empty, NOT echo: with echo, git-lfs sends the prompt text as a password on a 401, is refused and
+  # asks again, without end (measured 501 requests in 20 s on git-lfs 3.6.1). Empty also stops core.askPass and
+  # SSH_ASKPASS; BatchMode stops an ssh remote from asking.
+  env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GIT_SSH_COMMAND": "ssh -oBatchMode=yes",
+         "SSH_ASKPASS_REQUIRE": "never"}
+  if (lfs := find_git_lfs()) is not None:
+    env["PATH"] = os.path.dirname(lfs) + os.pathsep + env.get("PATH", "")
+  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8', stdin=subprocess.DEVNULL, env=env)
 
 
 def set_consistent_flag(consistent: bool) -> None:
@@ -79,6 +99,14 @@ def set_consistent_flag(consistent: bool) -> None:
   elif not consistent:
     consistent_file.unlink(missing_ok=True)
   os.sync()
+
+def invalidate_overlay() -> None:
+  """Make the next init_overlay() build the staging area again. ownerfix2pnw (review): without OVERLAY_INIT
+  launch_chffrplus.sh does not install a staged update, so withdraw it too; the UI must not offer it."""
+  set_consistent_flag(False)
+  Params().put_bool("UpdateAvailable", False, block=True)
+  OVERLAY_INIT.unlink(missing_ok=True)
+
 
 def parse_release_notes(basedir: str) -> bytes:
   try:
@@ -123,7 +151,72 @@ def dismount_overlay() -> None:
     run(["sudo", "umount", "-l", OVERLAY_MERGED])
 
 
+REPAIR_ALERT_PASSES = 3  # ownerfix2pnw: this many passes in a row that needed a repair means something keeps writing as root
+_repair_streak = 0
+
+
+def _foreign_owned(uid: int) -> list[str]:
+  """Paths in BASEDIR that another user owns (stops at the first). A folder this user cannot read is still printed,
+  as itself. An error with nothing printed is an error, not "nothing found". -ignore_readdir_race: a .pyc temp file
+  that Python renames away during the walk is not an error."""
+  cmd = ["find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print", "-quit"]
+  r = subprocess.run(cmd, capture_output=True, encoding='utf8')
+  found = r.stdout.splitlines()
+  if not found and r.returncode != 0:
+    raise subprocess.CalledProcessError(r.returncode, cmd, output=(r.stdout + r.stderr)[-2000:])
+  return found
+
+
+def _chown_foreign(uid: int) -> subprocess.CompletedProcess:
+  """As root, give every path in BASEDIR that another user owns to uid (links themselves, not their targets)."""
+  return subprocess.run(["sudo", "-n", "find", BASEDIR, "-ignore_readdir_race", "-xdev", "!", "-uid", str(uid), "-print",
+                         "-exec", "chown", "-h", f"{uid}:{os.getgid()}", "{}", "+"], capture_output=True, encoding='utf8')
+
+
+def repair_ownership() -> None:
+  """ownerfix2pnw: ported from bluepilot eeb123012e (#599). The updater runs as comma and `git clean -xdff` in the
+  overlay cannot empty a folder that root owns in BASEDIR (e.g. __pycache__ written by a `sudo python3`), so every
+  update failed until someone fixed it by hand (2026-12-20). Give those paths back, using the same sudo the updater
+  already uses for the overlay mount. A repair that leaves a foreign path raises, and main() counts the pass as a
+  failure (UpdateFailedCount, and the Offroad_UpdateFailed alert after 5)."""
+  global _repair_streak
+  uid = os.getuid()
+  if uid == 0:
+    return  # root can clean anything; and `! -uid 0` would hand every comma file to root
+  first = _foreign_owned(uid)
+  if not first:
+    _repair_streak = 0
+    return
+  staged_dropped = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
+  cloudlog.warning(f"updated: files in {BASEDIR} owned by another user, first {first[0]}; repairing ownership")
+  # overlayfs: the lower layer (BASEDIR) must not change under a mounted overlay. Take it down; the rest of
+  # init_overlay() then makes it again because OVERLAY_INIT is gone. That also deletes a staged update, so withdraw
+  # it first (before anything here can raise): with OVERLAY_INIT gone launch_chffrplus.sh will not install it, and
+  # the UI must not offer it.
+  Params().put_bool("UpdateAvailable", False, block=True)
+  set_consistent_flag(False)
+  dismount_overlay()
+  OVERLAY_INIT.unlink(missing_ok=True)
+  r = _chown_foreign(uid)
+  fixed = r.stdout.splitlines()  # stdout only: an error line is never counted as a repaired path
+  if r.returncode != 0:
+    # find's exit code alone does not decide (a path can vanish under chown); the check below does
+    cloudlog.error(f"updated: ownership repair command failed, returncode={r.returncode}, stderr={r.stderr[-2000:]!r}")
+  left = _foreign_owned(uid)
+  if left:
+    raise RuntimeError(f"ownership repair left {left[0]} owned by another user (returncode {r.returncode}, "
+                       + f"stderr {r.stderr[-500:]!r}); git clean will fail")
+  # only a repair that worked counts toward the streak: a failing one is already a failed pass
+  _repair_streak += 1
+  cloudlog.event("updated: repaired file ownership", count=len(fixed), paths=fixed[:20],
+                 staged_update_dropped=staged_dropped, consecutive_passes=_repair_streak)
+  if _repair_streak >= REPAIR_ALERT_PASSES:
+    cloudlog.error(f"updated: ownership repair needed {_repair_streak} passes in a row; something keeps writing to "
+                   + f"{BASEDIR} as root, and every repair drops the staged update")
+
+
 def init_overlay() -> None:
+  repair_ownership()
 
   # Re-create the overlay if BASEDIR/.git has changed since we created the overlay
   if OVERLAY_INIT.is_file() and os.path.ismount(OVERLAY_MERGED):
@@ -173,6 +266,103 @@ def init_overlay() -> None:
   cloudlog.info(f"git diff output:\n{git_diff}")
 
 
+# updlfs2pnw: git options for every command that writes the work tree: the LFS smudge filter OFF. The smudge filter
+# passes a whole object through git's memory (the 3X ran out of memory on a 60.9 MB model); LFS files are written by
+# `git lfs pull` / `git lfs checkout` instead, which stream to disk.
+NOLFS = ["-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
+# For `git lfs pull` / `git lfs checkout`: without the LFS filter in git's config they print "Git LFS is not installed",
+# skip writing the files and still exit 0. Passing it here makes them work whatever the device's git config is.
+LFS_ON = ["-c", "filter.lfs.clean=git-lfs clean -- %f", "-c", "filter.lfs.smudge=git-lfs smudge -- %f",
+          "-c", "filter.lfs.process=git-lfs filter-process", "-c", "filter.lfs.required=true"]
+
+
+def _lfs_setting(path: str, key: str) -> str:
+  """A git-lfs setting as git-lfs reads it: git config first, else the tree's .lfsconfig; one value, the last one
+  wins (checked with git-lfs 3.7.1: of two fetchexclude lines only the second applies). "" when unset."""
+  sources = [["git", "config", "--get", key]]
+  if os.path.exists(os.path.join(path, ".lfsconfig")):
+    sources.append(["git", "config", "-f", ".lfsconfig", "--get", key])
+  for cmd in sources:
+    try:
+      return run(cmd, path).strip()
+    except subprocess.CalledProcessError as e:
+      if e.returncode != 1:  # 1 = key not set
+        raise
+  return ""
+
+
+def lfs_fetch_skipped(path: str) -> set[str]:
+  """Files that `git lfs pull` leaves as pointers on purpose (lfs.fetchinclude / lfs.fetchexclude), matched by
+  git-lfs itself (`git lfs ls-files --include/--exclude` uses the same path filter as the fetch)."""
+  include, exclude = _lfs_setting(path, "lfs.fetchinclude"), _lfs_setting(path, "lfs.fetchexclude")
+  if not include and not exclude:
+    return set()
+  all_files = set(run(["git", *LFS_ON, "lfs", "ls-files", "-n"], path).splitlines())
+  flt = ([f"--include={include}"] if include else []) + ([f"--exclude={exclude}"] if exclude else [])
+  return all_files - set(run(["git", *LFS_ON, "lfs", "ls-files", "-n", *flt], path).splitlines())
+
+
+def _file_hash(path: str, h) -> str:
+  with open(path, "rb") as fh:  # 1 MB chunks: a 70 MB model must not be read into memory at once
+    for chunk in iter(lambda: fh.read(1 << 20), b""):
+      h.update(chunk)
+  return h.hexdigest()
+
+
+def check_lfs_files(path: str) -> int:
+  """updlfs2pnw: every filter=lfs file of the staged tree must be its real object: size and sha256 of its LFS pointer
+  in git (a file whose git blob is not a pointer must equal that blob). A ~130 byte pointer left by a skipped or failed
+  LFS download would fail only later: a model in the build on the next boot, a .so or a sound at run time. Files
+  matching the tree's lfs.fetchexclude may stay pointers. Raises if anything is wrong, or if no LFS file is found
+  at all (that means the check could not see the tree), so the update fails and the device stays on its version.
+  Returns the number of files checked."""
+  t = time.monotonic()
+  entries = []
+  for item in run(["git", "ls-files", "-s", "-z", ":(attr:filter=lfs)"], path).split("\0"):
+    if item:
+      meta, f = item.split("\t", 1)
+      mode, sha = meta.split()[:2]
+      entries.append((mode, sha, f))
+  if not entries:
+    raise RuntimeError("updated: no filter=lfs files found in the staged tree, the LFS check cannot run")
+  cat = subprocess.run(["git", "cat-file", "--batch"], cwd=path, input="".join(f"{sha}\n" for _, sha, _ in entries).encode(),
+                       capture_output=True)
+  if cat.returncode != 0:  # stderr apart from the blobs, but in the error: LastUpdateException shows it
+    raise RuntimeError(f"updated: git cat-file --batch failed ({cat.returncode}): {cat.stderr.decode(errors='replace')}")
+  batch = cat.stdout
+  skipped = lfs_fetch_skipped(path)
+  pos, n_real, excluded = 0, 0, []
+  for mode, sha, f in entries:
+    header_end = batch.index(b"\n", pos)
+    size = int(batch[pos:header_end].split()[2])
+    blob = batch[header_end + 1:header_end + 1 + size]
+    pos = header_end + 1 + size + 1
+    real = os.path.join(path, f)
+    if mode == "120000":  # a symlink: git stores the link target
+      if os.readlink(real).encode() != blob:
+        raise RuntimeError(f"updated: {f} (symlink, LFS attribute) points elsewhere than in git")
+      continue
+    file_size = os.path.getsize(real)
+    if not blob.startswith(b"version https://git-lfs"):  # committed as a plain file: must equal the blob
+      if _file_hash(real, hashlib.sha1(b"blob %d\0" % file_size)) != sha:
+        raise RuntimeError(f"updated: {f} (plain blob, LFS attribute) differs from git")
+      continue
+    pointer = dict(line.split(" ", 1) for line in blob.decode().splitlines() if " " in line)
+    want_size, want_oid = int(pointer["size"]), pointer["oid"].removeprefix("sha256:")
+    if f in skipped and file_size == len(blob) and _file_hash(real, hashlib.sha1()) == \
+       hashlib.sha1(blob).hexdigest():
+      excluded.append(f)
+      continue
+    if file_size != want_size:
+      raise RuntimeError(f"updated: {f} in the staged tree is {file_size} bytes, expected {want_size} (LFS pointer, not downloaded?)")
+    if _file_hash(real, hashlib.sha256()) != want_oid:
+      raise RuntimeError(f"updated: {f} in the staged tree has the wrong sha256, expected {want_oid}")
+    n_real += 1
+  n_plain = len(entries) - n_real - len(excluded)
+  cloudlog.info(f"updated: LFS check passed: {n_real} real, {n_plain} plain, {len(excluded)} excluded pointers {excluded}, {time.monotonic() - t:.2f} s")
+  return len(entries)
+
+
 def finalize_update() -> None:
   """Take the current OverlayFS merged view and finalize a copy outside of
   OverlayFS, ready to be swapped-in at BASEDIR. Copy using shutil.copytree"""
@@ -186,15 +376,20 @@ def finalize_update() -> None:
     shutil.rmtree(FINALIZED)
   shutil.copytree(OVERLAY_MERGED, FINALIZED, symlinks=True)
 
-  run(["git", "reset", "--hard"], FINALIZED)
+  # updlfs2pnw: LFS smudge off here too. copytree changes stat data, so git may re-check LFS files: with the smudge
+  # on it would pass a whole object through memory. NOLFS (empty process=) also turns the clean filter off, so a
+  # racy entry looks modified and reset writes the POINTER (installed git-lfs or not). `git lfs checkout` then writes the real files from the
+  # local LFS store (no download), and check_lfs_files() fails the update if anything is still wrong.
+  run(["git", *NOLFS, "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
+  run(["git", *LFS_ON, "lfs", "checkout"], FINALIZED)
+  check_lfs_files(FINALIZED)  # before the consistent flag, so a pointer is never staged as an update
 
   cloudlog.info("Starting git cleanup in finalized update")
   t = time.monotonic()
   try:
     run(["git", "gc"], FINALIZED)
-    lfs = os.path.join(FINALIZED, "tools/lfs.sh")
-    run([lfs, "prune"] if os.path.isfile(lfs) else ["git", "lfs", "prune"], FINALIZED)
+    run(["git", "lfs", "prune"], FINALIZED)
     cloudlog.event("Done git cleanup", duration=time.monotonic() - t)
   except subprocess.CalledProcessError:
     cloudlog.exception(f"Failed git cleanup, took {time.monotonic() - t:.3f} s")
@@ -231,6 +426,7 @@ class Updater:
     self.params = Params()
     self.branches = defaultdict(str)
     self._has_internet: bool = False
+    self.local_failure = False  # ownerfix2pnw: the pass failed before any network step; alert without has_internet
 
   @property
   def has_internet(self) -> bool:
@@ -252,7 +448,8 @@ class Updater:
   @property
   def update_ready(self) -> bool:
     consistent_file = Path(os.path.join(FINALIZED, ".overlay_consistent"))
-    if consistent_file.is_file():
+    # ownerfix2pnw (review): launch_chffrplus.sh installs only with OVERLAY_INIT present, so never offer it without
+    if consistent_file.is_file() and OVERLAY_INIT.is_file():
       hash_mismatch = self.get_commit_hash(BASEDIR) != self.branches[self.target_branch]
       branch_mismatch = self.get_branch(BASEDIR) != self.target_branch
       on_target_branch = self.get_branch(FINALIZED) == self.target_branch
@@ -308,7 +505,10 @@ class Updater:
       try:
         branch = self.get_branch(basedir)
         commit = self.get_commit_hash(basedir)[:7]
-        with open(os.path.join(basedir, "openpilot", "common", "version.h")) as f:
+        version_h = os.path.join(basedir, "openpilot", "common", "version.h")
+        if not os.path.isfile(version_h):  # 3devpnw, before the openpilot/ move
+          version_h = os.path.join(basedir, "common", "version.h")
+        with open(version_h) as f:
           version = f.read().split('"')[1]
 
         commit_unix_ts = run(["git", "show", "-s", "--format=%ct", "HEAD"], basedir).rstrip()
@@ -329,9 +529,17 @@ class Updater:
 
     dt_uptime_onroad = (self.params.get("UptimeOnroad", return_default=True) - last_uptime_onroad) / (60*60)
     dt_route_count = self.params.get("RouteCount", return_default=True) - last_route_count
-    if failed_count > 15 and exception is not None and self.has_internet:
-      set_offroad_alert("Offroad_UpdateFailed", True)
-    elif failed_count > 0:
+    # updatebackoff2pnw (Fable review): stock alerted after 16 consecutive failures, which at the flat 5 min
+    # retry was 75 min. Under the fetch backoff the 16th failure comes ~17.6 h later, so a device that never
+    # stays up that long would never show the alert (Rule 2). The 5th failure lands at 5+10+20+40 = 75 min.
+    # updlfs2pnw: a missing git-lfs fails every pass the same way, so show it at once
+    # ownerfix2pnw: a local failure (before any network step) alerts after 5 without has_internet
+    if exception is not None and ((failed_count > 4 and (self.has_internet or self.local_failure))
+                                  or exception.startswith(GIT_LFS_MISSING)):
+      set_offroad_alert("Offroad_UpdateFailed", True, extra_text=exception)
+    # ownerfix2pnw (review): not for a local failure. Offroad_ConnectivityNeeded blocks onroad, and no internet
+    # would fix a failed init_overlay; Offroad_UpdateFailed (above) reports that one after 5 passes.
+    elif failed_count > 0 and not self.local_failure:
       if dt_uptime_onroad > HOURS_NO_CONNECTIVITY_MAX and dt_route_count > ROUTES_NO_CONNECTIVITY_MAX:
         set_offroad_alert("Offroad_ConnectivityNeeded", True)
       elif dt_uptime_onroad > HOURS_NO_CONNECTIVITY_PROMPT and dt_route_count > ROUTES_NO_CONNECTIVITY_PROMPT:
@@ -372,6 +580,9 @@ class Updater:
     cloudlog.info("attempting git fetch inside staging overlay")
 
     self.params.put("UpdaterState", "downloading...", block=True)
+    if find_git_lfs() is None:  # before anything is written: without it no LFS file can be downloaded or checked
+      self.local_failure = True  # no internet would fix it; never Offroad_ConnectivityNeeded
+      raise RuntimeError(f"{GIT_LFS_MISSING} on PATH or at {VENV_GIT_LFS}; updates cannot install")
 
     # TODO: cleanly interrupt this and invalidate old update
     set_consistent_flag(False)
@@ -386,12 +597,13 @@ class Updater:
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
-    # Check out without running the installed LFS client, the new checkout installs its own below
-    nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
+    # updlfs2pnw (as openpilot 1.0): check out with the LFS smudge filter OFF (NOLFS), then `git lfs pull` below,
+    # which writes to disk directly and reads the .lfsconfig of the NEW tree. check_lfs_files() in finalize_update()
+    # fails the update if a pointer is left.
     cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
+      ["git", *NOLFS, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
       ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", *nolfs, "reset", "--hard"],
+      ["git", *NOLFS, "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],
       ["git", "submodule", "update", "--init", "--recursive"],
@@ -399,11 +611,7 @@ class Updater:
     ]
     r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
     cloudlog.info("git reset success: %s", '\n'.join(r))
-
-    # Only checkouts with LFS files need a client, so release updates don't depend on git-lfs
-    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
-      lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
-      run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
+    cloudlog.info("git lfs pull: %s", run(["git", *LFS_ON, "lfs", "pull"], OVERLAY_MERGED))
 
     # TODO: show agnos download progress
     if AGNOS:
@@ -418,15 +626,20 @@ class Updater:
 def main() -> None:
   params = Params()
 
-  if params.get_bool("DisableUpdates"):
-    cloudlog.warning("updates are disabled by the DisableUpdates param")
-    sys.exit(0)
+  # location2pnw: DisableUpdates is now honored LIVE inside the update loop below (it used to exit(0) here,
+  # which killed the updater process -> un-pausing "Pause Updates" required a reboot to re-enable updates
+  # and the software fields stayed blank). The process now always runs; while paused it just idles, and
+  # un-pausing resumes within ~1 min with no reboot. While paused it never fetches/finalizes, so manual
+  # deploys stay safe.
 
   with open(LOCK_FILE, 'w') as ov_lock_fd:
     try:
       fcntl.flock(ov_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
       raise RuntimeError("couldn't get overlay lock; is another instance running?") from e
+
+    # We also run onroad. nice 19 also gives the lowest best-effort io priority (7), for git and git-lfs too
+    os.nice(19)
 
     # Check if we just performed an update
     if Path(os.path.join(STAGING_ROOT, "old_openpilot")).is_dir():
@@ -438,6 +651,7 @@ def main() -> None:
 
     updater = Updater()
     update_failed_count = 0 # TODO: Load from param?
+    failed_fetch_count = 0  # updatebackoff2pnw: consecutive passes whose FETCH raised; sets the retry backoff
     wait_helper = WaitTimeHelper()
 
     # invalidate old finalized update
@@ -451,8 +665,18 @@ def main() -> None:
     while True:
       wait_helper.ready_event.clear()
 
+      # location2pnw: honor Pause Updates live — idle while paused, resume on un-pause (~1 min, no reboot).
+      if params.get_bool("DisableUpdates"):
+        params.put("UpdaterState", "updates paused", block=True)
+        wait_helper.sleep(60)
+        continue
+
       # Attempt an update
       exception = None
+      fetch_started = False
+      # ownerfix2pnw (review): a pass that fails before the count above (init_overlay, the ownership repair) was
+      # recorded as a success: UpdateFailedCount=0, LastUpdateTime=now. Such a failure is local, not a network one.
+      counted = False
       try:
         # TODO: reuse overlay from previous updated instance if it looks clean
         init_overlay()
@@ -466,20 +690,29 @@ def main() -> None:
           continue
 
         update_failed_count += 1
+        counted = True
+        # ownerfix2pnw (Carbon review): cleared only here, after the pre-check set_params() above, so the last
+        # pass's local failure cannot reach the Offroad_ConnectivityNeeded branch there (it blocks onroad)
+        updater.local_failure = False
 
         # check for update
         params.put("UpdaterState", "checking...", block=True)
         updater.check_for_update()
 
         # download update
-        last_fetch = params.get("UpdaterLastFetchTime")
-        timed_out = last_fetch is None or (datetime.datetime.now(datetime.UTC).replace(tzinfo=None) - last_fetch > datetime.timedelta(days=3))
+        # updatemetered2pnw: code updates go over ANY link, metered included (driver directive 2026-07-11,
+        # reaffirmed 2026-09-13). Stock skipped the automatic fetch whenever NetworkMetered was set and the
+        # last fetch was under 3 days old, so on its metered Starlink the truck sat on stale code for up to
+        # 3 days unless someone sent a SIGHUP. The metered gate is for drive-data uploads only (system/loggerd/uploader.py).
         user_requested_fetch = wait_helper.user_request == UserRequest.FETCH
-        if params.get_bool("NetworkMetered") and not timed_out and not user_requested_fetch:
-          cloudlog.info("skipping fetch, connection metered")
-        elif wait_helper.user_request == UserRequest.CHECK:
+        if wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
         else:
+          # Rule 2: say which link the fetch is spending, on every fetch, so "metered" is never a guess.
+          network_type = HARDWARE.get_network_type()
+          cloudlog.event("updated: fetching update", metered=params.get_bool("NetworkMetered"),
+                         network_type=NETWORK_TYPE_NAMES.get(network_type, network_type), user_requested=user_requested_fetch)
+          fetch_started = True
           updater.fetch_update()
           write_time_to_param(params, "UpdaterLastFetchTime")
         update_failed_count = 0
@@ -491,11 +724,31 @@ def main() -> None:
           returncode=e.returncode
         )
         exception = f"command failed: {e.cmd}\n{e.output}"
-        OVERLAY_INIT.unlink(missing_ok=True)
+        if not counted:
+          update_failed_count += 1
+          updater.local_failure = True
+        # keepstaged2pnw: stock unlinked OVERLAY_INIT on EVERY failure, so the next pass's init_overlay() ran
+        # `rm -rf STAGING_ROOT`, deleting a finalized update that was waiting for the next reboot, and the device
+        # downloaded the git pack, the LFS objects and any AGNOS image again. `git ls-remote` fails when the link
+        # is offline or behind a captive portal. It is a read-only remote query that only check_for_update() runs,
+        # before fetch_update() writes anything, so the overlay and the finalized update are kept. Every other
+        # failure invalidates as stock: init_overlay, a `git config`/`rev-parse` error (a broken overlay, which the
+        # rebuild heals) and anything in fetch, AGNOS or finalize, where the overlay may be half-written. Keeping
+        # cannot mark a partial update consistent: only a completed finalize_update() creates .overlay_consistent,
+        # and fetch_update() removes it before it writes anything.
+        if e.cmd[:2] == ["git", "ls-remote"]:
+          cloudlog.event("updated: kept staged update after a check failure", cmd=e.cmd)
+        else:
+          cloudlog.event("updated: invalidated overlay after update failure", cmd=e.cmd, fetch_started=fetch_started)
+          invalidate_overlay()
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
-        OVERLAY_INIT.unlink(missing_ok=True)
+        if not counted:
+          update_failed_count += 1
+          updater.local_failure = True
+        cloudlog.event("updated: invalidated overlay after update failure", cmd=None, fetch_started=fetch_started)
+        invalidate_overlay()
 
       try:
         params.put("UpdaterState", "idle", block=True)
@@ -505,8 +758,26 @@ def main() -> None:
         cloudlog.exception("uncaught updated exception while setting params, shouldn't happen")
 
       # infrequent attempts if we successfully updated recently
+      # updatebackoff2pnw: a fetch that dies mid-download unlinks OVERLAY_INIT, so the next pass wipes the
+      # staging overlay and re-downloads the git pack, every changed LFS object and any AGNOS image. Retrying
+      # that at a flat 5 min is up to 288 full downloads a day on a metered link. Consecutive failed FETCHES
+      # back off 5, 10, 20, 40, 80 min, capped at the normal 1.5 h interval, so a failing device never polls
+      # less often than a healthy one. A pass that failed before fetching (offline: `git ls-remote` raised)
+      # downloaded nothing and keeps the 5 min retry, so returning connectivity is noticed quickly; it leaves
+      # the backoff level alone. Any successful pass resets it. SIGHUP still wakes this sleep immediately.
+      prev_failed_fetch_count = failed_fetch_count
+      if update_failed_count == 0:
+        failed_fetch_count = 0
+        wait = 1.5*60*60
+      elif fetch_started:
+        failed_fetch_count += 1
+        wait = min(5*60 * 2**(failed_fetch_count - 1), 1.5*60*60)
+      else:
+        wait = 5*60
+      if failed_fetch_count != prev_failed_fetch_count:
+        cloudlog.event("updated: fetch retry backoff", failed_fetches=failed_fetch_count, retry_in_s=wait)
       wait_helper.user_request = UserRequest.NONE
-      wait_helper.sleep(5*60 if update_failed_count > 0 else 1.5*60*60)
+      wait_helper.sleep(wait)
 
 
 if __name__ == "__main__":

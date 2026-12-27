@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <ctime>
 #include <functional>
@@ -68,13 +69,16 @@ public:
   void set_fan_speed(uint16_t fan_speed);
   uint16_t get_fan_speed();
   void set_ir_pwr(uint16_t ir_pwr);
+  // madsheartbeat2pnw: set by get_state() when the panda answers 0xd2 with another number of bytes than this build's
+  // health_t: its firmware is not this revision. A comms error leaves it false.
+  std::atomic<bool> health_packet_mismatch = false;
   std::optional<health_t> get_state();
   std::optional<can_health_t> get_can_state(uint16_t can_number);
   void set_loopback(bool loopback);
   std::optional<std::vector<uint8_t>> get_firmware_version();
   bool up_to_date();
   void set_power_saving(bool power_saving);
-  void send_heartbeat(bool engaged);
+  void send_heartbeat(bool engaged, bool engaged_mads);
   void set_can_fd_auto(uint16_t bus, bool enabled);
   void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
   bool can_receive(std::vector<can_frame>& out_vec);

@@ -118,8 +118,7 @@ int params_put(ParamsHandle *handle, const char *key, const char *value, size_t 
     if (block) {
       return handle->params.put(key, value, size);
     }
-    handle->params.putNonBlocking(key, std::string(value, size));
-    return 0;
+    return handle->params.putNonBlocking(key, std::string(value, size));
   });
 }
 
@@ -128,8 +127,7 @@ int params_put_bool(ParamsHandle *handle, const char *key, bool value, bool bloc
     if (block) {
       return handle->params.putBool(key, value);
     }
-    handle->params.putBoolNonBlocking(key, value);
-    return 0;
+    return handle->params.putBoolNonBlocking(key, value);
   });
 }
 

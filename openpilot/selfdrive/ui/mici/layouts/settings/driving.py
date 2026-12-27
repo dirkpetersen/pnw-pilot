@@ -19,6 +19,8 @@ class DrivingLayoutMici(NavScroller):
                                                                "Aggressive follows closer, with firmer gas and braking.\n" +
                                                                "Relaxed follows at the same distance as Standard, with gentler acceleration.\n" +
                                                                "Use the steering wheel distance button on supported cars.")
+    self._experimental_btn = BigParamControl("experimental mode", "ExperimentalMode",
+                                             description="Let the driving model control gas and brakes.")
     self._initial_cruise_speed = InitialCruiseSpeedButton()
     self._initial_cruise_speed.set_visible(lambda: ui_state.CP is not None and ui_state.has_longitudinal_control and not ui_state.CP.pcmCruise)
     ldw_toggle = BigParamControl("lane departure warnings", "IsLdwEnabled",
@@ -31,6 +33,7 @@ class DrivingLayoutMici(NavScroller):
 
     self._scroller.add_widgets([
       self._personality_toggle,
+      self._experimental_btn,
       self._initial_cruise_speed,
       always_on_dm_toggle,
       ldw_toggle,
@@ -39,6 +42,7 @@ class DrivingLayoutMici(NavScroller):
 
     # Toggle lists
     self._refresh_toggles = (
+      ("ExperimentalMode", self._experimental_btn),
       ("IsLdwEnabled", ldw_toggle),
       ("AlwaysOnDM", always_on_dm_toggle),
       ("OpenpilotEnabledToggle", enable_openpilot),
@@ -72,6 +76,9 @@ class DrivingLayoutMici(NavScroller):
 
     if ui_state.CP is not None:
       self._personality_toggle.set_visible(ui_state.has_longitudinal_control)
+      self._experimental_btn.set_visible(ui_state.has_longitudinal_control)
+      if not ui_state.has_longitudinal_control:
+        ui_state.params.remove("ExperimentalMode")
 
     # Refresh toggles from params to mirror external changes
     for key, item in self._refresh_toggles:

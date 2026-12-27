@@ -8,6 +8,7 @@ from setproctitle import getproctitle
 
 from openpilot.common.utils import MovingAverage
 from openpilot.common.hardware import PC
+from openpilot.common.swaglog import cloudlog
 
 
 # time step for each process
@@ -35,7 +36,12 @@ def drop_realtime() -> None:
 
 def set_core_affinity(cores: list[int]) -> None:
   if sys.platform == 'linux' and not PC:
-    os.sched_setaffinity(0, cores)
+    # pnw: cores 4-7 can be OFFLINE (power save). Pinning to only offline cores raises EINVAL, which crash-looped
+    # dmonitoringmodeld (core 7). The process keeps the cores it has; that costs latency, dying costs the drive.
+    try:
+      os.sched_setaffinity(0, cores)
+    except OSError:
+      cloudlog.exception(f"set_core_affinity({cores}) failed, {getproctitle()} stays on cores {sorted(os.sched_getaffinity(0))}")
 
 
 def config_realtime_process(cores: int | list[int], priority: int) -> None:

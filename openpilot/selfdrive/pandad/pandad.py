@@ -5,13 +5,44 @@ import usb1
 import time
 import signal
 import subprocess
+import threading
+from pathlib import Path
 
 from panda import Panda, PandaDFU, PandaProtocolMismatch, FW_PATH
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
-from openpilot.common.hardware import HARDWARE
+from openpilot.common.hardware import AGNOS, HARDWARE
 from openpilot.common.swaglog import cloudlog
 
+
+PANDA_USB_VIDS = ("0483", "3801", "bbaa")  # STM32 DFU, panda, old panda
+
+def open_panda_usb_nodes(sys_dir: str = "/sys/bus/usb/devices", dev_dir: str = "/dev/bus/usb") -> None:
+  """agnos20pnw: AGNOS 20 has no udev. A USB node is root only until uevent-helper.service runs, after multi-user.target,
+  and we can start before that. The panda listing skips a panda it cannot open, and pandad looks for new pandas only with
+  the ignition off, so the Tesla's aux panda would be missing for the whole drive."""
+  for path in Path(sys_dir).glob("*/idVendor"):
+    try:
+      vid, bus, dev = ((path.parent / f).read_text().strip() for f in ("idVendor", "busnum", "devnum"))
+      node = f"{dev_dir}/{int(bus):03d}/{int(dev):03d}"
+    except (OSError, ValueError):
+      continue  # unplugged while we read it
+    if vid in PANDA_USB_VIDS and not os.access(node, os.R_OK | os.W_OK):
+      rc = subprocess.run(["sudo", "chmod", "664", node], check=False).returncode  # comma is in group root
+      if os.access(node, os.R_OK | os.W_OK):
+        cloudlog.warning(f"panda USB node {node} ({vid}) was not accessible yet, opened it")
+      else:
+        cloudlog.error(f"panda USB node {node} ({vid}) is not accessible after chmod (rc={rc}), this panda will be missing")
+
+def keep_panda_usb_nodes_open() -> None:
+  """agnos20pnw: a panda gets a new, closed USB node at each reset. Panda.reconnect() waits for it without an end, and so does
+  ./pandad when it connects, so somebody else must open it."""
+  while True:
+    try:
+      open_panda_usb_nodes()
+    except Exception:
+      cloudlog.exception("opening the panda USB nodes failed, trying again")
+    time.sleep(1)
 
 def get_expected_signature(panda: Panda) -> bytes:
   fn = os.path.join(FW_PATH, panda.get_mcu_type().config.app_fn)
@@ -83,6 +114,9 @@ def main() -> None:
   params = Params()
   no_internal_panda_count = 0
 
+  if AGNOS:
+    threading.Thread(target=keep_panda_usb_nodes_open, daemon=True).start()
+
   while not do_exit:
     try:
       count += 1
@@ -98,6 +132,9 @@ def main() -> None:
           HARDWARE.reset_internal_panda()
         time.sleep(3)  # wait to come back up
 
+      if AGNOS:
+        open_panda_usb_nodes()
+
       # Flash all Pandas in DFU mode
       dfu_serials = PandaDFU.list()
       if len(dfu_serials) > 0:
@@ -105,6 +142,8 @@ def main() -> None:
           cloudlog.info(f"Panda in DFU mode found, flashing recovery {serial}")
           PandaDFU(serial).recover()
         time.sleep(1)
+        if AGNOS:
+          open_panda_usb_nodes()  # they enumerated again
 
       panda_serials = Panda.list()
       if len(panda_serials) == 0:

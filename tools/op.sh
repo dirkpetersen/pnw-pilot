@@ -74,7 +74,7 @@ function op_get_openpilot_dir() {
 function op_install_post_commit() {
   op_get_openpilot_dir
   # TODO: Remove after the Git LFS transition; discard stock hooks before wrapping post-commit.
-  (cd "$OPENPILOT_ROOT" && ./lfs.py install)
+  (cd "$OPENPILOT_ROOT" && ./tools/lfs.sh install)
   if [[ ! -d "$OPENPILOT_ROOT/.git/hooks/post-commit.d" ]]; then
     mkdir "$OPENPILOT_ROOT/.git/hooks/post-commit.d"
     mv "$OPENPILOT_ROOT/.git/hooks/post-commit" "$OPENPILOT_ROOT/.git/hooks/post-commit.d" 2>/dev/null || true
@@ -105,15 +105,12 @@ function op_check_git() {
   fi
 
   echo "Checking for LFS client..."
-  local lfs_client
-  lfs_client="$(git -C "$OPENPILOT_ROOT" rev-parse --path-format=absolute --git-common-dir)/lfs.py"
   if [[ -z "$(git -C "$OPENPILOT_ROOT" ls-files ':(attr:filter=lfs)')" ]]; then
     echo -e " ↳ [${GREEN}✔${NC}] no LFS files in this checkout."
-  elif cmp -s "$OPENPILOT_ROOT/lfs.py" "$lfs_client" &&
-       [[ "$(git -C "$OPENPILOT_ROOT" config --get filter.lfs.process)" == '"$(git rev-parse --git-common-dir)/lfs.py" filter-process' ]]; then
-    echo -e " ↳ [${GREEN}✔${NC}] LFS client installed."
+  elif command -v git-lfs > /dev/null || [[ -x /usr/local/venv/bin/git-lfs ]]; then
+    echo -e " ↳ [${GREEN}✔${NC}] git-lfs found."
   else
-    echo -e " ↳ [${RED}✗${NC}] LFS client missing or outdated! Run 'op setup'"
+    echo -e " ↳ [${RED}✗${NC}] git-lfs not found! Install it"
     return 1
   fi
 
@@ -122,7 +119,7 @@ function op_check_git() {
   if [[ -s "$model" && -r "$model" ]] && ! grep -aq '^version https://git-lfs.github.com/spec/v1$' "$model"; then
     echo -e " ↳ [${GREEN}✔${NC}] LFS files found."
   else
-    echo -e " ↳ [${RED}✗${NC}] LFS files not found! Run './lfs.py pull'"
+    echo -e " ↳ [${RED}✗${NC}] LFS files not found! Run './tools/lfs.sh pull'"
     return 1
   fi
 

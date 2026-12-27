@@ -57,6 +57,11 @@ testing = [
   "ty",         # type checking
   "ruff",       # linting
   "codespell",  # spellcheck
+
+  # upstream dropped pytest for tools/test_runner.py, our own tests need it
+  "pytest",
+  "pytest-mock",
+  "pytest-xdist",
 ]
 
 tools = [
@@ -104,6 +109,17 @@ dev-mode-dirs = [".", "msgq_repo"]
 [tool.hatch.metadata]
 allow-direct-references = true
 
+[tool.pytest.ini_options]
+minversion = "9.0"  # the subtests fixture is built in
+addopts = "-Werror --strict-config --strict-markers --durations=10 -n auto --dist=loadgroup"
+python_files = "test_*.py"
+markers = [
+  "tici: tests that are only meant to run on the comma device",
+]
+testpaths = [
+  "openpilot",
+]
+
 [tool.codespell]
 quiet-level = 3
 # if you've got a short variable name that's getting flagged, add it here
@@ -135,6 +151,7 @@ lint.ignore = [
   "UP007",  # this doesn't play nice with raylib atm
   "RUF001", "RUF005", "RUF010", "RUF012", "RUF015", "RUF046",
   "PLW0108", "PLW0603", "PLW1510", "PLW1641", "PLW2901",
+  "C408", "RUF007", "RUF021", "RUF059", "PLC0207",  # port0113: style only, our proven code is not edited for them
 ]
 line-length = 160
 lint.flake8-implicit-str-concat.allow-multiline = false

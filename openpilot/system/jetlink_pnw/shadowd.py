@@ -1,0 +1,300 @@
+"""jetlink2pnw: jetlink_shadowd sends modeld's frames to the big model on the computer and logs what it would have done.
+
+It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py). It is its own process,
+so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
+import os
+import time
+from types import SimpleNamespace
+
+import capnp
+import numpy as np
+
+from openpilot.cereal import log, messaging
+from openpilot.common.hardware import PC
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
+from openpilot.selfdrive.modeld.constants import Meta, Plan
+from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
+
+RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
+RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
+LOG_EVERY = 4       # answers: 5 Hz
+CORE = 5            # a fast one, and no real-time process may have it: the UI must stay on core 0, upstream's is here at FIFO 53 (test_nothing_real_time...)
+SLOW_CORES = {0, 1, 2, 3}   # else. Never modeld's 7, the 6 of camerad, plannerd and radard, or the 4 of the car's 100 Hz loop
+CORE_EVERY = 60     # answers, 3 s
+FRAME_MS = 50.0
+FRAME_TIMEOUT_MS = 1000
+# For one frame, send and answer. Jetlink's 0.2 s is for a model that drives. A computer that was idle for some seconds takes 0.2 to 1.4 s for its
+# first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
+ANSWER_S = 2.0
+NO_FRAMES = "no frames, modeld is too late or gave up"
+
+
+def confidence(meta: np.ndarray) -> float:
+  """The confidence ball's value, from the big model's parsed `meta`. NaN: not known."""
+  brake, steer = meta[Meta.BRAKE_DISENGAGE].tolist(), meta[Meta.STEER_OVERRIDE].tolist()
+  value = model_confidence(SimpleNamespace(brakeDisengageProbs=brake, steerOverrideProbs=steer))
+  return float("nan") if value is None else value
+
+
+class Shadow:
+  """The big model on one link."""
+  def __init__(self, client, spec, face):
+    self.client, self.spec, self.face = client, spec, face
+    self.parser = face.parser()
+    self.packed = np.zeros(spec.packed_nelem, np.float32)
+    self.inputs = {k: self.packed[at].reshape(shape) for k, (at, shape) in spec.packed_layout.items()}
+    for name in spec.extra_inputs or ():
+      self.inputs[name][:] = spec.input_values[name]
+    self.prev_desire = np.zeros(face.desire_len, np.float32)
+    from openpilot.selfdrive.modeld.modeld import check_meta_slices   # here as in jetlink's stock.py: `face` has loaded it already
+    self.knows_confidence = True
+    try:
+      check_meta_slices(spec.output_slices)
+      at = spec.output_slices["meta"]
+      if not 0 <= at.start < at.stop <= spec.output_nelem:   # numpy cuts a slice past the end without an error
+        raise RuntimeError(f"meta is {at} of {spec.output_nelem} values")
+    except (RuntimeError, TypeError) as e:   # TypeError: a slice without a start or an end
+      self.knows_confidence = False
+      cloudlog.error(f"jlball2pnw: the big model's confidence is not known on this link, its outputs are not as expected: {e}")
+    self.prev_action = log.ModelDataV2.Action()
+    self.last_id: int | None = None
+    self.seen: dict = {}   # of the last frame, for the log
+    self.history = self.missed = self.late = self.bad = 0
+    self.path = True     # put the path into the log
+    self.choosing = False   # jlswitch2pnw: modeld chooses between the models, it needs every answer
+    self.rates: list[float] = []   # customReserved7.path
+    self.longest = 0.0   # round trip in ms, since the last message that was logged
+
+  def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
+    """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
+    from jetlink.protocol import NotFinite
+    msg = messaging.new_message("customReserved15", valid=True)
+    self.seen = {"frameId": f.frameId, "timestampEof": f.timestampEof, "modeldSkipped": f.skipped,
+                 "smallCurvature": f.smallCurvature, "smallAcceleration": f.smallAcceleration}
+    msg.customReserved15 = self.seen
+    out = msg.customReserved15
+    gap = max(0, f.frameId - self.last_id - 1) if self.last_id is not None else 0
+    restarted = self.last_id is not None and f.frameId <= self.last_id   # camerad counts from 0 again
+    self.last_id = f.frameId
+    self.missed += gap
+    if gap >= RESET_GAP or restarted:
+      self.history = 0
+
+    desire = np.array(f.desire, np.float32)
+    # the edge against the last frame that got here, so a dropped frame does not lose a lane change
+    self.inputs["desire"][:] = np.where(desire - self.prev_desire > .99, desire, 0)
+    self.prev_desire[:] = desire
+    self.inputs["traffic_convention"][:] = list(f.trafficConvention)
+    self.inputs["action_t"][:] = list(f.actionT)
+    if self.history == 0:
+      self.prev_action = log.ModelDataV2.Action()
+    if np.isfinite(f.steeredCurvature):   # as modeld for the small model. At a standstill this is the answer: turned wheels are no difference
+      self.prev_action.desiredCurvature = f.steeredCurvature
+    raw, start = None, time.perf_counter()
+    try:
+      raw = self.client.infer(f.frame, self.packed, f.frameId, reset=self.history == 0)
+    except NotFinite:
+      pass   # counted below
+    finally:
+      out.roundTripMs = (time.perf_counter() - start) * 1e3
+      out.serverMs = self.client.last_timings[2] / 1e3
+      self.late += out.roundTripMs > FRAME_MS
+      self.longest = max(self.longest, out.roundTripMs)
+    if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
+      self.history += 1
+    else:
+      out.dropReason = "not finite"
+      self.history = 0
+      self.bad += 1
+    msg.logMonoTime = time.monotonic_ns()   # the answer is complete now
+    out.history = self.history
+    out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
+    return msg
+
+  def read(self, out, raw, f) -> bool:
+    """The model's answer into `out`, or False when it is not finite."""
+    outputs = self.parser.parse_outputs({k: raw[np.newaxis, v] for k, v in self.spec.output_slices.items()})
+    action = self.face.get_action_from_model(outputs, self.prev_action, f.actionT[0], f.actionT[1], f.vEgo)
+    plan = outputs["plan"][0]
+    if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, plan.sum()]).all():
+      return False
+    self.prev_action = action   # smoothed over: one that is not finite would stay for good
+    self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
+    out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
+    out.bigShouldStop = action.shouldStop
+    if "action" in outputs:   # as get_action_from_model(). Else it stays NaN, and there is no start by the small model
+      out.bigAccelerationRaw = float(outputs["action"][0, 1])
+    if self.knows_confidence:   # else it stays NaN
+      out.bigConfidence = confidence(outputs["meta"][0])
+    if self.path:
+      out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
+    return True
+
+
+def cores(wanted: set[int] | None = None) -> set[int]:
+  """Those that any thread of this process may use, after they all got `wanted`."""
+  found = set()
+  for thread in map(int, os.listdir("/proc/self/task")):
+    try:
+      if wanted:
+        os.sched_setaffinity(thread, wanted)
+      found |= os.sched_getaffinity(thread)
+    except ProcessLookupError:
+      pass   # this thread has just ended
+  return found
+
+
+slow: str | None = None   # why it is not on CORE, for the settings row. None: not tried yet
+
+
+def take_core() -> None:
+  """All threads on CORE. It can be offline at the start, and when it goes offline the kernel gives them every core, so this is checked again and
+  again. Logged at each change."""
+  global slow
+  if PC:
+    return
+  why = ""
+  try:
+    if cores() != {CORE} and cores({CORE}) != {CORE}:
+      why = "it does not take effect"
+  except OSError as e:
+    why = str(e)
+  if why:
+    try:
+      why += f", it is on {sorted(cores(SLOW_CORES))}"
+    except OSError as e:
+      why += f", and cores {sorted(SLOW_CORES)} neither: {e}"
+  if why != slow:
+    slow = why
+    if why:
+      cloudlog.error(f"jetlink: core {CORE} cannot be used by jetlink_shadowd: {why}. More answers will be late")
+    else:
+      cloudlog.warning(f"jetlink: jetlink_shadowd and its USB reader are on core {CORE}")
+
+
+def keep_the_reader_down() -> None:
+  """Jetlink's USB reader thread gives itself SCHED_FIFO 51 on every core, made for a model that drives. That is above dmonitoringmodeld
+  (5) and equal to plannerd. Here it keeps this process's cores and no real-time priority: a late answer only makes the log worse."""
+  from jetlink.transport import ffs, priority
+  ffs.widen_affinity = priority.widen_affinity = lambda: None
+  ffs.FfsTransport._raise_reader_priority = lambda self: None
+
+
+def serve(shadow: Shadow, sock, pm) -> None:
+  """Until the link is done, which is logged and raises."""
+  from jetlink.transport.base import LinkError
+  try:
+    answer(shadow, sock, pm)
+  except LinkError as e:
+    lost = messaging.new_message("customReserved15", valid=True)
+    lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
+                             "bad": shadow.bad, "maxRoundTripMs": shadow.longest}
+    send(shadow, pm, lost)
+    raise
+
+
+def send(shadow: Shadow, pm, msg) -> None:
+  """To modeld first, when it chooses."""
+  if shadow.choosing:
+    both = messaging.new_message(ANSWERS, valid=True)
+    both.logMonoTime = msg.logMonoTime   # when the answer was complete
+    both.customReserved7.answer = msg.customReserved15
+    both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
+    pm.send(ANSWERS, both)
+  pm.send("customReserved15", msg)
+
+
+def answer(shadow: Shadow, sock, pm) -> None:
+  params = Params()   # jlswitch2pnw
+  drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
+  every = shadow.choosing = drives or test
+  practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
+  answers, said, silent = 0, None, False
+  while True:
+    dat = sock.receive()
+    if dat is None:
+      # modeld copies nothing: stopped, always late, or it gave up. Find a dead link now, not at its next frame
+      take_core()
+      J.beat(NO_FRAMES)
+      if not silent:
+        cloudlog.warning("jetlink: no frames from modeld")
+      silent = True
+      shadow.client.ping(timeout=2.0)
+      J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
+      continue
+    shadow.path = not every or answers % LOG_EVERY == 0
+    with log.Event.from_bytes(dat) as event:
+      msg = shadow.run(event.customReserved16)
+    silent = False
+    r = msg.customReserved15
+    if every or answers % LOG_EVERY == 0 or r.dropReason != said:
+      if practice is None or practice.apply(r):
+        send(shadow, pm, msg)
+      said, shadow.longest = r.dropReason, 0.0
+    if answers % CORE_EVERY == 0:
+      take_core()
+    answers += 1
+    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
+           (f"; not on core {CORE}: {slow}" if slow else ""))
+
+
+def run() -> None:
+  J.READY.unlink(missing_ok=True)   # a killed one leaves it
+  take_core()
+  keep_the_reader_down()
+  from jetlink.comma import lending
+  from jetlink.openpilot.link import Link, open_link
+  from jetlink.openpilot.parts import for_this_process
+  op = J.adapter()
+  parts = for_this_process(op)
+  link = Link(op.log, name="shadow")
+  face = op.model_face()
+  sock = messaging.sub_sock("customReserved16", conflate=True, timeout=FRAME_TIMEOUT_MS)
+  pm = messaging.PubMaster([ANSWERS, "customReserved15"])
+  parts.progress.clear()
+  delay, said, told = RETRY_MIN_S, None, False
+  try:
+    while True:
+      up = None
+      take_core()
+      try:
+        client, spec = open_link(parts, link)
+        client.deadline = ANSWER_S
+        take_core()   # the USB reader is there now
+        shadow = Shadow(client, spec, face)
+        messaging.drain_sock_raw(sock)   # a frame from before the link came up: modeld sends none until the beat below
+        parts.progress.clear()   # the reason of the last failure
+        if not told:
+          told = True
+          cloudlog.warning("jetlink: the shadow model runs")
+        J.beat("the big model is ready, no frame yet")
+        up = time.monotonic()
+        serve(shadow, sock, pm)
+      except Exception as e:
+        J.READY.unlink(missing_ok=True)
+        link.close()
+        if link.loan is not None and lending.hung_up(link.loan.conn):   # jetlinkd is gone: borrow from the new one, not on a dead loan
+          link.loan.close()
+          link.loan = None
+        if up is not None and time.monotonic() - up > RETRY_MAX_S:   # it worked: not the same trouble again
+          delay, said, told = RETRY_MIN_S, None, False
+        if said != str(e):   # each reason once: this can go on for the whole drive
+          said = str(e)
+          cloudlog.warning(f"jetlink: no shadow model ({type(e).__name__}: {e}), trying again every {RETRY_MIN_S:.0f} to {RETRY_MAX_S:.0f} s")
+        parts.progress.report("failed", 0.0, said[:120])   # the settings row, each time: open_link() writes there too
+        time.sleep(max(delay, getattr(e, "retry_after", 0)))
+        delay = min(delay * 2, RETRY_MAX_S)
+  finally:
+    try:
+      J.READY.unlink(missing_ok=True)   # first: the close can take seconds, and modeld would go on copying
+      link.close()
+    finally:
+      if link.loan is not None:
+        link.loan.close()   # link.close() keeps it, and this process may wait a minute before it ends
+
+
+def main() -> None:
+  J.retry_slowly(run, "jetlink_shadowd")

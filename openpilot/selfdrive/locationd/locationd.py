@@ -31,6 +31,10 @@ POSENET_STD_HIST_HALF = 20
 CAM_ODO_POSE_DELAY = 0.1 # dependent on the vision model context frames and temporal frequency (current model is 5 fps with 2 context frames)
 CAM_ODO_ROT_STD_MULT = 10
 CAM_ODO_TRANS_STD_MULT = 4
+# locreset2pnw: after a non-finite reset the filter restarts from zeros. deviceMotion stays invalid (valid and inputsOK
+# False) until this many cameraOdometry observations were accepted again (20 Hz -> 5 s), so no consumer reads the
+# zeroed state as a real pose.
+RESET_RECOVERY_CAMODO_OBS = 100
 
 
 def calculate_invalid_input_decay(invalid_limit, recovery_time, frequency):
@@ -65,6 +69,7 @@ class LocationEstimator:
     obs_kinds = [ObservationKind.PHONE_ACCEL, ObservationKind.PHONE_GYRO, ObservationKind.CAMERA_ODO_ROTATION, ObservationKind.CAMERA_ODO_TRANSLATION]
     self.observations = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
     self.observation_errors = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
+    self.reset_recovery_left = 0  # locreset2pnw: cameraOdometry observations still needed after a non-finite reset
 
   def reset(self, t: float | None, x_initial: np.ndarray = PoseKalman.initial_x, P_initial: np.ndarray = PoseKalman.initial_P):
     self.kf.init_state(x_initial, covs=P_initial, filter_time=t)
@@ -73,15 +78,17 @@ class LocationEstimator:
     # some segments have two IMUs, ignore the second one
     return source != log.SensorEventData.SensorSource.bmx055
 
-  def _validate_sensor_time(self, sensor_time: float, t: float):
+  def _validate_sensor_time(self, sensor_time: float, t: float,
+                            max_ahead: float = MAX_SENSOR_TIME_DIFF, max_behind: float = MAX_SENSOR_TIME_DIFF):
     # ignore empty readings
     if sensor_time == 0:
+      cloudlog.warning("Reading ignored, timestamp is zero")
       return False
 
     # sensor time and log time should be close
-    sensor_time_invalid = abs(sensor_time - t) > MAX_SENSOR_TIME_DIFF
+    sensor_time_invalid = (sensor_time - t) > max_ahead or (t - sensor_time) > max_behind
     if sensor_time_invalid:
-      cloudlog.warning("Sensor reading ignored, sensor timestamp more than 100ms off from log time")
+      cloudlog.warning(f"Reading ignored, timestamp {sensor_time - t:+.3f} s off from log time")
     return not sensor_time_invalid
 
   def _validate_timestamp(self, t: float):
@@ -91,14 +98,16 @@ class LocationEstimator:
       cloudlog.warning("Observation timestamp is older than the max rewind threshold of the filter")
     return not invalid
 
-  def _finite_check(self, t: float, new_x: np.ndarray, new_P: np.ndarray):
+  def _finite_check(self, t: float, new_x: np.ndarray, new_P: np.ndarray) -> bool:
+    """True if the state is finite. Else resets the filter, holds deviceMotion invalid, and returns False."""
     all_finite = np.isfinite(new_x).all() and np.isfinite(new_P).all()
     if not all_finite:
-      cloudlog.error("Non-finite values detected, kalman reset")
+      cloudlog.error(f"Non-finite values detected, kalman reset; deviceMotion invalid for the next {RESET_RECOVERY_CAMODO_OBS} cameraOdometry")
       self.reset(t)
+      self.reset_recovery_left = RESET_RECOVERY_CAMODO_OBS
+    return bool(all_finite)
 
   def handle_log(self, t: float, which: str, msg: capnp._DynamicStructReader) -> HandleLogResult:
-    new_x, new_P = None, None
     if which == "accelerometer" and msg.which() == "acceleration":
       sensor_time = msg.timestamp * 1e-9
 
@@ -110,12 +119,13 @@ class LocationEstimator:
 
       v = msg.acceleration.v
       meas = np.array([-v[2], -v[1], -v[0]])
-      if np.linalg.norm(meas) >= ACCEL_SANITY_CHECK:
+      # locreset2pnw: NaN compares False, so the norm check alone lets it into the filter
+      if not np.isfinite(meas).all() or np.linalg.norm(meas) >= ACCEL_SANITY_CHECK:
         return HandleLogResult.INPUT_INVALID
 
       acc_res = self.kf.predict_and_observe(sensor_time, ObservationKind.PHONE_ACCEL, meas)
       if acc_res is not None:
-        _, new_x, _, new_P, _, _, (acc_err,), _, _ = acc_res
+        _, _, _, _, _, _, (acc_err,), _, _ = acc_res
         self.observation_errors[ObservationKind.PHONE_ACCEL] = np.array(acc_err)
         self.observations[ObservationKind.PHONE_ACCEL] = meas
 
@@ -130,6 +140,8 @@ class LocationEstimator:
 
       v = msg.gyroUncalibrated.v
       meas = np.array([-v[2], -v[1], -v[0]])
+      if not np.isfinite(meas).all():  # locreset2pnw
+        return HandleLogResult.INPUT_INVALID
 
       gyro_bias = self.kf.x[States.GYRO_BIAS]
       gyro_camodo_yawrate_err = np.abs((meas[2] - gyro_bias[2]) - self.camodo_yawrate_distribution[0])
@@ -141,7 +153,7 @@ class LocationEstimator:
 
       gyro_res = self.kf.predict_and_observe(sensor_time, ObservationKind.PHONE_GYRO, meas)
       if gyro_res is not None:
-        _, new_x, _, new_P, _, _, (gyro_err,), _, _ = gyro_res
+        _, _, _, _, _, _, (gyro_err,), _, _ = gyro_res
         self.observation_errors[ObservationKind.PHONE_GYRO] = np.array(gyro_err)
         self.observations[ObservationKind.PHONE_GYRO] = meas
 
@@ -159,8 +171,12 @@ class LocationEstimator:
 
     elif which == "cameraOdometry":
       # camera odometry is delayed depending on the model context frames and temporal frequency
-      t = msg.timestampEof * 1e-9 - CAM_ODO_POSE_DELAY
-      if not self._validate_timestamp(t):
+      # locodo2pnw: the frame timestamp comes from the payload, so check it against log time like the IMU
+      # (zero or future would move the filter clock and lock out every later input)
+      if not self._validate_sensor_time(msg.timestampEof * 1e-9, t, max_ahead=MAX_SENSOR_TIME_DIFF, max_behind=MAX_FILTER_REWIND_TIME):
+        return HandleLogResult.TIMING_INVALID
+      cam_odo_t = msg.timestampEof * 1e-9 - CAM_ODO_POSE_DELAY
+      if not self._validate_timestamp(cam_odo_t):
         return HandleLogResult.TIMING_INVALID
 
       rot_device = np.matmul(self.device_from_calib, np.array(msg.rot))
@@ -171,6 +187,9 @@ class LocationEstimator:
 
       rot_calib_std = np.array(msg.rotStd)
       trans_calib_std = np.array(msg.transStd)
+      # locreset2pnw: NaN passes every comparison below
+      if not all(np.isfinite(a).all() for a in (rot_device, trans_device, rot_calib_std, trans_calib_std)):
+        return HandleLogResult.INPUT_INVALID
 
       if rot_calib_std.min() <= MIN_STD_SANITY_CHECK or trans_calib_std.min() <= MIN_STD_SANITY_CHECK:
         return HandleLogResult.INPUT_INVALID
@@ -190,27 +209,32 @@ class LocationEstimator:
       rot_device_noise = rot_device_std ** 2
       trans_device_noise = trans_device_std ** 2
 
-      cam_odo_rot_res = self.kf.predict_and_observe(t, ObservationKind.CAMERA_ODO_ROTATION, rot_device, np.array([np.diag(rot_device_noise)]))
-      cam_odo_trans_res = self.kf.predict_and_observe(t, ObservationKind.CAMERA_ODO_TRANSLATION, trans_device, np.array([np.diag(trans_device_noise)]))
+      cam_odo_rot_res = self.kf.predict_and_observe(cam_odo_t, ObservationKind.CAMERA_ODO_ROTATION, rot_device, np.array([np.diag(rot_device_noise)]))
+      cam_odo_trans_res = self.kf.predict_and_observe(cam_odo_t, ObservationKind.CAMERA_ODO_TRANSLATION, trans_device, np.array([np.diag(trans_device_noise)]))
       self.camodo_yawrate_distribution =  np.array([rot_device[2], rot_device_std[2]])
       if cam_odo_rot_res is not None:
-        _, new_x, _, new_P, _, _, (cam_odo_rot_err,), _, _ = cam_odo_rot_res
+        _, _, _, _, _, _, (cam_odo_rot_err,), _, _ = cam_odo_rot_res
         self.observation_errors[ObservationKind.CAMERA_ODO_ROTATION] = np.array(cam_odo_rot_err)
         self.observations[ObservationKind.CAMERA_ODO_ROTATION] = rot_device
       if cam_odo_trans_res is not None:
-        _, new_x, _, new_P, _, _, (cam_odo_trans_err,), _, _ = cam_odo_trans_res
+        _, _, _, _, _, _, (cam_odo_trans_err,), _, _ = cam_odo_trans_res
         self.observation_errors[ObservationKind.CAMERA_ODO_TRANSLATION] = np.array(cam_odo_trans_err)
         self.observations[ObservationKind.CAMERA_ODO_TRANSLATION] = trans_device
 
-    if new_x is not None and new_P is not None:
-      self._finite_check(t, new_x, new_P)
+    # locodo2pnw: check the filter state itself after every message (t is log time, never the rewound cam odo time)
+    if not self._finite_check(t, self.kf.x, self.kf.P):
+      return HandleLogResult.INPUT_INVALID
+    if which == "cameraOdometry" and self.reset_recovery_left > 0:
+      self.reset_recovery_left -= 1
+      if self.reset_recovery_left == 0:
+        cloudlog.warning("locationd: filter recovered after a non-finite reset, deviceMotion valid again")
     return HandleLogResult.SUCCESS
 
   def get_msg(self, sensors_valid: bool, inputs_valid: bool, filter_initialized: bool):
     state, cov = self.kf.x, self.kf.P
     std = np.sqrt(np.diag(cov))
     filter_time_valid = bool(np.isfinite(self.kf.t))
-    filter_valid = filter_initialized and filter_time_valid
+    filter_valid = filter_initialized and filter_time_valid and self.reset_recovery_left == 0  # locreset2pnw
 
     orientation_ned, orientation_ned_std = state[States.NED_ORIENTATION], std[States.NED_ORIENTATION]
     velocity_device, velocity_device_std = state[States.DEVICE_VELOCITY], std[States.DEVICE_VELOCITY]
@@ -238,7 +262,7 @@ class LocationEstimator:
     new_mean = np.mean(self.posenet_stds[POSENET_STD_HIST_HALF:])
     std_spike = (new_mean / old_mean) > 4.0 and new_mean > 7.0
 
-    deviceMotion.inputsOK = inputs_valid
+    deviceMotion.inputsOK = inputs_valid and self.reset_recovery_left == 0  # locreset2pnw
     deviceMotion.posenetOK = not std_spike or self.car_speed <= 5.0
     deviceMotion.sensorsOK = sensors_valid
     deviceMotion.timestamp = int(np.nan_to_num(self.kf.t) * 1e9)

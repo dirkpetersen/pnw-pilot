@@ -4,8 +4,9 @@ import math
 import os
 from enum import IntEnum
 from collections.abc import Callable
+from types import SimpleNamespace
 
-from openpilot.cereal import log
+from openpilot.cereal import custom, log
 from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
@@ -19,6 +20,7 @@ AlertStatus = log.SelfdriveState.AlertStatus
 VisualAlert = car.CarControl.HUDControl.VisualAlert
 AudibleAlert = log.SelfdriveState.AudibleAlert
 EventName = log.OnroadEvent.EventName
+TeslaAutopilot = custom.CarStatePnw.TeslaAutopilot  # fsdguard2pnw
 
 
 # Alert priorities
@@ -45,8 +47,35 @@ class ET:
   PERMANENT = 'permanent'
 
 
+# capnpfork2pnw: THE FORK'S OWN EVENTS ARE NOT IN log.capnp. They live in custom.capnp
+# (OnroadEventPnw.EventName) and go out on their own service, onroadEventsPnw -- upstream allocated
+# the log.capnp ordinals they used to occupy (@99-@104), so there they collided on the wire.
+# docs/pnw/CAPNP-FORK-ORDINALS.md.
+#
+# They still share ONE Events object with upstream's events, because they take part in openpilot's
+# own state machine exactly as before: cruiseOffRequested is a NO_ENTRY, madsControlsMismatchLateral
+# an IMMEDIATE_DISABLE that mads_pnw.has_blocking_event() must see. The two enums are both small
+# ints, so each fork event is keyed PNW_EVENT_BASE + its own ordinal. capnp enumerants are UInt16 on
+# the wire, so no upstream EventName can ever reach 1 << 16, and the fork's events keep sorting AFTER
+# every upstream one -- the same relative order they had at @99-@104, which is what decides
+# AlertManager ties.
+PNW_EVENT_BASE = 1 << 16
+EventNamePnw = SimpleNamespace(**{k: PNW_EVENT_BASE + v for k, v in custom.OnroadEventPnw.EventName.schema.enumerants.items()})
+
+
+def is_pnw_event(event_name: int) -> bool:
+  return event_name >= PNW_EVENT_BASE
+
+
 # get event name from enum
 EVENT_NAME = {v: k for k, v in EventName.schema.enumerants.items()}
+_EVENT_NAME_PNW = {v: k for k, v in vars(EventNamePnw).items()}
+if max(EVENT_NAME) >= PNW_EVENT_BASE or set(EVENT_NAME.values()) & set(_EVENT_NAME_PNW.values()):
+  # An upstream name equal to a fork name would make two different events render the same alertType.
+  raise ImportError("capnpfork2pnw: a custom.capnp OnroadEventPnw name collides with log.capnp's EventName -- rename the fork event")
+EVENT_NAME.update(_EVENT_NAME_PNW)
+
+_ONROAD_EVENT_SCHEMA_ID = log.OnroadEvent.schema.node.id
 
 
 class Events:
@@ -94,14 +123,35 @@ class Events:
     return ret
 
   def add_from_msg(self, events):
+    # capnpfork2pnw: log.OnroadEvent only. An OnroadEventPnw's raw ordinal is 0..5, i.e. upstream's
+    # canError..seatbeltNotLatched -- inserting it here would silently become the wrong event.
+    if len(events) and events[0].schema.node.id != _ONROAD_EVENT_SCHEMA_ID:
+      raise TypeError(f"Events.add_from_msg takes log.OnroadEvent, got {events[0].schema.node.displayName}")
     for e in events:
       bisect.insort(self.events, e.name.raw)
 
   def to_msg(self):
+    """This frame's UPSTREAM events, as log.OnroadEvent (the onroadEvents service)."""
     ret = []
     for event_name in self.events:
+      if is_pnw_event(event_name):
+        continue  # published by to_msg_pnw() on onroadEventsPnw
       event = log.OnroadEvent.new_message()
       event.name = event_name
+      for event_type in EVENTS.get(event_name, {}):
+        setattr(event, event_type, True)
+      ret.append(event)
+    return ret
+
+  def to_msg_pnw(self):
+    """capnpfork2pnw: this frame's FORK events, as custom.OnroadEventPnw (the onroadEventsPnw
+    service). to_msg() + to_msg_pnw() together carry every event exactly once."""
+    ret = []
+    for event_name in self.events:
+      if not is_pnw_event(event_name):
+        continue
+      event = custom.OnroadEventPnw.new_message()
+      event.name = event_name - PNW_EVENT_BASE
       for event_type in EVENTS.get(event_name, {}):
         setattr(event, event_type, True)
       ret.append(event)
@@ -360,6 +410,21 @@ def wrong_car_mode_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
   return NoEntryAlert(text)
 
 
+def tesla_autopilot_state(sm: messaging.SubMaster):
+  # fsdguard2pnw: only for a car with PnwVehicle.fsd_guard. A dead or invalid carStatePnw is a missing status, never "unavailable"
+  if not (sm.alive['carStatePnw'] and sm.valid['carStatePnw']):
+    return TeslaAutopilot.missing
+  return sm['carStatePnw'].teslaAutopilot
+
+
+def tesla_fsd_selected_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  # fsdguard2pnw: a missing status blocks too (Rule 2), but says so instead of claiming FSD is selected.
+  # Owner wording shortened by two words: "...to use the comma" is 2204 px, wider than the 1860 px a mid alert line has.
+  if tesla_autopilot_state(sm) == TeslaAutopilot.missing:
+    return NoEntryAlert("Comma cannot check the FSD setting", "Tesla Autopilot status missing")
+  return NoEntryAlert("Unplug comma to use FSD, or select TACC only for comma", "FSD/Autosteer selected")
+
+
 def joystick_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   gb = sm['carControl'].actuators.accel / 4.
   steer = sm['carControl'].actuators.torque
@@ -378,6 +443,8 @@ def longitudinal_maneuver_alert(CP: car.CarParams, CS: car.CarState, sm: messagi
 
 
 def personality_changed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
+  if str(personality).startswith("Gap "):   # fordgap2pnw: the truck's own gap button (selfdrived._truck_gap_alert_step)
+    return NormalPermanentAlert(personality, duration=1.5 if personality[4].isdigit() else 3.0)   # the fault texts are longer
   personality = str(personality).title()
   return NormalPermanentAlert(f"Driving Personality: {personality}", duration=1.5)
 
@@ -513,6 +580,129 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       "Sleep Detected",
       AlertStatus.userPrompt, AlertSize.full,
       Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.prompt, 3.),
+  },
+
+  # greenlight2pnw: always-on green-light ding (detection: ces_pnw/green_light.py — sunnypilot
+  # mechanics + FrogPilot arming/lead rules, see CREDITS.md). ET.PERMANENT so it shows engaged OR
+  # disengaged; Priority.LOW so any real alert wins; AudibleAlert.prompt = the existing single
+  # pleasant chime (no new sound asset). The green background is keyed on this alertType in
+  # selfdrive/ui/onroad/alert_renderer.py. Display/sound only — no control path.
+  EventNamePnw.greenLight: {
+    ET.PERMANENT: Alert(
+      "Light is green",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
+
+  # greenlead2pnw: the sibling ding — the stopped car we were waiting behind pulled away while we
+  # sit at a standstill (driver split request 2026-07-13: greenLight now fires ONLY with no lead;
+  # a lead departing while we already roll raises neither). Same style on purpose: ET.PERMANENT,
+  # Priority.LOW, AudibleAlert.prompt, green banner keyed on the alertType in alert_renderer.py.
+  # Display/sound only — no control path.
+  EventNamePnw.leadDeparting: {
+    ET.PERMANENT: Alert(
+      "Car ahead is leaving",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 3.),
+  },
+
+  # madsop2pnw: MADS is holding lateral alone -- the driver braked, the stock PCM dropped cruise,
+  # openpilot is DISENGAGED (selfdriveState.enabled False, longitudinal stopped) and steering is
+  # still live. A permanent banner because the one thing this feature must never do is steer behind
+  # a UI that says "disengaged". ET.PERMANENT ONLY: it carries no disable/no-entry type, so adding
+  # it after the state machine has run cannot influence engagement. Display only, no control path.
+  # onebutton2pnw: the driver pressed the ACC ON/OFF button while openpilot was steering with cruise
+  # in Standby, i.e. asking for EVERYTHING off. NO_ENTRY is what makes that stick: the truck answers
+  # that press by ENGAGING about half the time (measured -- see
+  # drives/2026-09-07/lightning-onoff-button/), and on a pcmCruise car openpilot would then engage
+  # with it and bring everything back. Refusing entry for a moment lets controlsd's existing
+  # `cruiseState.enabled and not CC.enabled` rule send the cancel, so off actually means off.
+  #
+  # It carries a REAL alert, not a silent one: a NO_ENTRY that says nothing is indistinguishable
+  # from a feature that quietly stopped working, which is the failure mode this whole effort keeps
+  # running into.
+  EventNamePnw.cruiseOffRequested: {
+    # NOT NoEntryAlert. That renders "openpilot Unavailable" with AudibleAlert.refuse -- an error
+    # chime and a red-flavoured banner -- which is what the driver saw when this feature misfired,
+    # and it is wrong even when it fires CORRECTLY: turning a system off on purpose should not be
+    # answered with a rejection noise. Silent, low priority, brief (Gemini review 2026-09-07, E).
+    ET.NO_ENTRY: Alert(
+      "Cruise off",
+      "openpilot off - press SET or RES to turn back on",
+      AlertStatus.normal, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, 2.),
+  },
+
+  # nosetcancel2pnw (owner decision 2026-09-14, "remove it"): engagegoal2pnw's overshoot cancel, which raised this
+  # event, is gone and nothing raises it. No alert types, so even a stray raise cannot disengage, chime or show text.
+  # The entry stays (like stockFcw) because custom.capnp keeps its ordinal reserved (it was log.capnp @104 before
+  # capnpfork2pnw, and old logs carry it) and test_alerts requires every name here.
+  EventNamePnw.madsResumeSetTooHigh: {},
+
+  EventNamePnw.madsLateralOnly: {
+    ET.PERMANENT: Alert(
+      "Steering only",
+      "Cruise is off - openpilot is still steering",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # handsready2pnw: heads-up while openpilot steers a sharp low-speed turn with weak lane lines on a car whose EPS unwinds slowly
+  # (the Lightning in angle mode; drives/2026-10-21/seattle-left-curve-overshoot). selfdrived raises it only while steering is
+  # active and holds it itself (>= 2 s, until the turn ends), so the alert duration is short. ET.WARNING only: no disengage, no
+  # no-entry, no effect on the state machine. One soft prompt chime when it appears (the driver's eyes are on the road at night).
+  EventNamePnw.sharpTurnHands: {
+    ET.WARNING: Alert(
+      "Keep hands ready: sharp turn",
+      "",
+      AlertStatus.userPrompt, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+
+  # wheelweight2pnw: information only. A wheel weight twists the column, which moves the learned angle offset, so curves toward
+  # the weight get less steering (drives/2026-10-26/tesla-i5-olympia-grand-mound). selfdrived raises it once per side per drive,
+  # while steering is active, for WHEEL_WEIGHT_SHOW_S. ET.WARNING only, no sound: no disengage, no state-machine effect.
+  EventNamePnw.wheelWeightLeft: {
+    ET.WARNING: Alert(
+      "Wheel weight detected: left",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # roadedge2pnw: the blinker is on toward a road edge (road_edge_pnw.py), so the AUTO lane change is held off; a nudge
+  # still starts it. Replaces the "Steer Left/Right to Start Lane Change" prompt for that frame. ET.WARNING only.
+  EventNamePnw.laneChangeRoadEdge: {
+    ET.WARNING: Alert(
+      "Road Edge: Steer to Change Lanes",
+      "",
+      AlertStatus.userPrompt, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .1),
+  },
+
+  EventNamePnw.wheelWeightRight: {
+    ET.WARNING: Alert(
+      "Wheel weight detected: right",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
+  # fsdguard2pnw: the Raven may engage only with stock Autosteer/FSD off (TACC only). "Comma or FSD, not both" (owner 2026-11-23).
+  EventNamePnw.teslaFsdSelected: {
+    ET.NO_ENTRY: tesla_fsd_selected_alert,
+  },
+
+  # fsdguard2pnw: the stock system started while the comma is engaged. The panda blocks the stock steering frames, so
+  # openpilot KEEPS steering (dropping it would leave nobody steering). ET.WARNING only: no disengage, tells the driver who drives.
+  EventNamePnw.teslaStockSteering: {
+    ET.WARNING: Alert(
+      "The comma is steering, not FSD",
+      "Stock Autopilot started; its steering is blocked",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
 
   EventName.ldw: {
@@ -883,14 +1073,25 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.SOFT_DISABLE: soft_disable_alert("Process Not Running"),
   },
 
+  # radarvision2pnw (owner 2026-12-20): a faulted radar (e.g. blocked by snow) no longer disengages or blocks engagement.
+  # radard follows vision-only leads while the radar reports the fault (radar_fallback_reasons), so this is information
+  # only: PERMANENT shows it engaged or not and never changes the state machine. No sound: a flapping sensorBlocked
+  # would re-chime on every return. canError keeps its own hard event.
+  # Not raised by selfdrived since 2026-12-20 (owner): the information is shown in the lower-right box only.
   EventName.radarFault: {
-    ET.SOFT_DISABLE: soft_disable_alert("Radar Error: Restart the Car"),
-    ET.NO_ENTRY: NoEntryAlert("Radar Error: Restart the Car"),
+    ET.PERMANENT: Alert(
+      "Radar Blocked: Vision-only Following",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   EventName.radarTempUnavailable: {
-    ET.SOFT_DISABLE: soft_disable_alert("Radar Temporarily Unavailable"),
-    ET.NO_ENTRY: NoEntryAlert("Radar Temporarily Unavailable"),
+    ET.PERMANENT: Alert(
+      "Radar Unavailable: Vision-only Following",
+      "",
+      AlertStatus.normal, AlertSize.small,
+      Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2),
   },
 
   # Every frame from the camera should be processed by the model. If modeld
@@ -934,6 +1135,32 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.NO_ENTRY: NoEntryAlert("Controls Mismatch"),
   },
 
+  # madsheartbeat2pnw: the panda revoked its parallel lateral authority while MADS was still
+  # commanding lateral (its heartbeat_engaged_mads watchdog fired, an rx message went invalid, ...).
+  #
+  # IMMEDIATE_DISABLE is what makes mads_pnw.has_blocking_event() end the lateral-only state, so
+  # openpilot stops steering into a panda that is already blocking it. It can only be raised while
+  # openpilot's own engagement is already gone (see selfdrived.data_sample), so it cannot disengage
+  # a normally-engaged car.
+  #
+  # ET.PERMANENT is what makes it REACH THE DRIVER, and it is load-bearing, not decoration. In the
+  # lateral-only state openpilot's own state machine sits in `disabled`, whose current_alert_types
+  # is [ET.PERMANENT] ONLY -- so an IMMEDIATE_DISABLE/NO_ENTRY-only event would produce no text and
+  # no sound at all, and the driver's only cue that the truck stopped steering would be the
+  # "Steering only" banner quietly vanishing. That is exactly the silent failure this feature
+  # exists to remove. Duration 4 s because the event fires for a SINGLE frame: it ends the
+  # lateral-only state, which resets the counter, which stops it being raised.
+  # (Fable review 2026-09-05.)
+  EventNamePnw.madsControlsMismatchLateral: {
+    ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("Controls Mismatch: Lateral"),
+    ET.NO_ENTRY: NoEntryAlert("Controls Mismatch: Lateral"),
+    ET.PERMANENT: Alert(
+      "TAKE CONTROL IMMEDIATELY",
+      "Steering stopped - panda revoked lateral control",
+      AlertStatus.critical, AlertSize.full,
+      Priority.HIGHEST, VisualAlert.steerRequired, AudibleAlert.warningImmediateSystem, 4.),
+  },
+
   # This alert can be thrown for the following reasons:
   # - No CAN data received at all
   # - CAN data is received, but some message are not received at the right frequency
@@ -950,8 +1177,16 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
 
   EventName.canBusMissing: {
     ET.IMMEDIATE_DISABLE: ImmediateDisableAlert("CAN Bus Disconnected"),
+    # canoff2pnw: reworded from "Likely Faulty Cable" — on the Lightning (ignition sensed via CAN, no 12V
+    # line) the CAN bus goes quiet on a NORMAL power-off exactly like a cable fault, so "faulty cable"
+    # falsely scared the driver every shutdown. The honest wording covers both (vehicle off OR wiring).
+    #
+    # SHORTENED 2026-09-19: the canoff2pnw wording ("... or Check Wiring") rendered 1928 px against the
+    # 1860 px limit, so it OVERFLOWED THE SCREEN for two months. test_alert_text_length catches exactly
+    # this and had never been run -- it lives in a directory nothing in this workbench executed until
+    # scripts/check-channel-tip.sh existed. Dropping "Check" keeps both meanings and fits.
     ET.PERMANENT: Alert(
-      "CAN Bus Disconnected: Likely Faulty Cable",
+      "CAN Bus Disconnected — Vehicle Off or Wiring",
       "",
       AlertStatus.normal, AlertSize.small,
       Priority.LOW, VisualAlert.none, AudibleAlert.none, 1., creation_delay=1.),

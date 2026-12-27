@@ -23,6 +23,7 @@ def _make_wm(mocker: Mocker, connections=None):
   wm._wifi_state = WifiState()
   wm._user_epoch = 0
   wm._callback_queue = []
+  wm._tethering_ssid = "weedle"
   wm._need_auth = []
   wm._activated = []
   wm._update_networks = mocker.MagicMock()

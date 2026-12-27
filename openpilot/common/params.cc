@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <csignal>
+#include <system_error>
 #include <unordered_map>
 
 #include "common/params_keys.h"
@@ -224,18 +226,44 @@ void Params::clearAll(ParamKeyFlag key_flag) {
   fsync_dir(getParamPath());
 }
 
-void Params::putNonBlocking(const std::string &key, const std::string &val) {
-   queue.push(std::make_pair(key, val));
-  // start thread on demand
-  if (!future.valid() || future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-    future = std::async(std::launch::async, &Params::asyncWriteThread, this);
+// paramsrace2pnw: ported from bluepilot ef12df61f1 (#746). Queue, writer start and writer exit happen under one lock.
+// Before, a write queued while the writer was exiting was lost, and ~Params() then aborted on assert(queue.empty()).
+// Returns 0 when queued, 1 when the writer thread could not start and the value was written synchronously, -1 when
+// that synchronous write failed (the value is lost).
+int Params::putNonBlocking(const std::string &key, const std::string &val) {
+  std::lock_guard<std::mutex> lk(writer_lock);
+  // start thread on demand. The new writer waits on writer_lock, so starting it before the push is safe.
+  if (!writer_running) {
+    try {
+      future = std::async(std::launch::async, &Params::asyncWriteThread, this);
+    } catch (const std::system_error &e) {
+      // a thread that cannot start must not leave the value queued with no writer (~Params() asserts on that)
+      // stderr here; Params in params.py also sends it to cloudlog
+      fprintf(stderr, "putNonBlocking: writer thread did not start (%s), writing %s synchronously\n", e.what(), key.c_str());
+      int err = put(key, val);
+      if (err != 0) {
+        fprintf(stderr, "putNonBlocking: synchronous write of %s FAILED, err=%d errno=%d; the value is lost\n", key.c_str(), err, errno);
+        return -1;
+      }
+      return 1;
+    }
+    writer_running = true;
   }
+  queue.push(std::make_pair(key, val));
+  return 0;
 }
 
 void Params::asyncWriteThread() {
   // TODO: write the latest one if a key has multiple values in the queue.
   std::pair<std::string, std::string> p;
-  while (queue.try_pop(p, 0)) {
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lk(writer_lock);
+      if (!queue.try_pop(p, 0)) {
+        writer_running = false;
+        return;
+      }
+    }
     // Params::put is Thread-Safe
     put(p.first, p.second);
   }

@@ -1,0 +1,92 @@
+---
+updated: 2026-12-26
+status: on by default on the Lightning with Alpha Long, not driven yet; `cam` is not installed yet; tuning on the road
+---
+
+# autostart2pnw: the Lightning starts by itself from a stop
+
+**Why.** The model often says "stop" for seconds after the light is green or the car ahead has left, or it says "stop" again while the truck still stands.
+Owner decision 2026-12-26: start by itself, on by default, tune on the road.
+
+**What.** Only in Experimental with openpilot longitudinal (`PnwVehicle.auto_start`). A GO replaces the model's stop. Four ways to start:
+
+- `green` / `lead`: the detector of the green light alert fires (same class, same thresholds), also when the ding is held back. The truck gets at least
+  0.6 m/s².
+- `greenPath`: no lead for 1 s, and the end of the model's path (`modelV2.position`, always the small model, also when Impala drives) was under 20 m for
+  1 s in this stop and is now 30 m or more for 0.5 s. The model's own stop may stay on. At least 0.6 m/s².
+- `ford`: Ford's own lead object (0x3D7) stood at most 14 m ahead for 1 s and drives off: 1 m further than its nearest place of the last 3 s, and still
+  going. The comma's camera is no condition (owner 2026-12-26: behind a car the radar is enough). At least 0.6 m/s².
+  Only a vehicle (class 1, 2, 3, 6) at most 1.5 m to the side counts. No Ford object = no start by this way.
+- `cam`: the comma's camera lead (`radarState.leadOne`, vision only) stood at most 14 m ahead for 1 s and drives off: 1 m further, still going,
+  and faster than 0.5 m/s for 0.3 s of new messages. Only a lead at most 1.5 m to the side counts. A step of 1 m to the side, or a place that its speed
+  does not explain (2 m), is another car. Whichever sees it first starts the truck, but when Ford has a car within
+  17 m, that one must move away too (else `fordStands`). A Ford car more than 1 m nearer than the camera's lead is another car and holds the start
+  (for the same car Ford read -0.6 to +3.3 m more). One further away than 17 m does not judge. At least 0.6 m/s².
+
+The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, speed caps) and the gentle launch limit are always the ceiling. A GO ends at
+1.3 m/s or after 4 s, and at once by: brake, gas, openpilot off, forceDecel, the MPC wants to stop or brake, model accel below -0.3, a stale or invalid
+modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
+again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.
+`cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`), and also when Ford has a car within 17 m that stands, comes back, or is more
+than 1 m nearer than the camera's lead (`fordOther`). When the camera has lost its lead for over 0.3 s, a Ford car within 17 m that is not the one from the
+start ends it too.
+`green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`, then up to 17 m and for 0.5 s after it is gone). No start in the
+first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that the MPC
+or these 0.5 s hold back waits for at most 1 s. One tick without the conditions of the alert, or any other reason, drops it. One GO per stop: the next one
+needs a drive over 3 m/s, the gas, or openpilot off and on. So in a slow queue the second start is the model's own.
+
+**Known risk.** Nothing looks at the colour of the lamp: a path that opens on red starts the truck. A person in front of the truck at green: the model's stop
+flag alone does not stop a running GO, only an accel below -0.3 or a path under 10 m does. Below 1.3 m/s the driver must watch.
+
+**Known limit.** Ford's object is often missing at a stop. On 2026-12-26 at 5 stops behind a car it was there from the start at 2 (lateral 0.0 to
++0.2 m), at one only when the car left (-0.7 m), at two never while standing, although the camera had the lead at 5 to 11 m. Then `cam` or the alert (`lead`)
+starts the truck. Class and confidence were always 1 (vehicle, low), so a higher confidence limit would switch `ford` off.
+
+**Why these limits for `cam`.** Measured in 101 one-minute Lightning recordings. In 256 s behind a standing car (12 stops, 184 s of it in one drive) the camera's vLead
+was at most 0.27 m/s, but dRel jumped by up to 1 m for a moment. A start is false when the car is not 1.5 m further 3 s later:
+
+| Rule | Starts | False starts |
+|---|---|---|
+| 1 m further, no speed limit | 23 | 14 |
+| 1 m further for 0.3 s, no speed limit | 16 | 7 |
+| 1 m further, vLead over 0.3 | 9 | 1 |
+| 1 m further, vLead over 0.5, at once or for 0.3 s | 7 | 0 |
+| built: 1 m further, vLead over 0.5 for 0.3 s | 9 | 0 |
+
+All rows with the 1.5 m limit to the side; without it they are the same, so these recordings do not test it. The table is from a script with a slightly
+stricter "stood"; the last row is the built class, so it sees 2 more. It has few departures: count false starts on
+the road.
+
+**Ford's obstacle.** A pedestrian, bicycle or unknown object of Ford at most 14 m ahead and 1.5 m to the side (`carStatePnw.fordObstacle`) blocks every start
+and ends a running one (`fordObstacle`). No 0x3D7 on the bus = no obstacle. No valid `carStatePnw` =
+no start (`noFordMsg`), logged after 5 s. In the rlogs of 2026-12-26 Ford never reported one of these classes.
+
+**Ford's object.** `carstate.py` reads it (nan frequency, never touches `canValid`), card sends it as `carStatePnw.fordLeadDist` (NaN = none). It goes to the
+planner only, not to `radard`. Nothing is sent on CAN, the panda is unchanged.
+
+**Toggle.** `Disable Auto Start` (`DisableAutoStart`, default 0), read once a second. A missing or damaged file = off, with a log line and an error in the row.
+
+**Log.** `auto` in `StopGoStatus` and `ces_events`: `on`, `go` (running), `last`, `n` (count), `end` (why the last one ended), `why` (why none now), `ford`,
+`cam` (m, the camera's lead) and `pathX` (m, the end of the path). Also cloudlog `auto_start` at each start and end. `wouldStart` records stay.
+
+**Replay 2026-12-26** (planner on the recorded messages, open loop):
+
+| Stop (PT) | GO | Path before, then | Model lets go | Driver's gas |
+|---|---|---|---|---|
+| 08:01:12 | 12.60 `green`, ended by time 16.65 | 12 to 19 m, 71 m | 12.35, stop again 13.80, free 17.95 | 17.55 |
+| 09:34:30 | 31.00 `greenPath`, ended by time 35.05 | 1.6 m, 59 m | 37.40 | 36.95 |
+| 15:41:22 | 22.12 `greenPath` | near, 62 m | 24.17 | 23.52 |
+| 16:10:55 | 55.99 `greenPath`, ended by time 11:00.04 | near, 56 m | 11:05.34 | 11:04.84 |
+| 16:12:13 | 13.44 `greenPath` | near, 57 m | 17.14 | 16.49 |
+| 13:29:59 | 59.06 `cam` | | after the gas | 59.41 |
+| 13:32:54 | 54.15 `cam` | | 54.40 | the log ends |
+| 15:43:55 | 54.86 `cam` (55.67 `lead` without `cam`) | | 55.41 | 56.16 |
+| 16:08:49 | 49.55 `ford` | | 54.05 | 53.65 |
+| 09:35:42 | 41.60 `cam`: Ford's object came when the car already drove | | 44.40 | 43.90 |
+| 16:26:33 | 33.24 `ford` | | 33.39 | 35.74 |
+
+In the recordings the truck does not move, so a GO runs into its time limit. On the road it ends at 1.3 m/s. At 08:01:12 and 09:34:30 the video shows the light
+turning green in the same half second as the path opens. At 16:10:55 the lamp was
+red until 55.2 and green from 55.7 (video), so the start at 55.99 is right, 8.9 s before the driver's gas.
+
+Constants: top of `selfdrive/controls/lib/autostart_pnw.py`.

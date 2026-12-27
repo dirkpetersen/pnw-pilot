@@ -1,16 +1,16 @@
-import configparser
 import glob
 import json
 import os
 import socket
 import subprocess
 import time
+from enum import IntEnum
 from functools import cached_property, lru_cache
 from pathlib import Path
 
 from openpilot.cereal import log
 from openpilot.common.esim.base import WEBBING_ICCID_PREFIX
-from openpilot.common.utils import sudo_read, sudo_write
+from openpilot.common.utils import sudo_write
 from openpilot.common.gpio import gpio_set, gpio_init, get_irqs_for_action
 from openpilot.common.esim.base import LPABase
 from openpilot.common.hardware.base import HardwareBase, ThermalConfig, ThermalZone
@@ -18,9 +18,39 @@ from openpilot.common.hardware.comma.pins import GPIO
 from openpilot.common.hardware.comma.amplifier import Amplifier
 
 MODEM_STATE_PATH = "/dev/shm/modem"
+CELL_NETWORK_TYPES = {'nr': 'cell5G', 'lte': 'cell4G', 'utran': 'cell3G', 'umts': 'cell3G', 'gsm': 'cell2G'}
+CELL_IFACES = ('ppp', 'wwan')  # a default route on one of these carries data over the modem
+# agnos20pnw: the types AGNOS 20.8 modem.py writes (its INITIAL_STATE); exact types, so a bool is not an int
+MODEM_STATE_TYPES: dict[str, tuple[type, ...]] = {
+  'seconds_since_boot': (int, float), 'state': (str,), 'connected': (bool,), 'ip_address': (str,), 'iccid': (str,),
+  'mcc_mnc': (str,), 'imei': (str,), 'modem_version': (str,), 'signal_strength': (int,), 'signal_quality': (int,),
+  'network_type': (str,), 'operator': (str,), 'band': (str,), 'channel': (int,), 'registration': (str,),
+  'temperatures': (list,), 'extra': (str,), 'tx_bytes': (int,), 'rx_bytes': (int,),
+}
 
 NetworkType = log.DeviceState.NetworkType
 NetworkStrength = log.DeviceState.NetworkStrength
+
+
+class NMMetered(IntEnum):
+  NM_METERED_UNKNOWN = 0
+  NM_METERED_YES = 1
+  NM_METERED_NO = 2
+  NM_METERED_GUESS_YES = 3
+  NM_METERED_GUESS_NO = 4
+
+
+def nm_device_metered(iface: str) -> int:
+  """NetworkManager's Metered property of the device that owns iface. Raises when NM gives no answer."""
+  from jeepney import DBusAddress, new_method_call
+  from jeepney.io.blocking import open_dbus_connection
+  from jeepney.wrappers import Properties, unwrap_msg
+  nm = "org.freedesktop.NetworkManager"
+  with open_dbus_connection(bus="SYSTEM") as conn:
+    msg = new_method_call(DBusAddress("/org/freedesktop/NetworkManager", bus_name=nm, interface=nm), "GetDeviceByIpIface", "s", (iface,))
+    dev_path = unwrap_msg(conn.send_and_get_reply(msg, timeout=1.))[0]
+    dev = DBusAddress(dev_path, bus_name=nm, interface=nm + ".Device")
+    return unwrap_msg(conn.send_and_get_reply(Properties(dev).get("Metered"), timeout=1.))[0][1]
 
 
 def affine_irq(val, action):
@@ -70,9 +100,11 @@ def wpa_supplicant_cmd(cmd: str, timeout: float = 0.2) -> dict[str, str]:
         return {}
       return dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
 
-def get_default_route_iface():
-  with open("/proc/net/route") as f:
-    routes = [(int(route[6]), route[0]) for line in f.readlines()[1:] if (route := line.split())[1] == "00000000" and int(route[3], 16) & 0x1]
+def get_default_route_iface(route_path="/proc/net/route"):
+  """agnos20pnw: with the netmask check: a split route such as 0.0.0.0/1 (Mask 0x80) is not a default route."""
+  with open(route_path) as f:
+    routes = [(int(route[6]), route[0]) for line in f.readlines()[1:]
+              if (route := line.split())[1] == "00000000" and route[7] == "00000000" and int(route[3], 16) & 0x1]
   return min(routes)[1] if routes else None
 
 class HardwareComma(HardwareBase):
@@ -93,11 +125,34 @@ class HardwareComma(HardwareBase):
     return Amplifier()
 
   def get_modem_state(self) -> dict:
+    """AGNOS modem.py's state, or {} if the file is missing or unreadable. {} means "no modem state",
+    never "modem down": hardwared logs the missing file (Rule 2), callers must not read {} as a fact."""
+    from openpilot.common.swaglog import cloudlog
     try:
       with open(MODEM_STATE_PATH) as f:
-        return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+        state = json.load(f)
+    except FileNotFoundError:
+      return {}  # modem.service not running: hardwared logs it on the change
+    except (OSError, ValueError) as e:
+      cloudlog.error(f"{MODEM_STATE_PATH} unreadable: {e!r}")
       return {}
+    if not isinstance(state, dict):
+      cloudlog.error(f"{MODEM_STATE_PATH} is not a JSON object: {type(state).__name__}")
+      return {}
+    # a value of the wrong type (or null) is no value: drop it, so every .get(key, default) gets its default
+    bad = [k for k, v in state.items() if k in MODEM_STATE_TYPES and type(v) not in MODEM_STATE_TYPES[k]]
+    if bad:
+      cloudlog.error(f"{MODEM_STATE_PATH}: dropped fields of the wrong type: {bad}")
+    return {k: v for k, v in state.items() if k not in bad}
+
+  def _default_route_iface(self) -> str | None:
+    """The default route's interface, '' when there is none, None when /proc/net/route cannot be read (logged)."""
+    try:
+      return get_default_route_iface() or ''
+    except (OSError, ValueError, IndexError):
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.exception("cannot read the default route from /proc/net/route")
+      return None
 
   def get_os_version(self):
     with open("/VERSION") as f:
@@ -138,26 +193,21 @@ class HardwareComma(HardwareBase):
       f.write(f"{value}\n")
 
   def get_network_type(self):
-    try:
-      if (iface := get_default_route_iface()):
-        if iface.startswith('wlan'):
-          return NetworkType.wifi
-        if iface.startswith('eth'):
-          return NetworkType.ethernet
-    except Exception:
-      pass
-
+    # agnos20pnw: WiFi/ethernet own the default route when they are up (wlan0 metric 600 < ppp0 1000). Cell only while
+    # the default route is ppp0: a modem state left behind by a hung modem.py says nothing about a link that is gone.
+    # An unknown generation reads none here, get_network_metered() still reads the ppp0 route as metered.
+    iface = self._default_route_iface() or ''
+    if iface.startswith('wlan'):
+      return NetworkType.wifi
+    if iface.startswith('eth'):
+      return NetworkType.ethernet
     ms = self.get_modem_state()
-    if ms.get('connected'):
-      nt = ms.get('network_type', '')
-      if nt == 'nr':
-        return NetworkType.cell5G
-      elif nt == 'lte':
-        return NetworkType.cell4G
-      elif nt in ('utran', 'umts'):
-        return NetworkType.cell3G
-      elif nt == 'gsm':
-        return NetworkType.cell2G
+    if iface.startswith(CELL_IFACES) and ms.get('connected'):
+      name = CELL_NETWORK_TYPES.get(ms.get('network_type', '').lower())
+      if name is not None:
+        return getattr(NetworkType, name)
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning(f"LTE up on {iface} but modem network_type {ms.get('network_type')!r} is not mapped: networkType=none")
     return NetworkType.none
 
   def get_sim_info(self):
@@ -176,18 +226,27 @@ class HardwareComma(HardwareBase):
     return LPA()
 
   def get_imei(self):
-    return self.get_modem_state().get('imei', '')
+    imei = self.get_modem_state().get('imei', '')
+    if not imei:
+      # registration retries on an exception; an empty IMEI would register without one
+      raise RuntimeError(f"no IMEI yet: {MODEM_STATE_PATH} missing or modem not initialized")
+    return imei
 
   def get_network_info(self):
     if self.get_device_type() == "mici":
       return None
 
     ms = self.get_modem_state()
+    if not ms:
+      return None
+    # NetworkInfo.channel is UInt16, LTE Band 66/71 EARFCNs are above 65535 and a value out of range kills
+    # hardwared's publish thread. Out of range -> 0; the EARFCN is still in 'extra' (QENG servingcell).
+    channel = ms.get('channel', 0)
     return {
-      'technology': ms.get('network_type', '').upper() if ms.get('network_type') else '',
+      'technology': ms.get('network_type', '').upper(),
       'operator': ms.get('operator', ''),
       'band': ms.get('band', ''),
-      'channel': ms.get('channel', 0),
+      'channel': channel if 0 <= channel <= 0xFFFF else 0,
       'extra': ms.get('extra', ''),
       'state': ms.get('state', 'UNKNOWN'),
     }
@@ -223,46 +282,61 @@ class HardwareComma(HardwareBase):
 
     return network_strength
 
+  def _cell_metered(self) -> bool:
+    """agnos20pnw: LTE is no NetworkManager connection on AGNOS 20, so NM cannot say. The GsmMetered param
+    (default "1", the toggle in Settings > Network) is the truth. An unset param is NOT read as unmetered:
+    it is metered, and logged (Rule 2: a missing fact never becomes a cheap link)."""
+    iccid = self.get_modem_state().get('iccid', '')
+    if not iccid or iccid.startswith(WEBBING_ICCID_PREFIX):
+      return True  # Webbing (comma prime) SIM, or no ICCID known: it may be one, so metered
+    from openpilot.common.params import Params
+    value = Params().get("GsmMetered")
+    if value is None:
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.warning("GsmMetered is unset: treating LTE as METERED")
+      return True
+    return bool(value)
+
   def get_network_metered(self, network_type) -> bool:
-    if network_type in (NetworkType.cell2G, NetworkType.cell3G, NetworkType.cell4G, NetworkType.cell5G):
-      if self.get_modem_state().get("iccid", "").startswith(WEBBING_ICCID_PREFIX):
-        return True
-      from openpilot.common.params import Params
-      return Params().get_bool("GsmMetered")
+    # agnos20pnw: decide by the route read now, not by network_type: the route can change between the two reads.
+    # Upstream reads the NM profile files and takes "no rule" for WiFi as unmetered; for us unknown is metered.
+    iface = self._default_route_iface()
+    if iface is None:
+      return True  # route unreadable (logged): the link is unknown, so metered
+    # a ppp0 default route is LTE even when the modem state does not (yet) name the generation
+    if iface.startswith(CELL_IFACES):
+      return self._cell_metered()
+    if iface == '':
+      # no default route: nothing to pay for, unless a link just left and the next one is not up yet
+      return network_type != NetworkType.none
+    if iface.startswith('eth'):
+      return super().get_network_metered(NetworkType.ethernet)
+    from openpilot.common.swaglog import cloudlog
+    if not iface.startswith('wlan'):
+      # a link we do not know (VPN /0 route over ppp0, USB tether, ...): its cost is unknown, so metered
+      cloudlog.warning(f"get_network_metered: unknown default route interface {iface!r}, treated as METERED")
+      return True
     try:
-      if network_type == NetworkType.wifi:
-        ssid = wpa_supplicant_cmd("STATUS").get("ssid", "")
-        if ssid:
-          # wpa_supplicant escapes non-printable bytes as \xNN; NM keyfile stores ASCII SSIDs as a literal and others as a byte;byte; list
-          ssid_bytes = ssid.encode().decode('unicode_escape').encode('latin-1')
-          ssid_keyfile_list = ';'.join(str(b) for b in ssid_bytes) + ';'
-
-          nm_dirs = ("/run/NetworkManager/system-connections", "/data/etc/NetworkManager/system-connections")
-          for fpath in (p for d in nm_dirs for p in Path(d).glob("*.nmconnection")):
-            raw = sudo_read(str(fpath))
-            if not raw:
-              continue
-            cp = configparser.ConfigParser(interpolation=None)
-            try:
-              cp.read_string(raw)
-              keyfile_ssid = cp.get("wifi", "ssid", fallback="")
-              if keyfile_ssid != ssid and keyfile_ssid != ssid_keyfile_list:
-                continue
-              metered = cp.getint("connection", "metered", fallback=0)
-            except (configparser.Error, ValueError):
-              continue
-            if metered == 1:  # NM_METERED_YES
-              return True
-            if metered == 2:  # NM_METERED_NO
-              return False
-            break
-    except Exception:
-      pass
-
-    return super().get_network_metered(network_type)
+      # ask NM about the device that owns the route, not its PrimaryConnection (which can be another link)
+      metered = nm_device_metered(iface)
+      if metered in (NMMetered.NM_METERED_NO, NMMetered.NM_METERED_GUESS_NO):
+        return False
+      if metered not in (NMMetered.NM_METERED_YES, NMMetered.NM_METERED_GUESS_YES):
+        raise RuntimeError(f"{iface} Metered={metered} (unknown)")
+      return True
+    except Exception as e:
+      # a failed read or NM's "unknown" is not "unmetered" (Rule 2): metered until NM answers
+      cloudlog.warning(f"get_network_metered: NetworkManager query for {iface} failed, WiFi treated as METERED: {e!r}")
+      return True
 
   def get_modem_temperatures(self):
-    return self.get_modem_state().get('temperatures', [])
+    # only numbers: deviceState.modemTempC is List(Float32), anything else kills hardwared's publish thread
+    temps = self.get_modem_state().get('temperatures', [])
+    good = [t for t in temps if type(t) in (int, float)]
+    if len(good) != len(temps):
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.error(f"{MODEM_STATE_PATH}: dropped non-numeric modem temperatures: {temps!r}")
+    return good
 
   def get_current_power_draw(self):
     return (self.read_param_file(f"{hwmon('ina231')}/power1_input", int) / 1e6)

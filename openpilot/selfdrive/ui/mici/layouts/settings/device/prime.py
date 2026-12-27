@@ -3,6 +3,7 @@ import time
 
 from openpilot.common.api import Api
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.connect_backend import pairing_host
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
@@ -86,8 +87,8 @@ class PrimeManagementScroller(NavScroller):
 
   def _get_prime_url(self) -> str:
     if dongle_id := self._params.get("DongleId"):
-      return f"https://connect.comma.ai/{dongle_id}/prime"
-    return "https://connect.comma.ai"
+      return f"https://{pairing_host(self._params)}/{dongle_id}/prime"
+    return f"https://{pairing_host(self._params)}"
 
   def _update_state(self):
     super()._update_state()
@@ -124,7 +125,7 @@ class PrimeScroller(NavScroller):
       self._scroller.scroll_indicator_start_after = self._qr
       self._scroller.add_widgets([
         self._qr,
-        GreyBigButton("finish setup", "scan QR code or visit connect.comma.ai",
+        GreyBigButton("finish setup", f"scan QR code or visit {pairing_host(self._params)}",
                       gui_app.texture("icons_mici/settings/device/green_settings.png", 64, 64)),
         GreyBigButton("", "connect lets you review recent driving footage and bookmark events."),
       ])
@@ -136,7 +137,7 @@ class PrimeScroller(NavScroller):
     except Exception as e:
       cloudlog.warning(f"Failed to get pairing token: {e}")
       token = ""
-    return f"https://connect.comma.ai/?pair={token}"
+    return f"https://{pairing_host(self._params)}/?pair={token}"  # connectsel2pnw: the selected backend
 
   def _update_layout_rects(self):
     super()._update_layout_rects()

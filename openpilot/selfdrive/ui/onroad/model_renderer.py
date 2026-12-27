@@ -2,8 +2,10 @@ import colorsys
 import numpy as np
 import raylib_nb as rl
 from dataclasses import dataclass, field
+from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 
@@ -17,6 +19,8 @@ STOCK_PATH_GRADIENT = Gradient(
   colors=[rl.Color(13, 248, 122, 102), rl.Color(114, 255, 92, 89), rl.Color(114, 255, 92, 0)],
   stops=[0.0, 0.5, 1.0],
 )
+# port0113: Chill with openpilot longitudinal, while the planner allows no gas
+NO_THROTTLE_COLORS = [rl.Color(242, 242, 242, 102), rl.Color(242, 242, 242, 89), rl.Color(242, 242, 242, 0)]
 
 
 @dataclass
@@ -38,6 +42,7 @@ class ModelRenderer(Widget):
 
   def __init__(self):
     super().__init__()
+    self._blend_filter = FirstOrderFilter(1.0, 0.25, 1 / gui_app.target_fps)
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
@@ -169,7 +174,7 @@ class ModelRenderer(Widget):
     self._update_path_gradient()
 
   def _update_path_gradient(self):
-    if not ui_state.has_longitudinal_control:
+    if not ui_state.sm['selfdriveStatePnw'].experimentalMode:
       return
 
     path_pts = self._path.projected_points + self._draw_offset()
@@ -259,8 +264,14 @@ class ModelRenderer(Widget):
     if not self._path.projected_points.size:
       return
 
-    if not ui_state.has_longitudinal_control:
-      draw_polygon(self._rect, self._path.projected_points, gradient=STOCK_PATH_GRADIENT)
+    allow_throttle = ui_state.sm['longitudinalPlan'].allowThrottle or not ui_state.has_longitudinal_control
+    self._blend_filter.update(int(allow_throttle))
+
+    if not ui_state.sm['selfdriveStatePnw'].experimentalMode:  # port0113: Chill keeps its own path colour
+      t = round(self._blend_filter.x, 2)
+      colors = [rl.Color(*(int((1 - t) * a + t * b) for a, b in ((n.r, y.r), (n.g, y.g), (n.b, y.b), (n.a, y.a))))
+                for n, y in zip(NO_THROTTLE_COLORS, STOCK_PATH_GRADIENT.colors, strict=True)]
+      draw_polygon(self._rect, self._path.projected_points, gradient=Gradient(start=(0.0, 1.0), end=(0.0, 0.0), colors=colors, stops=[0.0, 0.5, 1.0]))
     elif len(self._path_gradient.colors) > 1:
       draw_polygon(self._rect, self._path.projected_points, gradient=self._path_gradient)
     else:

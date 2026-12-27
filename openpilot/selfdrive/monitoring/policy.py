@@ -366,13 +366,7 @@ class DriverMonitoring:
     else:
       self.always_on_sleep_filter.reset()
 
-  def _update_events(self, driver_engaged, op_engaged, lowspeed, wrong_gear):
-    self.always_on_sleep_filter.update_warning(self.active_policy == MonitoringPolicy.vision)
-    self.sleep_alert_1_cnt_cooldown = max(self.sleep_alert_1_cnt_cooldown - 1, 0)
-    alert_level_prev = self.alert_level
-    self.alert_level = AlertLevel.none
-    self.driver_interacting = driver_engaged
-
+  def _update_lockout(self):
     if self.alert_3_cnt >= self.settings._MAX_ALERT_3 or self.no_response_cnt >= self.settings._MAX_NO_RESPONSE:
       if not self.lockout_active:
         self.lockout_count += 1
@@ -388,6 +382,24 @@ class DriverMonitoring:
         self.cnt_since_alert_3 = 0
         self.no_response_cnt = 0
         self.lockout_time_elapsed = 0
+
+  def _count_alert_3(self, awareness_prev):
+    if awareness_prev > 0.:
+      self.alert_3_cnt += 1
+      self.cnt_since_alert_3 = 0
+    else:
+      self.cnt_since_alert_3 += 1
+    if self.cnt_since_alert_3 == self.no_response_timeout:
+      self.no_response_cnt += 1
+
+  def _update_events(self, driver_engaged, op_engaged, lowspeed, wrong_gear):
+    self.always_on_sleep_filter.update_warning(self.active_policy == MonitoringPolicy.vision)
+    self.sleep_alert_1_cnt_cooldown = max(self.sleep_alert_1_cnt_cooldown - 1, 0)
+    alert_level_prev = self.alert_level
+    self.alert_level = AlertLevel.none
+    self.driver_interacting = driver_engaged
+
+    self._update_lockout()
 
     always_on_valid = self.always_on and not wrong_gear
     if (self.driver_interacting and self.awareness > 0 and self.active_policy == MonitoringPolicy.wheeltouch) or \
@@ -429,13 +441,7 @@ class DriverMonitoring:
     if self.awareness <= 0.:
       # terminal alert: disengagement required
       self.alert_level = AlertLevel.three
-      if awareness_prev > 0.:
-        self.alert_3_cnt += 1
-        self.cnt_since_alert_3 = 0
-      else:
-        self.cnt_since_alert_3 += 1
-      if self.cnt_since_alert_3 == self.no_response_timeout:
-        self.no_response_cnt += 1
+      self._count_alert_3(awareness_prev)
     else:
       if self.awareness <= self.threshold_alert_2:
         self.alert_level = AlertLevel.two
@@ -496,6 +502,9 @@ class DriverMonitoring:
     dm.wheeltouchPolicyState.driverInteracting = self.driver_interacting
     return dat
 
+  def _op_engaged(self, sm):
+    return sm['selfdriveState'].enabled
+
   def run_step(self, sm, demo=False):
     if demo:
       car_speed = 30
@@ -508,7 +517,7 @@ class DriverMonitoring:
       rpyCalib = [0., 0., 0.]
     else:
       car_speed = sm['carState'].vEgo
-      enabled = sm['selfdriveState'].enabled
+      enabled = self._op_engaged(sm)
       wrong_gear = sm['carState'].gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
       lowspeed = car_speed < self.settings._ALERT_MIN_SPEED
       driver_engaged = sm['carState'].steeringPressed or sm['carState'].gasPressed

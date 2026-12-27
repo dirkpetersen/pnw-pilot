@@ -1,4 +1,4 @@
 loggerd
 encoderd
 bootlog
-tests/test_logger
+tests/test_video_writer

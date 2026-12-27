@@ -75,3 +75,21 @@ class TestRegistration(OpenpilotTestCase):
     assert m.call_count == 1
     assert dongle == UNREGISTERED_DONGLE_ID
     assert self.params.get("DongleId") == dongle
+
+  def test_waits_for_a_real_imei(self, mocker):
+    # agnos20pnw: get_imei() raises until modem.py has published its state (an empty IMEI must not be registered)
+    self._generate_keys()
+    mocker.patch("openpilot.system.athena.registration.time.sleep")
+    mocker.patch("openpilot.system.athena.registration.HARDWARE.get_imei", side_effect=[RuntimeError, RuntimeError, "123"])
+    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
+    m.return_value = MockResponse(json.dumps({'dongle_id': "D"}), 200)
+    assert register() == "D"
+    assert m.call_args.kwargs["imei"] == "123"
+
+  def test_offline_never_registers(self, mocker):
+    # connectsel2pnw: offline ends as "unregistered", with no request and no endless wait
+    self._generate_keys()
+    self.params.put("ConnectBackend", 3, block=True)
+    m = mocker.patch("openpilot.system.athena.registration.api_get", autospec=True)
+    assert register() == UNREGISTERED_DONGLE_ID
+    assert not m.called

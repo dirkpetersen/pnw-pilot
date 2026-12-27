@@ -1,8 +1,28 @@
 #!/usr/bin/env python3
 import openpilot.cereal.messaging as messaging
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.common.realtime import config_realtime_process
-from openpilot.selfdrive.monitoring.policy import DriverMonitoring
+from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring
+
+
+def read_sleep_disabled(params) -> bool:
+  # sleep2pnw: DisableSleepDetection; an unreadable key keeps sleep detection ON (the default) and says so
+  try:
+    return params.get_bool("DisableSleepDetection")
+  except UnknownKeyName:
+    cloudlog.error("sleep2pnw: DisableSleepDetection is not registered (stale params_pyx?), sleep detection stays ON")
+    return False
+
+
+def publish_sleep_status(params, DM, last: str | None) -> str:
+  st = DM.sleep_status()
+  if st != last:
+    try:
+      params.put("SleepDetectionStatus", st)
+    except UnknownKeyName:
+      cloudlog.error(f"sleep2pnw: SleepDetectionStatus is not registered (stale params_pyx?), settings row not updated: {st}")
+  return st
 
 
 def dmonitoringd_thread():
@@ -10,10 +30,19 @@ def dmonitoringd_thread():
 
   params = Params()
   pm = messaging.PubMaster(['driverMonitoringState'])
-  sm = messaging.SubMaster(['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2'], poll='driverStateV2')
+  # madsop2pnw: 'madsState' -- while MADS holds lateral alone, selfdriveState.enabled is False but
+  # openpilot IS steering. Without this, _update_events() takes the (not op_engaged) branch and
+  # RESETS awareness every frame, i.e. no distraction monitoring at all while the truck steers
+  # itself.
+  sm = messaging.SubMaster(['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2',
+                            'madsState'], poll='driverStateV2')
 
-  DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+  DM = PnwDriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+  DM.sleep_disabled = read_sleep_disabled(params)
+  sleep_status = publish_sleep_status(params, DM, None)
   demo_mode=False
+  sleep_log = None  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs (lazy import below)
+  sleep_log_err = 0
 
   # 20Hz <- dmonitoringmodeld
   while True:
@@ -23,19 +52,37 @@ def dmonitoringd_thread():
       continue
 
     valid = sm.all_checks()
+    ran = False
     if demo_mode and sm.valid['driverStateV2']:
-      DM.run_step(sm, demo=True)
+      DM.run_step(sm, demo=demo_mode)
+      ran = True
     elif valid:
       DM.run_step(sm, demo=demo_mode)
+      ran = True
 
     # publish
     dat = DM.get_state_packet(valid=valid)
     pm.send('driverMonitoringState', dat)
 
+    try:
+      if sleep_log is None:
+        from openpilot.selfdrive.monitoring.sleeplog_pnw import SleepLogger
+        sleep_log = SleepLogger()
+      ds = sm['driverStateV2']
+      # DM state is stale when run_step did not run: the logger resets instead of logging it (no records in Park)
+      sleep_log.step(DM, (ds.rightDriverData if DM.wheel_on_right else ds.leftDriverData).sleepProb,
+                     active=ran and not demo_mode)
+    except Exception:
+      sleep_log_err += 1
+      if sleep_log_err == 1 or sleep_log_err % 1200 == 0:
+        cloudlog.exception(f"sleep2pnw: dmSleep telemetry step FAILED ({sleep_log_err} frames) -- sleep telemetry is DARK")
+
     # load live always-on toggle
     if sm['driverStateV2'].frameId % 40 == 1:
       DM.always_on = params.get_bool("AlwaysOnDM")
       demo_mode = params.get_bool("IsDriverViewEnabled")
+      DM.sleep_disabled = read_sleep_disabled(params)
+      sleep_status = publish_sleep_status(params, DM, sleep_status)
 
     # save rhd virtual toggle every 5 mins
     if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and

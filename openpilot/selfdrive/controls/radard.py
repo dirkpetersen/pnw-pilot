@@ -25,6 +25,42 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
+# radarvision2pnw: a radar that says it is faulted (blocked by snow, temporarily unavailable, wrong config) makes radard
+# drop its tracks for lead selection and use the vision-only path, until the radar is healthy this long (no flapping).
+RADAR_RECOVER_S = 2.0
+
+
+def radar_fallback_reasons(errors) -> list[str]:
+  """radarvision2pnw: the RadarData.Error flags that put radard on vision-only leads; [] = use the radar.
+  canError is NOT a reason: a CAN fault keeps today's behaviour (selfdrived disengages on it)."""
+  if errors.canError:
+    return []
+  return [k for k in ("radarFault", "radarUnavailableTemporary", "wrongConfig") if getattr(errors, k)]
+
+
+_raw_fallback_logged = False
+
+
+def vision_only_state(sm) -> tuple[bool, list[str]]:
+  """radarvision2pnw: (vision-only, reasons) for a consumer of radard (selfdrived, UI). The DEBOUNCED radarStatePnw when
+  it is alive; else the raw radarState flags (no recovery hold), logged once per switch, so a dead radarStatePnw never
+  reads as healthy radar."""
+  global _raw_fallback_logged
+  alive = sm.alive['radarStatePnw']
+  broken = sm.alive['radarState'] and not alive   # radard publishes both each tick: one without the other is a fault
+  if broken != _raw_fallback_logged:
+    _raw_fallback_logged = broken
+    if broken:
+      cloudlog.error("radarvision2pnw: radarState alive but radarStatePnw not -- vision-only state from the raw radar flags " +
+                     "(no recovery hold)")
+    else:
+      cloudlog.warning("radarvision2pnw: radarStatePnw alive again")
+  if alive:
+    rs = sm['radarStatePnw']
+    return rs.visionOnly, list(rs.reasons)
+  reasons = radar_fallback_reasons(sm['radarState'].radarErrors) if sm.alive['radarState'] else []
+  return bool(reasons), reasons
+
 
 class KalmanParams:
   def __init__(self, dt: float):
@@ -105,6 +141,45 @@ class Track:
     return ret
 
 
+class VisionLeadFilter:
+  """radarless2pnw: Kalman-filters the vision-only lead's vLead/aLeadK, mirroring Track's own
+  radar-track filtering, so a radarless car (CarParams.radarUnavailable -- e.g. the Ford Lightning)
+  doesn't feed raw per-frame model noise straight into the MPC. get_safe_obstacle_distance's
+  v/COMFORT_BRAKE term amplifies vLead noise into a much larger obstacle-distance swing at highway
+  speed, so smoothing THIS field is the actual lever -- dRel is deliberately left raw (filtering
+  distance would delay braking response to a genuinely closing lead). One instance per lead SLOT
+  (one/two, held by RadarD); get_lead() calls reset() whenever this slot isn't the one supplying the
+  published lead this tick (radar took over, or there's no lead at all) so state never smears across
+  two different cars. Not car-specific: it only ever activates on the vision-only fallback path
+  (track is None), which for a radar-equipped car is just a dropout safety net."""
+  # a lead SWAP (a different car cutting in) looks like a step change in v_lead that the filter must
+  # not smooth over across ~1s -- reset outright past this jump instead of dragging toward it.
+  _SWAP_JUMP_MS = 8.0
+
+  def __init__(self, kalman_params: KalmanParams):
+    self._kalman_params = kalman_params
+    self.kf: KF1D | None = None
+    self.aLeadTau = FirstOrderFilter(_LEAD_ACCEL_TAU, 0.45, DT_MDL)
+
+  def reset(self) -> None:
+    self.kf = None
+
+  def update(self, v_lead: float) -> tuple[float, float, float]:
+    kp = self._kalman_params
+    if self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
+      self.kf = KF1D([[v_lead], [0.0]], kp.A, kp.C, kp.K)
+    else:
+      self.kf.update(v_lead)
+    v_lead_k = float(self.kf.x[SPEED][0])
+    a_lead_k = float(self.kf.x[ACCEL][0])
+    # Learn if constant acceleration (same rule as Track.update)
+    if abs(a_lead_k) < 0.5:
+      self.aLeadTau.x = _LEAD_ACCEL_TAU
+    else:
+      self.aLeadTau.update(0.0)
+    return v_lead_k, a_lead_k, float(self.aLeadTau.x)
+
+
 def laplacian_pdf(x: float, mu: float, b: float):
   b = max(b, 1e-4)
   return math.exp(-abs(x-mu)/b)
@@ -133,16 +208,22 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
     return None
 
 
-def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float, lead_prob: float):
+def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float,
+                                lead_prob: float, vision_filter: "VisionLeadFilter | None" = None):
   lead_v_rel_pred = lead_msg.v[0] - model_v_ego
+  v_lead_raw = v_ego + lead_v_rel_pred
+  if vision_filter is not None:
+    v_lead_out, a_lead_out, a_lead_tau_out = vision_filter.update(v_lead_raw)
+  else:
+    v_lead_out, a_lead_out, a_lead_tau_out = v_lead_raw, float(lead_msg.a[0]), 0.3
   return {
     "dRel": float(lead_msg.x[0] - RADAR_TO_CAMERA),
     "yRel": float(-lead_msg.y[0]),
     "vRel": float(lead_v_rel_pred),
-    "vLead": float(v_ego + lead_v_rel_pred),
-    "vLeadK": float(v_ego + lead_v_rel_pred),
-    "aLeadK": float(lead_msg.a[0]),
-    "aLeadTau": 0.3,
+    "vLead": float(v_lead_out),
+    "vLeadK": float(v_lead_out),
+    "aLeadK": float(a_lead_out),
+    "aLeadTau": float(a_lead_tau_out),
     "modelProb": float(lead_prob),
     "present": True,
     "radar": False,
@@ -151,7 +232,8 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
-             model_v_ego: float, lead_prob: float, low_speed_override: bool = True) -> dict[str, Any]:
+             model_v_ego: float, lead_prob: float, low_speed_override: bool = True,
+             vision_filter: "VisionLeadFilter | None" = None) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
     track = match_vision_to_track(v_ego, lead_msg, tracks)
@@ -159,10 +241,16 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
     track = None
 
   lead_dict = {'present': False}
+  vision_lead_active = False
   if track is not None:
     lead_dict = track.get_RadarState(lead_prob)
   elif (track is None) and ready and (lead_prob > .5):
-    lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob)
+    lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob, vision_filter)
+    vision_lead_active = True
+  if vision_filter is not None and not vision_lead_active:
+    # radarless2pnw: this slot isn't being supplied by the vision-only path this tick (radar took
+    # over, or there's no lead at all) -- reset so stale filter state can't leak into a future lead.
+    vision_filter.reset()
 
   if low_speed_override:
     low_speed_tracks = [c for c in tracks.values() if c.potential_low_speed_lead(v_ego)]
@@ -181,6 +269,8 @@ class RadarD:
     self.tracks: dict[int, Track] = {}
     self.kalman_params = KalmanParams(DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
+    # radarless2pnw: one persistent vision-lead filter per lead slot (one/two)
+    self.vision_lead_filters = [VisionLeadFilter(self.kalman_params) for _ in range(2)]
 
     self.v_ego = 0.0
     self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
@@ -191,6 +281,34 @@ class RadarD:
 
     self.ready = False
 
+    # radarvision2pnw: vision-only lead state (see radar_fallback_reasons) + healthy-tick count toward recovery
+    self.vision_only = False
+    self.vision_reasons: list[str] = []   # every fault flag seen in this vision-only episode
+    self._radar_ok_n = 0
+    self._vision_only_n = 0
+
+  def _update_vision_only(self, errors) -> list[str]:
+    """Returns this tick's raw fault reasons. canError during an episode is not "healthy": it holds vision-only."""
+    reasons = radar_fallback_reasons(errors)
+    if reasons:
+      self._radar_ok_n = 0
+      if not self.vision_only:
+        self.vision_only = True
+        self._vision_only_n = 0
+        self.vision_reasons = []
+        cloudlog.event("radar_vision_fallback", on=True, reasons=reasons, error=True)
+      self.vision_reasons += [r for r in reasons if r not in self.vision_reasons]
+    elif self.vision_only and errors.canError:
+      self._radar_ok_n = 0
+    elif self.vision_only:
+      self._radar_ok_n += 1
+      if self._radar_ok_n * DT_MDL >= RADAR_RECOVER_S:
+        self.vision_only = False
+        cloudlog.event("radar_vision_fallback", on=False, duration_s=round(self._vision_only_n * DT_MDL, 1))
+    if self.vision_only:
+      self._vision_only_n += 1
+    return reasons
+
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
 
@@ -199,7 +317,13 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+    # radarvision2pnw: a faulted radar's points never enter the Track filters (they would carry bogus vLead/aLead into
+    # the recovery); the tracks start fresh from the first healthy report and warm up during the recovery hold.
+    reasons = self._update_vision_only(rr.errors)
+    if reasons or (self.vision_only and rr.errors.canError):
+      ar_pts = {}
+    else:
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
@@ -219,10 +343,17 @@ class RadarD:
       self.tracks[ids].update(rpt[0], rpt[1], rpt[2], v_lead)
 
     # *** publish radarState ***
-    self.radar_state_valid = sm.all_checks()
+    # radarvision2pnw: card marks radarTracks invalid on ANY radar error. For a fallback reason radard does not use the
+    # tracks, so that invalid flag must not invalidate radarState (it would be commIssue + no lead chevron).
+    # canError (reasons == []) still invalidates exactly as before.
+    others = [s for s in sm.services if s != 'radarTracks']
+    self.radar_state_valid = sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
+                             (sm.valid['radarTracks'] or bool(reasons))
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
     self.radar_state.radarErrors = rr.errors
+    # radarvision2pnw: through the recovery hold too, the leads are vision-only (lead.radar=False); radarStatePnw says so
+    lead_tracks = {} if self.vision_only else self.tracks
 
     if len(sm['modelV2'].velocity.x):
       model_v_ego = sm['modelV2'].velocity.x[0]
@@ -238,8 +369,12 @@ class RadarD:
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
-      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x, low_speed_override=True)
-      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x, low_speed_override=False)
+      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[0], model_v_ego,
+                                           self.lead_prob_filters[0].x, low_speed_override=True,
+                                           vision_filter=self.vision_lead_filters[0])
+      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[1], model_v_ego,
+                                           self.lead_prob_filters[1].x, low_speed_override=False,
+                                           vision_filter=self.vision_lead_filters[1])
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -248,6 +383,12 @@ class RadarD:
     radar_msg.valid = self.radar_state_valid
     radar_msg.radarState = self.radar_state
     pm.send("radarState", radar_msg)
+
+    pnw_msg = messaging.new_message("radarStatePnw")
+    pnw_msg.valid = self.radar_state_valid
+    pnw_msg.radarStatePnw.visionOnly = self.vision_only
+    pnw_msg.radarStatePnw.reasons = self.vision_reasons if self.vision_only else []
+    pm.send("radarStatePnw", pnw_msg)
 
 
 # fuses camera and radar data for best lead detection
@@ -261,7 +402,7 @@ def main() -> None:
 
   # *** setup messaging
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
-  pm = messaging.PubMaster(['radarState'])
+  pm = messaging.PubMaster(['radarState', 'radarStatePnw'])  # radarvision2pnw
 
   RD = RadarD(CP.radarDelay)
 

@@ -106,7 +106,20 @@ void Panda::set_ir_pwr(uint16_t ir_pwr) {
 std::optional<health_t> Panda::get_state() {
   health_t health {0};
   int err = handle->control_read(0xd2, 0, 0, (unsigned char*)&health, sizeof(health));
-  return err >= 0 ? std::make_optional(health) : std::nullopt;
+  if (err < 0) {
+    return std::nullopt;  // comms error, the caller retries
+  }
+  // madsheartbeat2pnw: health_t is a wire struct shared with the panda firmware, and both transports return the number of
+  // bytes the panda sent. Another size means another layout: nothing in it can be trusted, also not controls_allowed or
+  // the ignition. pandad.py flashes every supported panda from this tree, the F4 one too, so no panda needs an exception.
+  if (err != (int)sizeof(health)) {
+    if (!health_packet_mismatch.exchange(true)) {
+      LOGE("panda %s health packet size mismatch: panda sent %d bytes, this build expects %d. Its firmware is not this build's.",
+           hw_serial().c_str(), err, (int)sizeof(health));
+    }
+    return std::nullopt;
+  }
+  return std::make_optional(health);
 }
 
 std::optional<can_health_t> Panda::get_can_state(uint16_t can_number) {
@@ -129,7 +142,7 @@ std::optional<std::vector<uint8_t>> Panda::get_firmware_version() {
 
 bool Panda::up_to_date() {
   if (auto fw_sig = get_firmware_version()) {
-    for (auto fn : { "panda.bin.signed", "panda_h7.bin.signed" }) {
+    for (auto fn : { "panda_f4.bin.signed", "panda_h7.bin.signed" }) {
       auto content = util::read_file(std::string("../../../panda/board/obj/") + fn);
       if (content.size() >= fw_sig->size() &&
           memcmp(content.data() + content.size() - fw_sig->size(), fw_sig->data(), fw_sig->size()) == 0) {
@@ -145,8 +158,10 @@ void Panda::set_power_saving(bool power_saving) {
 }
 
 
-void Panda::send_heartbeat(bool engaged) {
-  handle->control_write(0xf3, engaged, 0);
+void Panda::send_heartbeat(bool engaged, bool engaged_mads) {
+  // madsheartbeat2pnw: param2 is "openpilot still intends lateral authority". The panda takes controls_allowed_lateral
+  // back after 3 s of 0
+  handle->control_write(0xf3, engaged, engaged_mads);
 }
 
 

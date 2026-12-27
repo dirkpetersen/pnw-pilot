@@ -1,5 +1,6 @@
 import atexit
 import queue
+import re
 import threading
 import time
 import uuid
@@ -17,6 +18,7 @@ from jeepney.low_level import MessageType
 from jeepney.wrappers import Properties
 
 from openpilot.common.swaglog import cloudlog
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 from openpilot.system.ui.lib.networkmanager import (NM, NM_WIRELESS_IFACE, NM_802_11_AP_SEC_PAIR_WEP40,
                                                     NM_802_11_AP_SEC_PAIR_WEP104, NM_802_11_AP_SEC_GROUP_WEP40,
                                                     NM_802_11_AP_SEC_GROUP_WEP104, NM_802_11_AP_SEC_KEY_MGMT_PSK,
@@ -25,7 +27,7 @@ from openpilot.system.ui.lib.networkmanager import (NM, NM_WIRELESS_IFACE, NM_80
                                                     NM_PATH, NM_IFACE, NM_ACCESS_POINT_IFACE, NM_SETTINGS_PATH,
                                                     NM_SETTINGS_IFACE, NM_CONNECTION_IFACE, NM_DEVICE_IFACE,
                                                     NM_DEVICE_TYPE_WIFI, NM_ACTIVE_CONNECTION_IFACE,
-                                                    NM_IP4_CONFIG_IFACE, NM_PROPERTIES_IFACE, NMDeviceState, NMDeviceStateReason)
+                                                    NM_IP4_CONFIG_IFACE, NMDeviceState, NMDeviceStateReason)
 
 if TYPE_CHECKING:
   from openpilot.common.params import Params
@@ -36,6 +38,7 @@ else:
     Params = None
 
 TETHERING_IP_ADDRESS = "192.168.43.1"
+TETHERING_SUBNET = "192.168.43.0/24"  # network2pnw: AP client subnet, masqueraded out the LTE uplink
 DEFAULT_TETHERING_PASSWORD = "swagswagcomma"
 SIGNAL_QUEUE_SIZE = 10
 SCAN_PERIOD_SECONDS = 5
@@ -46,6 +49,11 @@ _dbus_call_idx = 0
 
 def normalize_ssid(ssid: str) -> str:
   return ssid.replace("’", "'")  # for iPhone hotspots
+
+
+def _start_helper(worker: Callable[[], None]):
+  # for threads that the ui renderer starts, see use_helper_cores
+  threading.Thread(target=lambda: (use_helper_cores(), worker()), daemon=True).start()
 
 
 def _wrap_router(router):
@@ -74,6 +82,13 @@ class MeteredType(IntEnum):
   UNKNOWN = 0
   YES = 1
   NO = 2
+
+
+def valid_apn(apn: str) -> bool:
+  # agnos20pnw: AGNOS 20's modem.py puts GsmApn unescaped into AT+CGDCONT=1,"IP","<apn>" and does not check the
+  # reply, so a quote or ';' would break that command and the modem would dial with its old APN. APNs are
+  # dot-separated letters, digits and hyphens (3GPP TS 23.003), max 100 characters; '_' is allowed as some carriers use it.
+  return re.fullmatch(r"[A-Za-z0-9._-]{1,100}", apn) is not None
 
 
 def get_security_type(flags: int, wpa_flags: int, rsn_flags: int) -> SecurityType:
@@ -162,6 +177,7 @@ class WifiManager:
     self._exit = False
 
     # DBus connections
+    self._router_main = None
     try:
       self._router_main = DBusRouter(open_dbus_connection_threading(bus="SYSTEM"))  # used by scanner / general method calls
       _wrap_router(self._router_main)
@@ -170,6 +186,11 @@ class WifiManager:
     except Exception:
       # missing, or too slow to answer: AGNOS runs D-Bus in the background, which can be starved or out of memory
       cloudlog.exception("Failed to connect to system D-Bus")
+      if self._router_main is not None:
+        self._router_main.close()
+        self._router_main.conn.close()
+      self._router_main = None
+      self._conn_monitor = None
       self._exit = True
 
     # Store wifi device path
@@ -202,16 +223,18 @@ class WifiManager:
 
     self._scan_lock = threading.Lock()
     self._scan_thread = threading.Thread(target=self._network_scanner, daemon=True)
-    self._state_thread = threading.Thread(target=self._monitor_state, daemon=True)
+    self._state_thread = threading.Thread(target=self._monitor_thread, daemon=True)
 
     # one thread does the requests: starting one waits for it to run, which can take the UI a frame
     self._requests: queue.Queue[Callable[[], None]] = queue.Queue()
-    threading.Thread(target=self._handle_requests, daemon=True).start()
-    if not self._exit:
-      self._initialize()
+    _start_helper(self._handle_requests)
+    self._initialize()
     atexit.register(self.stop)
 
   def _initialize(self):
+    if self._exit:
+      return
+
     def worker():
       self._wait_for_wifi_device()
 
@@ -228,7 +251,7 @@ class WifiManager:
       self._tethering_password = self._get_tethering_password()
       cloudlog.debug("WifiManager initialized")
 
-    threading.Thread(target=worker, daemon=True).start()
+    _start_helper(worker)
 
   def _handle_requests(self):
     while True:
@@ -341,8 +364,16 @@ class WifiManager:
       self._init_wifi_state(block=False)
       self._update_networks(block=False)
 
+  def _monitor_thread(self):
+    try:
+      self._monitor_state()
+    except Exception:
+      cloudlog.exception("WiFi state monitor died, the ui no longer follows connection changes")
+
   def _monitor_state(self):
     # Filter for signals
+    # uiprio3pnw: not the device's PropertiesChanged. A scan sends one with the whole access point list for each change, and
+    # jeepney parses every message it receives, holding the GIL against the renderer. _network_scanner reads the list instead
     rules = (
       MatchRule(
         type="signal",
@@ -362,26 +393,23 @@ class WifiManager:
         member="ConnectionRemoved",
         path=NM_SETTINGS_PATH,
       ),
-      MatchRule(
-        type="signal",
-        interface=NM_PROPERTIES_IFACE,
-        member="PropertiesChanged",
-        path=self._wifi_device,
-      ),
     )
 
     for rule in rules:
-      self._conn_monitor.send_and_get_reply(message_bus.AddMatch(rule))
+      reply = self._conn_monitor.send_and_get_reply(message_bus.AddMatch(rule))
+      if reply.header.message_type == MessageType.error:
+        cloudlog.error(f"Failed to subscribe to {rule.serialise()}: {reply}")
 
     with (self._conn_monitor.filter(rules[0], bufsize=SIGNAL_QUEUE_SIZE) as state_q,
           self._conn_monitor.filter(rules[1], bufsize=SIGNAL_QUEUE_SIZE) as new_conn_q,
-          self._conn_monitor.filter(rules[2], bufsize=SIGNAL_QUEUE_SIZE) as removed_conn_q,
-          self._conn_monitor.filter(rules[3], bufsize=SIGNAL_QUEUE_SIZE) as props_q):
+          self._conn_monitor.filter(rules[2], bufsize=SIGNAL_QUEUE_SIZE) as removed_conn_q):
       while not self._exit:
-        try:
-          self._conn_monitor.recv_messages(timeout=1)
-        except TimeoutError:
-          continue
+        # signals that arrive during a D-Bus call of a handler wait in the queues already
+        if not (removed_conn_q or new_conn_q or state_q):
+          try:
+            self._conn_monitor.recv_messages(timeout=1)
+          except TimeoutError:
+            continue
 
         # Connection added/removed
         while len(removed_conn_q):
@@ -391,14 +419,8 @@ class WifiManager:
           conn_path = new_conn_q.popleft().body[0]
           self._new_connection(conn_path)
 
-        # PropertiesChanged on wifi device (LastScan = scan complete)
-        while len(props_q):
-          iface, changed, _ = props_q.popleft().body
-          if iface == NM_WIRELESS_IFACE and 'LastScan' in changed:
-            self._update_networks()
-
-        # Device state changes
-        while len(state_q):
+        # Device state changes, one per pass: the handler needs the connections above up to date
+        if len(state_q):
           new_state, previous_state, change_reason = state_q.popleft().body
 
           self._handle_state_change(new_state, previous_state, change_reason)
@@ -510,10 +532,20 @@ class WifiManager:
         self._set_connecting(None)
 
   def _network_scanner(self):
+    read_first = True  # for setup screens, active from the start. Otherwise set_active() reads when the panel opens
     while not self._exit:
-      if self._active:
-        if time.monotonic() - self._last_network_scan > SCAN_PERIOD_SECONDS:
-          self._request_scan()
+      if not self._active:
+        read_first = False
+      elif time.monotonic() - self._last_network_scan > SCAN_PERIOD_SECONDS:
+        try:
+          if read_first:
+            self._update_networks()  # what the previous scan found, a scan takes about 4 s
+          read_first = True
+          if self._active:  # the panel can close during the read
+            self._request_scan()
+        except Exception:
+          cloudlog.exception("WiFi scan failed")
+        finally:
           self._last_network_scan = time.monotonic()
       time.sleep(1 / 2.)
 
@@ -643,7 +675,36 @@ class WifiManager:
     settings_addr = DBusAddress(NM_SETTINGS_PATH, bus_name=NM, interface=NM_SETTINGS_IFACE)
     self._router_main.send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
 
+  def _record_manual_pick(self, ssid: str) -> None:
+    """netscanpin2pnw: remember that the DRIVER chose this network in Settings.
+
+    network_arbiterd reads WifiManualPick and will not move him off that network for cost reasons
+    while it stays active and usable. Driver, 2026-09-13: "if you can identify that a handpicked Wi-fi
+    was selected then we want that to stick."
+
+    Called from BOTH human join paths, because they are different NetworkManager calls and a driver
+    picking an already-saved network never types a password:
+      * connect_to_network  -> AddAndActivateConnection2 (new network, or password re-entry)
+      * activate_connection -> ActivateConnection        (tap on a saved network)
+    Every UI call site of either is a human action (Settings network list, password dialog, hidden
+    network entry). The ONE non-human caller is set_tethering_active, which activates the comma's own
+    hotspot through activate_connection -- that is excluded here, since tethering is not a WiFi pick.
+
+    The write is best-effort and LOUD on failure. A pick that could not be recorded means the arbiter
+    may later move the driver off a network he chose, so that is logged, never swallowed. An unknown
+    key (a device whose params_pyx.so was not rebuilt for this change) lands in the same path."""
+    if ssid == self._tethering_ssid or Params is None:
+      return
+    try:
+      # ts is an IDENTITY, not a clock the arbiter does arithmetic across: it tells one pick of an SSID
+      # from a later pick of the same SSID. CLOCK_MONOTONIC is system-wide, and the param never outlives
+      # a boot (CLEAR_ON_MANAGER_START), so monotonic is sufficient and immune to wall-clock jumps.
+      Params().put("WifiManualPick", {"ssid": ssid, "ts": time.monotonic()})
+    except Exception:
+      cloudlog.exception(f"netscanpin: FAILED to record manual WiFi pick {ssid!r} -- the arbiter will not know the driver chose it")
+
   def connect_to_network(self, ssid: str, password: str, hidden: bool = False):
+    self._record_manual_pick(ssid)
     self._set_connecting(ssid)
 
     def worker():
@@ -711,6 +772,7 @@ class WifiManager:
       self._requests.put(worker)
 
   def activate_connection(self, ssid: str, block: bool = False):
+    self._record_manual_pick(ssid)
     self._set_connecting(ssid)
 
     def worker():
@@ -812,18 +874,71 @@ class WifiManager:
   def set_ipv4_forward(self, enabled: bool):
     self._ipv4_forward = enabled
 
+  def _set_others_autoconnect(self, enabled: bool):
+    # network2pnw: the comma has a SINGLE wifi radio, so an AP (hotspot) and a client connection cannot
+    # coexist. If any saved network has autoconnect ON and is in range, NM reclaims wlan0 as a client
+    # the instant the hotspot comes up — tearing the AP back down (the toggle flips off after ~5s).
+    # While tethering is active, suppress autoconnect on every OTHER saved wifi connection so nothing
+    # steals the radio; restore it when tethering stops so home wifi auto-reconnects on its own.
+    for ssid, conn_path in list(self._connections.items()):
+      if ssid == self._tethering_ssid:
+        continue
+      settings = self._get_connection_settings(conn_path)
+      if len(settings) == 0 or 'connection' not in settings:
+        continue
+      if settings['connection'].get('autoconnect', ('b', True))[1] == enabled:
+        continue  # already in the desired state
+      settings['connection']['autoconnect'] = ('b', enabled)
+      conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+      reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Update', 'a{sa{sv}}', (settings,)))
+      if reply.header.message_type == MessageType.error:
+        cloudlog.warning(f'Failed to set autoconnect={enabled} for {ssid}: {reply}')
+
+  def _set_tethering_nat(self, enabled: bool):
+    # network2pnw: share the LTE uplink with tethered clients. Stock openpilot leaves NAT to NM's
+    # `shared` mode and DISABLES ip_forward unless prime is NONE/LITE — but on this device NM adds NO
+    # masquerade (legacy nat table empty) and PrimeType is -1 (unregistered fork), so clients got an IP
+    # but no internet. We own the SIM, so set up forwarding + NAT explicitly. NOTE: AGNOS uses
+    # iptables-LEGACY — the default nft `iptables` binary lacks the MASQUERADE kernel module here.
+    subprocess.run(["sudo", "sysctl", "-w", f"net.ipv4.ip_forward={1 if enabled else 0}"], check=False)
+    rules = [
+      ["-t", "nat", "POSTROUTING", "-s", TETHERING_SUBNET, "!", "-d", TETHERING_SUBNET, "-j", "MASQUERADE"],
+      ["FORWARD", "-s", TETHERING_SUBNET, "-j", "ACCEPT"],
+      ["FORWARD", "-d", TETHERING_SUBNET, "-j", "ACCEPT"],
+    ]
+    for rule in rules:
+      pre = rule[:2] if rule[0] == "-t" else []
+      chain = rule[2] if rule[0] == "-t" else rule[0]
+      rest = rule[3:] if rule[0] == "-t" else rule[1:]
+      base = ["sudo", "iptables-legacy", *pre]
+      # delete first (idempotent — never stack duplicate rules across toggles), then (re)insert
+      subprocess.run([*base, "-D", chain, *rest], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      if enabled:
+        reply = subprocess.run([*base, "-I", chain, *rest], check=False)
+        if reply.returncode != 0:
+          cloudlog.warning(f"tethering NAT rule failed: {chain} {rest}")
+
   def set_tethering_active(self, active: bool):
+    # network2pnw: persist the user's intent so the hotspot survives reboot and so the arbitration
+    # supervisor (system/networkd/network_arbiterd) knows whether tethering should be running.
+    if Params is not None:
+      try:
+        Params().put_bool("TetheringEnabled", active, block=True)
+      except Exception:
+        cloudlog.exception("Failed to persist TetheringEnabled")
+
     def worker():
       if active:
+        self._set_others_autoconnect(False)  # free the radio so the AP isn't reclaimed by a client
+        # install forwarding + NAT BEFORE bringing the AP up so the very first client packet is already
+        # routed out LTE. If NAT lands late, a client that connects in the gap runs its connectivity
+        # probe against no-NAT, latches "connected, no internet", and won't re-check for a while.
+        self._set_tethering_nat(True)        # forward + masquerade out LTE so clients get internet
         self.activate_connection(self._tethering_ssid, block=True)
-
-        if not self._ipv4_forward:
-          def disable_forward():
-            cloudlog.warning("net.ipv4.ip_forward = 0")
-            subprocess.run(["sudo", "sysctl", "net.ipv4.ip_forward=0"], check=False)
-          threading.Timer(5, disable_forward).start()
       else:
         self._deactivate_connection(self._tethering_ssid)
+        self._set_tethering_nat(False)       # tear down forwarding + NAT
+        self._set_others_autoconnect(True)   # let home wifi auto-reconnect again
 
     self._requests.put(worker)
 
@@ -869,6 +984,9 @@ class WifiManager:
 
     def worker():
       with self._scan_lock:
+        if not self._active:  # closed while we waited for the lock
+          return
+
         if self._wifi_device is None:
           cloudlog.warning("No WiFi device found")
           return

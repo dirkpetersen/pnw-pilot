@@ -1,34 +1,94 @@
 #!/usr/bin/env python3
+import math
+import time
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import log
+from opendbc.car.structs import car
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW  # tightfollow2pnw v2
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
+from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCController  # vtsc
+from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
+from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
+from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
+from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
-J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
-J_CRUISE_BP = [0., 10.0, 25., 40.]
-A_CRUISE_MIN = -0.5
-A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
+# port0113, how this planner differs from upstream's (docs/pnw/PLANNER0113.md):
+#   Chill (ExperimentalMode off) = the MPC alone, Experimental = the lower of the MPC and the model, as upstream does it with CurveSpeed.
+#   The cruise speed is an obstacle in the MPC (long_mpc.py) and the acceleration limits below stay: Chill, Set Speed Assist and our lowered
+#   speeds (curves, posted limits, police) are tuned with them. Upstream's own cruise limit (0.5 m/s^2) and its AccelBoost are not used.
+
+# long2pnw (2026-06-28): brisker free-flow / on-ramp-merge acceleration. Stock [1.6,1.2,0.8,0.6] capped
+# accel at ~0.82 m/s^2 (0.08 g) at 55 mph -> timid merges (driver had to use the pedal). Raised the mid/high
+# bands -> ~1.2 m/s^2 (0.12 g) at 55 mph, peak 1.5 (0.15 g), still below the ~0.2 g comfort knee and within
+# ACCEL_MAX=2.0 / panda tesla_legacy max_accel=2. Standstill band (0-10 m/s) unchanged. The MPC still takes
+# the most-conservative of lead/curve/free trajectories, so a higher free-flow ceiling can't drive into a
+# lead or curve. Gemini-endorsed. (Coast-dip after a gas override = separate future hold-off, not this.)
+#
+# long2pnw ITER 2 (2026-07-07): the [.,.,1.2,0.9] tune above was live for the 2026-07-05 (US-12) and
+# 2026-07-06 (I-84/I-5) drives and STILL wasn't enough — of highway gas-overrides >55 mph, 60% (freeway)
+# to 73% (2-lane) had vEgo BELOW vSet and only ~0-1% exceeded it: the driver was pedaling to close the
+# gap to an already-set cruise speed because op ramps up too gently (see drives/2026-07-0{5,6}/*/DRIVE_REPORT.md).
+# So lift ONLY the highway region (25 & 40 m/s bands) again: 1.2->1.4 (0.14 g) at 56 mph, 0.9->1.2 (0.12 g)
+# at 89 mph. Still under the 0.2 g knee and ACCEL_MAX. Straight-road only: limit_accel_in_turns() clamps
+# this AFTER get_max_accel() (line ~130), and VTSC only lowers the target speed, so curve braking is untouched.
+A_CRUISE_MAX_VALS = [1.6, 1.5, 1.4, 1.2]
+A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+ALLOW_THROTTLE_THRESHOLD = 0.4
+MIN_ALLOW_THROTTLE_SPEED = 2.5
 
+# mapd2pnw: reject a mapd suggested speed below this (m/s, ~4.5 mph) as garbage/glitch — mapd only
+# emits suggestedSpeed > 0 when confident, but this floors out near-zero noise from capping cruise.
+MIN_MAPD_SUGGESTED_SPEED = 2.0
 
-def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
-  target_accel = np.clip(v_cruise - v_ego, a_min, ACCEL_MAX)
-  j_cruise = np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)
-  target_accel = float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_cruise * dt, a_cruise_prev + j_cruise * dt))
+# leadlossr2pnw (Rule 2): a failing lead-loss shadow detector is logged -- the first failure at once, then
+# at most one log line per this many seconds (plannerd runs at 20 Hz, so an unthrottled log would flood).
+LEADLOSS_ERR_LOG_S = 60.0
 
-  return target_accel
+# stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
+STOPGO_ERR_LOG_S = 60.0
+FORD_DEAD_S = 5.0   # autostart2pnw: s of a dead or invalid carStatePnw before the log line
+STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
+TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
+
+# Lookup table for turns
+_A_TOTAL_MAX_V = [1.7, 3.2]
+_A_TOTAL_MAX_BP = [20., 40.]
+
+def get_max_accel(v_ego):
+  return np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
+
+def get_coast_accel(pitch):
+  return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
+
+def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
+  """
+  This function returns a limited long acceleration allowed, depending on the existing lateral acceleration
+  this should avoid accelerating when losing the target in turns
+  """
+  # FIXME: This function to calculate lateral accel is incorrect and should use the VehicleModel
+  # The lookup table for turns should also be updated if we do this
+  a_total_max = np.interp(v_ego, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)
+  a_y = v_ego ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
+  a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
+
+  return [a_target[0], min(a_target[1], a_x_allowed)]
 
 
 class LongitudinalPlanner:
@@ -37,56 +97,415 @@ class LongitudinalPlanner:
     self.mpc = LongitudinalMpc(dt=dt)
     self.fcw = False
     self.dt = dt
-    self.accel_boost = AccelBoost()
-    self.curve_speed = CurveSpeed(dt)
+    self.allow_throttle = True
+    self.vtsc = VTSCController(CP)   # vtsc: curve speed control, default OFF (behavior-neutral)
+    self.veh = PnwVehicle(CP)   # standstillsoft2pnw: Lightning gentle standstill-launch accel cap (Tesla -> inf)
+    self.curve_speed = CurveSpeed(dt)   # upstream: at most -0.5 m/s^2 on the model's candidate before a sharp curve
+    self.mode_known = True   # port0113: last state of the selfdriveStatePnw gate, to log its transitions
+    self.model_lead_ok = True  # lead2pnw: last state of the modelV2 alive/valid gate, to log its transitions
+    # lead2pnw: opt-out toggle "Disable Model Lead Prediction", re-read at 1 Hz (no restart). A failed read keeps the
+    # last value (default False = the feature runs) and is logged.
+    self.model_lead_disabled = False
+    self._model_lead_read_t = -1e9
+    self._model_lead_err_t = -1e9
+    try:
+      from openpilot.common.params import Params as _Pp
+      self._params = _Pp()
+    except Exception:
+      cloudlog.exception("lead2pnw: cannot open params -- DisableModelLeadPrediction is not read, model lead prediction stays ON")
+      self._params = None
+    # speedadjust2pnw: limit-drop + police cruise cap, default OFF. fordtsr2pnw: told by capability whether the car's own
+    # traffic-sign camera limit may be weighed against the map limit.
+    self.speedadjust = SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit)
+    self.leadloss = LeadLossHoldShadow()   # leadloss2pnw: SHADOW-only lead-dropout detector (logs, never actuates)
+    self._leadloss_err_t = None   # leadlossr2pnw: monotonic time of the last logged detector failure (None = never)
+    self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
+    self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
+    self.would_start = WouldStart()   # stopgotruck2pnw: log only, a car without a radar
+    self.autostart = AutoStart() if self.veh.auto_start else None   # autostart2pnw: None on every other car
+    self.autostart_on: bool | None = None   # opt-OUT toggle DisableAutoStart, read at 1 Hz. None = not readable = off
+    self._autostart_read_t = -1e9
+    self._autostart_err_t = -1e9
+    self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
+    self._ford_dead_s = 0.0
+    self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
+    self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
+    self._ssa_read_t = -1e9
+    self._ssa_err_t = -1e9
+    self._stopgo_err_t = None       # monotonic time of the last logged stopgo failure (None = never)
+    self._stopgo_pub_t = -1e9
+    try:
+      from openpilot.common.params import Params as _P
+      self._stopgo_mem = _P("/dev/shm/params")
+    except Exception:
+      cloudlog.exception("stopgo2pnw: cannot open the mem-param store -- StopGoStatus telemetry will NOT be recorded, " +
+                         "and on the Lightning with openpilot longitudinal the truck's gap setting cannot be read (fordgap2pnw)")
+      self._stopgo_mem = None
 
+    self.truck_gap = TruckGap(time.monotonic())   # fordgap2pnw: the truck's own gap setting (1 to 4)
+    self._truck_gap_tick = 0
+    self._truck_gap_enabled = False          # enabled at the last tick
+    self._truck_gap_park_t = -math.inf       # last read in Park
+    self._truck_gap_fault: str | None = None  # how this loss was logged: "info" (Park) or "error"
+    self.t_follow: float | None = None     # the T_FOLLOW given to the MPC, for the log
+
+    self.a_desired = init_a
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
-    self.a_cruise = init_a
-    self.output_a_target = init_a
+    self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
+    self.output_a_target = 0.0
     self.output_should_stop = False
+    self.stop_hold = StopHold()  # stophold2pnw: debounced stop release (stop_hold.py)
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
+  def _experimental(self, sm) -> tuple[bool, bool]:
+    """port0113: (Experimental, known). selfdrived sends the mode in selfdriveStatePnw. Not known = Experimental, so the model's braking and
+    its stops count, but nothing of ours that speeds the car up may run."""
+    known = bool(sm.alive['selfdriveStatePnw'] and sm.valid['selfdriveStatePnw'])
+    if known != self.mode_known and (known or sm.alive['selfdriveState']):   # both come from selfdrived: only one missing is a fault
+      self.mode_known = known
+      if known:
+        cloudlog.warning("port0113: selfdriveStatePnw usable again")
+      else:
+        cloudlog.error("port0113: selfdriveStatePnw dead or invalid, Chill or Experimental not known: the plan keeps the model's limits, " +
+                       "no Set Speed Assist, no auto start")
+    return bool(sm['selfdriveStatePnw'].experimentalMode) if known else True, known
+
+  def _leadloss_shadow_step(self, sm, v_ego):
+    """leadloss2pnw: SHADOW lead-dropout detector -- logs a `lead_loss_hold_shadow` event when a close,
+    closing, confident lead suddenly vanishes (the radar-less-Lightning-in-a-curve dropout). Log-only, never
+    touches control, and must NEVER raise into the planner, even on a bad message.
+
+    leadlossr2pnw (Rule 2): the failure path used to be `except Exception: pass`, so a broken detector would
+    have silently stopped the very telemetry the lead-loss-hold decision is based on. It now logs: the first
+    failure immediately (with traceback), then at most one line per LEADLOSS_ERR_LOG_S, each carrying how many
+    failures happened since the previous line."""
+    try:
+      # leadlossgate2pnw: sm.valid['carState'] is the carState message's own valid flag -- False on the frozen-carState /
+      # canBusMissing segments that produced 3 of the reviewed shadow events
+      self.leadloss.update(sm['radarState'].leadOne, v_ego, sm['carState'].aEgo, sm.valid['carState'])
+    except Exception:
+      self._leadloss_err_n += 1
+      now = time.monotonic()
+      if self._leadloss_err_t is None or now - self._leadloss_err_t >= LEADLOSS_ERR_LOG_S:
+        cloudlog.exception("leadloss2pnw: shadow detector FAILED -- planner unaffected, but lead_loss_hold_shadow telemetry " +
+                           f"is NOT being recorded ({self._leadloss_err_n} failure(s) since the last log)")
+        self._leadloss_err_t = now
+        self._leadloss_err_n = 0
+
+  def _stopgo_log_err(self, what):
+    now = time.monotonic()
+    if self._stopgo_err_t is None or now - self._stopgo_err_t >= STOPGO_ERR_LOG_S:
+      cloudlog.exception(f"stopgo2pnw: {what} FAILED -- hand-off OFF this tick (today's e2e stop stays authoritative)")
+      self._stopgo_err_t = now
+
+  def _stopgo_step(self, sm, v_ego, reset_state, force_slow_decel, experimental=True, e2e_accel=0.0) -> bool:
+    """stopgo2pnw: True = hand the stop decision to the MPC this tick. Fail-closed: any exception is logged and means False.
+    Without a radar always False: the gate runs only for the log (stopgotruck2pnw)."""
+    try:
+      # the planner's own PnwVehicle is a different instance from VTSC's: it needs its own (throttled, never-raising) curve.json reload for the switch
+      self.veh.refresh_curve_brain_cfg(log_event=False)
+      radar = not self.CP.radarUnavailable
+      lead_usable = sm.alive['radarState'] and (radar or (sm.valid['radarState'] and sm.valid['modelV2']))   # camera only: a frozen model frame is no lead
+      lead = sm['radarState'].leadOne if lead_usable else None
+      on = self.stopgo.update(
+        enabled=self.veh.stop_go_handoff and self.CP.openpilotLongitudinalControl, active=not reset_state, v_ego=v_ego,
+        lead=lead, radar_expected=radar,
+        driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
+        driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
+      if not radar:
+        model_stop = bool(sm['modelV2'].action.shouldStop) if sm.valid['modelV2'] else None
+        self.would_start.step(on, v_ego, lead, model_stop, bool(sm['carState'].gasPressed),
+                              time.time(), time.monotonic())  # noqa: TID251 -- wall clock, to find the stop in the logs
+      return on and radar
+    except Exception:
+      self.stopgo.active = False
+      self._stopgo_log_err("hand-off gate")
+      return False
+
+  def _auto_start_on(self) -> bool:
+    # autostart2pnw: it moves the truck, so unreadable = off until it is readable again. The bytes on disk: get_bool() reads a damaged file as False = run
+    now = time.monotonic()
+    if now - self._autostart_read_t >= 1.0:
+      self._autostart_read_t = now
+      try:
+        with open(self._params.get_param_path("DisableAutoStart"), "rb") as f:
+          on = {b"0": True, b"1": False}[f.read(2)]
+        if on is not self.autostart_on:
+          cloudlog.warning(f"autostart2pnw: auto start on = {on}")
+        self.autostart_on = on
+      except Exception:
+        self.autostart_on = None
+        if now - self._autostart_err_t >= 60.:
+          self._autostart_err_t = now
+          cloudlog.exception("autostart2pnw: DisableAutoStart unreadable, auto start is off until it can be read")
+    return bool(self.autostart_on)
+
+  def _autostart_step(self, sm, v_ego, active, force_slow_decel, a_model, a_mpc, stop_mpc) -> float | None:
+    """autostart2pnw, the least accel of a running GO, None = no GO (always on another car). Any exception is logged and means None."""
+    if self.autostart is None:
+      return None
+    try:
+      on = self._auto_start_on()   # also when not active: the row and the log show the live state while parked
+      model, CS, lead = sm['modelV2'], sm['carState'], sm['radarState'].leadOne
+      stale = not math.isfinite(v_ego) or not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
+      event = None
+      if not stale:
+        end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
+        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
+      ford, obstacle = math.nan, False
+      ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
+      if ford_msg:
+        ford, obstacle = sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle
+        self._ford_dead_s = 0.0
+      elif on and active:   # not in Park or while charging, where the camera sleeps
+        self._ford_dead_s += self.dt
+        if FORD_DEAD_S <= self._ford_dead_s < FORD_DEAD_S + self.dt:
+          cloudlog.error(f"autostart2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']} for {FORD_DEAD_S:.0f} s: no auto start")
+      cam = (lead.dRel, lead.vLead, lead.yRel, sm.updated['radarState']) if not stale and lead.present else (math.nan, math.nan, math.nan, False)
+      return self.autostart.step(active and on, stale, v_ego, event, ford_msg, ford, obstacle, cam, bool(CS.brakePressed),
+                                 bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
+    except Exception:
+      self.autostart.error()
+      if time.monotonic() - self._autostart_fail_t >= STOPGO_ERR_LOG_S:
+        self._autostart_fail_t = time.monotonic()
+        cloudlog.exception("autostart2pnw: step FAILED, no auto start this tick")
+      return None
+
+  def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
+    """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
+    STOPGO_TELE_KEYS there, or it evaporates)."""
+    if self._stopgo_mem is None:
+      return
+    now = time.monotonic()
+    if now - self._stopgo_pub_t < STOPGO_PUB_S:
+      return
+    self._stopgo_pub_t = now
+    log_only = self.CP.radarUnavailable
+    try:
+      self._stopgo_mem.put("StopGoStatus", {
+        "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
+        "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active and not log_only),
+        "stopHandWhy": ("log only: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
+        "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
+        "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
+        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
+    except Exception:
+      self._stopgo_log_err("StopGoStatus publish")
+
+  @property
+  def truck_gap_ok(self) -> bool | None:
+    """fordgap2pnw: False = the truck's setting is unknown, None = none seen yet (start, or another car)."""
+    return False if self.truck_gap.unknown else None if self.truck_gap.last is None else True
+
+  def _read_truck_gap(self, enabled: bool, parked: bool, at_once: bool) -> int | None:
+    """fordgap2pnw: the gap setting in force, read at 5 Hz (at_once: now); None on every other car. Every change is logged.
+    In Park the camera can sleep (charging with the ignition on): no value is a fault only after _TRUCK_GAP_LOST_S out of Park."""
+    if not self.veh.truck_gap:
+      return None
+    self._truck_gap_tick += 1
+    gap = self.truck_gap
+    if self._truck_gap_tick % TRUCK_GAP_READ_TICKS != 1 and not at_once:
+      return gap.setting
+    before = (gap.last, gap.unknown)
+    gap.read(self._stopgo_mem, started=enabled)
+    now = time.monotonic()
+    if parked:
+      self._truck_gap_park_t = now
+    if gap.unknown:
+      fault = "error" if now - self._truck_gap_park_t >= _TRUCK_GAP_LOST_S else "info"
+      if self._truck_gap_fault not in (fault, "error"):
+        self._truck_gap_fault = fault
+        text = f"fordgap2pnw: gap setting unknown, no valid value from the truck (last one: {gap.last}), using setting {gap.setting}"
+        if fault == "error":
+          cloudlog.error(text)
+        else:
+          cloudlog.info(f"{text}; in Park or just out of it, no fault yet")
+    else:
+      self._truck_gap_fault = None
+      if (gap.last, gap.unknown) != before:
+        cloudlog.warning(f"fordgap2pnw: truck gap setting {gap.last} (was {f'unknown, last one {before[0]}' if before[1] else before[0]})")
+    return gap.setting
+
+  def _model_lead_disabled_now(self) -> bool:
+    # lead2pnw: a read failure keeps the LAST value, not the default (TOGGLE-CONVENTIONS step 5 says default): a
+    # troubleshooting switch the driver turned ON must stay ON (same as DisableFordConvenience). Logged every 60 s.
+    now = time.monotonic()
+    if self._params is not None and now - self._model_lead_read_t >= 1.0:
+      self._model_lead_read_t = now
+      try:
+        v = self._params.get_bool("DisableModelLeadPrediction")
+        if v != self.model_lead_disabled:
+          cloudlog.warning(f"lead2pnw: Disable Model Lead Prediction = {v}")
+        self.model_lead_disabled = v
+      except Exception:
+        if now - self._model_lead_err_t >= 60.:
+          self._model_lead_err_t = now
+          cloudlog.exception(f"lead2pnw: DisableModelLeadPrediction unreadable, keeping {self.model_lead_disabled}")
+    return self.model_lead_disabled
+
+  def _set_speed_assist_on(self) -> bool:
+    # ssaactive2pnw: it speeds the car up, so unreadable = no lift until it is readable again. Logged every 60 s.
+    if not self.CP.openpilotLongitudinalControl:
+      return False
+    now = time.monotonic()
+    if now - self._ssa_read_t >= 1.0:
+      self._ssa_read_t = now
+      try:
+        off = self._params.get("DisableSetSpeedAssist")   # not get_bool: that reads an unreadable file as False = run
+        if off is None:
+          raise OSError("empty or unreadable")   # manager writes the default at every start
+        on = not off
+        if on is not self.ssa_on:
+          cloudlog.warning(f"ssaactive2pnw: Set Speed Assist on = {on}")
+        self.ssa_on = on
+      except Exception:
+        self.ssa_on = None
+        if now - self._ssa_err_t >= 60.:
+          self._ssa_err_t = now
+          cloudlog.exception("ssaactive2pnw: DisableSetSpeedAssist unreadable, Set Speed Assist is off until it can be read")
+    return bool(self.ssa_on)
+
   def update(self, sm):
+    if len(sm['carControl'].orientationNED) == 3:
+      accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
+    else:
+      accel_coast = ACCEL_MAX
+
     v_ego = sm['carState'].vEgo
-    personality = sm['selfdriveState'].personality
+
+    self._leadloss_shadow_step(sm, v_ego)
+
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
-    a_cruise_min = A_CRUISE_MIN
-    if sm['controlsState'].forceDecel:
-      v_cruise = 0.0
-      a_cruise_min = A_FORCE_DECEL_MIN
+    v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
+    # speedanchor2pnw (F2): keep the driver's raw, PRE-VTSC cruise set around — speedadjust needs it to
+    # anchor its limit-drop ratio / seed its cap slew off the driver's actual intent, not a value VTSC
+    # has already curve-reduced (see the SpeedAdjustController.cap() docstring for the full rationale).
+    v_cruise_set = v_cruise
+
+    # vtsc: lower the cruise target for an upcoming curve (default OFF -> returns v_cruise unchanged).
+    # SAFETY (Gemini-reviewed): enforce in the WIRING that VTSC can only ever REDUCE v_cruise and can
+    # never inject NaN/negative — don't trust the core's contract. A bad cap could otherwise make the
+    # car accelerate (cap > set speed) or brake violently / crash the MPC (negative / NaN).
+    cap_v = self.vtsc.cap(sm, v_cruise, v_ego)
+    if cap_v is not None and not math.isnan(cap_v):
+      v_cruise = max(0.0, min(v_cruise, float(cap_v)))
+
+    # speedadjust2pnw: auto speed reduction for a lower posted limit / police ahead (default OFF ->
+    # returns v_cruise unchanged). SAME wiring-enforced REDUCE-ONLY + NaN guard as VTSC above — never
+    # trust the core's contract: a bad cap must not accelerate the car or inject NaN into the MPC.
+    # speedanchor2pnw (F2): pass v_cruise_set (pre-VTSC) SEPARATELY from v_cruise (the VTSC-reduced
+    # effective ceiling) — anchor/seed off the driver's raw set, but stay reduce-only bounded against
+    # the effective ceiling below, same as before. speedanchor2pnw (F_uninit): also pass
+    # v_cruise_initialized so speedadjust skips anchoring/seeding off the V_CRUISE_UNSET sentinel.
+    cap_sa = self.speedadjust.cap(sm, v_cruise_set, v_cruise, v_ego, v_cruise_initialized)
+    if cap_sa is not None and not math.isnan(cap_sa):
+      v_cruise = max(0.0, min(v_cruise, float(cap_sa)))
 
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
+    force_slow_decel = sm['controlsState'].forceDecel
 
     # Reset current state when not engaged, or user is controlling the speed
     reset_state = long_control_off if self.CP.openpilotLongitudinalControl else not sm['selfdriveState'].enabled
     # PCM cruise speed may be updated a few cycles later, check if initialized
-    v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
     reset_state = reset_state or not v_cruise_initialized
-
-    if reset_state:
-      self.v_desired_filter.x = v_ego
-      self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
-      self.a_cruise = self.output_a_target
-      self.accel_boost.reset()
-      self.curve_speed.reset()
-
-    # Prevent divergence, smooth in current v_ego
-    self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
 
     # No change cost when user is controlling the speed, or when standstill
     prev_accel_constraint = not (reset_state or sm['carState'].standstill)
 
-    self.mpc.set_weights(prev_accel_constraint, personality=personality)
+    accel_clip = [ACCEL_MIN, get_max_accel(v_ego)]
+    steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['vehicleParameters'].angleOffsetDeg
+    accel_clip = limit_accel_in_turns(v_ego, steer_angle_without_offset, accel_clip, self.CP)
+
+    # standstillsoft2pnw: gentle the accel CEILING out of a standstill so a follow-launch behind a
+    # departing lead is a soft ramp, not a ~2.0 m/s^2 lurch (the red-light "lurch forward" fix). REDUCE-
+    # ONLY on the ceiling (min) so it can never raise the accel limit / speed the car up; braking bound
+    # accel_clip[0] is untouched. Lightning-only — the Tesla path returns +inf (min leaves it unchanged).
+    accel_clip[1] = min(accel_clip[1], self.veh.gentle_launch_accel(v_ego))
+
+    if reset_state:
+      self.v_desired_filter.x = v_ego
+      # Clip aEgo to cruise limits to prevent large accelerations when becoming active
+      self.a_desired = np.clip(sm['carState'].aEgo, accel_clip[0], accel_clip[1])
+      self.curve_speed.reset()
+
+    # Prevent divergence, smooth in current v_ego
+    self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
+    throttle_probs = sm['modelV2'].meta.disengagePredictions.gasPressProbs
+    throttle_prob = throttle_probs[1] if len(throttle_probs) > 1 else 1.0
+    # Don't clip at low speeds since throttle_prob doesn't account for creep
+    self.allow_throttle = throttle_prob > ALLOW_THROTTLE_THRESHOLD or v_ego <= MIN_ALLOW_THROTTLE_SPEED
+
+    if not self.allow_throttle:
+      clipped_accel_coast = max(accel_coast, accel_clip[0])
+      clipped_accel_coast_interp = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [accel_clip[1], clipped_accel_coast])
+      accel_clip[1] = min(accel_clip[1], clipped_accel_coast_interp)
+
+    # mapd2pnw: cap cruise to the official pfeiferj mapd suggested speed (speed-limit + map/vision
+    # curve control). Inert by default — suggestedSpeed is 0 unless the user enables a mapd control
+    # in MapdSettings (all default OFF). Only ever REDUCES v_cruise, only when openpilot controls
+    # longitudinal. Guards: alive (NOT just valid — a crashed mapd leaves a stale 'valid' last message)
+    # and a low floor to reject near-zero garbage. The MPC bounds the resulting decel rate, and this
+    # composes with VTSC (both only lower the speed → the minimum wins).
+    if self.CP.openpilotLongitudinalControl and sm.alive['mapdOut'] and sm.valid['mapdOut']:
+      mapd_suggested = sm['mapdOut'].suggestedSpeed
+      if MIN_MAPD_SUGGESTED_SPEED < mapd_suggested < v_cruise:
+        v_cruise = mapd_suggested
+
+    if force_slow_decel:
+      v_cruise = 0.0
+
     if self.CP.openpilotLongitudinalControl:
-      self.mpc.set_cur_state(self.v_desired_filter.x, self.output_a_target)
-      self.mpc.update(sm['modelV2'], sm['radarState'], personality=personality)
-    else:
+      self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
+    else:   # upstream 0d57eadd7: with stock ACC the plan starts at the measured motion
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-      self.mpc.update(None, sm['radarState'], personality=personality)
+    # tightfollow2pnw v2: None on every car/personality except the Lightning's Aggressive — see
+    # PnwVehicle.aggressive_t_follow (capability-gated, the shared upstream T_FOLLOW is untouched).
+    # v2 is lead-stability-gated and slewed, so it needs the live lead + v_ego + the personality's
+    # own baseline each tick. leadOne is the lead the MPC itself follows.
+    personality = sm['selfdriveState'].personality
+    # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
+    enabled = bool(sm['selfdriveState'].enabled)
+    # SET: read the setting now and start at its T, also when it changed just before
+    just_set = enabled and not self._truck_gap_enabled
+    self._truck_gap_enabled = enabled
+    parked = sm.alive['carState'] and sm['carState'].gearShifter == car.CarState.GearShifter.park
+    t_follow_override = self.veh.truck_gap_t_follow(
+      self._read_truck_gap(enabled, parked, at_once=just_set), personality,
+      # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
+      # lead frozen in place and the gate would hold the tightened target on stale data until the
+      # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
+      # override slews back to baseline within ~2 s.
+      lead=sm['radarState'].leadOne if sm.alive['radarState'] else None,
+      v_ego=sm['carState'].vEgo,
+      baseline=get_T_FOLLOW(personality),
+      dt=self.dt,
+      # enabled, not longActive: a short gas press must not let a new setting jump
+      active=enabled and not just_set,
+    )
+    self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
+    # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
+    # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
+    fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
+    self.mpc.set_weights(prev_accel_constraint, personality=log.LongitudinalPersonality.aggressive if fast else personality)
+    # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
+    # A dead or invalid modelV2 is never fused (radar-only), and each switch is logged.
+    model_v2 = None
+    if self.CP.openpilotLongitudinalControl and not self._model_lead_disabled_now():
+      # Carbon (261ad0ce): a stalled radard leaves a frozen radarState; never fuse live model leads onto it
+      model_ok = bool(sm.alive['modelV2'] and sm.valid['modelV2'] and sm.alive['radarState'] and sm.valid['radarState'])
+      if model_ok != self.model_lead_ok:
+        if model_ok:
+          cloudlog.warning("lead2pnw: modelV2 and radarState usable again, MPC lead trajectory model + radar")
+        else:
+          cloudlog.error("lead2pnw: modelV2 or radarState dead or invalid, MPC lead trajectory radar-only")
+        self.model_lead_ok = model_ok
+      model_v2 = sm['modelV2'] if model_ok else None
+    self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
+                     t_follow_override=t_follow_override, model_v2=model_v2)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -97,35 +516,65 @@ class LongitudinalPlanner:
     if self.fcw:
       cloudlog.info("FCW triggered")
 
-    # Save starting point for next iteration
-    a_prev = self.output_a_target
+    # Interpolate 0.05 seconds and save as starting point for next iteration
+    a_prev = self.a_desired
+    self.a_desired = float(np.interp(self.dt, CONTROL_N_T_IDX, self.a_desired_trajectory))
+    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.a_desired + a_prev) / 2.0
 
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
-    output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
-    curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
-    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
+    if self.veh.long_tuning is None:
+      output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
+    else:   # as in 0.11.1: from the planned speed, with the car's own limit
+      output_should_stop_mpc = bool(self.v_desired_trajectory[0] < self.veh.long_tuning.v_ego_stopping and output_a_target_mpc < 0.1)
+    output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
+    a_e2e_curve = output_a_target_e2e + self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
-    self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min)
-    cruise_should_stop = should_stop(v_ego, self.a_cruise)
+    # stopgo2pnw: while a lead is demonstrably pulling away from a standstill the MPC's stop decision replaces the e2e veto (stopgo_pnw);
+    # handoff False is exactly the stock combine.
+    experimental, mode_known = self._experimental(sm)
+    handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental and mode_known, output_a_target_e2e)
+    # ssaactive2pnw: Set Speed Assist lifts the model's candidate only, so the MPC (lead, every speed cap) and the clips below still bound it.
+    # 0.0 when disabled or with stock ACC: the candidate is then the model's own value, untouched.
+    long_active = self.CP.openpilotLongitudinalControl and not reset_state
+    lift = self.ssa.lift_step(sm, active=long_active and experimental and mode_known and not handoff, on=self._set_speed_assist_on(), v_target=v_cruise,
+                              a_model=a_e2e_curve, a_mpc=output_a_target_mpc)
+    a_e2e = a_e2e_curve + lift if lift > 0. else a_e2e_curve
+    output_a_target, plan_stop, e2e_binds = combine_stop_plan(experimental, handoff, a_e2e,
+                                                                 bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    # autostart2pnw: the Lightning only
+    floor = self._autostart_step(sm, v_ego, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
+                                 output_a_target_mpc, output_should_stop_mpc)
+    if floor is not None:
+      output_a_target, plan_stop, e2e_binds = go_plan(floor, a_e2e, output_a_target_mpc, bool(output_should_stop_mpc))
+    # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
+    self.output_should_stop = self.stop_hold.update(plan_stop)
+    if e2e_binds:
+      self.mpc.source = LongitudinalPlanSource.e2e
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    for idx in range(2):
+      accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
+    self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
+    # standstillsoft2pnw: the accel_clip[1] jerk-limiter (±0.05/cycle, loop above) lags during a ROLLING
+    # near-stop -> launch — the truck crawls to ~1-2 mph and op-long launches before the ceiling has
+    # ramped down from its cruising value, letting a firm ~1.3-1.7 m/s^2 launch slip through (the red-
+    # light "jolt forward" the driver had to brake to stop; rlog seg 0000014e--...--80). The line-166
+    # cap on accel_clip[1] only bites from a *dead* stop (where it converged to launch_accel). Re-apply
+    # the gentle launch ceiling DIRECTLY on the output so it binds on the first cycle. Reduce-only (min);
+    # the ceiling is always >= launch_accel (0.6) so braking is never touched; Tesla path returns +inf.
+    self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego))
+    self.prev_accel_clip = accel_clip
 
-    candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
-                  (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
-                  (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
-
-    output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
-    self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
-
-    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+    # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back into this plan
+    self.ssa.step(sm, long_active=long_active, a_mpc=output_a_target_mpc, a_out=self.output_a_target, a_max=accel_clip[1])
+    self._stopgo_publish(sm, output_a_target_mpc, output_should_stop_mpc, output_should_stop_e2e)
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
 
+    # upstream: every service of plannerd's SubMaster. Ours (selfdriveStatePnw, mapdOut, carStatePnw, customReserved6) are in its ignore lists
     plan_send.valid = sm.all_checks()
 
     longitudinalPlan = plan_send.longitudinalPlan
@@ -144,5 +593,25 @@ class LongitudinalPlanner:
     longitudinalPlan.aTarget = float(self.output_a_target)
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
+    longitudinalPlan.allowThrottle = bool(self.allow_throttle)
 
     pm.send('longitudinalPlan', plan_send)
+
+    # vtsc: log the curve-speed-control decision so drives are analyzable (recorded in qlog/rlog)
+    # SAFETY (Gemini-reviewed): defensive .get() — a missing key here would KeyError and crash
+    # plannerd. msg may be partially populated at startup or when VTSC is OFF.
+    vtsc_send = messaging.new_message('vtscState')
+    vtsc_send.valid = plan_send.valid
+    vs = vtsc_send.vtscState
+    m = self.vtsc.msg
+    vs.enabled = bool(m.get("enabled", False))
+    vs.active = bool(m.get("active", False))
+    vs.state = str(m.get("state", "idle"))
+    vs.vCruise = float(m.get("vCruise", 0.0))
+    vs.vTarget = float(m.get("vTarget", 0.0))
+    vs.vEgo = float(m.get("vEgo", 0.0))
+    vs.apexDist = float(m.get("apexDist", -1.0))
+    vs.apexCurvature = float(m.get("apexCurvature", 0.0))
+    vs.vCurveSafe = float(m.get("vCurveSafe", 0.0))
+    vs.timeToApex = float(m.get("timeToApex", -1.0))
+    pm.send('vtscState', vtsc_send)

@@ -156,6 +156,7 @@ def create_approach_stopped_adv_maneuvers(kwargs):
       model_speed_lead_values=None if model_a is None else [0., model_a * (duration + 15.)],
       model_breakpoints=[0., duration + 15.],
       only_radar=model_a is None,
+      radar_track=True,
       **kwargs,
     )
     for v0, d0, duration in ((30., 200., 25.), (15., 70., 20.), (8., 25., 18.))
@@ -177,6 +178,7 @@ def create_stopped_adv_maneuvers(kwargs):
       model_speed_lead_values=None if model_a is None else [0., model_a * 35.],
       model_breakpoints=[0., 35.],
       only_radar=model_a is None,
+      radar_track=True,
       **kwargs,
     )
     for d0 in (STOP_DISTANCE, 4.)
@@ -201,6 +203,7 @@ def create_hard_braking_adv_maneuvers(kwargs):
       model_speed_lead_values=None if model_a is None else [v0, v0, v0 + model_a * (v0 / decel + 25.)],
       model_breakpoints=[0., 15., 15. + v0 / decel + 25.],
       only_radar=model_a is None,
+      radar_track=True,
       **kwargs,
     )
     for v0, d0, decel in cases
@@ -223,6 +226,7 @@ def create_approach_slower_adv_maneuvers(kwargs):
       model_speed_lead_values=None if model_a is None else [v_lead, v_lead + model_a * 55.],
       model_breakpoints=[0., 55.],
       only_radar=model_a is None,
+      radar_track=True,
       **kwargs,
     )
     for v0, v_lead, d0 in ((30., 15., 100.), (25., 10., 80.), (20., 10., 60.))
@@ -245,6 +249,7 @@ def create_cutin_adv_maneuvers(kwargs):
       model_speed_lead_values=None if model_a is None else [v_lead, v_lead + model_a * 55.],
       model_breakpoints=[0., 55.],
       only_radar=model_a is None,
+      radar_track=True,
       **kwargs,
     )
     for v0, v_lead, d0 in ((10., 5., 12.), (20., 15., 21.), (30., 25., 30.))
@@ -266,6 +271,17 @@ class TestLongitudinalControl(OpenpilotTestCase):
   @parameterized.expand([m for force_decel in (True, False) for m in create_maneuvers({"force_decel": force_decel})],
                         ids=lambda m: f"{m.title}_force_decel_{m.force_decel}")
   def test_maneuver(self, maneuver):
+    valid, _ = maneuver.evaluate()
+    assert valid
+
+  # port0113: test_maneuver is radar only (our harness gives no model lead without being asked). This is upstream's harness: the
+  # lead through radard's Track, and a model that is right. "resume from a stop" stays out: the Track delays the start by more
+  # than our limit of one frame.
+  @parameterized.expand([m for force_decel in (True, False) for m in create_maneuvers({"force_decel": force_decel, "radar_track": True})
+                         if not m.ensure_start],
+                        ids=lambda m: f"{m.title}_force_decel_{m.force_decel}")
+  def test_maneuver_model_lead(self, maneuver):
+    maneuver.model_speed_lead_values = maneuver.speed_lead_values
     valid, _ = maneuver.evaluate()
     assert valid
 

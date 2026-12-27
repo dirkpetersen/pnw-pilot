@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import os
 import base64
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob, NonFiniteGuard
 from tinygrad.tensor import Tensor
 import time
 import pickle
@@ -108,9 +108,24 @@ def get_driverstate_packet(model_output, frame_id: int, location_ts: int, exec_t
   return msg
 
 
-def main():
-  config_realtime_process(7, 5)
+def invalid_driverstate_packet(frame_id: int):
+  """scarab2pnw: a non-finite DM frame. dmonitoringd skips an invalid driverStateV2 and its own invalid output raises commIssue."""
+  msg = messaging.new_message('driverStateV2', valid=False)
+  msg.driverStateV2.frameId = frame_id
+  return msg
 
+
+def model_packet(model_output: np.ndarray, output_slices, nonfinite: NonFiniteGuard, frame_id: int, location_ts: int,
+                 exec_time: float, gpu_exec_time: float):
+  if not nonfinite.ok(model_output) or not nonfinite.settled:  # scarab2pnw: no NaN driver data; stay invalid until settled
+    return invalid_driverstate_packet(frame_id)
+  raw_pred = model_output.tobytes() if SEND_RAW_PRED else b''
+  parsed = parse_model_output(slice_outputs(model_output, output_slices))
+  parsed['raw_pred'] = raw_pred
+  return get_driverstate_packet(parsed, frame_id, location_ts, exec_time, gpu_exec_time)
+
+
+def main():
   cloudlog.warning("connecting to cabin stream")
   vipc_client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, True)
   while not vipc_client.connect(False):
@@ -122,12 +137,14 @@ def main():
 
   model = ModelState(cam_w, cam_h)
   cloudlog.warning("models loaded, dmonitoringmodeld starting")
+  config_realtime_process(7, 5)  # scarab2pnw: after the load, as modeld, so unpickling does not run as RT on core 7
 
   sm = SubMaster(["extrinsicsCalibration"])
   pm = PubMaster(["driverStateV2"])
 
   calib = np.zeros(model.numpy_inputs['calib'].size, dtype=np.float32)
   model_transform = None
+  nonfinite = NonFiniteGuard('dmonitoringmodeld')
 
   while True:
     buf = vipc_client.recv()
@@ -145,11 +162,8 @@ def main():
     t1 = time.perf_counter()
     model_output, gpu_execution_time = model.run(buf, calib, model_transform)
     t2 = time.perf_counter()
-    raw_pred = model_output.tobytes() if SEND_RAW_PRED else b''
-    model_output = slice_outputs(model_output, model.output_slices)
-    model_output = parse_model_output(model_output)
-    model_output['raw_pred'] = raw_pred
-    msg = get_driverstate_packet(model_output, vipc_client.frame_id, vipc_client.timestamp_sof, t2 - t1, gpu_execution_time)
+    msg = model_packet(model_output, model.output_slices, nonfinite, vipc_client.frame_id, vipc_client.timestamp_sof,
+                       t2 - t1, gpu_execution_time)
     pm.send("driverStateV2", msg)
 
 

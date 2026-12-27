@@ -1,0 +1,17 @@
+{
+  "_comment": "PNW mapd binary pin. The ~20 MB binary is not in git: openpilot/system/mapd/installer.py downloads it to /data/mapd/mapd-r25 and tests `sha256` before EVERY start. It must be built for `msgq_readers` reader slots, the NUM_READERS of msgq_repo/msgq/msgq.h (a test compares them): another count writes into live msgq queues. `refused_sha256` are the 15-reader pins of 3devpnw (v2.0.6, v2.2.0, v2.3.0, v2.3.1); they never start, also not with the override flag /data/mapd/.override-r25. To upgrade: change version + url + sha256 + size. 3devpnw keeps its own file /data/mapd/mapd.",
+  "name": "mapd",
+  "repo": "dirkpetersen/mapd",
+  "version": "v2.3.1-r25",
+  "url": "https://github.com/dirkpetersen/mapd/releases/download/v2.3.1-r25/mapd-r25",
+  "sha256": "0922b60b49438ca9901bab6657c63ac0159896d70b2dbb4f3a93809e548165fc",
+  "msgq_readers": 25,
+  "size": 21734672,
+  "arch": "aarch64",
+  "refused_sha256": [
+    "42748e070bc55ee2a7acc747ba38c1311190268c0f31cacaa82535db00205969",
+    "9b92c1bb70d85821f1a6641df87ddb550e82085a8334aea2da467121785daac9",
+    "a08f0a9bea3ec099738932964d8dbf066f6f47539395ecb979530cbc99b748a1",
+    "db99c010103da86db17dc7c196822e26c70be091066093629923c3b80d5648bc"
+  ]
+}

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from functools import wraps
 import json
 import multiprocessing
@@ -21,6 +22,7 @@ from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
 from openpilot.system.athena import athenad
+from openpilot.system.loggerd import uploader
 from openpilot.system.athena.athenad import MAX_RETRY_COUNT, UPLOAD_SESS, dispatcher
 from openpilot.system.athena.tests.helpers import HTTPRequestHandler, MockWebsocket, MockApi, EchoSocket
 from openpilot.selfdrive.test.helpers import http_server_context
@@ -52,6 +54,35 @@ def with_upload_handler(func):
       thread.join()
   return wrapper
 
+def _wait_until(cond, timeout: float = 10.0) -> bool:
+  end = time.monotonic() + timeout
+  while time.monotonic() < end:
+    if cond():
+      return True
+    time.sleep(0.01)
+  return cond()
+
+
+def _ack_forwarded_logs(end_event: threading.Event, forwarded: list[str], ack_delay: float = 0.) -> None:
+  """Stand-in for the athena server: drains send_queue and acks forwardLogs the way it does.
+
+  ack_delay paces the forward (log_handler sends the next file only once the previous one is
+  acked), so a test can flip the metered param part-way through a backlog.
+  """
+  while not end_event.is_set():
+    try:
+      _, _, data = athenad.send_queue.get(timeout=0.05)
+    except queue.Empty:
+      continue
+    msg = json.loads(data)
+    if msg.get("method") != "forwardLogs":
+      continue
+    forwarded.append(msg["id"])
+    if ack_delay:
+      end_event.wait(ack_delay)
+    athenad.log_recv_queue.put_nowait(json.dumps({"result": {"success": 1}, "id": msg["id"], "jsonrpc": "2.0"}))
+
+
 def mock_create_connection(mocker):
   return mocker.patch('openpilot.system.athena.athenad.create_connection')
 
@@ -62,6 +93,11 @@ def host():
 class TestAthenadMethods(OpenpilotTestCase):
   def setup_method(self):
     self.enterContext(mock.patch.object(athenad, "Api", MockApi))
+    self.enterContext(mock.patch.object(uploader, "LINK_SETTLE_S", 0.0))   # uploadpref2pnw: no wait after the first look at the link
+    self.enterContext(mock.patch.object(uploader, "_get_local_ip", lambda: "192.0.2.1"))   # also when the test machine has no network
+    self.enterContext(mock.patch.object(uploader, "force_wifi", False))    # the uploader tests set it and leave it
+    self.enterContext(mock.patch.object(athenad, "upload_link", uploader.UploadLink()))
+    self.enterContext(mock.patch.object(athenad, "hold_reason", None))
     self.default_params = {
       "DongleId": "0000000000000000",
       "GithubSshKeys": "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC307aE+nuHzTAgaJhzSf5v7ZZQW9gaperjhCmyPyl4PzY7T1mDGenTlVTN7yoVFZ9UfO9oMQqo0n1OwDIiqbIFxqnhrHU0cYfj88rI85m5BEKlNu5RdaVTj1tcbaPpQc5kZEolaI1nDDjzV0lwS7jo5VYDHseiJHlik3HH1SgtdtsuamGR2T80q1SyW+5rHoMOJG73IH2553NnWuikKiuikGHUYBd00K1ilVAK2xSiMWJp55tQfZ0ecr9QjEsJ+J/efL4HqGNXhffxvypCXvbUYAFSddOwXUPo5BTKevpxMtH+2YrkpSjocWA04VnTYFiPG6U4ItKmbLOTFZtPzoez private", # noqa: E501
@@ -73,6 +109,7 @@ class TestAthenadMethods(OpenpilotTestCase):
     for k, v in self.default_params.items():
       self.params.put(k, v, block=True)
     self.params.put_bool("GsmMetered", True, block=True)
+    self.params.put_bool("OnPriorityNetwork", True, block=True)   # uploadpref2pnw: uploads go only on a preferred Wi-Fi
 
     athenad.upload_queue = queue.PriorityQueue()
     athenad.cur_upload_items.clear()
@@ -274,15 +311,12 @@ class TestAthenadMethods(OpenpilotTestCase):
     assert not os.path.exists(os.path.join(clips.clip_path, "a.mp4"))
     assert [clip.source_end_time for clip in clips._requests()] == [120]
 
-  def test_upload_cb_rechecks_stale_metered(self, mocker):
-    sm = mocker.MagicMock(recv_time={'deviceState': 0})
-    sm['deviceState'].networkMetered = True  # lags a switch to wifi
-    item = athenad.UploadItem(path="qlog", url="http://localhost", headers={}, created_at=0, id='0' * 40)
-    mocker.patch.object(athenad, "network_metered", return_value=False)
-    athenad.cb(sm, item, 0, 10, 5)
-    mocker.patch.object(athenad, "network_metered", return_value=True)
+  def test_a_running_upload_stops_when_the_link_is_lost(self, mocker):
+    mocker.patch.object(athenad.upload_link, 'lost', return_value="not_wifi")
+    item = athenad.UploadItem(path="", url="", headers={}, created_at=0, id='', allow_cellular=False)
     with self.assertRaises(athenad.AbortTransferException):
-      athenad.cb(sm, item, 0, 10, 5)
+      athenad.cb(item, 0, 1, 0)
+    athenad.cb(replace(item, allow_cellular=True), 0, 1, 0)
 
   def test_strip_extension(self):
     # any requested log file with an invalid extension won't return as existing
@@ -362,6 +396,95 @@ class TestAthenadMethods(OpenpilotTestCase):
 
     if retry:
       assert athenad.upload_queue.get().retry_count == 1
+
+  @parameterized.expand([(401,), (403,), (412,)], names=("status",))
+  @with_upload_handler
+  def test_a_refused_file_is_never_called_or_marked_uploaded(self, mocker, host, status):
+    events = []
+    mocker.patch.object(athenad.cloudlog, 'event', side_effect=lambda name, *a, **kw: events.append((name, kw)))
+    mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
+    mock_put.return_value.__enter__.return_value.status_code = status
+    fn = self._create_file('fcamera.hevc', data=b"x")
+    athenad.upload_queue.put_nowait(athenad.UploadItem(path=fn, url=f"{host}/f", headers={}, created_at=int(time.time()*1000), id=''))  # noqa: TID251
+    assert _wait_until(lambda: any(n == "athena.upload_handler.refused" for n, _ in events)), events
+    assert not any(n == "athena.upload_handler.success" for n, _ in events)
+    assert [kw["status_code"] for n, kw in events if n == "athena.upload_handler.refused"] == [status]
+    assert uploader.UPLOAD_ATTR_NAME not in os.listxattr(fn), "the deleter and the uploader would take it as uploaded"
+
+  @with_upload_handler
+  @with_upload_handler
+  @with_upload_handler
+  @with_upload_handler   # 4 threads, like athenad
+  def test_a_held_file_waits_says_so_once_and_does_not_wear_the_flash(self, mocker, host):
+    mocker.patch('openpilot.system.athena.athenad.RETRY_DELAY', 0)
+    self.params.put_bool("OnPriorityNetwork", False, block=True)
+    mock_put = mocker.patch('openpilot.system.athena.athenad.UPLOAD_SESS.put')
+    mock_put.return_value.__enter__.return_value.status_code = 200
+    event = mocker.patch.object(athenad.cloudlog, 'event', wraps=athenad.cloudlog.event)
+    pops = mocker.patch.object(athenad, 'retry_upload', wraps=athenad.retry_upload)
+    item = athenad.UploadItem(path=self._create_file('qlog.zst'), url=f"{host}/qlog.zst", headers={},
+                              created_at=int(time.time()*1000), id='held', allow_cellular=False)  # noqa: TID251
+    writes = []
+    real_put = self.params.put
+    mocker.patch.object(athenad, 'Params', lambda: mocker.MagicMock(
+      get=self.params.get, get_bool=self.params.get_bool, put=lambda k, v, block=False: (writes.append(k), real_put(k, v, block=block))))
+    athenad.upload_queue.put_nowait(item)
+    assert _wait_until(lambda: pops.call_count >= 20)
+    assert not mock_put.called
+    assert writes == [], "a held file does not change, so nothing is written"
+    held = [c.kwargs for c in event.call_args_list if c.args[0] == "athena.upload_handler.hold"]
+    assert {h["reason"] for h in held} == {"not_preferred_wifi"}
+    assert len(held) <= 4, "one per change (two threads can say it at the same moment), not one per try"
+
+    self.params.put_bool("OnPriorityNetwork", True, block=True)     # NetworkMetered plays no role: a guess must not hold it for ever
+    self.params.put_bool("NetworkMetered", True, block=True)
+    assert _wait_until(lambda: mock_put.called)
+    assert _wait_until(lambda: "athena.upload_handler.hold_ended" in [c.args[0] for c in event.call_args_list])
+    assert _wait_until(lambda: self.params.get("AthenadUploadQueue") == [])
+
+  def test_the_written_queue_has_the_items_in_work(self):
+    a, b = (athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id=i) for i in "ab")
+    athenad.cur_upload_items[1] = replace(a, current=True, progress=0.5)   # a thread holds or sends it
+    athenad.cur_upload_items[2] = None
+    athenad.upload_queue.put_nowait(b)
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    assert sorted(self.params.get("AthenadUploadQueue"), key=lambda i: i["id"]) == [asdict(a), asdict(b)]
+
+  @with_upload_handler
+  def test_an_item_is_never_missing_while_a_thread_takes_it(self, mocker):
+    self.params.put_bool("OnPriorityNetwork", False, block=True)
+    item = athenad.UploadItem(path="_", url="_", headers={}, created_at=int(time.time()*1000), id="a")  # noqa: TID251
+    writer = threading.Thread(target=athenad.UploadQueueCache.cache, args=(athenad.upload_queue,))
+
+    def slow_replace(i, **kw):
+      if kw.get("current") and writer.ident is None:   # out of the queue, not noted yet: another thread writes the queue now
+        writer.start()
+        writer.join(0.5)
+      return replace(i, **kw)
+    mocker.patch.object(athenad, 'replace', slow_replace)
+    athenad.upload_queue.put_nowait(item)
+    assert _wait_until(lambda: writer.ident is not None)
+    writer.join(5)
+    assert self.params.get("AthenadUploadQueue") == [asdict(item)]
+
+  def test_an_older_snapshot_is_never_written_over_a_newer_one(self, mocker):
+    item = athenad.UploadItem(path="_", url="_", headers={}, created_at=1, id="a")
+    written = []
+
+    def add_an_item():
+      athenad.upload_queue.put_nowait(item)
+      athenad.UploadQueueCache.cache(athenad.upload_queue)
+    other = threading.Thread(target=add_an_item)
+
+    def slow_put(key, items, block=False):
+      if not items:              # the empty snapshot: another thread adds an item before it is written
+        other.start()
+        other.join(0.5)
+      written.append(items)
+    mocker.patch.object(athenad, 'Params').return_value.put = slow_put
+    athenad.UploadQueueCache.cache(athenad.upload_queue)
+    other.join(5)
+    assert written == [[], [asdict(item)]]
 
   @with_upload_handler
   def test_upload_handler_timeout(self):
@@ -494,8 +617,8 @@ class TestAthenadMethods(OpenpilotTestCase):
     mock_ws = MockWebsocket(ws_recv, ws_send)
     mock_create_connection.return_value = mock_ws
 
-    echo_socket = EchoSocket(0)
-    port = echo_socket.socket.getsockname()[1]
+    echo_socket = EchoSocket()
+    port = echo_socket.port
     mocker.patch('openpilot.system.athena.athenad.LOCAL_PORT_WHITELIST', {port})
     socket_thread = threading.Thread(target=echo_socket.run)
     socket_thread.start()
@@ -564,3 +687,109 @@ class TestAthenadMethods(OpenpilotTestCase):
     # ensure the list is all logs except most recent
     sl = athenad.get_logs_to_send_sorted()
     assert sl == fl[:-1]
+
+  # *** athenalogmeter2pnw: the metered gate on swaglog forwarding ***
+
+  def _seed_swaglogs(self, n: int) -> list[str]:
+    files = [f'swaglog.{i:010}' for i in range(n)]
+    for f in files:
+      self._create_file(f, Paths.swaglog_root(), b'{"msg": "hello"}\n')
+    return files
+
+  @contextmanager
+  def _log_forwarding(self, mocker, ack_delay: float = 0.):
+    """Runs the real log_handler against a stand-in athena server that acks every forwardLogs."""
+    mocker.patch('openpilot.system.athena.athenad.PC', False)
+    mocker.patch('openpilot.system.athena.athenad.LOG_FORWARD_RECHECK_S', 0.05)
+    athenad.send_queue = queue.PriorityQueue()
+    athenad.log_recv_queue = queue.Queue()
+
+    events: list[tuple[str, dict]] = []
+    orig_event = athenad.cloudlog.event
+
+    def _record(name, *args, **kwargs):
+      events.append((name, kwargs))
+      return orig_event(name, *args, **kwargs)
+    mocker.patch.object(athenad.cloudlog, 'event', side_effect=_record)
+
+    forwarded: list[str] = []
+    end_event = threading.Event()
+    threads = [
+      threading.Thread(target=_ack_forwarded_logs, args=(end_event, forwarded, ack_delay)),
+      threading.Thread(target=athenad.log_handler, args=(end_event,)),
+    ]
+    for t in threads:
+      t.start()
+    try:
+      yield forwarded, events
+    finally:
+      end_event.set()
+      for t in threads:
+        t.join(10)
+        assert not t.is_alive()
+
+  def test_log_forward_only_on_wifi(self, mocker):
+    # LTE that is "not metered" carries the traffic while the preferred WLAN is still associated
+    self._seed_swaglogs(3)
+    self.params.put_bool("NetworkMetered", False, block=True)
+    mocker.patch('openpilot.system.loggerd.uploader.HARDWARE.get_network_type', return_value=athenad.NetworkType.cell4G)
+    with self._log_forwarding(mocker) as (forwarded, events):
+      time.sleep(0.4)
+    assert forwarded == []
+    assert [kw["reason"] for name, kw in events if name == "athena.log_handler.forward_paused"] == ["not_wifi"]
+
+  def test_log_handler_pauses_off_the_preferred_wifi(self, mocker):
+    files = self._seed_swaglogs(5)
+    self.params.put_bool("OnPriorityNetwork", False, block=True)
+
+    with self._log_forwarding(mocker) as (forwarded, events):
+      time.sleep(0.6)  # ~12 gate ticks at the patched recheck interval
+      assert forwarded == []
+      # nothing was marked as sent either, so the backlog is intact
+      assert athenad.get_logs_to_send_sorted() == files[:-1]
+
+    paused = [kw for name, kw in events if name == "athena.log_handler.forward_paused"]
+    assert len(paused) == 1, "the pause must be logged change-only, not every tick"
+    assert paused[0]["reason"] == "not_preferred_wifi"
+    assert paused[0]["pending"] == len(files) - 1
+    assert not any(name == "athena.log_handler.forward_resumed" for name, _ in events)
+
+  def test_log_handler_resumes_on_a_preferred_wifi(self, mocker):
+    files = self._seed_swaglogs(5)
+    self.params.put_bool("OnPriorityNetwork", False, block=True)
+
+    with self._log_forwarding(mocker) as (forwarded, events):
+      time.sleep(0.4)
+      assert forwarded == []
+      self.params.put_bool("OnPriorityNetwork", True, block=True)
+      assert _wait_until(lambda: len(forwarded) >= len(files) - 1), forwarded
+      time.sleep(0.4)  # ... and then stops, rather than resending
+
+    assert forwarded == list(reversed(files[:-1]))  # newest first, each exactly once
+    assert athenad.get_logs_to_send_sorted() == []  # all acked; the active file is never sent
+
+    resumed = [kw for name, kw in events if name == "athena.log_handler.forward_resumed"]
+    assert len(resumed) == 1, "the resume must be logged change-only, not every tick"
+    assert resumed[0]["was"] == "not_preferred_wifi"
+
+  def test_log_handler_pause_loses_nothing_and_resends_nothing(self, mocker):
+    files = self._seed_swaglogs(10)
+    self.params.put_bool("OnPriorityNetwork", True, block=True)
+
+    # ~0.1 s per file, so the metered flip lands part-way through the backlog
+    with self._log_forwarding(mocker, ack_delay=0.1) as (forwarded, _events):
+      assert _wait_until(lambda: len(forwarded) >= 2), forwarded
+      self.params.put_bool("OnPriorityNetwork", False, block=True)
+      time.sleep(0.5)  # lets the in-flight file finish, then the gate must hold
+      sent_when_metered = len(forwarded)
+      time.sleep(0.5)  # ~5 more files would have gone out without the gate
+      assert len(forwarded) == sent_when_metered, "forwarding continued over a metered link"
+      assert sent_when_metered < len(files) - 1, "the pause came too late to prove anything"
+
+      self.params.put_bool("OnPriorityNetwork", True, block=True)
+      assert _wait_until(lambda: len(forwarded) >= len(files) - 1), forwarded
+      time.sleep(0.4)
+
+    assert forwarded == list(reversed(files[:-1]))  # every rotated file, in order, exactly once
+    assert len(set(forwarded)) == len(forwarded)
+    assert athenad.get_logs_to_send_sorted() == []

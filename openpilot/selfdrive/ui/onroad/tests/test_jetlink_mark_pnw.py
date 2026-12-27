@@ -1,0 +1,287 @@
+"""jlmark2pnw: the "JL" mark at the bottom right. The real adapter.ui_mark(), heartbeat file and renderers; no window, no fonts."""
+import os
+from types import SimpleNamespace
+
+import raylib_nb as rl
+import pytest
+
+from opendbc.car.structs import car
+from openpilot.common.params import Params
+from openpilot.selfdrive.ui.onroad import alert_renderer, augmented_road_view as view, ces_status, confidence_ball, everdrive_status, jetlink_mark as M
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.ui.lib.application import gui_app
+
+LIGHTNING = ("ford", "FORD_F_150_LIGHTNING_MK1")
+TESLA = ("tesla", "TESLA_MODEL_S_HW3")
+GREEN, ORANGE, GREY = (M.COLORS[k] for k in ("runs", "dropped", "no link"))
+RUNS = "the big model runs, 24 ms; 0 frames missed, 0 late, 0 bad"
+SCREENS = [rl.Rectangle(30, 30, 2100, 1020), rl.Rectangle(330, 30, 1800, 1020)]   # the content without and with the sidebar
+
+
+def set_car(params, who):
+  params.put("CarParams", car.CarParams.new_message(brand=who[0], carFingerprint=who[1]).to_bytes(), block=True)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+  """The toggle ON in a Lightning with a good link; the clock of the mark, and its log lines."""
+  monkeypatch.setattr(J, "READY", tmp_path / "ready")
+  monkeypatch.setattr(J, "DRIVES", tmp_path / "drives")
+  monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
+  monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
+  now, lines, params = [100.0], [], Params()
+  monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
+  monkeypatch.setattr(M, "cloudlog", SimpleNamespace(exception=lines.append))
+  monkeypatch.setattr(ui_state, "params", params)
+  params.put_bool("Jetlink", True, block=True)
+  set_car(params, LIGHTNING)
+  J.beat(RUNS)
+  return SimpleNamespace(params=params, now=now, lines=lines, mark=M.JetlinkMarkRenderer())
+
+
+def color(w):
+  w.now[0] += M.REFRESH_S
+  w.mark._update_state()
+  return w.mark._color
+
+
+def test_the_big_model_runs_is_green(world):
+  assert color(world) is GREEN
+
+
+def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
+  """jlswitch2pnw: and only while modeld says so, on a live link, with the toggle ON."""
+  def box_and_letters():
+    color(world)
+    calls = []
+    rec = SimpleNamespace(Rectangle=rl.Rectangle, Vector2=rl.Vector2, draw_rectangle_rounded=lambda *a: calls.append(a[-1]),
+                          draw_text_ex=lambda *a: calls.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: None)
+    with monkeypatch.context() as m:
+      m.setattr(M, "rl", rec)
+      m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(20, 20))
+      world.mark._render(SCREENS[0])
+    return calls
+  assert box_and_letters() == [M.BG, GREEN]
+  J.tell_drives(True)
+  assert J.ui_mark(world.params) == "drives" and box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  J.tell_drives(False)
+  assert box_and_letters() == [M.BG, GREEN]
+  J.tell_drives(True)
+  old = J.time.monotonic_ns() - int(J.DRIVES_S * 1e9)
+  os.utime(J.DRIVES, ns=(old, old))
+  assert box_and_letters() == [M.BG, GREEN], "its modeld is dead"
+  J.tell_drives(True)
+  assert box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  J.tell_drives(True, "start by the small model")
+  assert box_and_letters() == [M.BG, GREEN], "it only steers"
+  J.READY.unlink()
+  assert box_and_letters() == [M.BG, GREY]
+  world.params.put_bool("Jetlink", False, block=True)
+  assert box_and_letters() == []
+
+
+@pytest.mark.parametrize("drive", [False, True])
+def test_the_mark_is_quick_while_the_big_model_may_drive(world, drive):
+  """Reviews C8, N7: for up to 1 s it said "drives" in a lane change."""
+  world.params.put_bool("JetlinkDrive", drive, block=True)
+  J.tell_drives(True)
+  color(world)
+  J.tell_drives(False)
+  world.now[0] += .19
+  world.mark._update_state()
+  assert world.mark._filled
+  world.now[0] += .02
+  world.mark._update_state()
+  assert world.mark._filled is not drive
+
+
+def test_a_refusal_is_orange_only_with_the_driving_mode_on(world):
+  J.tell_refused("gave up: too many changes")
+  assert color(world) is GREEN
+  world.params.put_bool("JetlinkDrive", True, block=True)
+  assert color(world) is ORANGE
+  J.tell_refused("")
+  assert color(world) is GREEN
+
+
+@pytest.mark.parametrize("text", [None, "", "from an old version"])
+def test_the_mark_is_not_green_when_nobody_knows_if_the_big_model_may_drive(world, text):
+  """Decision to Neon 3: a modeld that could not even write its refusal."""
+  if text is not None:
+    J.REFUSED.write_text(text)
+  assert color(world) is GREEN, "the shadow alone needs none"
+  world.params.put_bool("JetlinkDrive", True, block=True)
+  assert color(world) is ORANGE and world.lines == []
+
+
+@pytest.mark.parametrize("text", ["not finite, 24 ms; 0 frames missed, 0 late, 1 bad", "no frames, modeld is too late or gave up",
+                                  "the big model is ready, no frame yet", ""])
+def test_a_link_without_good_answers_is_orange(world, text):
+  J.beat(text)
+  assert color(world) is ORANGE and world.lines == []
+
+
+def test_a_stale_heartbeat_or_none_is_grey(world):
+  assert color(world) is GREEN
+  old = J.time.monotonic_ns() - int(J.BEAT_S * 1e9)
+  os.utime(J.READY, ns=(old, old))   # the text still says "runs"
+  assert color(world) is GREY
+  J.READY.unlink()
+  assert color(world) is GREY and world.lines == []
+
+
+def test_toggle_off_another_car_or_no_car_yet_draws_nothing(world):
+  set_car(world.params, TESLA)
+  assert color(world) is None
+  world.params.remove("CarParams")
+  assert color(world) is None
+  set_car(world.params, LIGHTNING)
+  assert color(world) is GREEN
+  world.params.put_bool("Jetlink", False, block=True)
+  assert color(world) is None and world.lines == []
+
+
+def test_an_error_is_orange_and_logged_once(world):
+  J.READY.unlink()
+  J.READY.mkdir()   # cannot be read, and that is not "no link"
+  assert [color(world) for _ in range(3)] == [ORANGE] * 3
+  assert len(world.lines) == 1
+  J.READY.rmdir()
+  J.beat(RUNS)
+  assert color(world) is GREEN
+  J.READY.unlink()
+  J.READY.mkdir()
+  assert [color(world) for _ in range(3)] == [ORANGE] * 3
+  assert len(world.lines) == 2, "the same error after a good read is logged again"
+
+
+def test_old_text_never_gets_the_time_of_a_new_heartbeat(world, monkeypatch):
+  old = J.time.monotonic_ns() - int(J.BEAT_S * 1e9)
+  os.utime(J.READY, ns=(old, old))   # an old "runs"
+  clock = J.time.monotonic_ns
+
+  def replaced_after_the_read():
+    monkeypatch.setattr(J, "time", SimpleNamespace(monotonic_ns=clock))
+    J.beat("not finite, 24 ms")
+    return clock()
+  monkeypatch.setattr(J, "time", SimpleNamespace(monotonic_ns=replaced_after_the_read))
+  assert J.ui_mark(world.params) == "no link"
+  assert J.ui_mark(world.params) == "dropped", "the new heartbeat was there"
+
+
+def test_a_stat_error_is_orange_and_logged(world, monkeypatch):
+  def broken(fd):
+    raise OSError(5, "Input/output error")
+  with monkeypatch.context() as m:
+    m.setattr(J.os, "fstat", broken)
+    with pytest.raises(OSError, match="Input/output"):
+      J.ui_mark(world.params)
+    assert color(world) is ORANGE and len(world.lines) == 1
+
+
+def test_the_state_is_read_once_a_second(world, monkeypatch):
+  reads = []
+  monkeypatch.setattr(J, "ui_mark", reads.append)
+  for _ in range(60):   # 3 s at 20 fps
+    world.now[0] += 0.05
+    world.mark._update_state()
+  assert len(reads) == 3
+
+
+class Recorder:
+  """Real raylib, but what is drawn is kept: `boxes`."""
+  def __init__(self):
+    self.boxes = []
+
+  def __getattr__(self, name):
+    if name in ("draw_rectangle_rounded", "draw_rectangle_rec", "draw_rectangle_rounded_lines_ex"):
+      return lambda rect, *args: self.boxes.append(rect)
+    if name == "draw_circle_gradient":
+      return lambda c, r, *args: self.boxes.append(rl.Rectangle(c.x - r, c.y - r, 2 * r, 2 * r))
+    return (lambda *args: None) if name.startswith("draw_") else getattr(rl, name)
+
+
+def drawn(monkeypatch, module, widget, screen):
+  rec = Recorder()
+  monkeypatch.setattr(module, "rl", rec)
+  monkeypatch.setattr(module, "measure_text_cached", lambda font, text, size: rl.Vector2(len(text) * size / 2, size), raising=False)
+  widget._render(screen)
+  assert rec.boxes
+  return rec.boxes
+
+
+@pytest.mark.parametrize("screen", SCREENS)
+def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
+  assert world.mark.lift == 0, "no mark yet: the boxes stay where they are without it"
+  color(world)
+  world.mark.crowded = True   # a full CES box at a stop: as if there were no mark
+  assert world.mark.lift == 0 and drawn(monkeypatch, M, world.mark, screen)[0].height == 30
+  world.mark.crowded = False
+  [mark, line] = drawn(monkeypatch, M, world.mark, screen)
+  assert (mark.width, mark.height) == (88, 60) and rl.check_collision_recs(mark, line)
+  boxes = rl.Rectangle(screen.x, screen.y, screen.width, screen.height - world.mark.lift)
+
+  others = []
+  ed = everdrive_status.EverDriveStatusRenderer()
+  ed._cached_layout, ed._cached_lines = ("10.8kw", 400.0, 350.0), [("10.8kw", 350.0)]
+  ed._cached_banner = ("Generator OFF", 400.0, 350.0, rl.WHITE)
+  others += drawn(monkeypatch, everdrive_status, ed, boxes)
+
+  for name in ("_cached_layout", "_radar_layout", "_card_layout"):
+    for lift in (0.0, ed.stack_height):   # EverDrive hidden, and shown
+      ces = ces_status.CesStatusRenderer()
+      ces._bottom_offset = lift
+      setattr(ces, name, ([], 700.0, 400.0, 100.0, 300.0, 100.0, 300.0) if name == "_card_layout" else ([], 700.0, 200.0, 64, 80))
+      box = drawn(monkeypatch, ces_status, ces, boxes)
+      assert box[0].height == ces.box_height
+      others += box
+
+  ball = confidence_ball.ConfidenceBallRenderer()   # its lowest place
+  monkeypatch.setattr(ui_state, "started", True)
+  ball._radius = confidence_ball.BIG_RADIUS
+  others += drawn(monkeypatch, confidence_ball, ball, screen)
+
+  alerts = alert_renderer.AlertRenderer()
+  shown = [alerts._get_alert_rect(screen, size) for size in (alert_renderer.AlertSize.small, alert_renderer.AlertSize.mid)]
+  world.mark.small = True
+  small = drawn(monkeypatch, M, world.mark, screen)[0]
+
+  assert len(others) == 2 + 6 + 2
+  for box, other in [(mark, o) for o in others] + [(small, o) for o in others + shown]:
+    assert not rl.check_collision_recs(box, other), (other.x, other.y, other.width, other.height)
+  # inside the coloured border, whose inner corner is round (AugmentedRoadView._draw_border)
+  r = 0.12 * screen.height / 2
+  dx, dy = mark.x + mark.width - (screen.x + screen.width - r), mark.y + mark.height - (screen.y + screen.height - r)
+  assert dy > 0 and max(dx, 0) ** 2 + dy ** 2 < r ** 2
+
+
+@pytest.mark.parametrize("lift, alert", [(0, None), (30, None), (30, "an alert")])
+# 588: a normal card at a stop, 712: a full one. 448 and 315: moving, 5 lines, the EverDrive box with 2 lines and the generator banner
+@pytest.mark.parametrize("card, stack, crowded", [(588, 125, False), (597, 125, False), (598, 125, True), (712, 125, True),
+                                                  (448, 315, True), (448, 190, False)])
+def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert, card, stack, crowded):
+  """A full-screen alert covers it, it does not depend on the CES box, and only the two boxes make room for it."""
+  order, bottoms = [], {}
+
+  def drawn_in(rect, name):
+    order.append(name)
+    bottoms[name] = rect.y + rect.height
+  me = object.__new__(view.AugmentedRoadView)
+  me.close = lambda: None   # for __del__
+  for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
+               "jetlink_mark_renderer", "location_services_renderer", "jetlink_lost_renderer", "alert_renderer", "driver_state_renderer"):
+    setattr(me, name, SimpleNamespace(render=lambda rect, name=name: drawn_in(rect, name), drives=False, stack_height=stack, box_height=card,
+                                      police_drawn=False, lift=lift, warning_active=lambda: False, active=lambda: False))
+  for name in ("_switch_stream_if_needed", "_update_calibration", "_draw_border"):
+    monkeypatch.setattr(me, name, lambda *args: None, raising=False)
+  monkeypatch.setattr(view.CameraView, "_render", lambda self, rect: None)
+  monkeypatch.setattr(view, "get_alert", lambda sm: alert)
+  monkeypatch.setattr(view, "rl", SimpleNamespace(Rectangle=rl.Rectangle, begin_scissor_mode=lambda *args: None, end_scissor_mode=lambda: None))
+  monkeypatch.setattr(ui_state, "started", True)
+  me.jetlink_mark_renderer.drives = True
+  me._render(rl.Rectangle(0, 0, 2160, 1080))
+  assert me.confidence_ball_renderer.big_drives is True, "jlball2pnw: the ball asks the mark"
+  assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None) and me.jetlink_mark_renderer.crowded is crowded
+  assert {n: 1050 - b for n, b in bottoms.items() if b != 1050} == ({"ces_status_renderer": lift, "everdrive_status_renderer": lift} if lift else {})
+  assert order.index("jetlink_mark_renderer") < order.index("alert_renderer")

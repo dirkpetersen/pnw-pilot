@@ -39,11 +39,13 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+from openpilot.selfdrive.modeld.constants import ModelConstants, Plan, Meta
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut, \
+                                                  NonFiniteGuard
 
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 
@@ -148,6 +150,62 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
   return lambda: jit([], {})
 
 
+META_EXPECTED = {'ENGAGED': 1} | \
+  {k: len(ModelConstants.META_T_IDXS) for k in ('GAS_DISENGAGE', 'BRAKE_DISENGAGE', 'STEER_OVERRIDE', 'HARD_BRAKE_3', 'HARD_BRAKE_4',
+                                                'HARD_BRAKE_5')} | \
+  {k: len(ModelConstants.META_T_IDXS) + 1 for k in ('GAS_PRESS', 'BRAKE_PRESS')}
+
+
+def check_meta_slices(output_slices: dict) -> None:
+  """scarab2pnw: each Meta slice fill_model_msg reads must be full for the loaded model. numpy gives [] for a slice past
+  the end, and the planner then reads gasPressProbs as missing (allow_throttle True) with no error."""
+  meta = output_slices.get('meta')
+  if meta is None:
+    raise RuntimeError("modeld: the model has no 'meta' output")
+  width = meta.stop - meta.start
+  for name, n in META_EXPECTED.items():
+    got = len(range(width)[getattr(Meta, name)])
+    if got != n:
+      raise RuntimeError(f"modeld: meta.{name} has {got} values for this model, expected {n} (meta width {width})")
+
+
+def invalid_copies(last: dict) -> dict:
+  """scarab2pnw: for a dropped (non-finite) frame, each service's last good message marked valid=False.
+
+  The content stays sensible for a consumer that does not check valid; selfdrived sees the invalid
+  modelV2 and raises commIssue. Before the first good frame there is nothing to copy, and nothing is sent: a
+  default message has empty lists, which a consumer that indexes them (calibrationd) would crash on. That is the
+  same as modeld still starting, and NonFiniteGuard logs every bad frame.
+  """
+  out = {}
+  for svc, good in last.items():
+    msg = messaging.new_message(svc, valid=False)
+    setattr(msg, svc, getattr(good, svc))
+    out[svc] = msg
+  return out
+
+
+def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
+  """scarab2pnw: publish this frame's output? Not for a bad frame, and not for the SETTLE_FRAMES frames after one,
+  whose plan comes from a nearly empty history (6-12 % of the right curvature at first): controlsd and plannerd use
+  modelV2 whether it is valid or not (also during softDisabling), so those frames re-send the last good output
+  (frozen, valid=False) instead. Frames 20-35 are published from a history that is not yet full (81-95 % of the
+  full-history curvature, see SETTLE_FRAMES)."""
+  return model_output is not None and nonfinite.settled
+
+
+def jetlink_tap(CP):
+  """jetlink2pnw: copies each frame to jetlink_shadowd after it is published, or None. OFF (default) imports nothing."""
+  try:
+    if not Params().get_bool("Jetlink"):
+      return None
+    from openpilot.system.jetlink_pnw.tap import FrameTap
+    return FrameTap(CP)
+  except Exception:
+    cloudlog.exception("jetlink: no shadow frames this drive")
+    return None
+
+
 class ModelState:
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
@@ -158,6 +216,10 @@ class ModelState:
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
     self.vision_input_names = ('img', 'big_img')
     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+    check_meta_slices(self.output_slices)
+    # scarab2pnw: float recurrent state is checked with the output (a NaN there feeds back); uint8 cannot be NaN
+    self.float_states = [nxt for name, nxt in self.state_pairs.items() if self.input_shapes[name][1].kind == 'f']
+    self.nonfinite = NonFiniteGuard('modeld')
 
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self.chestnut = chestnut
@@ -171,9 +233,6 @@ class ModelState:
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
-    for name, next_name in self.state_pairs.items():
-      state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
 
@@ -199,11 +258,19 @@ class ModelState:
     self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
                         'M_inv': self.input_queues.pop('tfm')}
 
+  def reset_state(self) -> None:
+    """scarab2pnw: zero the recurrent state (queues) after a non-finite frame. prev_desire is kept: zeroing it would
+    make a desire that is still held (a lane change in progress) a new rising edge, a second lane-change pulse."""
+    for name, next_name in self.state_pairs.items():
+      shape, dtype = self.input_shapes[name]
+      for bufs, key in ((self.input_queues, name), (self.outputs, next_name)):
+        bufs[key] = Tensor(np.zeros(shape, dtype=dtype), device=bufs[key].device).realize()
+
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
 
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
-          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
+          inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray] | None:
     for i, key in enumerate(self.vision_input_names):
       np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
@@ -225,6 +292,12 @@ class ModelState:
     model_output = self.copy_outputs().numpy()[0]
     if self.chestnut and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
+    if not self.nonfinite.ok(model_output, *(self.outputs[n].numpy() for n in self.float_states)):
+      self.reset_state()
+      return None
+    # the next state has its own buffer until the frame is good (comma e335ebf4cc)
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 
     if SEND_RAW_PRED:
@@ -323,6 +396,7 @@ def main(demo=False):
                   "carControl", "controlsState", "lateralDelay"])
 
   publish_state = PublishState()
+  last_good: dict = {}  # scarab2pnw: last published messages, re-sent as invalid for a dropped frame
   params = Params()
   chestnut_state = ChestnutGpuState(pm, model.chestnut) if CHESTNUT else None
 
@@ -344,13 +418,15 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
+  tap = None if demo else jetlink_tap(CP)
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
   # TODO Move smooth seconds to action function
   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
   prev_action = log.ModelDataV2.Action()
 
-  DH = DesireHelper()
+  DH = DesireHelper(CP)  # auto2pnw: pass CP so nudgeless lane change can gate on Tesla / F-150 Lightning
+  road_edge = RoadEdgeLaneChange()  # roadedge2pnw: holds off the AUTO lane change toward a road edge
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -363,6 +439,8 @@ def main(demo=False):
     if buf_main is None:
       cloudlog.debug("vipc_client_main no frame")
       continue
+    if tap is not None:
+      tap.arrived(meta_main.timestamp_eof)
 
     if use_extra_client:
       # Keep receiving extra frames until frame id matches main camera
@@ -430,6 +508,8 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    if tap is not None and model.nonfinite.settled:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest or JetlinkDrive is on
+      tap.before(model, inputs, meta_main.frame_id, v_ego, sm)
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -450,7 +530,7 @@ def main(demo=False):
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 
-    if model_output is not None:
+    if model_output is not None and publish_fresh(model_output, model.nonfinite):
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
       posenet_send = messaging.new_message('cameraOdometry')
@@ -468,15 +548,29 @@ def main(demo=False):
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
       lane_change_prob = l_lane_change_prob + r_lane_change_prob
-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
+      left_edge, right_edge = road_edge.update(modelv2_send.modelV2, v_ego)
+      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge)
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
+      waited = False
+      if tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own
+        waited = tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
+      if waited:  # the stamp is the time they go out
+        modelv2_send.logMonoTime = drivingdata_send.logMonoTime = posenet_send.logMonoTime = time.monotonic_ns()
       pm.send('modelV2', modelv2_send)
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
+      last_good = {'modelV2': modelv2_send, 'drivingModelData': drivingdata_send, 'cameraOdometry': posenet_send}
+      if tap is not None:  # last: this frame is out, and nothing comes back from here
+        tap.send(model, inputs, meta_main.frame_id, v_ego, action)
+    else:
+      for svc, msg in invalid_copies(last_good).items():  # scarab2pnw: bad or unsettled frame, see NonFiniteGuard
+        pm.send(svc, msg)
+      if tap is not None:  # jlswitch2pnw: the big model ends here too
+        tap.bad_frame(meta_main.frame_id, v_ego)
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

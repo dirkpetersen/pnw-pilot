@@ -12,16 +12,48 @@ function agnos_init {
   # set success flag for current boot slot
   sudo abctl --set_success
 
+  # agnos20pnw: LTE-only carriers (docs/pnw/AGNOS20-PORT.md s10). Before manager: registration, athena and the
+  # updaters need the network. The helper prints and writes /data/pnw/MODEM_DROPIN_FAILED on any failure itself;
+  # this catches the case where it could not run at all. Time: normally about 3 s; up to about 1 min when stock
+  # modem.py is slow to stop; every sudo/systemctl call inside has a limit, and `timeout` caps the whole run at 5 min.
+  rm -f /data/pnw/MODEM_DROPIN_FAILED  # a marker from an earlier boot says nothing about this one
+  if [ -f /usr/comma/modem.py ]; then
+    MODEM_PNW_CMD=(/usr/bin/python3 "$DIR/openpilot/common/hardware/comma/modem_pnw.py" --install)
+    if command -v timeout > /dev/null; then
+      MODEM_PNW_CMD=(timeout 300 "${MODEM_PNW_CMD[@]}")
+    else
+      echo "!! no 'timeout' program: modem_pnw --install runs without the 5 min cap"
+    fi
+    "${MODEM_PNW_CMD[@]}"
+    MODEM_PNW_RC=$?
+    if [ "$MODEM_PNW_RC" -ne 0 ]; then
+      echo "!! modem_pnw --install exited $MODEM_PNW_RC (124 = 5 min cap hit): LTE-only SIMs may not connect. See /data/pnw/MODEM_DROPIN_FAILED"
+      mkdir -p /data/pnw
+      [ -s /data/pnw/MODEM_DROPIN_FAILED ] || echo "modem_pnw --install exited $MODEM_PNW_RC at $(date -u +%FT%TZ)" > /data/pnw/MODEM_DROPIN_FAILED
+    fi
+  fi
+
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
     AGNOS_PY="$DIR/openpilot/common/hardware/comma/agnos.py"
     MANIFEST="$DIR/openpilot/system/hardware/comma/agnos.json"
     if "$AGNOS_PY" --verify "$MANIFEST"; then
-      sudo reboot
+      # agnos20pnw: reboot returns at once; wait for it instead of starting the updater (and the mismatch marker)
+      sudo reboot && while true; do sleep 1; done
     fi
-    while true; do
-      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
+    "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
+    UPDATER_RC=$?
+    # agnos20pnw (Rule 2): the updater returned without a reboot, so manager now starts on an AGNOS this
+    # tree does not pin. Upstream starts the updater again without end; we keep the boot going (the car must stay
+    # usable), but say so and leave a marker. docs/pnw/AGNOS20-PORT.md s6.
+    mkdir -p /data/pnw
+    echo "os=$(< /VERSION) pinned=$AGNOS_VERSION updater_rc=$UPDATER_RC at=$(date -u +%FT%TZ)" > /data/pnw/AGNOS_MISMATCH
+    for _i in 1 2 3; do
+      echo "!! AGNOS MISMATCH: running $(< /VERSION), this tree pins $AGNOS_VERSION, updater exited $UPDATER_RC."
+      echo "!! LTE/GPS/network code expects the pinned AGNOS. Marker: /data/pnw/AGNOS_MISMATCH"
     done
+  else
+    rm -f /data/pnw/AGNOS_MISMATCH
   fi
 }
 
@@ -63,9 +95,14 @@ function launch {
         fi
       fi
     fi
+  elif [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ]; then
+    # ownerfix2pnw (review): this case used to boot the old version with no message
+    echo "!! a finalized update is staged but ${DIR}/.overlay_init is missing; NOT installing it, booting the current version"
   fi
 
   # handle pythonpath
+  # port0113: no agnos19-compat overlay on PYTHONPATH. This tree is made for the AGNOS 20.8 venv, and the overlay's
+  # raylib 5.5 would hide the venv's. The folder /data/pnw/agnos19-compat stays on the device: 3devpnw needs it.
   ln -sfn "$(pwd)" /data/pythonpath
   export PYTHONPATH="$PWD"
 

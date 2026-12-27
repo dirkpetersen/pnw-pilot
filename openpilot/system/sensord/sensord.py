@@ -32,8 +32,21 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   fd = gpiochip_get_ro_value_fd("sensord", 0, 84)
 
   # Configure IRQ affinity
-  for irq in get_irqs_for_action("sensord"):
-    sudo_write('2\n', f"/proc/irq/{irq}/smp_affinity_list")
+  # agnos20pnw (upstream c089b82d9 + f37cf702d): core 2, off AGNOS 20's cores 0-1. The IRQ is found by its
+  # action name, not a hardcoded number that can belong to another driver.
+  # A failure only costs latency: log it and keep the IMU running.
+  try:
+    irqs = get_irqs_for_action("sensord")
+    if not irqs:
+      cloudlog.error("sensord: no IRQ with action 'sensord', the IMU interrupt stays on AGNOS's cores 0-1")
+    for irq in irqs:
+      path = f"/proc/irq/{irq}/smp_affinity_list"
+      sudo_write('2', path)
+      with open(path) as f:  # sudo_write's last fallback does not report a failure: read it back
+        if (cur := f.read().strip()) != '2':
+          cloudlog.error(f"sensord: IMU IRQ {irq} affinity is {cur!r}, not core 2")
+  except OSError:
+    cloudlog.exception("sensord: cannot move the IMU IRQ to core 2, it stays on AGNOS's cores 0-1")
 
   offset = time.time_ns() - time.monotonic_ns()
 
@@ -89,8 +102,8 @@ def polling_loop(sensor: Sensor, service: str, event: threading.Event) -> None:
     rk.keep_time()
 
 def main() -> None:
-  # with its IRQ, and off the cores AGNOS keeps for everything but openpilot
-  # above the realtime processes that float over cores 0-3, they land on core 2 when AGNOS keeps 0 and 1 busy
+  # agnos20pnw (upstream c089b82d9): with its IRQ on core 2, off the cores AGNOS 20 keeps busy (0-1), and above the
+  # realtime processes that float over cores 0-3
   config_realtime_process([2, ], 10)
 
   sensors_cfg = [

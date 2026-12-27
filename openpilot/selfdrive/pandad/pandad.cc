@@ -70,11 +70,16 @@ Panda *connect(std::string serial="", uint32_t index=0) {
     panda->set_can_fd_auto(i, true);
   }
 
-  // Skip firmware check for unsupported pandas (e.g., deprecated black panda)
-  bool is_supported = panda->hw_type != cereal::PandaState::PandaType::UNKNOWN &&
-                      panda->hw_type != cereal::PandaState::PandaType::BLACK_PANDA;
-  if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK") && is_supported) {
+  // no exception for any panda: the F4 one is built from this tree and flashed by pandad.py too
+  if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
     throw std::runtime_error("Panda firmware out of date. Run pandad.py to update.");
+  }
+
+  // madsheartbeat2pnw: refuse a panda with another health_t layout. Only a complete answer of another size sets the flag,
+  // a comms error does not, so a bad link alone never gets here
+  panda->get_state();
+  if (panda->health_packet_mismatch) {
+    throw std::runtime_error("Panda health packet layout mismatch, see the log line before this one. Reflash the panda.");
   }
 
   return panda.release();
@@ -159,6 +164,9 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSbu1Voltage(health.sbu1_voltage_mV / 1000.0f);
   ps.setSbu2Voltage(health.sbu2_voltage_mV / 1000.0f);
   ps.setSoundOutputLevel(health.sound_output_level_pkt);
+  // madsheartbeat2pnw: the panda's own lateral authority, so selfdrived sees a revoke it did not ask for.
+  // Equals controlsAllowed while MADS is not enabled. healthPacketMismatch stays false: get_state() drops such a packet
+  ps.setControlsAllowedLateral((health.flags_pkt & HEALTH_FLAG_CONTROLS_ALLOWED_LATERAL) != 0U);
 }
 
 void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const can_health_t &can_health) {
@@ -290,6 +298,17 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
   }
 
   pm->send("pandaStates", msg);
+
+  // capnpfork2pnw: the fork's per-panda fields that have no slot in PandaState (docs/pnw/CAPNP-FORK-ORDINALS.md).
+  // Same pandas, order and validity as pandaStates above
+  MessageBuilder msg_pnw;
+  auto evt_pnw = msg_pnw.initEvent(evt.getValid());
+  auto pss_pnw = evt_pnw.initPandaStatesPnw().initPandas(pandas_cnt);
+  for (uint32_t i = 0; i < pandas_cnt; i++) {
+    // madsheartbeat2pnw: why the panda last took lateral down (opendbc DisengageReason). Nothing reads it for control
+    pss_pnw[i].setMadsDisengageReason(pandaStates[i].mads_disengage_reason_pkt);
+  }
+  pm->send("pandaStatesPnw", msg_pnw);
   return ignition_local;
 }
 
@@ -317,7 +336,7 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool is_onroad, bool spoofing_started) {
+void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool engaged_mads, bool is_onroad, bool spoofing_started) {
   std::vector<std::string> connected_serials;
   for (Panda *p : pandas) {
     connected_serials.push_back(p->hw_serial());
@@ -354,7 +373,7 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
     }
 
     for (const auto &panda : pandas) {
-      panda->send_heartbeat(engaged);
+      panda->send_heartbeat(engaged, engaged_mads);
     }
   }
 }
@@ -449,11 +468,12 @@ void pandad_run(std::vector<Panda *> &pandas) {
   std::thread send_thread(can_send_thread, pandas, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState"});
-  PubMaster pm({"can", "pandaStates", "peripheralState"});
+  SubMaster sm({"selfdriveState", "deviceState", "madsState"});  // madsState: madsheartbeat2pnw
+  PubMaster pm({"can", "pandaStates", "peripheralState", "pandaStatesPnw"});  // pandaStatesPnw: capnpfork2pnw
   PandaSafety panda_safety(pandas);
   Panda *peripheral_panda = pandas[0];
   bool engaged = false;
+  bool engaged_mads = false;  // madsheartbeat2pnw
   bool is_onroad = false;
 
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
@@ -469,10 +489,17 @@ void pandad_run(std::vector<Panda *> &pandas) {
     if (rk.frame() % 10 == 0) {
       sm.update(0);
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
+      // madsheartbeat2pnw: "openpilot still intends lateral authority", the mirror of the panda's controls_allowed_lateral
+      // latch: madsState.enabled, not .active (that one also goes false in preEnabled and softDisabling, where the latch
+      // stays up). Every failure (madsState missing, stale, invalid, MADS not available) sends 0, and 0 makes the panda take
+      // lateral back after 3 s. It can never grant authority
+      engaged_mads = sm.allAliveAndValid({"madsState"}) &&
+                     sm["madsState"].getMadsState().getAvailable() &&
+                     sm["madsState"].getMadsState().getEnabled();
       if (sm.updated("deviceState")) {
         is_onroad = sm["deviceState"].getDeviceState().getStarted();
       }
-      process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started);
+      process_panda_state(pandas, &pm, engaged, engaged_mads, is_onroad, spoofing_started);
       panda_safety.configureSafetyMode(is_onroad);
     }
 

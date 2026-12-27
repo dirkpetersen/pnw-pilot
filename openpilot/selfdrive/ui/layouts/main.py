@@ -1,6 +1,8 @@
 import raylib_nb as rl
 from enum import IntEnum
 import openpilot.cereal.messaging as messaging
+from opendbc.car.structs import car
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.ui.layouts.sidebar import Sidebar, SIDEBAR_WIDTH
@@ -8,6 +10,7 @@ from openpilot.selfdrive.ui.layouts.home import HomeLayout
 from openpilot.selfdrive.ui.layouts.settings.settings import SettingsLayout, PanelType
 from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
 from openpilot.selfdrive.ui.ui_state import device, ui_state
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 
@@ -27,6 +30,7 @@ class MainLayout(Widget):
     self._sidebar = Sidebar()
     self._current_mode = MainState.HOME
     self._prev_onroad = False
+    self._was_driving = (False,) * 4
 
     # Initialize layouts
     self._home_layout = HomeLayout()
@@ -45,11 +49,28 @@ class MainLayout(Widget):
     self._setup_callbacks()
 
     gui_app.push_widget(self)
+    gui_app.add_nav_stack_tick(self._close_dialog_at_driving)   # at each frame: while a dialog is open, _render() is not called
 
     # Start onboarding if terms or training not completed, make sure to push after self
     self._onboarding_window = OnboardingWindow()
     if not self._onboarding_window.completed:
       gui_app.push_widget(self._onboarding_window)
+
+  def _close_dialog_at_driving(self):
+    """jlswitch2pnw: a dialog that was opened in Park would stay over the driving screen and its alerts. Closed as Cancel when the car
+    leaves Park or starts to move, or when openpilot or MADS starts to drive. One that is opened after that stays: the driver opens it himself, for
+    example "Disengage to Reboot"."""
+    sm = ui_state.sm
+    gear = car.CarState.GearShifter
+    # not alive: the last message of the drive before
+    driving = tuple(ui_state.started and sm.alive[s] and on for s, on in (
+      ("carState", sm["carState"].gearShifter not in (gear.park, gear.unknown)), ("carState", not sm["carState"].standstill),
+      ("selfdriveState", sm["selfdriveState"].enabled), ("madsState", sm["madsState"].active)))
+    if any(now and not was for now, was in zip(driving, self._was_driving, strict=True)) and isinstance(dialog := gui_app.get_active_widget(), ConfirmDialog):
+      cloudlog.warning("ui: a dialog was open when the car began to drive, closed as Cancel")
+      dialog._cancel_button_callback()
+      self._set_mode_for_state()   # the settings behind it hide the driving view too
+    self._was_driving = driving
 
   def _render(self, _):
     self._handle_onroad_transition()
@@ -59,6 +80,7 @@ class MainLayout(Widget):
     self._sidebar.set_callbacks(on_settings=self._on_settings_clicked,
                                 on_flag=self._on_bookmark_clicked,
                                 open_settings=lambda: self.open_settings(PanelType.TOGGLES))
+    self._home_layout.set_settings_callback(lambda: self.open_settings(PanelType.TOGGLES))
     self._home_layout._setup_widget.set_open_settings_callback(lambda: self.open_settings(PanelType.FIREHOSE))
     self._settings_layout.set_callbacks(on_close=self._set_mode_for_state)
 

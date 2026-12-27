@@ -6,4 +6,4 @@ fi
 
 # Reset filters and hooks for the release checkout.
 git config --local core.hooksPath "$(git rev-parse --git-common-dir)/hooks"
-./lfs.py install
+./tools/lfs.sh install

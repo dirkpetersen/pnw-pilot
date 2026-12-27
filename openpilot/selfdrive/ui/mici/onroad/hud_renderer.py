@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
+from openpilot.selfdrive.ui.onroad.icbm_display import IcbmMaxDisplay
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.multilang import tr
@@ -96,6 +97,7 @@ class HudRenderer(Widget):
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
+    self._icbm_max = IcbmMaxDisplay()   # uimax2pnw
     self._chestnut_fade_time: float = 0
 
     self._can_draw_top_icons = True
@@ -155,6 +157,10 @@ class HudRenderer(Widget):
     car_state = sm['carState']
 
     set_speed = car_state.vCruiseCluster
+    # uimax2pnw: during an ICBM slowdown the SCREEN keeps the driver's own max; the change-flash below keys on
+    # this displayed value, so a curve slowdown does not flash "set speed changed" (display only)
+    if 0 < set_speed < SET_SPEED_NA:
+      set_speed = self._icbm_max.choose(set_speed, ui_state.icbm_display_ceiling)
     engaged = sm['selfdriveState'].enabled
     if (set_speed != self.set_speed and engaged) or (engaged and not self._engaged):
       self._set_speed_changed_time = rl.get_time()

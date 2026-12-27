@@ -1,0 +1,56 @@
+"""port0113: mapd_configd starts mapd again only when its checksum is right."""
+import json
+from types import SimpleNamespace
+
+from openpilot.system.mapd import installer, mapd_configd
+from openpilot.system.mapd.tests import configd_replay as R
+
+
+def _silent(monkeypatch, refusal, loops, rc=None):
+  """mapd never publishes, tiles are on disk, no mapd process."""
+  started = []
+  monkeypatch.setattr(installer, "start_refusal", lambda: refusal)
+  monkeypatch.setattr(mapd_configd, "_mapd_process_alive", lambda: False)
+  monkeypatch.setattr(mapd_configd.subprocess, "Popen", lambda cmd, **kw: started.append(cmd) or SimpleNamespace(poll=lambda: rc, returncode=rc))
+  res = R.run(monkeypatch, [(float(i), []) for i in range(loops)], maps_on_disk=True)
+  return started, [kw["msg"] for _, kw in res.log.events if "msg" in kw]
+
+
+def test_self_heal_uses_the_command_with_the_checksum_test(monkeypatch):
+  started, lines = _silent(monkeypatch, None, mapd_configd.MAPD_WATCHDOG_LOOPS + 15)   # SubMaster calls a service alive for the first 10 s
+  assert started == [installer.MAPD_CMD] and "--run" in installer.MAPD_CMD
+  assert any("self-heal relaunch" in ln for ln in lines)
+
+
+def test_a_refused_mapd_is_not_started_and_said_once(monkeypatch):
+  started, lines = _silent(monkeypatch, "wrong checksum", 3 * mapd_configd.MAPD_WATCHDOG_LOOPS + 15)
+  assert started == []
+  assert len([ln for ln in lines if "NO MAP DATA" in ln and "wrong checksum" in ln]) == 1
+
+
+def test_a_mapd_that_refuses_the_msgq_layout_is_reported_and_not_restarted_in_a_tight_loop(monkeypatch):
+  started, lines = _silent(monkeypatch, None, 2 * mapd_configd.MAPD_WATCHDOG_LOOPS + 15, rc=78)
+  assert len(started) == 2 and len([ln for ln in lines if "exit code 78" in ln]) == 2
+
+
+def test_the_process_is_found_by_its_real_file_name(tmp_path, monkeypatch):
+  """/data/mapd/mapd-r25 shows as "mapd-r25" in /proc, not as "mapd"."""
+  (tmp_path / "1").mkdir()
+  real_open = open
+  monkeypatch.setattr(mapd_configd.os, "listdir", lambda p: ["1"])
+  monkeypatch.setattr("builtins.open", lambda p, *a: real_open(str(p).replace("/proc", str(tmp_path)), *a))
+  monkeypatch.setattr(installer, "MAPD_BINARY", "/data/mapd/mapd-r25")
+  for comm, alive in (("mapd-r25", True), ("mapd", False), ("python3", False)):
+    (tmp_path / "1" / "comm").write_text(comm + "\n")
+    assert mapd_configd._mapd_process_alive() is alive, comm
+
+
+def test_a_new_message_schema_still_carries_every_field_of_the_bridge(monkeypatch):
+  """The bridge reads mapdOut inside one try: a renamed field would stop all its writes with only a log line."""
+  res = R.run(monkeypatch, [(0.0, [("mapdOut", {"speedLimit": 20.0, "roadName": "A"}), ("mapdExtendedOut", {}), R.gps_msg(1.0, 2.0)])])
+  assert not [kw for _, kw in res.log.events if "failed" in kw.get("msg", "")]
+  written = {k for _, k, _ in res.mem.writes}
+  assert {"MapSpeedLimit", "NextMapSpeedLimit", "RoadName", "WayRef", "RoadContext", "MapOneWay", "MapLanes", "MapHighwayClass",
+          "MapHighwayClassTs", "MapWayId", "MapConditionalSpeedLimit", "MapWaySel", "MapWayOffset", "MapTargetVelocities",
+          "MapDownloadStatus", "LastGPSPositionPnw"} <= written
+  assert json.loads(res.mem.store["LastGPSPositionPnw"])["src"] == "device"

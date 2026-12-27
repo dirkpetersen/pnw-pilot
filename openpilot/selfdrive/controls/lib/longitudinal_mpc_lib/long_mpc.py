@@ -8,7 +8,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 # WARNING: imports outside of constants will not trigger a rebuild
 from openpilot.selfdrive.modeld.constants import index_function, ModelConstants
-from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU
+from openpilot.selfdrive.controls.radard import _LEAD_ACCEL_TAU, RADAR_TO_CAMERA
 
 if __name__ == '__main__':  # generating code
   from acados.acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
@@ -23,7 +23,7 @@ EXPORT_DIR = os.path.join(LONG_MPC_DIR, "c_generated_code")
 JSON_FILE = os.path.join(LONG_MPC_DIR, "acados_ocp_long.json")
 
 LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
-MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
+MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1, LongitudinalPlanSource.cruise)
 
 X_DIM = 3
 PARAM_DIM = 6
@@ -54,13 +54,32 @@ FCW_IDXS = T_IDXS < 5.0
 T_DIFFS = np.diff(T_IDXS, prepend=[0.])
 COMFORT_BRAKE = 2.5
 STOP_DISTANCE = 6.0
+# port0113: the cruise speed stays an obstacle in our MPC. Upstream took it out (736f3b1a0) and its own cruise limit brakes with only
+# 0.5 m/s^2 (263e8d196): too weak for our lowered speeds (curves, posted limits, police). It is also the acceleration of Chill.
+CRUISE_MIN_ACCEL = -1.2
+CRUISE_MAX_ACCEL = 1.6
 MIN_X_LEAD_FACTOR = 0.5
 
-# model/radar fusion
+# lead2pnw: model/radar lead fusion, ported from commaai 783741475 + ab4d9a7b5 + 0a3796ccf
 RADAR_RESIDUAL_DECAY_T = 2.0
 RADAR_RESIDUAL_W = np.exp(-T_IDXS / RADAR_RESIDUAL_DECAY_T)
 CLIP_MODEL_LEAD_ACCEL = 2.0
-LEAD_FALLBACK_RANGE = [2.5, 3.5]
+# lead2pnw (not upstream): the pessimistic min turns every negative model error into braking, so bound it at a decel a
+# real lead reaches; a harder real brake is still seen by the radar (its accel is clipped at -10 below)
+MIN_MODEL_LEAD_ACCEL = -4.0
+# lead2pnw (not upstream): the model lead must be the same car as the radar lead at t = 0 (else radar only)
+SAME_CAR_D = (0.25, 5.0)   # |dRel diff| < max(0.25 * dRel, 5 m), radard's match_vision_to_track rule
+SAME_CAR_Y = 2.0           # m, |yRel diff|
+SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * max(vLead, |vRel|), 2.5 m/s), relative to ego so in one speed frame;
+                           # |vRel| because a model speed scale error grows with the closing speed
+# lead2pnw (not upstream): low-pass of the model lead accel per lead slot, so 20 Hz model jitter cannot be half-wave
+# rectified by the pessimistic min into a closer obstacle (Carbon review of 261ad0ce)
+MODEL_A_TAU = 0.3          # s
+# lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in one tick in dRel,
+# yRel (> SAME_CAR_Y) or vRel. vRel, not vLead: on a vision lead vLead is radard's Kalman output, which lags a swap.
+LEAD_SWAP_D = 8.0          # m, as PnwVehicle._TIGHT_LEAD_JUMP_M
+LEAD_SWAP_V = 8.0          # m/s, as radard VisionLeadFilter._SWAP_JUMP_MS
+
 
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
   if personality==log.LongitudinalPersonality.relaxed:
@@ -74,15 +93,17 @@ def get_jerk_factor(personality=log.LongitudinalPersonality.standard):
 
 
 def get_T_FOLLOW(personality=log.LongitudinalPersonality.standard):
-  if personality in (log.LongitudinalPersonality.relaxed, log.LongitudinalPersonality.standard):
+  if personality==log.LongitudinalPersonality.relaxed:
+    return 1.75  # port0113: our gap, upstream 1.45 (6daa874b3)
+  elif personality==log.LongitudinalPersonality.standard:
     return 1.45
   elif personality==log.LongitudinalPersonality.aggressive:
     return 1.25
   else:
     raise NotImplementedError("Longitudinal personality not supported")
 
-def get_stopped_equivalence_factor(v_lead, brake=COMFORT_BRAKE):
-  return (v_lead**2) / (2 * brake)
+def get_stopped_equivalence_factor(v_lead):
+  return (v_lead**2) / (2 * COMFORT_BRAKE)
 
 def get_safe_obstacle_distance(v_ego, t_follow):
   return (v_ego**2) / (2 * COMFORT_BRAKE) + t_follow * v_ego + STOP_DISTANCE
@@ -218,11 +239,15 @@ class LongitudinalMpc:
   def __init__(self, dt=DT_MDL):
     self.dt = dt
     self.solver = AcadosOcpSolverCython(MODEL_NAME, ACADOS_SOLVER_TYPE, N)
+    self.bad_model_lead_cnt = [0, 0]  # lead2pnw: per lead slot, so one slot's errors never hide the other's
+    self.other_car_cnt = [0, 0]       # lead2pnw: model lead and radar lead were different cars (per slot)
     self.reset()
     self.source = LongitudinalPlanSource.cruise
 
   def reset(self):
     self.solver.reset()
+    self.model_a_filt = [None, None]  # lead2pnw: low-passed model lead accel per slot (None = not following a model lead)
+    self.lead_prev = [None, None]     # lead2pnw: (radarTrackId, dRel, yRel, vRel) of the last tick per slot, for the swap check
 
     self.x_sol = np.zeros((N+1, X_DIM))
     self.u_sol = np.zeros((N, 1))
@@ -285,21 +310,72 @@ class LongitudinalMpc:
     x_lead_traj = x_lead + np.cumsum(T_DIFFS * v_lead_traj)
     return np.column_stack((x_lead_traj, v_lead_traj))
 
-  def process_lead(self, model_lead, radar_lead):
+  def _usable_model_lead(self, model_v2, i):
+    """lead2pnw: leadsV3[i] when its accel trajectory can be used, else None (radar only). A missing or
+    non-finite model lead is logged (rate-limited) and never reaches the solver."""
+    if model_v2 is None:
+      return None
+    leads = model_v2.leadsV3
+    vel = model_v2.velocity.x
+    n = len(ModelConstants.LEAD_T_IDXS)
+    if len(leads) > i and all(len(getattr(leads[i], k)) == n for k in "taxyv") and \
+       np.allclose(leads[i].t, ModelConstants.LEAD_T_IDXS) and np.isfinite(leads[i].prob) and \
+       all(np.all(np.isfinite(getattr(leads[i], k))) for k in "axyv") and len(vel) > 0 and np.isfinite(vel[0]):
+      return leads[i]
+    self.bad_model_lead_cnt[i] += 1
+    if self.bad_model_lead_cnt[i] % 100 == 1:
+      cloudlog.error(f"lead2pnw: modelV2.leadsV3[{i}] or velocity unusable (count {len(leads)}, velocity {len(vel)}), radar-only lead trajectory, " +
+                     f"n={self.bad_model_lead_cnt[i]}")
+    return None
+
+  def _same_car(self, ml, model_v_ego, radar_lead, i):
+    """lead2pnw: the model lead and the radar lead are the same car at t = 0 (distance, lateral, speed). A cut-in, an
+    adjacent-lane car or a one-frame plannerd/radard skew on a lead swap is not fused (logged, rate-limited).
+    Speed: ml.v is in the model's ego-speed frame and vLead in the wheel-speed frame, so compare speeds relative to ego
+    (ml.v[0] - modelV2.velocity.x[0] against vRel), as radard does for a vision lead."""
+    d_model, v_rel_model = ml.x[0] - RADAR_TO_CAMERA, ml.v[0] - model_v_ego
+    ok = (abs(d_model - radar_lead.dRel) < max(SAME_CAR_D[0] * radar_lead.dRel, SAME_CAR_D[1]) and
+          abs(-ml.y[0] - radar_lead.yRel) < SAME_CAR_Y and
+          abs(v_rel_model - radar_lead.vRel) < max(SAME_CAR_V[0] * max(radar_lead.vLead, abs(radar_lead.vRel)), SAME_CAR_V[1]))
+    if not ok:
+      self.other_car_cnt[i] += 1
+      if self.other_car_cnt[i] % 100 == 1:
+        cloudlog.warning(f"lead2pnw: leadsV3[{i}] (d {d_model:.1f} y {-ml.y[0]:.1f} vRel {v_rel_model:.1f}) is not the radar lead " +
+                         f"(d {radar_lead.dRel:.1f} y {radar_lead.yRel:.1f} vRel {radar_lead.vRel:.1f}), radar-only, n={self.other_car_cnt[i]}")
+    return ok
+
+  def _model_lead_accel(self, model_v2, i, radar_lead):
+    """lead2pnw: low-passed leadsV3[i].a when it is usable, confident (radard's held modelProb AND the head's own prob)
+    and the same car as radar_lead; else None (radar only) and the slot filter restarts. A lead swap also restarts it."""
+    prev, self.lead_prev[i] = self.lead_prev[i], (radar_lead.radarTrackId, radar_lead.dRel, radar_lead.yRel, radar_lead.vRel)
+    if prev is not None and (prev[0] != radar_lead.radarTrackId or abs(prev[1] - radar_lead.dRel) > LEAD_SWAP_D or
+                             abs(prev[2] - radar_lead.yRel) > SAME_CAR_Y or abs(prev[3] - radar_lead.vRel) > LEAD_SWAP_V):
+      self.model_a_filt[i] = None
+    ml = self._usable_model_lead(model_v2, i)
+    if ml is None or not radar_lead.present or radar_lead.modelProb <= 0.5 or ml.prob <= 0.5 or \
+       not self._same_car(ml, model_v2.velocity.x[0], radar_lead, i):
+      self.model_a_filt[i] = None
+      return None
+    a = np.clip(np.asarray(ml.a), MIN_MODEL_LEAD_ACCEL, CLIP_MODEL_LEAD_ACCEL)
+    f = self.model_a_filt[i]
+    self.model_a_filt[i] = a if f is None else f + (self.dt / (MODEL_A_TAU + self.dt)) * (a - f)
+    return self.model_a_filt[i]
+
+  def process_lead(self, model_a, radar_lead):
+    """model_a: the model lead accel at LEAD_T_IDXS (from _model_lead_accel), or None for radar only."""
     v_ego = self.x0[1]
     if radar_lead is not None and radar_lead.present:
       x_lead = radar_lead.dRel
       v_lead = radar_lead.vLead
       a_lead = radar_lead.aLeadK
       a_lead_tau = radar_lead.aLeadTau
-      model_prob = radar_lead.modelProb
     else:
       # Fake a fast lead car, so mpc can keep running in the same mode
       x_lead = 50.0
       v_lead = v_ego + 10.0
       a_lead = 0.0
       a_lead_tau = _LEAD_ACCEL_TAU
-      model_prob = 0.0
+      model_a = None
 
     # MPC will not converge if immediate crash is expected
     # Clip lead distance to what is still possible to brake for
@@ -312,29 +388,34 @@ class LongitudinalMpc:
     a_radar = a_lead * np.exp(-a_lead_tau * (T_IDXS**2) / 2.)
     radar_xv = self.integrate_lead(x_lead, v_lead, a_radar)
 
-    if model_lead is not None and model_prob > 0.5:
-      a_model = np.interp(T_IDXS, ModelConstants.LEAD_T_IDXS, np.clip(model_lead.a, -10., CLIP_MODEL_LEAD_ACCEL))
+    if model_a is not None:
+      a_model = np.interp(T_IDXS, ModelConstants.LEAD_T_IDXS, model_a)
       a_lead_traj = np.clip(a_model + (a_lead - a_model[0]) * RADAR_RESIDUAL_W, -10., np.maximum(a_radar, CLIP_MODEL_LEAD_ACCEL))
       lead_xv = self.integrate_lead(x_lead, v_lead, a_lead_traj)
 
-      # smoothly fall back to the more pessimistic radar trajectory when radar requires hard braking
-      x_obs_radar = radar_xv[0, 0] + get_stopped_equivalence_factor(radar_xv[0, 1], brake=max(-ACCEL_MIN, -a_lead))
-      d_hi, d_lo = (STOP_DISTANCE + get_stopped_equivalence_factor(v_ego, brake=a) for a in LEAD_FALLBACK_RANGE)
-      w = np.interp(x_obs_radar, [d_lo, d_hi + 0.5], [1.0, 0.0])
-
+      # lead2pnw: PESSIMISTIC ONLY (not upstream). Upstream blends toward the radar trajectory only when radar needs hard
+      # braking (weight w from LEAD_FALLBACK_RANGE, ab4d9a7b5, 0a3796ccf). In our plant a model that wrongly says the lead
+      # speeds up then caused a collision that radar-only avoids, and a steady positive bias shortened the follow gap
+      # (Fable review of 115fc055a). Here w = 1: at every horizon point the obstacle is the nearer of fused and radar-only,
+      # so the model can only make the MPC brake earlier, never later. Also covers vision-only leads (radarvision2pnw).
       x_obs_fused_comfort = lead_xv[:, 0] + get_stopped_equivalence_factor(lead_xv[:, 1])
       x_obs_radar_comfort = radar_xv[:, 0] + get_stopped_equivalence_factor(radar_xv[:, 1])
-      pessimistic = np.where((x_obs_radar_comfort < x_obs_fused_comfort)[:, None], radar_xv, lead_xv)
-      lead_xv = (1.0 - w) * lead_xv + w * pessimistic
-      return lead_xv
+      return np.where((x_obs_radar_comfort < x_obs_fused_comfort)[:, None], radar_xv, lead_xv)
 
     return radar_xv
 
-  def update(self, modelV2, radarstate, personality=log.LongitudinalPersonality.standard):
-    t_follow = get_T_FOLLOW(personality)
+  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None):
+    # tightfollow2pnw: optional per-car override of the personality's T_FOLLOW target (e.g. the
+    # Lightning's Aggressive gap vs. its stock ACC). None (every other caller/car) = unchanged
+    # upstream behavior; gated at the planner layer via the PnwVehicle capability, never here.
+    t_follow = get_T_FOLLOW(personality) if t_follow_override is None else float(t_follow_override)
+    v_ego = self.x0[1]
 
-    lead_xv_0 = self.process_lead(modelV2.leadsV3[0] if modelV2 is not None else None, radarstate.leadOne)
-    lead_xv_1 = self.process_lead(modelV2.leadsV3[1] if modelV2 is not None else None, radarstate.leadTwo)
+    # lead2pnw: model_v2 is None (radar-only, the old behavior) unless the planner has openpilot longitudinal
+    lead_xv_0 = self.process_lead(self._model_lead_accel(model_v2, 0, radarstate.leadOne), radarstate.leadOne)
+    lead_xv_1 = self.process_lead(self._model_lead_accel(model_v2, 1, radarstate.leadTwo), radarstate.leadTwo)
+    # lead2pnw: FCW sees the nearer lead position of fused and radar-only, so it never comes later than radar-only
+    fcw_lead_x = np.minimum(lead_xv_0[:, 0], self.process_lead(None, radarstate.leadOne)[:, 0])
 
     # To estimate a safe distance from a moving lead, we calculate how much stopping
     # distance that lead needs as a minimum. We can add that to the current distance
@@ -342,7 +423,15 @@ class LongitudinalMpc:
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
 
-    x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle])
+    # Fake an obstacle for cruise, this ensures smooth acceleration to set speed
+    # when the leads are no factor.
+    v_lower = v_ego + (T_IDXS * CRUISE_MIN_ACCEL * 1.05)
+    # TODO does this make sense when max_a is negative?
+    v_upper = v_ego + (T_IDXS * CRUISE_MAX_ACCEL * 1.05)
+    v_cruise_clipped = np.clip(v_cruise * np.ones(N+1), v_lower, v_upper)
+    cruise_obstacle = np.cumsum(T_DIFFS * v_cruise_clipped) + get_safe_obstacle_distance(v_cruise_clipped, t_follow)
+
+    x_obstacles = np.column_stack([lead_0_obstacle, lead_1_obstacle, cruise_obstacle])
     self.source = MPC_SOURCES[np.argmin(x_obstacles[0])]
 
     self.yref[:,:] = 0.0
@@ -358,7 +447,7 @@ class LongitudinalMpc:
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
-    if (np.any(lead_xv_0[FCW_IDXS,0] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
+    if (np.any(fcw_lead_x[FCW_IDXS] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
             radarstate.leadOne.modelProb > 0.9):
       self.crash_cnt += 1
     else:

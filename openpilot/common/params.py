@@ -171,10 +171,15 @@ class Params:
     """Write a parameter. block=True waits until it is persisted to disk."""
     k = self.check_key(key)
     value = self._put_cast(k, dat)
-    params_put(self.p, k, value, len(value), block)
+    self._check_put(key, params_put(self.p, k, value, len(value), block))
 
   def put_bool(self, key, val, block=False):
-    params_put_bool(self.p, self.check_key(key), val, block)
+    self._check_put(key, params_put_bool(self.p, self.check_key(key), val, block))
+
+  def _check_put(self, key, r):
+    """paramsrace2pnw: 0 = written or queued. 1 = the writer thread could not start, written synchronously. Else the write failed."""
+    if r != 0:
+      cloudlog.error(f"params: put({key}): " + ("writer thread did not start, written synchronously" if r == 1 else f"write FAILED ({r}), the value is lost"))
 
   def remove(self, key):
     params_remove(self.p, self.check_key(key))

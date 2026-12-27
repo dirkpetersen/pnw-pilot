@@ -1,44 +1,50 @@
 #!/usr/bin/env python3
+import gc
 import os
 import sys
-import threading
 import time
 
 from openpilot.cereal import messaging
 from openpilot.common.hardware import COMMA_HARDWARE
-from openpilot.common.realtime import Priority, config_realtime_process
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 from openpilot.selfdrive.ui.layouts.main import MainLayout
+from openpilot.selfdrive.ui.lib.camera_phase import FPS, CameraPhase
 from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 BIG_UI = gui_app.big_ui()
+RENDER_CORES = {0}
+_pin_failed = False
 
 
-def set_core_affinity(cores: set[int]):
-  # every thread follows the renderer: they take the GIL it needs, and on its core they only run while it waits for vsync.
-  # on another core, that core's realtime processes can preempt one holding the GIL, stalling the renderer for a frame
-  os.sched_setaffinity(0, cores)
-  for thread in threading.enumerate():
+def pin_renderer() -> bool:
+  global _pin_failed
+  try:
+    os.sched_setaffinity(0, RENDER_CORES)
+    _pin_failed = False
+  except OSError:
+    if not _pin_failed:  # the render loop retries on each frame
+      cloudlog.exception("ui: renderer not pinned to core 0 (at startup: no realtime priority either)")
+    _pin_failed = True
+  return not _pin_failed
+
+
+def make_renderer_realtime() -> None:
+  # pin first: at FIFO 51 on cores 1-3 we would delay sensord (core 2) and the SPI thread of pandad (core 3).
+  # RESET_ON_FORK: at our priority a helper could hold us off the CPU with the GPU driver lock held, which stalls the driving model
+  if pin_renderer():
     try:
-      if thread.native_id is not None:  # None until it's started
-        os.sched_setaffinity(thread.native_id, cores)
-    except ProcessLookupError:  # it's already gone
-      pass
+      os.sched_setscheduler(0, os.SCHED_FIFO | os.SCHED_RESET_ON_FORK, os.sched_param(51))
+    except OSError:
+      cloudlog.exception("ui: realtime priority not set, the renderer runs at normal priority")
 
 
 def main():
-  cores = {5, }
-  # the threads it starts don't inherit realtime priority, so they can't hold off the renderer
-  config_realtime_process(0, Priority.CTRL_HIGH)
-  if COMMA_HARDWARE:
-    os.sched_setscheduler(0, os.SCHED_FIFO | os.SCHED_RESET_ON_FORK, os.sched_param(Priority.CTRL_HIGH))
-    try:
-      set_core_affinity(cores)
-    except OSError:  # offline in power save, the render loop moves us once it's back
-      pass
-  # a thread waiting for the GIL takes it from the one holding it after this long
-  sys.setswitchinterval(0.001)
+  gc.disable()
+  sys.setswitchinterval(0.001)  # a helper thread gives the GIL back to the renderer after 1 ms, not 5
+  use_helper_cores()  # inherited by the threads that start with the window and the layouts
 
   gui_app.init_window("UI")
   if BIG_UI:
@@ -46,22 +52,25 @@ def main():
   else:
     MiciMainLayout()
 
+  if COMMA_HARDWARE:
+    make_renderer_realtime()
+
+  # only where raylib itself waits for 20 fps (tizi), so not on mici or OFFSCREEN
+  camera_phase = CameraPhase() if COMMA_HARDWARE and gui_app.paced_fps == FPS else None
+
   pm = messaging.PubMaster(['uiDebug'])
   for should_render, frame_time, cpu_time in gui_app.render():
     extra_start = time.monotonic()
+    if should_render and camera_phase is not None:
+      camera_phase.update(ui_state)
     ui_state.update()
-
     if should_render:
-      # reaffine after power save offlines our core
-      if COMMA_HARDWARE and os.sched_getaffinity(0) != cores:
-        try:
-          set_core_affinity(cores)
-        except OSError:
-          pass
+      # normally one read and no change: move back if something outside changed our mask
+      if COMMA_HARDWARE and os.sched_getaffinity(0) != RENDER_CORES:
+        pin_renderer()
 
-      extra_cpu = time.monotonic() - extra_start
       msg = messaging.new_message('uiDebug')
-      msg.uiDebug.cpuTimeMillis = (cpu_time + extra_cpu) * 1000
+      msg.uiDebug.cpuTimeMillis = (cpu_time + time.monotonic() - extra_start) * 1000
       msg.uiDebug.frameTimeMillis = frame_time * 1000
       pm.send('uiDebug', msg)
 

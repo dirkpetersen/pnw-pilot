@@ -440,8 +440,10 @@ CONFIGS = [
       "cabinCameraState", "narrowRoadCameraState", "wideRoadCameraState", "managerState", "lateralTorqueParameters",
       "accelerometer", "gyroscope", "carOutput", "gpsLocationExternal", "gpsLocation", "controlsState",
       "carControl", "driverAssistance", "alertDebug",
+      "radarStatePnw",  # radarvision2pnw: radard's debounced vision-only state
+      "carStatePnw",  # pscmtakecontrol2pnw: car facts of our own, beside carState
     ],
-    subs=["selfdriveState", "onroadEvents"],
+    subs=["selfdriveState", "onroadEvents", "onroadEventsPnw", "selfdriveStatePnw"],  # pnw: the last two
     ignore=["logMonoTime"],
     config_callback=selfdrived_config_callback,
     init_callback=get_car_params_callback,
@@ -453,7 +455,7 @@ CONFIGS = [
     proc_name="controlsd",
     pubs=["vehicleParameters", "lateralTorqueParameters", "modelV2", "selfdriveState",
           "extrinsicsCalibration", "deviceMotion", "longitudinalPlan", "carState", "carOutput",
-          "driverMonitoringState", "onroadEvents", "driverAssistance"],
+          "driverMonitoringState", "onroadEvents", "driverAssistance", "madsState"],  # madsop2pnw
     subs=["carControl", "controlsState"],
     ignore=["logMonoTime", ],
     init_callback=get_car_params_callback,
@@ -462,8 +464,8 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="card",
-    pubs=["pandaStates", "carControl", "onroadEvents", "can"],
-    subs=["sendcan", "carState", "carParams", "carOutput", "radarTracks"],
+    pubs=["pandaStates", "carControl", "onroadEvents", "onroadEventsPnw", "can"],  # onroadEventsPnw: capnpfork2pnw
+    subs=["sendcan", "carState", "carParams", "carOutput", "radarTracks", "carStatePnw"],
     ignore=["logMonoTime", "carState.cumLagMs"],
     init_callback=card_fingerprint_callback,
     should_recv_callback=card_rcv_callback,
@@ -475,14 +477,15 @@ CONFIGS = [
   ProcessConfig(
     proc_name="radard",
     pubs=["radarTracks", "carState", "modelV2"],
-    subs=["radarState"],
+    subs=["radarState", "radarStatePnw"],  # radarvision2pnw
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
     should_recv_callback=MessageBasedRcvCallback("modelV2"),
   ),
   ProcessConfig(
     proc_name="plannerd",
-    pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters"],
+    pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters",
+          "selfdriveStatePnw", "mapdOut", "carStatePnw", "customReserved6"],  # port0113: ours
     subs=["longitudinalPlan", "driverAssistance"],
     ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.solverExecutionTime"],
     init_callback=get_car_params_callback,
@@ -499,7 +502,7 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="dmonitoringd",
-    pubs=["driverStateV2", "extrinsicsCalibration", "carState", "modelV2", "selfdriveState"],
+    pubs=["driverStateV2", "extrinsicsCalibration", "carState", "modelV2", "selfdriveState", "madsState"],  # madsop2pnw
     subs=["driverMonitoringState"],
     ignore=["logMonoTime"],
     should_recv_callback=MessageBasedRcvCallback("driverStateV2"),

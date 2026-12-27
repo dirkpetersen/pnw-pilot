@@ -1,0 +1,154 @@
+"""radarvision2pnw: a radar that reports a fault (e.g. sensorBlocked in snow) puts radard on vision-only leads until the
+radar is healthy again for RADAR_RECOVER_S. canError does NOT (selfdrived disengages on it, as before).
+Drives the real RadarD.update with a REAL SubMaster (real alive/freq/valid checks), fed radarTracks exactly as card.py
+builds it (valid = no error flag), one model lead at 30 m and one radar point that matches it."""
+import pytest
+
+from opendbc.car.structs import car
+from openpilot.cereal import log, messaging
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls import radard
+from openpilot.selfdrive.controls.radard import RADAR_RECOVER_S, RadarD, radar_fallback_reasons
+
+HOLD = int(round(RADAR_RECOVER_S / DT_MDL))
+
+
+class Feed:
+  """One radard tick = one modelV2 + carState + radarTracks, 50 ms apart, through SubMaster.update_msgs."""
+  def __init__(self):
+    self.sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
+    self.t = 1.0
+
+  def tick(self, rd, v_rel=0.0, **errors):
+    model = messaging.new_message('modelV2', valid=True)
+    model.modelV2.velocity.x = [20.0] * 33
+    for ld in model.modelV2.init('leadsV3', 2):
+      ld.prob = 0.9
+      ld.x, ld.y, ld.v, ld.a = [30.0] * 6, [0.0] * 6, [20.0] * 6, [0.0] * 6
+      ld.xStd, ld.yStd, ld.vStd = [1.0] * 6, [1.0] * 6, [1.0] * 6
+    cs = messaging.new_message('carState', valid=True)
+    cs.carState.vEgo = 20.0
+    lt = messaging.new_message('radarTracks')
+    pt = lt.radarTracks.init('points', 1)[0]
+    pt.trackId, pt.dRel, pt.yRel, pt.vRel = 7, 30.0 - radard.RADAR_TO_CAMERA, 0.0, v_rel
+    for k, v in errors.items():
+      setattr(lt.radarTracks.errors, k, v)
+    lt.valid = not any(lt.radarTracks.errors.to_dict().values())   # card.py, verbatim
+    self.sm.update_msgs(self.t, [model.as_reader(), cs.as_reader(), lt.as_reader()])
+    self.t += DT_MDL
+    rd.update(self.sm, self.sm['radarTracks'])
+    return rd.radar_state.leadOne
+
+
+@pytest.fixture
+def rd():
+  return RadarD()
+
+
+def run(rd, feed, n=1, **kw):
+  for _ in range(n):
+    lead = feed.tick(rd, **kw)
+  return lead
+
+
+class PM:
+  def __init__(self):
+    self.sent = {}
+
+  def send(self, s, msg):
+    self.sent[s] = msg
+
+
+def published(rd):
+  pm = PM()
+  rd.publish(pm)
+  return pm.sent['radarState'], pm.sent['radarStatePnw']
+
+
+def test_healthy_radar_uses_the_radar_track(rd):
+  lead = run(rd, Feed(), 5)
+  assert lead.present and lead.radar and lead.radarTrackId == 7
+  rs, pnw = published(rd)
+  assert rs.valid and not pnw.radarStatePnw.visionOnly
+
+
+@pytest.mark.parametrize("flag", ["radarFault", "radarUnavailableTemporary", "wrongConfig"])
+def test_a_faulted_radar_gives_a_valid_vision_only_lead(rd, flag):
+  feed = Feed()
+  run(rd, feed, 5)
+  lead = run(rd, feed, **{flag: True})
+  assert lead.present and not lead.radar and lead.radarTrackId == -1
+  assert lead.dRel == pytest.approx(30.0 - radard.RADAR_TO_CAMERA)   # the model's lead, not dropped
+  rs, pnw = published(rd)
+  assert rs.valid, "radarTracks is invalid on a radar fault; radarState must stay valid (else commIssue, no chevron)"
+  assert pnw.valid and pnw.radarStatePnw.visionOnly and list(pnw.radarStatePnw.reasons) == [flag]
+
+
+def test_can_error_keeps_the_radar_and_still_invalidates(rd):
+  feed = Feed()
+  run(rd, feed, 5)
+  lead = run(rd, feed, canError=True, radarFault=True)
+  assert not rd.vision_only and lead.radar
+  rs, pnw = published(rd)
+  assert not rs.valid and not pnw.radarStatePnw.visionOnly
+
+
+def test_recovery_waits_for_the_debounce_and_a_flap_restarts_it(rd):
+  feed = Feed()
+  run(rd, feed, 5, radarFault=True)
+  assert not run(rd, feed, HOLD - 1).radar               # healthy, but still inside the hold
+  assert published(rd)[1].radarStatePnw.visionOnly       # ... and radarStatePnw says so the whole time
+  assert not run(rd, feed, radarFault=True).radar         # flaps back: the hold starts over
+  assert not run(rd, feed, HOLD - 1).radar
+  lead = run(rd, feed)                                    # a full RADAR_RECOVER_S healthy
+  assert not rd.vision_only and lead.radar
+  assert not published(rd)[1].radarStatePnw.visionOnly
+
+
+def test_can_error_inside_an_episode_is_not_recovery(rd):
+  feed = Feed()
+  run(rd, feed, 3, radarFault=True)
+  run(rd, feed, HOLD + 5, canError=True)
+  assert rd.vision_only
+
+
+def test_faulted_points_never_reach_the_track_filters(rd):
+  feed = Feed()
+  run(rd, feed, 5)
+  run(rd, feed, 20, v_rel=60.0, radarFault=True)          # bogus +60 m/s from the faulted radar
+  assert rd.tracks == {}
+  lead = run(rd, feed, HOLD)                               # clean reports through the hold
+  assert lead.radar and abs(lead.aLeadK) < 0.1 and lead.vLead == pytest.approx(20.0, abs=0.1)
+
+
+def test_transitions_are_logged(rd, monkeypatch):
+  events = []
+  monkeypatch.setattr(radard.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
+  feed = Feed()
+  run(rd, feed, 3, radarFault=True)
+  run(rd, feed, HOLD)
+  assert [(n, kw["on"]) for n, kw in events] == [("radar_vision_fallback", True), ("radar_vision_fallback", False)]
+  assert events[0][1]["reasons"] == ["radarFault"]
+
+
+def test_reasons_predicate():
+  e = car.RadarData.Error
+  assert radar_fallback_reasons(e.new_message()) == []
+  assert radar_fallback_reasons(e.new_message(radarFault=True, radarUnavailableTemporary=True)) == \
+    ["radarFault", "radarUnavailableTemporary"]
+  assert radar_fallback_reasons(e.new_message(canError=True, radarFault=True)) == []
+
+
+def test_vision_only_state_falls_back_to_raw_flags_when_radarstatepnw_is_dead(monkeypatch):
+  logs = []
+  monkeypatch.setattr(radard.cloudlog, "error", lambda *a, **k: logs.append(a))
+  monkeypatch.setattr(radard, "_raw_fallback_logged", False)
+  rs = log.RadarState.new_message()
+  rs.radarErrors.radarFault = True
+
+  class SM(dict):
+    alive = {'radarStatePnw': False, 'radarState': True}
+  sm = SM(radarState=rs)
+  assert radard.vision_only_state(sm) == (True, ["radarFault"])
+  assert radard.vision_only_state(sm) == (True, ["radarFault"])
+  assert len(logs) == 1   # said once, not per tick

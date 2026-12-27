@@ -12,6 +12,7 @@ from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.athena.registration import UNREGISTERED_DONGLE_ID
 from openpilot.selfdrive.ui.lib.api_helpers import get_token
+from openpilot.system.ui.lib.helper_cores import use_helper_cores
 
 ASSETS_ROOT = os.path.join(Paths.comma_home() if PC else "/data", "notifications")
 ASSET_KEYS = ("icon", "image")  # sha256 of a png, replaced with the path of the saved file
@@ -73,6 +74,7 @@ class Notifications:
       self._session.headers["If-None-Match"] = resp.headers["ETag"]
 
   def _worker_thread(self) -> None:
+    use_helper_cores()
     drop_realtime()
     from openpilot.selfdrive.ui.ui_state import ui_state, device
     while True:

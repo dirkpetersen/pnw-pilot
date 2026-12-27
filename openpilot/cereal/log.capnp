@@ -570,8 +570,16 @@ struct PandaState @0xa7649e2575e4591e {
 
   # these fields are not used by openpilot, but they're
   # reserved for forks building alternate experiences.
-  controlsAllowedRESERVED1 @38 :Bool;
-  controlsAllowedRESERVED2 @39 :Bool;
+  # Only these two Bools: every other fork field goes in custom.capnp (PandaStatesPnw), see
+  # docs/pnw/CAPNP-FORK-ORDINALS.md. Enforced by selfdrived/tests/test_capnp_fork_ordinals_pnw.py.
+  #
+  # madsheartbeat2pnw: the panda's own answer to "is LATERAL tx permitted?", i.e.
+  # (controls_allowed || controls_allowed_lateral). Equals controlsAllowed without the MADS safety build.
+  controlsAllowedLateral @38 :Bool;
+  # madsheartbeat2pnw: the flashed firmware has another health_t than this build. port0113: pandad now refuses such
+  # a panda and never sets this; the name stays so that logs of 0.11.1 read back (there: everything from byte 52 of
+  # health_t on is UNKNOWN when it is true).
+  healthPacketMismatch @39 :Bool;
 
   nmiReset @40 :Bool;
   hardfaultReset @41 :Bool;
@@ -2654,7 +2662,7 @@ struct Event {
     # DO change the name of the field and struct
     # DON'T change the ID (e.g. @107)
     # DON'T change which struct it points to
-    customReserved0 @107 :Custom.CustomReserved0;
+    selfdriveStatePnw @107 :Custom.SelfdriveStatePnw;  # port0113: renamed from CustomReserved0 (same @107 slot)
     customReserved1 @108 :Custom.CustomReserved1;
     customReserved2 @109 :Custom.CustomReserved2;
     customReserved3 @110 :Custom.CustomReserved3;
@@ -2663,17 +2671,17 @@ struct Event {
     customReserved6 @113 :Custom.CustomReserved6;
     customReserved7 @114 :Custom.CustomReserved7;
     customReserved8 @115 :Custom.CustomReserved8;
-    customReserved9 @116 :Custom.CustomReserved9;
-    customReserved10 @136 :Custom.CustomReserved10;
-    customReserved11 @137 :Custom.CustomReserved11;
-    customReserved12 @138 :Custom.CustomReserved12;
-    customReserved13 @139 :Custom.CustomReserved13;
-    customReserved14 @140 :Custom.CustomReserved14;
+    vtscState @116 :Custom.VtscState;  # ces2pnw: renamed from CustomReserved9 (same @116 wire slot)
+    madsState @136 :Custom.MadsState;  # madsop2pnw: renamed from CustomReserved10 (same @136 wire slot)
+    onroadEventsPnw @137 :Custom.OnroadEventsPnw;  # capnpfork2pnw: renamed from CustomReserved11 (same @137 slot) -- the fork's onroad events
+    pandaStatesPnw @138 :Custom.PandaStatesPnw;    # capnpfork2pnw: renamed from CustomReserved12 (same @138 slot) -- fork-only per-panda fields
+    radarStatePnw @139 :Custom.RadarStatePnw;      # radarvision2pnw: renamed from CustomReserved13 (same @139 slot) -- debounced vision-only state
+    carStatePnw @140 :Custom.CarStatePnw;          # pscmtakecontrol2pnw: renamed from CustomReserved14 (same @140 slot) -- PSCM limit report
     customReserved15 @141 :Custom.CustomReserved15;
     customReserved16 @142 :Custom.CustomReserved16;
-    customReserved17 @143 :Custom.CustomReserved17;
-    customReserved18 @144 :Custom.CustomReserved18;
-    customReserved19 @145 :Custom.CustomReserved19;
+    mapdExtendedOut @143 :Custom.MapdExtendedOut;  # mapd2pnw: official mapd (renamed from CustomReserved17, same @143 slot)
+    mapdIn @144 :Custom.MapdIn;                     # mapd2pnw: official mapd (renamed from CustomReserved18, same @144 slot)
+    mapdOut @145 :Custom.MapdOut;                   # mapd2pnw: official mapd (renamed from CustomReserved19, same @145 slot)
 
     # *********** legacy + deprecated ***********
     model @9 :Deprecated.ModelData; # TODO: rename modelV2 and mark this as deprecated

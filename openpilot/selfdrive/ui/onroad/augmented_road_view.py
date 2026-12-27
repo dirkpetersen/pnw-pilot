@@ -4,11 +4,18 @@ from openpilot.cereal import log
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
-from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer
+from openpilot.selfdrive.ui.onroad.alert_renderer import AlertRenderer, get_alert
 from openpilot.selfdrive.ui.onroad.driver_state import DriverStateRenderer
-from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer
+from openpilot.selfdrive.ui.onroad.hud_renderer import HudRenderer, UI_CONFIG
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.onroad.speed_limit import SpeedLimitRenderer  # mapd2xnor
+from openpilot.selfdrive.ui.onroad.ces_status import CesStatusRenderer  # ces2xnor
+from openpilot.selfdrive.ui.onroad.location_services_status import LocationServicesStatusRenderer  # location2pnw
+from openpilot.selfdrive.ui.onroad.everdrive_status import EverDriveStatusRenderer  # everdrive2pnw
+from openpilot.selfdrive.ui.onroad.jetlink_lost import JetlinkLostRenderer
+from openpilot.selfdrive.ui.onroad.jetlink_mark import JetlinkMarkRenderer, LIFT  # jlmark2pnw
+from openpilot.selfdrive.ui.onroad.confidence_ball import ConfidenceBallRenderer  # ball2pnw
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
@@ -47,6 +54,13 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer = HudRenderer()
     self.alert_renderer = AlertRenderer()
     self.driver_state_renderer = DriverStateRenderer()
+    self.speed_limit_renderer = SpeedLimitRenderer()  # mapd2xnor
+    self.ces_status_renderer = CesStatusRenderer()  # ces2xnor
+    self.location_services_renderer = LocationServicesStatusRenderer()  # location2pnw (lower-left)
+    self.everdrive_status_renderer = EverDriveStatusRenderer()  # everdrive2pnw (lower-right, below CES)
+    self.jetlink_mark_renderer = JetlinkMarkRenderer()  # jlmark2pnw (bottom right, below every box)
+    self.jetlink_lost_renderer = JetlinkLostRenderer()  # jlswitch2pnw (the place of the police banner)
+    self.confidence_ball_renderer = ConfidenceBallRenderer()  # ball2pnw (right edge, behind CES overlay)
 
   def _render(self, rect):
     # Only render when system is started to avoid invalid data access
@@ -81,6 +95,29 @@ class AugmentedRoadView(CameraView):
     # Draw all UI overlays
     self.model_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
+    self.confidence_ball_renderer.big_drives = self.jetlink_mark_renderer.drives  # jlball2pnw
+    self.confidence_ball_renderer.render(self._content_rect)  # ball2pnw (right edge, BEHIND ces_status)
+    self.speed_limit_renderer.render(self._content_rect)  # mapd2xnor
+    # everdrive2pnw: the EverDrive box sits directly BELOW the CES box, so lift CES by its height
+    # (+ gap). stack_height is EXACTLY 0.0 whenever EverDrive is hidden — which is the steady state on
+    # the Tesla and on a Lightning with no module fitted — so CES then renders exactly where it does
+    # today. Set before the CES draw; the ED box itself draws after it, in the same z-band as CES so an
+    # openpilot alert covers it the same way it already covers the CES box.
+    self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
+    top = self._content_rect.height - 40 - self.everdrive_status_renderer.stack_height - self.ces_status_renderer.box_height   # 40: their _MARGIN
+    self.jetlink_mark_renderer.crowded = top - LIFT < UI_CONFIG.border_size + UI_CONFIG.button_size + 6   # the lower end of the wheel button
+    # jlmark2pnw: lift is 0 without the "JL" mark (always on the Tesla), so both boxes are then where they were
+    boxes = rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, self._content_rect.height - self.jetlink_mark_renderer.lift)
+    self.ces_status_renderer.render(boxes)  # ces2xnor
+    self.everdrive_status_renderer.render(boxes)  # everdrive2pnw (lower-right, below CES)
+    self.jetlink_mark_renderer.small = get_alert(ui_state.sm) is not None
+    self.jetlink_mark_renderer.render(self._content_rect)  # jlmark2pnw (before the alerts: a full-screen one covers it)
+    # juiceprice2pnw: the green price banner yields to the red speed-limit warning (drawn above, so read it here)
+    self.location_services_renderer.speed_warning_active = self.speed_limit_renderer.warning_active()
+    self.location_services_renderer.jetlink_lost_active = self.jetlink_lost_renderer.active()
+    self.location_services_renderer.render(self._content_rect)  # location2pnw (lower-left)
+    self.jetlink_lost_renderer.covered = self.location_services_renderer.speed_warning_active or self.location_services_renderer.police_drawn
+    self.jetlink_lost_renderer.render(self._content_rect)  # jlswitch2pnw (before the alerts, and not at all while one is up)
     self.alert_renderer.render(self._content_rect)
     self.driver_state_renderer.render(self._content_rect)
 
@@ -94,11 +131,11 @@ class AugmentedRoadView(CameraView):
     self._draw_border(rect)
 
   def _handle_mouse_press(self, _):
-    if self._click_callback is not None:
+    if not self._hud_renderer.user_interacting() and self._click_callback is not None:
       self._click_callback()
 
   def _handle_mouse_release(self, _):
-    # We only call click callback on press
+    # We only call click callback on press if not interacting with HUD
     pass
 
   def _draw_border(self, rect: rl.Rectangle):
@@ -110,7 +147,7 @@ class AugmentedRoadView(CameraView):
     rl.draw_rectangle_rounded_lines_ex(border_rect, border_roundness, 10, UI_BORDER_SIZE, border_color)
 
   def _switch_stream_if_needed(self, sm):
-    if sm['carParams'].openpilotLongitudinalControl and WIDE_CAM in self.available_streams:
+    if sm['selfdriveStatePnw'].experimentalMode and WIDE_CAM in self.available_streams:
       v_ego = sm['carState'].vEgo
       if v_ego < WIDE_CAM_MAX_SPEED:
         target = WIDE_CAM
