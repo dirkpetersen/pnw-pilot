@@ -75,14 +75,17 @@ def _build(service, fields):
 
 
 def run(monkeypatch, steps, persistent=None, mem=None, mem_script=None, on_step=None, params_script=None,
-        maps_on_disk=False):
+        maps_on_disk=False, child_rc=None):
   """Run main() over `steps`. `mem_script` = {t: {key: value}} applied to the mem store at the START
   of the step with that t (how a test models another process publishing a mem-param, e.g. CarGps);
   `params_script` does the same for the persistent store (e.g. card writing CarParams).
   `on_step(t, mem_store)` runs after each loop iteration has finished, i.e. what a consumer reading
   the mem store at that instant would see.
 
-  Returns SimpleNamespace(mem, params, log, sm, sent) after the script is exhausted."""
+  The self-heal watchdog never starts a real process here (it would download mapd): the commands are in `started`, and
+  `child_rc` is what poll() of such a child returns.
+
+  Returns SimpleNamespace(mem, params, log, sm, sent, pubs, started) after the script is exhausted."""
   clock = SimpleNamespace(t=0.0)
   params = FakeParams("persistent", dict(persistent or {}))
   memp = FakeParams("/dev/shm/params", dict(mem or {}))
@@ -93,6 +96,7 @@ def run(monkeypatch, steps, persistent=None, mem=None, mem_script=None, on_step=
   params_script = dict(params_script or {})
   holder = {"prev_t": None}
   sent = []
+  started = []
   pubs = []   # mapdcargps2pnw: the services of every PubMaster main() creates, in creation order
 
   def fake_params(path=None):
@@ -130,11 +134,13 @@ def run(monkeypatch, steps, persistent=None, mem=None, mem_script=None, on_step=
   monkeypatch.setattr(mapd_configd.messaging, "SubMaster", fake_submaster)
   monkeypatch.setattr(mapd_configd.messaging, "PubMaster", fake_pubmaster)
   monkeypatch.setattr(mapd_configd, "_maps_on_disk", lambda: maps_on_disk)
+  monkeypatch.setattr(mapd_configd.subprocess, "Popen",
+                      lambda cmd, **kw: started.append(cmd) or SimpleNamespace(poll=lambda: child_rc, returncode=child_rc))
   try:
     mapd_configd.main()
   except _ReplayDone:
     pass
-  return SimpleNamespace(mem=memp, params=params, log=log, sm=holder.get("sm"), sent=sent, pubs=pubs)
+  return SimpleNamespace(mem=memp, params=params, log=log, sm=holder.get("sm"), sent=sent, pubs=pubs, started=started)
 
 
 def positions(res):

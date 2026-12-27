@@ -1,6 +1,5 @@
 """port0113: mapd_configd starts mapd again with the command that tests the checksum and downloads the right file."""
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -10,12 +9,10 @@ from openpilot.system.mapd.tests import configd_replay as R
 
 def _silent(monkeypatch, refusal, loops, rc=None, maps_on_disk=True):
   """mapd never publishes, no mapd process."""
-  started = []
   monkeypatch.setattr(installer, "start_refusal", lambda: refusal)
   monkeypatch.setattr(mapd_configd, "_mapd_process_alive", lambda: False)
-  monkeypatch.setattr(mapd_configd.subprocess, "Popen", lambda cmd, **kw: started.append(cmd) or SimpleNamespace(poll=lambda: rc, returncode=rc))
-  res = R.run(monkeypatch, [(float(i), []) for i in range(loops)], maps_on_disk=maps_on_disk)
-  return started, [kw["msg"] for _, kw in res.log.events if "msg" in kw]
+  res = R.run(monkeypatch, [(float(i), []) for i in range(loops)], maps_on_disk=maps_on_disk, child_rc=rc)
+  return res.started, [kw["msg"] for _, kw in res.log.events if "msg" in kw]
 
 
 @pytest.mark.parametrize("maps_on_disk", [True, False])
