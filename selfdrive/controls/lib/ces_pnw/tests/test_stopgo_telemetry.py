@@ -39,7 +39,6 @@ def _read_map(blob):
   g._toggles = {"curves": True}
   g._vtsc_tele = {}
   g._bearing_hist = deque(maxlen=8)
-  g._would_start_line = lambda would: None
   cls._read_map.__get__(g)()
   return g
 
