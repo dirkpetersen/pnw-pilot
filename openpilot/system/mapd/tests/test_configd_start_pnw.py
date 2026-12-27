@@ -1,4 +1,4 @@
-"""port0113: mapd_configd starts mapd again only when its checksum is right."""
+"""port0113: mapd_configd starts mapd again with the command that tests the checksum and downloads the right file."""
 import json
 from types import SimpleNamespace
 
@@ -26,9 +26,19 @@ def test_self_heal_uses_the_command_with_the_checksum_test(monkeypatch, maps_on_
   assert any("self-heal relaunch" in ln for ln in lines)
 
 
-def test_a_refused_mapd_is_not_started_and_said_once(monkeypatch):
-  started, lines = _silent(monkeypatch, "wrong checksum", 3 * mapd_configd.MAPD_WATCHDOG_LOOPS + 15)
-  assert started == []
+@pytest.mark.parametrize("age, said", [(mapd_configd.OVERRIDE_WARN_AFTER_S - 1, 0), (200, 1)])
+def test_an_override_that_hides_the_pin_is_said_once_after_logmessaged_runs(monkeypatch, age, said):
+  monkeypatch.setattr(installer, "override_active", lambda: True)
+  monkeypatch.setattr(installer, "present_status", lambda: "the pin bump was IGNORED")
+  _, lines = _silent(monkeypatch, None, int(age) + 1)
+  assert lines.count("the pin bump was IGNORED") == said
+
+
+def test_a_missing_or_old_binary_starts_the_download_command_and_is_said_once(monkeypatch):
+  # the download process died (out of memory, kill): nothing else would bring mapd back before the next boot
+  loops = 3 * mapd_configd.MAPD_WATCHDOG_LOOPS + 15
+  started, lines = _silent(monkeypatch, "wrong checksum", loops, rc=-9)
+  assert started == [installer.MAPD_CMD] * 3   # one start for each ~45 s, no tight loop
   assert len([ln for ln in lines if "NO MAP DATA" in ln and "wrong checksum" in ln]) == 1
 
 

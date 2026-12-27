@@ -100,8 +100,8 @@ class TestOverrideShadowsPinCloudlogWarning:
 
 
 class TestPresentStatus:
-  """mapdlogmgr2pnw: manager logs present_status() itself, because the installer subprocess's cloudlog lines
-  are dropped at boot (measured on the truck). These drive the real override/sha comparison."""
+  """mapdlogmgr2pnw: mapd_configd logs present_status(), because cloudlog lines from before logmessaged runs
+  are lost (measured on the truck). These drive the real override/sha comparison."""
 
   def test_ignored_pin_is_named(self, tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, installed=b"old-binary-bytes", pinned=b"new-pinned-bytes", override=True)

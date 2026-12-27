@@ -15,7 +15,6 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.system.mapd.installer import override_active, present_status
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -120,9 +119,6 @@ def manager_init() -> None:
 
   # mapd2pnw: the "mapd" process downloads its own binary (system/mapd/installer.py, run_mapd), on any network. Not a
   # thread here: manager forks its processes, and a fork while another thread holds a lock can hang the child for ever.
-  # mapdlogmgr2pnw: manager itself says that a test build hides the pin, logmessaged does not run yet.
-  if override_active():
-    cloudlog.warning(present_status())
 
   # Create folders needed for msgq
   try:

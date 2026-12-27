@@ -113,9 +113,8 @@ def override_shadows_pin(rel: dict | None = None) -> bool:
 
 
 def present_status() -> str:
-  """The line manager logs once mapd is present. mapdlogmgr2pnw: manager must log the ignored-pin warning
-  ITSELF. The installer subprocess's own cloudlog lines are dropped at boot: it exits in milliseconds, before
-  logmessaged is up, and swaglog's socket lingers only 10 ms."""
+  """The line mapd_configd logs when the override is active. mapdlogmgr2pnw: not logged at the start of mapd or of the
+  manager, because logmessaged does not run yet and the line is lost."""
   try:
     shadowed = override_shadows_pin()
     version = load_release().get("version") if shadowed else None

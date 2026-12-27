@@ -33,6 +33,7 @@ from openpilot.system.mapd import installer               # mapdheal2pnw: self-h
 from openpilot.system.mapd import coverage                # mapdstate2pnw: GPS -> region + download key
 
 OSM_OFFLINE_DIR = "/data/media/0/osm/offline"   # where mapd stores downloaded region tiles
+OVERRIDE_WARN_AFTER_S = 30.0   # logmessaged runs by then
 MAPD_WATCHDOG_LOOPS = 45   # mapdheal2pnw: loops (~s) mapd may be silent before we self-heal relaunch it
 # mapdstate2pnw: mapd's own download tile grid (mapd settings/const.go GROUP_AREA_BOX_DEGREES) — tiles
 # land on disk as OSM_OFFLINE_DIR/<lat>/<lon>/... where lat/lon are floored to this grid. Mirrored here
@@ -602,6 +603,8 @@ def main():
   dl_status_warned = False
   mapd_refusal = None            # last LOGGED reason why mapd may not start
   mapd_child = None   # the mapd that this process started
+  started_at = now_fix = time.monotonic()
+  override_checked = False
   last_requested_region = None   # region of the pull we last asked for (used to hold its retry clock)
   retry = RegionRetry()          # mapdgate2pnw: per-region escalating backoff, survives coverage
   grace = CoverageGrace()        # mapdgrace2pnw: "not loaded" must last COVERAGE_GRACE_S before a request
@@ -947,6 +950,12 @@ def main():
         cloudlog.exception("mapd_configd: MapDownloadStatus write failed, the map state on the screen is not live")
         dl_status_warned = True
 
+    # mapdlogmgr2pnw: said here, once, because lines from manager start or from mapd's own start come before logmessaged runs
+    if not override_checked and now_fix - started_at >= OVERRIDE_WARN_AFTER_S:
+      override_checked = True
+      if installer.override_active():
+        cloudlog.warning(installer.present_status())
+
     # mapdheal2pnw: self-heal watchdog. The manager starts mapd once and never again after it exits, and mapd refuses
     # to start with a wrong checksum (installer.run_mapd). So if mapd is silent for ~45 loops (~1 Hz) and no mapd
     # process runs, start it here with the SAME command as the manager. One start per down-episode (the counter is
@@ -960,15 +969,13 @@ def main():
       mapd_child = None
     if mapd_down >= MAPD_WATCHDOG_LOOPS and not _mapd_process_alive():
       refusal = installer.start_refusal()
-      if refusal is not None:
-        if refusal != mapd_refusal:
-          cloudlog.error(f"mapd_configd: NO MAP DATA, mapd may not start: {refusal}")
-      else:
-        try:
-          mapd_child = subprocess.Popen(installer.MAPD_CMD, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-          cloudlog.error(f"mapd_configd: mapd silent ~{mapd_down}s with no process -> self-heal relaunch")
-        except Exception:
-          cloudlog.exception("mapd_configd: self-heal relaunch failed")
+      if refusal is not None and refusal != mapd_refusal:
+        cloudlog.error(f"mapd_configd: NO MAP DATA, mapd may not start: {refusal}")
+      try:   # also after a refusal: this command downloads the right file, with its own wait between tries, and then becomes mapd
+        mapd_child = subprocess.Popen(installer.MAPD_CMD, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cloudlog.error(f"mapd_configd: mapd silent ~{mapd_down}s with no process -> self-heal relaunch")
+      except Exception:
+        cloudlog.exception("mapd_configd: self-heal relaunch failed")
       mapd_refusal = refusal
       mapd_down = 0
 
