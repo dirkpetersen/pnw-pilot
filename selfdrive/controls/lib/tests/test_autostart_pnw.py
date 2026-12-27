@@ -19,7 +19,8 @@ def new():
 
 
 def step(a, event=None, **o):
-  k = dict(active=True, stale=False, v_ego=0., event=event, ford_msg=True, ford=math.nan, obstacle=False, brake=False, gas=False, force_decel=False,
+  k = dict(active=True, stale=False, v_ego=0., event=event, ford_msg=True, ford=math.nan, obstacle=False, cam=math.nan, cam_v=math.nan,
+           brake=False, gas=False, force_decel=False,
            a_model=0., a_mpc=1., stop_mpc=False, dt=DT) | o
   return a.step(**k)
 
@@ -59,7 +60,7 @@ ABORTS = [("gas", dict(gas=True)), ("brake", dict(brake=True)), ("off", dict(act
 
 @pytest.mark.parametrize("why,o", ABORTS)
 def test_every_abort_ends_the_go_at_once_and_blocks_a_start(why, o):
-  for path in ("green", "lead", "greenPath", "ford"):
+  for path in ("green", "lead", "greenPath", "ford"):   # cam: the same code as ford
     a, go = ford(STOOD + off(secs=.65))[1], dict(ford=11.05)
     if path != "ford":
       a, go = new(), dict(event=path)
@@ -273,7 +274,9 @@ def _held_back(path, at=None, ev=None, st=None, late=.2, until=None):
 @pytest.mark.parametrize("path", ["lead", "green"])
 @pytest.mark.parametrize("ev,st", [
   (dict(end_x=7.5), {}), (dict(end_x=30.), {}), (dict(model_stop=True), {}), (dict(end_x=math.nan), {}), (dict(v_ego=.2), {}),
-  (dict(lead=lead(d=8.5, vl=0.)), {}), ({}, dict(stale=True)), ({}, dict(brake=True)), ({}, dict(force_decel=True)), ({}, dict(obstacle=True)),
+  (dict(lead=lead(d=8.5, vl=0.)), {}), (dict(lead=lead(d=math.nan, vl=1.)), {}), (dict(lead=lead(d=-1., vl=1.)), {}),
+  (dict(lead=lead(d=20., vl=math.nan)), {}),
+  ({}, dict(stale=True)), ({}, dict(brake=True)), ({}, dict(force_decel=True)), ({}, dict(obstacle=True)),
   ({}, dict(ford_msg=False)), ({}, dict(a_model=-.31)), ({}, dict(a_model=-.31, stop_mpc=True)), ({}, dict(active=False)), ({}, dict(gas=True))])
 def test_one_tick_without_the_conditions_of_the_alert_drops_the_waiting_one(path, ev, st):
   assert _held_back(path) == 1
@@ -299,6 +302,63 @@ def test_no_start_on_a_path_that_is_shut(path):
   a = new()
   a.shut_s = DT
   assert step(a, path) is None and a.why == "pathShut" and a.n == 0
+
+
+def cam(seq, a=None, **o):
+  """seq: (dRel, vLead) of the camera, one a tick. -> (ticks until the first GO, the AutoStart)."""
+  a, first = a or new(), None
+  for i, (d, v) in enumerate(seq):
+    if step(a, cam=d, cam_v=v, **o) is not None and first is None:
+      first = i + 1
+  return first, a
+
+
+CAM_STOOD = [(8. + (.9 if i % 12 < 3 else 0.), .2) for i in range(80)]   # 07:50: the place jumps by up to 1 m, the speed stays small
+CAM_OFF = [(8. + .1 * i, 2.) for i in range(1, 30)]
+
+
+def test_the_camera_lead_starts():
+  t, a = cam(CAM_STOOD + CAM_OFF)
+  assert a.path == "cam" and a.last == "cam" and t - 80 == 10, "1 m further, and faster than 0.5 m/s for 0.3 s"
+  assert a.status()["cam"] == 10.9
+
+
+@pytest.mark.parametrize("name,seq", [
+  ("it stands and jumps", CAM_STOOD * 8), ("1.8 m further without speed", CAM_STOOD + [(9.8, .3)] * 60),
+  ("speed without a way", CAM_STOOD + [(8.5, 1.)] * 60),
+  ("0.25 s of speed", CAM_STOOD + [(9.5, 1.)] * 5 + [(9.5, .3)] * 40), ("it stood too far away", [(14.1, 0.)] * 60 + [(14.1 + .1 * i, 2.) for i in range(40)]),
+  ("it only drove by", [(8. + .1 * i, 2.) for i in range(60)]), ("another car", CAM_STOOD + [(12., 2.)] * 20),
+  ("no number", CAM_STOOD + [(9.5, math.nan)] * 40),
+  ("lost", CAM_STOOD + [(math.nan, math.nan)] * 60)])
+def test_the_camera_lead_no_start(name, seq):
+  t, a = cam(seq)
+  assert t is None and a.n == 0, name
+
+
+def test_the_camera_does_not_start_while_fords_car_stands():
+  _, a = cam(CAM_STOOD, ford=9.)
+  t, a = cam(CAM_OFF, a, ford=9.)
+  assert t is None and a.why == "fordStands"
+  assert cam([(10., 2.)], a, ford=18.)[0] == 1, "Ford's car is far away: the camera decides"
+  _, a = cam(CAM_STOOD, ford=9.)
+  t, a = cam(CAM_OFF, a, ford=9.6)
+  assert t is not None and a.path == "cam", "Ford's car left its place too"
+
+
+@pytest.mark.parametrize("o", [dict(active=False), dict(gas=True), dict(obstacle=True)])
+def test_the_camera_lead_must_stand_anew(o):
+  _, a = cam(CAM_STOOD)
+  step(a, cam=8., cam_v=0., **o)
+  assert cam(CAM_OFF, a)[0] is None
+
+
+def test_a_camera_start_ends_like_one_by_ford():
+  for more, end in (([(10.9, 0.)] * 50, "camStopped"), ([(10.9 - .3 * i, 0.) for i in range(20)], "camBack"), ([(5., 0.)] * 3, "camOther"),
+                    ([(math.nan, math.nan)] * 50, "")):
+    _, a = cam(CAM_STOOD + CAM_OFF)
+    assert a.path == "cam"
+    cam(more, a)
+    assert a.end == end and (a.path is None) is bool(end), end
 
 
 def test_the_car_behind_the_one_that_left_ends_the_start_after_0_3_s():
@@ -381,7 +441,11 @@ def test_the_planner_starts_behind_fords_object(lp, monkeypatch, tmp_path):  # n
   p = _planner(lp, monkeypatch, tmp_path)
   assert any(_run(p, STANDS + leaves(6.))) and p.autostart.last == "ford"
   p = _planner(lp, monkeypatch, tmp_path)
-  assert not any(_run(p, STANDS + leaves(6.), ford=lambda d: math.nan)) and p.autostart.n == 0
+  assert any(_run(p, STANDS + leaves(6.), ford=lambda d: math.nan)) and p.autostart.last == "cam"
+  p = _planner(lp, monkeypatch, tmp_path)
+  assert not any(_run(p, STANDS + leaves(6.), ford=lambda d: 7.5)) and p.autostart.why == "fordStands"
+  _run(p, STANDS[:1], dead=("valid", "radarState"))
+  assert p.autostart.cam.dist is None, "old radarState is no lead"
   _run(p, STANDS)
   assert any(_run(p, leaves(16.), stop=False, x=60.)) and p.autostart.last == "lead", "the alert's path needs no Ford object"
 
@@ -431,6 +495,7 @@ def test_an_exception_is_no_go_and_is_logged(lp, logs, monkeypatch, tmp_path):  
   p.autostart.path = "green"
   p.autostart.open_s = p.autostart.held_s = p.autostart.no_car_s = p.autostart.ford.stood_s = 1.
   p.autostart.pending = "lead"
+  p.autostart.path_x = p.autostart.ford.dist = p.autostart.cam.dist = 9.
   detector = p.autostart.detector
   p.autostart.event = None
   p._stopgo_err_t = lp.time.monotonic()   # another log line of the hand-off does not hide it
@@ -438,6 +503,7 @@ def test_an_exception_is_no_go_and_is_logged(lp, logs, monkeypatch, tmp_path):  
   a = p.autostart
   assert (a.clear_s, a.open_s, a.held_s, a.no_car_s, a.ford.stood_s, a.pending, a.why) == (0., 0., 0., 0., 0., None, "error")
   assert a.detector is not detector
+  assert {a.status()[k] for k in ("ford", "cam", "pathX")} == {None}
   assert sum("autostart2pnw: step FAILED" in r.getMessage() and r.exc_info is not None for r in logs.records) == 1
 
 

@@ -262,7 +262,8 @@ class LongitudinalPlanner:
         self._ford_dead_s += self.dt
         if FORD_DEAD_S <= self._ford_dead_s < FORD_DEAD_S + self.dt:
           cloudlog.error(f"autostart2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']} for {FORD_DEAD_S:.0f} s: no auto start")
-      return self.autostart.step(active and on, stale, v_ego, event, ford_msg, ford, obstacle, bool(CS.brakePressed),
+      cam, cam_v = (lead.dRel, lead.vLead) if not stale and lead.status and lead.dRel > 0. else (math.nan, math.nan)
+      return self.autostart.step(active and on, stale, v_ego, event, ford_msg, ford, obstacle, cam, cam_v, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
     except Exception:
       self.autostart.error()
