@@ -885,7 +885,7 @@ int main() {
     src = (self.PANDAD / "panda.cc").read_text()
     assert "if (err != (int)sizeof(health)) {" in src
     body = src.split("if (err != (int)sizeof(health)) {")[1][:600]
-    assert "health_packet_mismatch.exchange(true)" in body
+    assert "health_packet_mismatch++ == 0" in body
     assert "LOGE(" in body
     # a COMMS error must not be mistaken for a version mismatch
     assert "if (err < 0) {\n    return std::nullopt;  // comms error" in src
@@ -896,7 +896,7 @@ int main() {
     assert "throw std::runtime_error(\"Panda health packet layout mismatch" in src
     # only a complete answer of another size sets the flag; the comms error returns before it
     get_state = (self.PANDAD / "panda.cc").read_text().split("Panda::get_state() {")[1].split("\n}\n")[0]
-    assert get_state.index("if (err < 0) {") < get_state.index("health_packet_mismatch.exchange(true)")
+    assert get_state.index("if (err < 0) {") < get_state.index("health_packet_mismatch++ == 0")
 
   def test_a_packet_of_another_layout_is_never_used(self):
     """port0113: pandad.py flashes every supported panda from this tree, so no panda needs an exception any more (3devpnw
@@ -904,7 +904,49 @@ int main() {
     src = (self.PANDAD / "panda.cc").read_text()
     body = src.split("if (err != (int)sizeof(health)) {")[1].split("return std::make_optional(health);")[0]
     assert "return std::nullopt;" in body
-    assert "health_packet_mismatch.exchange(true)" in body, "log once, not every 100 ms"
+    assert "health_packet_mismatch++ == 0" in body, "log once, not every 100 ms"
+
+  def test_a_panda_that_stays_in_another_layout_ends_pandad(self, tmp_path):
+    """The real get_state() and the real exit check, with a scripted panda: its bootstub answers 12 bytes. Else pandad runs on
+    without pandaStates and without a heartbeat for any panda. One short or lost answer in a drive must not end it."""
+    import subprocess
+    get_state = (self.PANDAD / "panda.cc").read_text().split("std::optional<health_t> Panda::get_state() {")[1].split("\n}\n")[0]
+    check = (self.PANDAD / "pandad.cc").read_text().split("    if (!ignition_opt) {\n")[1].split("      return;\n")[0]
+    main = tmp_path / "main.cc"
+    main.write_text("""#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#include <vector>
+#define LOGE(...) (void)0
+struct health_t { char b[70]; };
+int answer;
+struct Handle { int control_read(int, int, int, unsigned char *, int) { return answer; } } h, *handle = &h;
+struct Panda {
+  std::atomic<int> health_packet_mismatch = 0;
+  std::string hw_serial() { return ""; }
+  std::optional<health_t> get_state() {""" + get_state + """
+  }
+};
+int main(int argc, char **argv) {  // one answer per 10 Hz frame; prints the frame of the exit
+  Panda p; std::vector<Panda *> pandas = {&p}; bool do_exit = false;
+  for (int i = 1; i < argc; i++) {
+    answer = atoi(argv[i]);
+    if (!p.get_state()) {
+""" + check + """
+    }
+    if (do_exit) { printf("%d", i); return 0; }
+  }
+  printf("0");
+}""")
+    subprocess.run(["g++", "-std=c++20", str(main), "-o", str(tmp_path / "main")], check=True)
+    def exit_frame(*answers):
+      return int(subprocess.run([str(tmp_path / "main"), *map(str, answers)], check=True, capture_output=True, text=True).stdout)
+    assert exit_frame(*[70] * 5, *[12] * 30) == 15
+    assert exit_frame(*[12, 70] * 30) == 0    # short answers now and then
+    assert exit_frame(*[-1] * 30) == 0        # comms errors: as before
+    assert exit_frame(*[12] * 5, -1, *[12] * 30) == 11
 
   def test_the_disengage_reason_is_published(self):
     """capnpfork2pnw: on pandaStatesPnw now, one entry per panda in pandaStates' order."""

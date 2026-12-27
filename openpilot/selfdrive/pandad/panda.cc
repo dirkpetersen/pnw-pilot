@@ -113,12 +113,13 @@ std::optional<health_t> Panda::get_state() {
   // bytes the panda sent. Another size means another layout: nothing in it can be trusted, also not controls_allowed or
   // the ignition. pandad.py flashes every supported panda from this tree, the F4 one too, so no panda needs an exception.
   if (err != (int)sizeof(health)) {
-    if (!health_packet_mismatch.exchange(true)) {
+    if (health_packet_mismatch++ == 0) {
       LOGE("panda %s health packet size mismatch: panda sent %d bytes, this build expects %d. Its firmware is not this build's.",
            hw_serial().c_str(), err, (int)sizeof(health));
     }
     return std::nullopt;
   }
+  health_packet_mismatch = 0;
   return std::make_optional(health);
 }
 

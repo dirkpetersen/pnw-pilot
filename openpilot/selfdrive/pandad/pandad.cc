@@ -350,6 +350,13 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
     auto ignition_opt = send_panda_states(pm, pandas, is_onroad, spoofing_started);
     if (!ignition_opt) {
       LOGE("Failed to get ignition_opt");
+      // no panda gets a heartbeat now. After 1 s (not after one short answer) exit: pandad.py connects and flashes again
+      for (const auto &panda : pandas) {
+        if (panda->health_packet_mismatch >= 10) {
+          LOGE("Reconnecting, panda %s sends no health packet of this build", panda->hw_serial().c_str());
+          do_exit = true;
+        }
+      }
       return;
     }
 

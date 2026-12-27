@@ -69,9 +69,9 @@ public:
   void set_fan_speed(uint16_t fan_speed);
   uint16_t get_fan_speed();
   void set_ir_pwr(uint16_t ir_pwr);
-  // madsheartbeat2pnw: set by get_state() when the panda answers 0xd2 with another number of bytes than this build's
-  // health_t: its firmware is not this revision. A comms error leaves it false.
-  std::atomic<bool> health_packet_mismatch = false;
+  // madsheartbeat2pnw: how many times in a row the panda answered 0xd2 with another number of bytes than this build's
+  // health_t: its firmware is not this revision, or it is in its bootstub. A comms error does not count.
+  std::atomic<int> health_packet_mismatch = 0;
   std::optional<health_t> get_state();
   std::optional<can_health_t> get_can_state(uint16_t can_number);
   void set_loopback(bool loopback);
