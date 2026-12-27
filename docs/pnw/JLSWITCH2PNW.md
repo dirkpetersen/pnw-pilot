@@ -49,7 +49,7 @@ The rails, the lane change rule and "too far" (see [The big model drives](#the-b
 Any error, or 20 frames in one minute where the choice takes over 2 ms, ends the switch for the drive with one line in the log. The shadow and modeld go on.
 
 The wait ends later than 47 ms after the camera more than 5 times in a minute, or the early hand-over ends for this drive: then no answer can come in time any more. The switch ends
-for the drive too, with the fade and one line in the log. The sign, the tone, the orange mark and the Status line tell the driver.
+for the drive too, with the fade and one line in the log. The orange mark and the Status line tell the driver, and the sign and the tone when the big model drove.
 
 ### The fade
 
@@ -104,8 +104,8 @@ camera pixels, and the big model has its own history.
 ## The sign and the tone
 
 A black box with a flashing orange border (1.5 Hz, 4 s): "BIG MODEL LOST / Small model drives". One short falling two-tone with it. Orange and
-not red: the driver need not do anything. It also comes when the big model refuses before it ever drove, but not with an empty USB-C port: that is a truck
-without a computer. The reason is in the Status line of "Disable Jetlink".
+not red: the driver need not do anything. Only when the big model drove before: when it refuses before that,
+the mark is orange and the Status line of "Disable Jetlink" says why. So a truck without a computer, or with ADB, a USB panda or a phone in the port, never gets it.
 
 - When: more than 0.5 s in all without a usable answer after the big model "drove" (a frame that is "too far" counts the same), or the big model is out for 6 s, whatever the reason, or 1 s on a
   rail, or giving up. A turn signal, a lane change, a `carState` that is not valid and "too far" at low speed stop the clock of the 6 s and do not set it back. A shorter outage is only logged.

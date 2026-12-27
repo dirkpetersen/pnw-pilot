@@ -34,6 +34,7 @@ def world(tmp_path, tmp_path_factory, monkeypatch):
   monkeypatch.setattr(J, "USB_DEVICES", usb(tmp_path, (0x1d6b, 0x0002)))
   monkeypatch.setattr(J, "_hooks", None)
   monkeypatch.setattr(J, "_last_block", "off")
+  monkeypatch.setattr(J, "_last_fault", None)
   monkeypatch.setattr(J, "REFUSED", tmp_path_factory.mktemp("told") / "refused")
   monkeypatch.setattr(J, "DRAW_CUT", (shm := tmp_path_factory.mktemp("shm")) / "draw_cut")
   monkeypatch.setattr(J, "READY", shm / "ready")
@@ -62,12 +63,38 @@ def test_the_lightning_may_start(world):
 def test_jetlink_works_by_default_and_disabled_starts_nothing(world):
   params, lines = world
   assert params.get_default_value("DisableJetlink") is False
-  params.remove("DisableJetlink")
-  assert J.enabled(params), "never set is the default"
   params.put_bool("DisableJetlink", True)
   assert J.should_run(True, params, None) is False
   assert J.ui_text(True, params) == "off"
   assert lines == [] and J._hooks is None, "OFF must not even load jetlink"
+
+
+@pytest.mark.parametrize("raw", [b"", b"1\n", b"0\n", b"\x00", b"true", b"00", None, "directory"])
+def test_only_a_whole_0_on_the_disk_starts_it(world, raw):
+  """Neon: get_bool() reads all of these as False, and then the big model steers against the driver's switch."""
+  from jetlink.openpilot.parts import for_this_process
+  params, lines = world
+  path = Path(params.get_param_path("DisableJetlink"))
+  path.unlink()
+  if raw == "directory":
+    path.mkdir()
+  elif raw is not None:
+    path.write_bytes(raw)
+  try:
+    for _ in range(3):
+      assert not J.enabled(params) and J.ui_mark(params) is None
+    assert len(lines) == 1 and "missing or damaged" in lines[0], "once, not 5 times a second"
+    assert not J.should_run(True, params, None) and not J.should_run(True, params, None) and len(lines) == 2
+    assert J.ui_text(True, params).startswith("error toggle file missing or damaged") and "ON and OFF" in J.ui_text(True, params)
+    assert J._hooks is None
+    assert for_this_process(J.adapter()).settings.mode() == "off"
+  finally:
+    if raw == "directory":
+      path.rmdir()
+  params.put_bool("DisableJetlink", False)
+  assert J.enabled(params)
+  path.write_bytes(b"")
+  assert not J.enabled(params) and len(lines) == 3, "a new fault after a good read"
 
 
 @pytest.mark.parametrize("who, why", [(TESLA, "not supported on this car"), (("ford", "FORD_ESCAPE_MK4"), "not supported on this car"),
@@ -164,6 +191,9 @@ def test_no_error_reaches_manager(world, monkeypatch, where, error):
 
     def get_bool(self, key):
       return broken() if key == where else params.get_bool(key)
+
+    def get_param_path(self, key):
+      return broken() if key == where else params.get_param_path(key)
   J._car_block.cache_clear()
   if where == "PnwVehicle":
     monkeypatch.setattr(pnw_vehicle, "PnwVehicle", broken)
@@ -263,6 +293,7 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   params, _ = world
   status = SimpleNamespace(reason=None, port="empty", phase="connecting", progress=None, active_model=None, model="Big")
   monkeypatch.setattr(J, "_hooks", SimpleNamespace(should_run=lambda *a: True, status=lambda: status))
+  J.tell_refused("")
   text = lambda: J.ui_text(True, params)   # noqa: E731
   assert "do not plug in" in text()
   J.DRAW_CUT.touch()
@@ -271,7 +302,10 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert text() == "failed - no jetson attached"
   J.beat("the big model runs, 31 ms")
   monkeypatch.setattr(J, "DRIVES", J.READY.with_name("drives"))
+  J.REFUSED.unlink()
   assert text() == "the small model drives, modeld is starting, it is dead, or it cannot tell: the big model runs, 31 ms"
+  J.tell_refused("")
+  assert text() == "the small model drives: the big model runs, 31 ms"
   J.tell_drives(True)
   assert text() == "THE BIG MODEL DRIVES: the big model runs, 31 ms"
   J.tell_drives(True, "start by the small model")
@@ -300,6 +334,9 @@ def test_the_row_says_who_drives_and_why(world, monkeypatch):
   text = lambda: J.ui_text(True, params)   # noqa: E731
   J.tell_refused("")
   assert text() == "no computer, ready: plug in the computer now"
+  for unknown in (J.REFUSED.unlink, lambda: J.REFUSED.write_text("1 1\n"), lambda: J.REFUSED.write_text("garbage")):
+    unknown()
+    assert text() == "no computer, ready: plug in the computer now; the small model drives, modeld is starting, it is dead, or it cannot tell"
   J.tell_refused("the choice failed (X)")
   assert text() == "no computer, ready: plug in the computer now; the small model drives, the choice failed (X)"
   J.beat("the big model runs, 31 ms")

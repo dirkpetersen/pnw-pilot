@@ -61,9 +61,28 @@ def _log():
   return cloudlog
 
 
+def disabled(params) -> str | None:
+  """The one read of the toggle, for all of the fork. None: Jetlink works, else why not. The big model steers, so only a whole "0" on the disk is a
+  yes: get_bool() reads a damaged file as False. manager writes the default at its start, so a file that is missing is a fault too."""
+  try:
+    with open(params.get_param_path(TOGGLE), "rb") as f:
+      return {b"0": None, b"1": "off"}[f.read(2)]
+  except (OSError, KeyError) as e:
+    return f"error toggle file missing or damaged ({e!r}), Jetlink is off: switch the toggle ON and OFF"
+
+
+_last_fault: str | None = None
+
+
 def enabled(params) -> bool:
-  """The one read of the toggle, for all of the fork."""
-  return not params.get_bool(TOGGLE)
+  """disabled() as a yes or no. Each fault is logged once: the UI asks 5 times a second."""
+  global _last_fault
+  why = disabled(params)
+  fault = None if why == "off" else why
+  if fault is not None and fault != _last_fault:
+    _log().error("jetlink: %s", fault)
+  _last_fault = fault
+  return why is None
 
 
 # -- the start lock -----------------------------------------------------------------
@@ -133,8 +152,8 @@ def _why_not(started: bool, params) -> str | None:
   """Why Jetlink may not run, or None: the toggle, start_block() and Jetlink's own answer. Any error is a reason not to run. It never
   raises: manager asks on every car, also with Jetlink disabled, and an error there would stop all of openpilot."""
   try:
-    if not enabled(params):
-      return "off"
+    if (why := disabled(params)) is not None:
+      return why
     if (why := start_block(started, params)) is not None:
       return why
     if not hooks().should_run(started, params, None):
@@ -166,7 +185,7 @@ def _write(path: Path, text: str) -> None:
 
 
 def tell_lost() -> None:
-  """modeld: the big model drove and is lost, or it was to drive and cannot."""
+  """modeld: the big model drove and is lost. Never before it drove: then only the mark and the settings row say it."""
   _write(LOST, "")
 
 
@@ -227,12 +246,10 @@ def lost() -> int | None:
 
 
 def no_computer() -> bool:
-  """Nothing is in the USB-C port: most trucks have no computer, and there nothing of this may look like a fault. An unknown port is a no."""
-  try:
-    from jetlink.comma import gadget
-    return gadget.cc_orientation() == 0
-  except ImportError:
-    return False
+  """For the mark: nothing is in the USB-C port. Most trucks have no computer, and that is no fault. An unknown port is a no. Not for modeld: it imports
+  Jetlink. Any error is raised: the mark is orange then, with one line in the log."""
+  from jetlink.comma import gadget
+  return gadget.cc_orientation() == 0
 
 
 def link_is_up() -> bool:
@@ -294,8 +311,8 @@ def _adapter_class():
   from jetlink.openpilot.interface import Keys
   from jetlink.openpilot.settings import Settings
   from jetlink.openpilot.stock import Stock
-  # Jetlink's own setting is an index into its MODES, ours is an opt-out. Never set is the default, as in Params
-  Settings.mode = lambda self: "off" if self.params.get_bool(self.keys.link) else "usb"
+  # Jetlink's own setting is an index into its MODES, ours is an opt-out. By its own reader of the params files: jetlinkd may not import Params here
+  Settings.mode = lambda self: "usb" if enabled(SimpleNamespace(get_param_path=self.params.path)) else "off"
 
   class Adapter(Stock):
     """jetlink.openpilot.interface.Openpilot over this fork (openpilot 0.11.1 paths)."""
@@ -490,7 +507,7 @@ def hooks():
 def _mark_without_link(params) -> str:
   """ui_mark() while there is no heartbeat. Jetlink's own status, made for a UI that asks 5 times a second."""
   if (why := start_block(True, params)) is not None:   # ADB, a USB panda: Jetlink may not run. A fault only when a computer can be there
-    return "no link" if no_computer() or why.startswith(PANDA_THERE) else "dropped"
+    return "no link" if why.startswith(PANDA_THERE) or no_computer() else "dropped"
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
@@ -536,13 +553,12 @@ def ui_text(started: bool, params) -> str:
   if (why := _why_not(started, params)) is not None:
     return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
   why = refused()
+  small = "the small model drives" + (", modeld is starting, it is dead, or it cannot tell" if why is None else f", {why}" if why else "")
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
       text = READY.read_text()
-      who = drives() or ("the small model drives, modeld is starting, it is dead, or it cannot tell" if why is None else
-                         f"the small model drives, {why}" if why else "the small model drives")
-      return f"{who}: {text}"
-  return _link_text() + (f"; the small model drives, {why}" if why else "")
+      return f"{drives() or small}: {text}"
+  return _link_text() + (f"; {small}" if why != "" else "")
 
 
 def _link_text() -> str:

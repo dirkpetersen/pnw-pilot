@@ -476,6 +476,16 @@ def test_only_an_empty_port_is_no_computer(monkeypatch, tmp_path, pin, none):
   assert J.no_computer() is none
 
 
+def test_an_error_at_the_look_at_the_port_is_orange_but_a_panda_stays_grey(world, monkeypatch):
+  """Neon: any error, not only a Jetlink that is not there."""
+  monkeypatch.setattr(J, "no_computer", lambda: 1 / 0)
+  J.READY.unlink()
+  world.params.put_bool("AdbEnabled", True)
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"} and len(world.lines) == 1
+  monkeypatch.setattr(J, "start_block", lambda *a: f"{J.PANDA_THERE} (3801:ddcc)")
+  assert set(seconds(world, monkeypatch, 2)[20:]) == {"grey"} and len(world.lines) == 1
+
+
 @pytest.mark.parametrize("record, look", [(None, "grey"), ({"stopping": True}, "grey"), ({"stopping": False}, "orange")])
 def test_before_the_first_status_of_jetlinkd_it_is_grey(world, monkeypatch, tmp_path, record, look):
   """With Jetlink's real status(). One that was killed without a stop is a fault, also from the drive before."""

@@ -773,8 +773,7 @@ class ModeldSwitch:
       self.latest_awake = max(self.latest_awake, self.awake)
       self.log(frame_id, early)
     def lost():
-      # it drove and its loss was not told yet; or it was to drive and never did
-      if self.loss.open or self.loss.told == -math.inf and not J.no_computer():
+      if self.loss.open:   # it drove, and its loss is not told yet
         self.loss.open = False
         J.tell_lost()
     for what, do in (("log", lambda: cloudlog.error(f"jetlink switch: {why}, no more of it in this drive. The small model drives", exc_info=error)),

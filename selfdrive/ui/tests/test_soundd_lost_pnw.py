@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from openpilot.selfdrive.ui import soundd
+from openpilot.common.params import Params
 from openpilot.selfdrive.ui.soundd import AudibleAlert, Soundd
 from openpilot.system.jetlink_pnw import adapter as J
 
@@ -14,6 +15,7 @@ N = soundd.SAMPLE_BUFFER
 @pytest.fixture
 def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "LOST", tmp_path / "lost")
+  Params().put_bool("DisableJetlink", False)
   now, lines = [1000.0], []
   clock = SimpleNamespace(monotonic=lambda: now[0], monotonic_ns=lambda: round(now[0] * 1e9))
   monkeypatch.setattr(soundd, "time", clock)
@@ -107,6 +109,14 @@ def test_a_time_from_the_future_is_judged_later(world):
   J.tell_lost()
   world.now[0] -= 1
   assert not world.play(.5).any() and world.play(2).any()
+
+
+def test_no_tone_when_jetlink_is_disabled(world):
+  """Neon: the switch starts soundd again, and the file is not old yet."""
+  J.tell_lost()
+  Params().put_bool("DisableJetlink", True)
+  world.s = Soundd()
+  assert not world.play(3).any()
 
 
 def test_an_old_file_at_the_start_is_silent(world):

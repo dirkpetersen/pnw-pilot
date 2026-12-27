@@ -38,9 +38,9 @@ def test_keys_and_ids():
   assert op.camera() == (1928, 1208, 512, 256)
 
 
-@pytest.mark.parametrize("disabled, mode", [(None, "usb"), (False, "usb"), (True, "off")])
+@pytest.mark.parametrize("disabled, mode", [(None, "off"), (False, "usb"), (True, "off")])
 def test_jetlink_reads_our_opt_out_as_its_setting(disabled, mode):
-  """In every process that has our adapter: jetlinkd and its children read the params file themselves. None: never set."""
+  """In every process that has our adapter: jetlinkd and its children read the params file themselves. None: no file, a fault."""
   from jetlink.openpilot.parts import for_this_process
   if disabled is not None:
     Params().put_bool("DisableJetlink", disabled)

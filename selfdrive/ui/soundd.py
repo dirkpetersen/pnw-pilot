@@ -96,6 +96,7 @@ class Soundd:
     self.siren_uuid = None           # last police report we chirped for (one chirp per report)
     self.siren_near = False          # were we within range last check (handles uuid=None re-trigger)
     self.last_police_check = 0.0
+    self.params = Params()
     try:
       self.mem = Params("/dev/shm/params")
     except Exception:
@@ -130,7 +131,7 @@ class Soundd:
       if now - self.last_lost_check < LOST_CHECK_S:
         return
       self.last_lost_check = now
-      lost = jetlink.lost()
+      lost = jetlink.lost() if jetlink.enabled(self.params) else None
       age = time.monotonic_ns() - lost if lost is not None else -1   # after lost(): the file can come between two reads of the clock
       if age >= 0 and lost != self.tone_id:
         self.tone_id = lost

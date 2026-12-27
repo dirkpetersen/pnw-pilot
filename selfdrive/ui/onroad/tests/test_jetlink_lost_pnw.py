@@ -35,6 +35,8 @@ class Raylib:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "LOST", tmp_path / "lost")
+  Params().put_bool("DisableJetlink", False)
+  monkeypatch.setattr(ui_state, "params", Params())
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   now, lines, drawn = [1000.0], [], Raylib()
   clock = SimpleNamespace(monotonic=lambda: now[0], monotonic_ns=lambda: round(now[0] * 1e9))
@@ -70,6 +72,17 @@ def test_four_seconds_for_each_loss_and_nothing_without_one(world):
   J.tell_lost()
   assert world.frames(1000) >= 4 * FPS - 2
   assert world.lines == []
+
+
+@pytest.mark.parametrize("raw", [b"1", b""])
+def test_no_sign_when_jetlink_is_disabled_since(world, raw):
+  """Neon: a loss in Park, the switch in the settings, and back to the road."""
+  J.tell_lost()
+  assert world.frames(FPS)
+  with open(Params().get_param_path("DisableJetlink"), "wb") as f:
+    f.write(raw)
+  world.frames(FPS // 2)
+  assert world.frames(1000) == 0
 
 
 def test_the_words_are_true(world):

@@ -50,13 +50,15 @@ class JetlinkLostRenderer(Widget):
       return
     self._read_at = now
     try:
-      got = jetlink.lost()
+      got = jetlink.lost() if jetlink.enabled(ui_state.params) else None
       self._logged = ""
     except Exception as e:   # it must not take the UI down
       if repr(e) != self._logged:
         self._logged = repr(e)
         cloudlog.exception("jetlink: the file for a lost big model cannot be read, no sign")
       return
+    if got is None:
+      self._left = 0.0   # Jetlink was disabled since
     age = time.monotonic_ns() - got if got is not None else -1   # after lost(): the file can come between two reads of the clock
     if age >= 0 and got != self._id:
       self._id = got

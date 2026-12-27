@@ -75,12 +75,11 @@ class FrameTap:
       self.refuse("the choice between the models did not start")
 
   def refuse(self, why: str) -> None:
-    """Never raises. Tells the driver."""
-    for tell in (lambda: J.tell_refused(why), lambda: J.no_computer() or J.tell_lost()):
-      try:
-        tell()
-      except Exception:
-        cloudlog.exception("jetlink switch: the driver cannot be told that the big model does not drive")
+    """Never raises. The mark and the settings row say it: the big model has not driven, so nothing is lost."""
+    try:
+      J.tell_refused(why)
+    except Exception:
+      cloudlog.exception("jetlink switch: the driver cannot be told that the big model does not drive")
 
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that

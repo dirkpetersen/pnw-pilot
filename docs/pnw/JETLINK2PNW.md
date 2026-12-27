@@ -152,7 +152,9 @@ Steady green does not say that every answer is in time. The counts of missed and
 ## `DisableJetlink` ON
 
 No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change, no JL mark, no sign and no tone. modeld asks `adapter.enabled()` and the car once at its start
-and loads neither the tap nor the choice; the same on a Tesla. `adapter.enabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
+and loads neither the tap nor the choice; the same on a Tesla. `adapter.disabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
+Only a whole `0` on the disk means that Jetlink works. A file that is missing (manager writes the default at its start), damaged or not readable is as `DisableJetlink` ON,
+with one line in the log, and the Status line says "error toggle file missing or damaged ...". Repair: switch the toggle ON and OFF.
 
 The toggle restarts openpilot. Onroad it can be switched only in Park, at standstill, with openpilot and MADS off; the test is made again
 at the tap, and an unknown state is a no.
@@ -171,7 +173,8 @@ The default is that Jetlink works, so this is each Lightning whose owner has no 
 | Something in the port at the start | Jetlink does not start the link: orange mark, "unplug it". It cannot tell a phone from a computer |
 | ADB on | Jetlink does not run. Mark: grey with an empty port, orange with something in it |
 | USB panda at the start | Jetlink does not run, the port is not touched, mark grey |
-| Mark | grey, always. No "BIG MODEL LOST" and no tone for an empty port when the big model never drove |
+| Mark | grey with an empty port |
+| "BIG MODEL LOST" and its tone | never: they come only when the big model drove before |
 
 `DisableJetlink` ON and a restart of the comma take all of this away.
 

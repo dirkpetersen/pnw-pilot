@@ -1900,7 +1900,7 @@ def test_the_end_of_the_early_hand_over_is_a_refusal(monkeypatch, drove):
     assert abs(w.t.choice.out[0] - last) * 400 <= S.FADE_JERK * DT_MDL + 1e-6
     last = w.t.choice.out[0]
   assert w.t.dead and last == pytest.approx(-.001) and not J.drives()
-  assert J.refused() == S.NO_EARLY and J.lost() is not None
+  assert J.refused() == S.NO_EARLY and (J.lost() is not None) is drove, "before it drove only the mark says it"
   assert sum(S.NO_EARLY in line for line in w.lines) == 1
 
 
@@ -2459,7 +2459,7 @@ def test_a_comma_that_is_too_slow_never_lets_the_big_model_drive(monkeypatch):
   assert t.dead and t.frames == S.CHOOSE_MAX + 1 and not t.drove and not J.drives()
   assert set(out) == {out[0]} and out[0][0] == pytest.approx(ACTION.desiredCurvature)
   assert len(lines) == 1 and "6 over 1 ms before modelV2" in lines[0]
-  assert J.lost() is not None and J.refused() == S.TOO_SLOW, "it never drove, and the driver knows why"
+  assert J.lost() is None and J.refused() == S.TOO_SLOW, "it never drove: the mark and the Status line say why"
 
 
 @pytest.mark.parametrize("late, ends", [(lambda n: n > 100 and n % 10 == 0, True), (lambda n: 100 < n <= 105, False), (lambda n: n % 241 == 0, False)])
@@ -2480,15 +2480,15 @@ def test_too_slow_after_a_give_up_is_final(monkeypatch):
 
 
 @pytest.mark.parametrize("drove", [False, True])
-def test_the_end_with_an_empty_port_is_told_only_when_it_drove(monkeypatch, drove):
-  """jltoggle2pnw: a computer that was pulled out is a loss, a truck without one is not."""
-  monkeypatch.setattr(J, "no_computer", lambda: True)
+def test_the_end_is_a_loss_only_when_it_drove(monkeypatch, drove):
+  """jltoggle2pnw: a truck with ADB, a USB panda, a phone or nothing in the port has nothing to lose. The mark and the Status line say why."""
+  monkeypatch.setattr(J, "no_computer", lambda: pytest.fail("modeld may not load Jetlink"))
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60 if drove else 5)
   assert t.choice.big is drove
   monkeypatch.setattr(t.choice, "step", lambda *a: 1 / 0)
   frames(t, pm, 5)
-  assert t.dead and (J.lost() is not None) is drove
+  assert t.dead and (J.lost() is not None) is drove and J.refused() == "the choice failed (ZeroDivisionError)"
 
 
 def test_a_slow_choice_fades_out_before_it_ends(monkeypatch):
@@ -2683,40 +2683,33 @@ def test_a_lane_change_goes_before_too_far():
   assert not r.go(200).c.big and r.c.reason == S.LANE_CHANGE and r.told == [] and r.c.changes == 0
 
 
-@pytest.mark.parametrize("broken", ["", "tell_refused", "tell_drives", "tell_lost"])
-def test_an_error_before_it_ever_drove_is_told(monkeypatch, broken):
+@pytest.mark.parametrize("broken", ["", "tell_refused", "tell_drives"])
+def test_an_error_before_it_ever_drove_is_told_by_the_mark(monkeypatch, broken):
   """C6. And one way to tell it that fails takes no other with it."""
   t = S.ModeldSwitch()
   if broken:
     monkeypatch.setattr(J, broken, lambda *a: 1 / 0)
   t.sock = None
   one(t, 1)
-  assert t.dead and (J.lost() is None if broken == "tell_lost" else J.lost() is not None)
+  assert t.dead and J.lost() is None
   assert J.refused() == (None if broken == "tell_refused" else "the choice failed (AttributeError)")
 
 
-@pytest.mark.parametrize("computer", [False, True])
-@pytest.mark.parametrize("where", ["queue", "switch", "later"])
-def test_a_start_that_fails_is_told_when_a_computer_can_be_there(monkeypatch, where, computer):
-  """jltoggle2pnw: most trucks have none, and a sign and a tone would be wrong there. The mark says it when one comes."""
-  monkeypatch.setattr(J, "no_computer", lambda: not computer)
+@pytest.mark.parametrize("where", ["queue", "switch"])
+def test_a_start_that_fails_is_told_by_the_mark(monkeypatch, where):
   Params().put_bool("DisableJetlink", False)
   J.tell_refused("from the drive before")
   if where == "queue":
     monkeypatch.setattr(tap, "reserve_queue", lambda *a: 1 / 0)
     with pytest.raises(ZeroDivisionError):
       tap.FrameTap()
-  elif where == "later":
-    t = S.ModeldSwitch()
-    t.sock = None
-    one(t, 1)
   else:
     monkeypatch.setattr(S, "ModeldSwitch", lambda: 1 / 0)
     assert tap.FrameTap().switch is None
-  assert (J.lost() is not None) == computer and ("the choice failed" if where == "later" else "did not start") in J.refused()
+  assert J.lost() is None and "did not start" in J.refused()
 
 
-def test_no_more_frames_is_told_once(monkeypatch):
+def test_no_more_frames_is_told_by_the_mark(monkeypatch):
   Params().put_bool("DisableJetlink", False)
   told = []
   monkeypatch.setattr(J, "tell_lost", lambda: told.append(True))
@@ -2725,7 +2718,7 @@ def test_no_more_frames_is_told_once(monkeypatch):
   for i in range(1, 20):
     t.choose(small_v2(), i, 20., ACTION, Car(), 100)
     t.send(None, None, i, 20., ACTION)
-  assert told == [True] and J.refused() == S.NO_FRAMES and t.switch.dead
+  assert told == [] and J.refused() == S.NO_FRAMES and t.switch.dead
 
 
 def test_a_give_up_shows_its_reason_until_the_next_try(monkeypatch):
