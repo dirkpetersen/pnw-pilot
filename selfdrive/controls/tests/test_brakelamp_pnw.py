@@ -1,6 +1,12 @@
 """brakelamp2pnw: the rule of the Ford carcontroller (opendbc) reaches ces_events. The rule itself: opendbc ford/tests/test_brakelamp_pnw.py."""
 import time
 
+import pytest
+
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.car_helpers import interfaces
+from opendbc.car.ford.values import CAR as FORD
+from opendbc.car.tesla.values import CAR as TESLA
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields import _record
@@ -42,5 +48,44 @@ def test_a_failing_read_is_logged_again_after_a_minute(monkeypatch):
   assert g._brake_lamp_tele == {} and len([x for x in lines if "brakelamp2pnw" in x]) == 2
 
 
-def test_the_toggle_is_registered_and_off():
-  assert Params().get("FordSmootherBrakeLights", return_default=True) is False
+KEY = "DisableFordSmootherBrakeLights"
+
+
+def _controller(car, alpha_long=True):
+  CI = interfaces[car]
+  ci = CI(CI.get_params(car, gen_empty_fingerprint(), [], alpha_long, False, False))
+  ci.update([])
+  cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+  cc.actuators.accel = 0.5
+  for i in range(110):
+    ci.apply(cc.as_reader(), i * 10_000_000)
+  return ci.CC
+
+
+@pytest.mark.parametrize("stored,runs", [("default", True), (True, False), (False, True), (None, False), (b"x", False)])
+def test_the_real_param_runs_the_rule_by_default(stored, runs):
+  """default: what manager writes at every start. None: no file, b"x": a damaged file. Both are an error and give the stock rule"""
+  params = Params()
+  assert params.get_default_value(KEY) is False
+  params.remove(KEY)
+  if stored == b"x":
+    with open(params.get_param_path(KEY), "wb") as f:
+      f.write(stored)
+  elif stored is not None:
+    params.put(KEY, params.get_default_value(KEY) if stored == "default" else stored)
+  assert _controller(FORD.FORD_F_150_LIGHTNING_MK1)._motor_first is runs
+
+
+@pytest.mark.parametrize("car,alpha_long", [(FORD.FORD_F_150_LIGHTNING_MK1, False), (FORD.FORD_MUSTANG_MACH_E_MK1, True), (FORD.FORD_F_150_MK14, True)])
+def test_other_fords_and_stock_acc_never_run_it(car, alpha_long):
+  Params().put(KEY, False)
+  controller = _controller(car, alpha_long)
+  assert not controller._motor_first_capable and not controller._motor_first and not controller._motor_first_wanted
+
+
+def test_the_tesla_has_no_such_code():
+  assert not [k for k in vars(_controller(TESLA.TESLA_MODEL_S_HW3)) if "motor_first" in k]
+
+
+def test_the_old_opt_in_key_is_gone():
+  assert b"FordSmootherBrakeLights" not in Params().all_keys()

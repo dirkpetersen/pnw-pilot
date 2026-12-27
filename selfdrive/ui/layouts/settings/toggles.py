@@ -155,13 +155,13 @@ DESCRIPTIONS = {
     "brake. When it wants to brake harder than lightly, nothing is smoothed. Turn this ON to disable it and compare. It changes " +
     "within about 2 seconds, also while driving. F-150 Lightning with Alpha Long only."
   ),
-  # brakelamp2pnw: opt-IN test, read by the Ford carcontroller.
-  "FordSmootherBrakeLights": tr_noop(
-    "Test only: openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
-    "weak. The brake lights then flash less. Slowing down lightly shows no brake lights to the cars behind, and the brakes are not " +
-    "already on before a stronger braking: be ready to brake. It changes within about a second, also while driving; during a " +
-    "slowdown it can wait until the brakes are not affected. Keep it OFF above 95 % charge, with a battery colder than 8 C " +
-    "(46 F), when towing or with a heavy load, and on snow or ice: not tested there. F-150 Lightning with Alpha Long only."
+  # brakelamp2pnw: runs by default, read by the Ford carcontroller; this is the opt-OUT toggle.
+  "DisableFordSmootherBrakeLights": tr_noop(
+    "By default openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
+    "weak. The brake lights then flash less: they stay off in light slowing, so the cars behind do not see it, and the brakes are not " +
+    "already on before a stronger braking: be ready to brake. Turn this ON to disable it on snow or ice, with a trailer or a heavy " +
+    "load, above 95 % charge, or with a battery colder than 46 F (8 C): it is not tested there. It changes within about a second, " +
+    "also while driving; during a slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
   ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
@@ -374,7 +374,7 @@ CAR_GATED = {
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
-  "FordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
+  "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -415,14 +415,14 @@ FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FAL
 FORD_SAFETY_LANE_CHANGE_UI = 0x4000  # lanechgui2pnw: opendbc FordSafetyFlags.LANE_CHANGE_UI
 
 
-def brake_lamp_status_text(wanted: bool, started: bool, live, now: float) -> str:
-  """brakelamp2pnw: the live line under Smoother Brake Lights. live = the Ford carcontroller's FordLatStatus, now = time.monotonic()."""
+def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> str:
+  """brakelamp2pnw: the live line under Disable Smoother Brake Lights. live = the Ford carcontroller's FordLatStatus, now = time.monotonic()."""
   if not started:
-    return "on at the next drive" if wanted else "off"
+    return "off" if disabled else "on at the next drive"
   on = live.get("blOn") if isinstance(live, dict) else None
   if on is None or not 0. <= now - (live.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from the car controller"
-  return ("on" if on else "off") + (", changing" if on != wanted else "")
+  return ("on" if on else "off") + (", changing" if on == disabled else "")
 
 
 def lka_fallback_status(toggle_on: bool, started: bool, panda_states, bit: int = FORD_SAFETY_LKA_FALLBACK) -> tuple[str, str]:
@@ -702,10 +702,10 @@ class TogglesLayout(Widget):
         "speed_limit.png",
         False,
       ),
-      # brakelamp2pnw: opt-IN test (default OFF = the stock brake bit); greyed without the capability. No restart: read at ~1 Hz.
-      "FordSmootherBrakeLights": (
-        lambda: tr("Smoother Brake Lights (Test)"),
-        DESCRIPTIONS["FordSmootherBrakeLights"],
+      # brakelamp2pnw: opt-OUT (default OFF = the motor slows first); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableFordSmootherBrakeLights": (
+        lambda: tr("Disable Smoother Brake Lights"),
+        DESCRIPTIONS["DisableFordSmootherBrakeLights"],
         "speed_limit.png",
         False,
       ),
@@ -949,9 +949,9 @@ class TogglesLayout(Widget):
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._smooth_p_suffix()
                                + self._grey_suffix("DisableSmoothSpeedControl"))
 
-      if param == "FordSmootherBrakeLights":
+      if param == "DisableFordSmootherBrakeLights":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._brake_lamp_suffix()
-                               + self._grey_suffix("FordSmootherBrakeLights"))
+                               + self._grey_suffix("DisableFordSmootherBrakeLights"))
 
       # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
       if param == "AllowFordLkaFallback":
@@ -1063,21 +1063,21 @@ class TogglesLayout(Widget):
     return "\n\nStatus: " + self._smooth_p_text_v
 
   def _brake_lamp_suffix(self) -> str:
-    """Status under Smoother Brake Lights, re-read at most every 2 s. A greyed row has no status."""
-    if self._grey_reason.get("FordSmootherBrakeLights"):
+    """Status under Disable Smoother Brake Lights, re-read at most every 2 s. A greyed row has no status."""
+    if self._grey_reason.get("DisableFordSmootherBrakeLights"):
       return ""
     now = time.monotonic()
     if now - self._brake_lamp_read_at > 2.0:
       self._brake_lamp_read_at = now
       try:
-        if (wanted := self._params.get("FordSmootherBrakeLights")) is None:
+        if (disabled := self._params.get("DisableFordSmootherBrakeLights")) is None:
           raise OSError("toggle file missing or empty")
-        self._brake_lamp_text_v = brake_lamp_status_text(wanted, ui_state.started, Params("/dev/shm/params").get("FordLatStatus"),
+        self._brake_lamp_text_v = brake_lamp_status_text(disabled, ui_state.started, Params("/dev/shm/params").get("FordLatStatus"),
                                                          time.monotonic())
       except Exception as e:  # the status line must not take the UI down
         text = f"error status unavailable ({type(e).__name__})"
         if text != self._brake_lamp_text_v:
-          cloudlog.exception("toggles: no status for FordSmootherBrakeLights")
+          cloudlog.exception("toggles: no status for DisableFordSmootherBrakeLights")
         self._brake_lamp_text_v = text
     return "\n\nStatus: " + self._brake_lamp_text_v
 
@@ -1203,7 +1203,7 @@ class TogglesLayout(Widget):
     self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
-                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "FordSmootherBrakeLights"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

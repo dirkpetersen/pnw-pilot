@@ -1093,7 +1093,7 @@ class PnwVehicle:
     # wheelnoise2pnw: longcontrol smooths the P term here (toggle DisableSmoothSpeedControl). Measured on this truck: the ripple of
     # its aEgo reaches the brakes through P.
     self.smooth_long_p: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
-    # brakelamp2pnw: the motor slows alone while it can (toggle FordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
+    # brakelamp2pnw: the motor slows alone while it can (opt-out toggle DisableFordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
     self.motor_first_braking: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
     # slew/stability state for aggressive_t_follow (reset whenever the override is not applicable)

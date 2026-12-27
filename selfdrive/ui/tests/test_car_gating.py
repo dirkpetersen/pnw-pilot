@@ -37,7 +37,7 @@ OPERABLE_ON = {
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
-  "FordSmootherBrakeLights": set(),  # brakelamp2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableFordSmootherBrakeLights": set(),  # brakelamp2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "Jetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "JetlinkSwitchTest": {"lightning"},  # jlswitch2pnw
   "JetlinkDrive": {"lightning"},
@@ -135,7 +135,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "FordSmootherBrakeLights", "DisableFordLaneChangeDisplay", "Jetlink",
+                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights", "DisableFordLaneChangeDisplay", "Jetlink",
                  "JetlinkSwitchTest", "JetlinkDrive"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
@@ -439,18 +439,20 @@ def test_smooth_speed_control_row_is_registered_defaults_off_and_shows_the_live_
 
 @pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("can_ford", True, False), ("lightning", True, True), ("lightning", False, False)])
 def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
-  """brakelamp2pnw: opt-in, default OFF, no restart, greyed with a reason elsewhere"""
+  """brakelamp2pnw: opt-out, default OFF = the rule runs, no restart, greyed with a reason elsewhere"""
   import inspect
   from openpilot.common.params import Params
   monkeypatch.setattr(ui_state, "sm", ui_sm())
   me, params = run_update(monkeypatch, car, op_long=op_long)
-  assert me._toggles["FordSmootherBrakeLights"].enabled is want and params.writes == []
-  assert me._grey_reason["FordSmootherBrakeLights"] == (None if want else "F-150 Lightning with Alpha Long only")
-  assert Params().get("FordSmootherBrakeLights", return_default=True) is False
+  assert me._toggles["DisableFordSmootherBrakeLights"].enabled is want and params.writes == []
+  assert me._grey_reason["DisableFordSmootherBrakeLights"] == (None if want else "F-150 Lightning with Alpha Long only")
+  assert Params().get("DisableFordSmootherBrakeLights", return_default=True) is False
+  text = T.DESCRIPTIONS["DisableFordSmootherBrakeLights"]
+  assert all(x in text for x in ("Turn this ON to disable it", "snow or ice", "trailer", "95 % charge", "46 F (8 C)", "stay off in light slowing"))
   init = inspect.getsource(T.TogglesLayout.__init__)
-  i = init.index('"FordSmootherBrakeLights": (')
+  i = init.index('"DisableFordSmootherBrakeLights": (')
   block = init[i:init.index("\n      ),", i)]
-  assert 'tr("Smoother Brake Lights (Test)")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
+  assert 'tr("Disable Smoother Brake Lights")' in block and block.rstrip().rstrip(",").endswith("False")   # no restart
   assert "self._brake_lamp_suffix()" in init
   if not want:
     assert T.TogglesLayout._brake_lamp_suffix(me) == ""
@@ -460,7 +462,7 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
   """brakelamp2pnw"""
   live = {"blOn": True, "mono": 100.}
   def text(wanted, started=True, live=live, now=101.):
-    return T.brake_lamp_status_text(wanted, started, live, now)
+    return T.brake_lamp_status_text(not wanted, started, live, now)
   assert (text(True, False, None), text(False, False)) == ("on at the next drive", "off")
   assert (text(True), text(False, live=live | {"blOn": False}), text(False), text(True, live=live | {"blOn": False})) == \
          ("on", "off", "on, changing", "off, changing")
@@ -470,14 +472,14 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
   monkeypatch.setattr(ui_state, "started", True, raising=False)
   mem = live | {"mono": T.time.monotonic()}
   monkeypatch.setattr(T, "Params", lambda path: SimpleNamespace(get=lambda key: mem if key == "FordLatStatus" else None))
-  params = _Params({"FordSmootherBrakeLights": True})
+  params = _Params({"DisableFordSmootherBrakeLights": False})
   params.get = params.vals.get
   me = SimpleNamespace(_grey_reason={}, _brake_lamp_read_at=-1e9, _brake_lamp_text_v="", _params=params, _ford_bit_text={},
-                       _toggle_defs={"FordSmootherBrakeLights": (None, None, None, False)})
+                       _toggle_defs={"DisableFordSmootherBrakeLights": (None, None, None, False)})
   assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on"
-  T.TogglesLayout._toggle_callback(me, False, "FordSmootherBrakeLights")
+  T.TogglesLayout._toggle_callback(me, True, "DisableFordSmootherBrakeLights")
   assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: on, changing", "the tap shows at once"
-  del params.vals["FordSmootherBrakeLights"]
+  del params.vals["DisableFordSmootherBrakeLights"]
   me._brake_lamp_read_at = -1e9
   assert T.TogglesLayout._brake_lamp_suffix(me) == "\n\nStatus: error status unavailable (OSError)"
 
