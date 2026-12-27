@@ -1,6 +1,6 @@
 ---
 updated: 2026-12-26
-status: branch brakelamp2pnw, not pushed, never run in the truck
+status: never run in the truck; numbers for opendbc 188ab03d
 ---
 
 # brakelamp2pnw: Smoother Brake Lights (Test) on the Lightning with Alpha Long
@@ -17,23 +17,32 @@ this makes the wobble is likely, **not proven**: the test drive must show it. An
 | Motor limit `cap` | `min(0x167 PrplWhlRgenMn, 0)` in Nm, without the drive request (`0x200`). More motor braking is believed at 1000 Nm/s only, less at once. Missing, older than 0.1 s or invalid = 0 |
 | Threshold `T` | `max(-0.43, 0.5 * cap / 1500)`, 0 below 2 m/s, full from 5 m/s |
 | Brake bit on | request below -0.5, or request with slope below `T` |
-| Brake bit off | request with slope above `T + 0.3` **and** request above -0.3; or above 0.3 (uphill) and request above -0.35 |
+| Brake bit off | request with slope above `T + 0.3` **and** request above -0.3, on every road |
 | Gas under the brake bit | off when the request is below -0.2 and below 0 with slope; back at a request of 0 or above 0.2 with slope. No regen bias |
+| ABS or stability control active | `cap` = 0 at once, back at 1000 Nm/s; the slope still counts |
 | Slope or speed unknown | `T` = 0: the stock rule on the sent brake value, without slope if that is the unknown one; request below -0.5 still sets the bit |
 | Log | reason for the stock thresholds, at most one line per 10 s, only with the toggle ON |
 
 - The brake value, the limits and the panda are not changed.
 - -0.43 fits our slope value, which reads about 0.2 m/s2 too much uphill. Do not change one without the other.
+- StarPilot PR #385 (open, not merged, read 2026-12-26) has the same idea for the Lightning: precharge at -0.42, brake bit at -0.50, both off above
+  -0.15, all with slope. Ours: both bits together at -0.43 with slope or at a request of -0.50, off above a request of -0.30 and `T` + 0.3 (-0.13)
+  with slope. They have no motor limit and no stock threshold at low speed, and they keep the gas request under the brake bit; we cut it.
 - `0x167` was never recorded above 95 % charge or below 8 C battery temperature. There its value is not proven: **keep the toggle OFF in those
   conditions** until a log shows it.
 - Also keep it OFF when towing or with a heavy load (the motor alone slows a heavier truck less, and a nose-up truck reads as uphill), and on
-  snow or ice (the brake module can cut the motor braking and `0x167` may not show it). If the motor gives less than `0x167` says, light slowing
+  snow or ice. There the brake module can cut the motor braking without ABS (`PrplDrgCtlActv_B_Actl`), `0x167` may not show it, and **the rule
+  does not read this signal**. In our logs it was 0 all the time (65 minutes of driving, 7 recordings), and so
+  were ABS and stability control: no log shows what happens on a slippery road. If the motor gives less than `0x167` says, light slowing
   comes late, until the request is below -0.5. From there on the brakes work as always.
-- Known limit, long steep climb (about 10 %): below -0.5 the brake bit always comes, the stock rule never sets it there. The recorded requests
-  of two drives (8 minutes engaged) with an assumed slope of 1.0 m/s2 give 15 bit changes, at most 4 in 10 s, and 6.6 s of bit with gas. On the
-  real slopes of these drives there was no bit with gas uphill (stock rule: 26.5 s). Accepted for a test toggle.
+- Known limit, long steep climb (about 10 %): below -0.5 the brake bit always comes, the stock rule almost never sets it there. The recorded requests
+  of five drives (20 minutes engaged) with an assumed slope of 1.0 m/s2 give 58 bit changes, at most 6 in 10 s, and
+  18 s of bit with gas. On the real slopes: 1.0 s (stock rule: 62 s). Accepted for a test toggle.
+- Replay of these five drives: 239 brake light onsets were recorded, 79 of them fall in the time with the new brake bit.
 - Lamps: a car behind sees no brake light in light slowing down to about -0.5. Ford's own ACC does the same.
-- The pads are not on the discs before a real braking any more. In the replay this costs at most 0.12 m/s per braking.
+- The pads are not on the discs before a real braking any more. In the replay of five drives this
+  costs 0.64 m/s of slowing in all (sent then: 0.01), at most 0.25 m/s2 at one moment. Calculated hard braking, simple truck model: same peak, at
+  most 3.1 m longer (434 m from 65 mph at -1.0, downhill) and 1.1 m longer at -3.5 (136 m).
 
 **Switch while driving.** The carcontroller reads the toggle once per second. During a slowdown it changes over only when both rules want the same
 brake bit, or when the request is above 0. So a switch never drops the brakes. It can take longer than 1 s in a long light slowdown.
