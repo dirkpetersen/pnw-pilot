@@ -128,6 +128,8 @@ env = Environment(
     "-Wno-c99-designator",
     "-Wno-reorder-init-list",
     "-Wno-vla-cxx-extension",
+    # Python.h redefines _POSIX_C_SOURCE and _XOPEN_SOURCE of a newer glibc: as a system header it cannot trip -Werror
+    "-isystem" + sysconfig.get_paths()['include'],
   ],
   CFLAGS=["-std=gnu11"],
   CXXFLAGS=["-std=c++1z"],
