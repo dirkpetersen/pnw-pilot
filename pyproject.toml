@@ -57,6 +57,11 @@ testing = [
   "ty",         # type checking
   "ruff",       # linting
   "codespell",  # spellcheck
+
+  # upstream dropped pytest for tools/test_runner.py, our own tests need it
+  "pytest",
+  "pytest-mock",
+  "pytest-xdist",
 ]
 
 tools = [
@@ -103,6 +108,17 @@ dev-mode-dirs = [".", "msgq_repo"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
+
+[tool.pytest.ini_options]
+minversion = "9.0"  # the subtests fixture is built in
+addopts = "-Werror --strict-config --strict-markers --durations=10 -n auto --dist=loadgroup"
+python_files = "test_*.py"
+markers = [
+  "tici: tests that are only meant to run on the comma device",
+]
+testpaths = [
+  "openpilot",
+]
 
 [tool.codespell]
 quiet-level = 3
