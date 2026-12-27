@@ -2,9 +2,7 @@
 import datetime
 import os
 import signal
-import subprocess
 import sys
-import threading
 import time
 import traceback
 
@@ -17,6 +15,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.mapd.installer import override_active, present_status
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -119,55 +118,11 @@ def manager_init() -> None:
   # capability) -- card.py's car-change hook explicitly skips native cars, and this param never
   # gated the Tesla's op-long in the first place.
 
-  # mapd2pnw: download-at-launch of the (un-vendored) mapd binary. Best-effort and
-  # in the background so a slow/absent network never blocks manager startup or
-  # driving; idempotent once the pinned binary from mapd_release.json is installed.
-  # The mapd process itself is added with the full official integration; when it is,
-  # its should_run must gate on the binary existing (os.path.exists) so manager never
-  # tries to exec ./mapd before this background download finishes.
-  #
-  # RETRY-UNTIL-INSTALLED: every OTA update wipes this binary (it isn't in git, so the
-  # overlay swap drops it), and right after a reboot/update the network is often not up
-  # yet (e.g. a hotspot still re-associating). ensure_mapd()'s few quick retries can then
-  # ALL fail, leaving mapd absent — and silently no map data — for the entire session.
-  # So keep retrying in the background with backoff until the binary is actually present;
-  # the thread exits the moment it's installed. Never blocks startup or driving.
-  #
-  # NETWORK-AGNOSTIC ON PURPOSE: the binary fetch (installer.ensure_mapd -> plain urlopen
-  # of the pinned release URL) is NOT gated on Wi-Fi, priority networks, or metered state —
-  # it downloads over whatever connection has internet (LTE, hotspot, any Wi-Fi). The binary must
-  # always come back so mapd can run, regardless of which network the device happens to be on.
-  # The map TILE set is likewise NOT gated — mapd_configd requests it on any network, metered or
-  # not, by design (see its docstring).
-  # mapdgate2pnw: this comment used to claim the tile set was "~20 MB" and "Wi-Fi-gated". Both were
-  # wrong and actively misleading — the tile set is a WHOLE US STATE (the WA/OR/ID set alone was
-  # 286 MB), and mapdstate2pnw removed the Wi-Fi gate on purpose. What IS bounded is the REPEAT
-  # pull for a region that keeps coming back uncovered: mapd_configd.RegionRetry escalates that
-  # region's retry interval and measures it from the pull's END. The first pull for a region the
-  # device has not seen is still immediate and unbounded in size -- that is the intended behaviour.
-  def _install_mapd():
-    from openpilot.system.mapd.installer import is_installed, present_status
-    backoff = 10
-    while True:
-      try:
-        # Run the installer in a SEPARATE PROCESS, not this thread. ensure_mapd() holds the
-        # download temp file open for writing for the whole fetch, and manager forks its Python
-        # children (multiprocessing) CONCURRENTLY with this background install. A forked child
-        # inherits that write-fd (fork copies fds; O_CLOEXEC only fires on exec, not fork), and
-        # after os.replace(tmp -> mapd) the child keeps the *binary* open for writing -> permanent
-        # ETXTBSY -> manager can never exec mapd (exit 126) on a fresh-install boot (the delete-
-        # everything-and-reboot recovery). A subprocess keeps that fd out of manager's fd table.
-        rc = subprocess.run([sys.executable, "-m", "openpilot.system.mapd.installer"],
-                            check=False, timeout=600).returncode
-        if rc == 0 or is_installed():
-          cloudlog.warning(present_status())   # mapdlogmgr2pnw: includes an ignored-pin warning
-          return
-        cloudlog.warning(f"mapd installer: exited {rc}; retrying in {backoff}s")
-      except Exception as e:
-        cloudlog.warning(f"mapd installer: {e}; retrying in {backoff}s")
-      time.sleep(backoff)
-      backoff = min(backoff * 2, 300)   # cap at 5 min; network will come up eventually
-  threading.Thread(target=_install_mapd, name="mapd_installer", daemon=True).start()
+  # mapd2pnw: the "mapd" process downloads its own binary (system/mapd/installer.py, run_mapd), on any network. Not a
+  # thread here: manager forks its processes, and a fork while another thread holds a lock can hang the child for ever.
+  # mapdlogmgr2pnw: manager itself says that a test build hides the pin, logmessaged does not run yet.
+  if override_active():
+    cloudlog.warning(present_status())
 
   # Create folders needed for msgq
   try:

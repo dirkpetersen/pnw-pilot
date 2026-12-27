@@ -9,12 +9,13 @@ port0113: mapd writes its reader slots straight into msgq's shared memory, so it
 tree's msgq (25). The mapd of 3devpnw (/data/mapd/mapd, v2.3.1, 15 readers) would write at wrong places in live queues
 such as modelV2 and selfdriveState. Therefore:
  - this branch has its OWN file name; /data/mapd/mapd stays as it is, for the way back to 3devpnw;
- - mapd is started ONLY through run_mapd() (MAPD_CMD), which tests the sha256 before each start and refuses loudly;
+ - mapd is started ONLY through run_mapd() (MAPD_CMD), which tests the sha256 before each start, refuses loudly and then
+   downloads the pinned file, so a new pin starts without a reboot;
  - the 15-reader builds in `refused_sha256` never start, also not with the override flag.
 
   PYTHONPATH=/data/openpilot:/data/openpilot/opendbc_repo /usr/local/venv/bin/python3 -m openpilot.system.mapd.installer
     [--check]   # status, no download
-    [--run]     # test the checksum, then become mapd (this is how the manager and mapd_configd start it)
+    [--run]     # test the checksum, download until it is right, then become mapd (how manager and mapd_configd start it)
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.request
 
 from openpilot.common.swaglog import cloudlog
@@ -82,14 +84,20 @@ def start_refusal(rel: dict | None = None) -> str | None:
 
 
 def run_mapd() -> None:
-  """Test the checksum, then exec mapd in this process (same pid, so the manager's signals reach it)."""
-  rel = load_release()
-  refusal = start_refusal(rel)
-  if refusal is not None:
+  """Test the checksum, download the pinned file until it is right, then exec mapd in this process (same pid, so the
+  manager's signals reach it). The download was a thread of the manager: that forks its processes at the same time, and
+  mapd was not started any more when a new pin came in after the manager's one start."""
+  backoff = 10
+  while (refusal := start_refusal()) is not None:
     msg = f"mapd NOT started: {refusal}"
     print(msg, file=sys.stderr)
     cloudlog.error(msg)
-    sys.exit(1)
+    try:
+      ensure_mapd()
+    except Exception as e:
+      cloudlog.error(f"NO MAP DATA: {e}; next try in {backoff} s")
+      time.sleep(backoff)
+      backoff = min(backoff * 2, 300)   # the network comes up at some time
   # USE_MSGQ_PREFIX: otherwise gomsgq finds the /dev/shm names by a stat at start, a boot race that left mapd deaf and
   # mute for a whole drive (2026-07-06). mapd reads NUM_READERS in the header and exits with 78 if it is not its own 25.
   env = {**os.environ, "USE_MSGQ_PREFIX": "true", "MAPD_MSGQ_HEADER": os.path.join(REPO_ROOT, "msgq_repo", "msgq", "msgq.h")}

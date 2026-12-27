@@ -10,7 +10,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 from openpilot.system.manager.park_record_gate import ParkRecordGate
-from openpilot.system.mapd.installer import MAPD_BINARY, MAPD_CMD
+from openpilot.system.mapd.installer import MAPD_CMD
 from openpilot.system.jetlink_pnw import adapter as jetlink
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
@@ -63,12 +63,6 @@ def not_long_maneuver(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
-
-# mapd2pnw: run the official mapd binary whenever it's installed. It's downloaded at launch by
-# system/mapd/installer.py, so gate on existence — manager must not try to exec ./mapd before the
-# background download finishes. Runs on AND offroad (mapd downloads maps when parked on Wi-Fi).
-def mapd_running(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return os.path.exists(MAPD_BINARY)
 
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
@@ -169,12 +163,11 @@ procs = [
   # again. A death that skips main()'s finally (SIGKILL, OOM, segfault) would leave LTE down until the next manager
   # start; the restarted process starts modem.service at once (a no-op when it runs).
   PythonProcess("network_arbiterd", "openpilot.system.networkd.network_arbiterd", always_run, enabled=COMMA_HARDWARE, restart_if_crash=True),  # network2pnw
-  # mapd2pnw: official pfeiferj mapd — self-contained binary installed by system/mapd/installer.py
-  # into the PERSISTENT /data/mapd (outside the git tree, so an auto-update's `git clean` can't delete it
-  # and force a flaky boot re-download). MAPD_CMD tests the checksum before each start (an old mapd must never run on
-  # this msgq), sets USE_MSGQ_PREFIX (else gomsgq guesses the /dev/shm names at start and can be deaf all session,
-  # I-82 2026-07-06) and then execs the binary in the same pid. No restart_if_crash: a refused start exits with 1.
-  NativeProcess("mapd", "openpilot/selfdrive", MAPD_CMD, mapd_running),
+  # mapd2pnw: official pfeiferj mapd, in /data/mapd (outside the git tree, so an update's `git clean` cannot delete it).
+  # MAPD_CMD tests the checksum before each start (an old mapd must never run on this msgq), downloads the pinned file until it
+  # is right, sets USE_MSGQ_PREFIX (else gomsgq guesses the /dev/shm names at start and can be deaf all session, I-82
+  # 2026-07-06) and then becomes mapd in the same pid. On AND offroad: mapd downloads maps when parked on Wi-Fi.
+  NativeProcess("mapd", "openpilot/selfdrive", MAPD_CMD, always_run, enabled=COMMA_HARDWARE),
   # mapdcargps2pnw: restart_if_crash — with the car-GPS relay on (the default on the Lightning; DisableMapdCarGps=0), mapd_configd is mapd's SOLE GPS source
   # (mapd latches to gpsLocationExternal on the first message and never reads gpsLocation again for the
   # life of the process). A crash here would therefore starve mapd for the rest of the boot — frozen

@@ -1,22 +1,20 @@
 """mapdlog2pnw: ensure_mapd() must surface an ignored pin bump through cloudlog, not just print().
 
-manager.py runs ensure_mapd() in a SEPARATE subprocess (system/manager/manager.py's _install_mapd)
-and never reads that subprocess's stdout -- the only cloudlog line manager itself emits for this
-case is the generic "mapd installer: binary present", which is true but silently hides that
-the override flag is masking an ignored pin bump. Before this fix the only place the real warning
-went was print(), which lands in the subprocess's stdout and nowhere else.
+ensure_mapd() runs in the "mapd" process and manager never reads its stdout, so a print() alone hides that the override
+flag is masking an ignored pin bump.
 
 This test drives ensure_mapd() directly against a fake persistent dir + release file and asserts
 cloudlog.warning fires exactly when override_shadows_pin() is True (override active AND the
 installed binary's sha256 does not match the pin), and does not fire otherwise.
 """
 import hashlib
+import io
 import json
 import os
 import re
 import stat
-import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -129,12 +127,16 @@ class _Execed(Exception):
   pass
 
 
+class _Waits(Exception):
+  """The start was refused and nothing could be downloaded: run_mapd() waits for the next try."""
+
+
 class TestStart:
   """port0113: mapd starts only through run_mapd(), and only with the right checksum. A mapd with another msgq reader
   count writes into live queues such as modelV2."""
 
   def _run(self, monkeypatch, mocker):
-    """-> (exec calls, logged errors) of one start attempt."""
+    """-> (exec calls, logged errors) of one start attempt without a network."""
     calls = []
 
     def execve(path, argv, env):
@@ -142,10 +144,10 @@ class TestStart:
       raise _Execed   # a real exec never returns
     monkeypatch.setattr(installer.os, "execve", execve)
     error = mocker.patch.object(installer.cloudlog, "error")
-    with pytest.raises((_Execed, SystemExit)) as e:
+    mocker.patch.object(installer.urllib.request, "urlopen", side_effect=OSError("no network"))
+    mocker.patch.object(installer.time, "sleep", side_effect=_Waits)
+    with pytest.raises(_Execed if installer.is_installed() else _Waits):
       installer.run_mapd()
-    if not calls:
-      assert e.value.code == 1
     return calls, [c.args[0] for c in error.call_args_list]
 
   def test_the_pinned_binary_starts_with_the_msgq_settings(self, tmp_path, monkeypatch, mocker):
@@ -160,7 +162,7 @@ class TestStart:
     assert len(self._run(monkeypatch, mocker)[0]) == 1
     _write_binary(installer.MAPD_BINARY, b"SAME")   # same size: only the checksum can tell
     calls, errors = self._run(monkeypatch, mocker)
-    assert calls == [] and len(errors) == 1 and "NOT started" in errors[0]
+    assert calls == [] and "NOT started" in errors[0] and "NO MAP DATA" in errors[1]
 
   @pytest.mark.parametrize("override", [False, True])
   def test_the_15_reader_mapd_never_starts(self, tmp_path, monkeypatch, mocker, override):
@@ -180,6 +182,22 @@ class TestStart:
     (tmp_path / "mapd_release.json").write_text('{"version": "v1"}')
     assert "cannot test" in installer.start_refusal()
 
+  def test_a_new_pin_is_downloaded_and_then_starts(self, tmp_path, monkeypatch, mocker):
+    # an update changed the pin and the old file is still there: manager starts this process only once
+    _setup(tmp_path, monkeypatch, installed=b"old pin", pinned=b"new pin", override=False)
+    get = mocker.patch.object(installer.urllib.request, "urlopen", side_effect=[OSError("no network")] * 3 + [io.BytesIO(b"new pin")])
+    sleep = mocker.patch.object(installer.time, "sleep")
+    started = []
+
+    def execve(path, argv, env):
+      started.append(Path(path).read_bytes())
+      raise _Execed
+    monkeypatch.setattr(installer.os, "execve", execve)
+    with pytest.raises(_Execed):
+      installer.run_mapd()
+    assert started == [b"new pin"]
+    assert get.call_count == 4 and [c.args[0] for c in sleep.call_args_list] == [10]
+
   def test_the_command_reaches_run_mapd(self, monkeypatch, mocker):
     assert installer.MAPD_CMD[0] == sys.executable
     run = mocker.patch.object(installer, "run_mapd")
@@ -189,14 +207,9 @@ class TestStart:
 
   def test_the_manager_starts_mapd_only_with_the_checksum_test(self):
     from openpilot.system.manager.process_config import managed_processes
-    assert managed_processes["mapd"].cmdline == installer.MAPD_CMD
-
-  def test_the_command_refuses_in_a_real_process(self):
-    """Off-device there is no binary: the real command must exit with 1 and say why."""
-    if os.path.exists(installer.MAPD_BINARY):
-      pytest.skip("a mapd binary is installed here")
-    r = subprocess.run(installer.MAPD_CMD, capture_output=True, text=True, timeout=60)
-    assert r.returncode == 1 and "mapd NOT started" in r.stderr, r.stderr
+    mapd = managed_processes["mapd"]
+    assert mapd.cmdline == installer.MAPD_CMD
+    assert mapd.should_run(False, None, None) and mapd.should_run(True, None, None)   # also without a binary: it downloads it
 
 
 class TestReleaseFile:

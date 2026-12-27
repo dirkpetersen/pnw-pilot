@@ -558,6 +558,9 @@ def _mapd_process_alive() -> bool:
         with open(f"/proc/{pid}/comm") as f:
           if f.read().strip() == os.path.basename(installer.MAPD_BINARY)[:15]:   # comm is cut to 15 characters
             return True
+        with open(f"/proc/{pid}/cmdline") as f:   # it still tests or downloads the binary, then it becomes mapd
+          if f.read().split("\0")[1:-1] == installer.MAPD_CMD[1:]:
+            return True
       except OSError:
         continue
   except OSError:
@@ -936,6 +939,8 @@ def main():
         # a single late mapdExtendedOut doesn't flicker the health dot RED; sustained silence -> "down".
         mapd_down += 1
         mdl = "down" if mapd_down >= 5 else "OK"
+      else:
+        mapd_down += 1   # no tiles yet: without mapd there never will be, so the watchdog below must count here too
       mem.put("MapDownloadStatus", mdl)
     except Exception:
       if not dl_status_warned:

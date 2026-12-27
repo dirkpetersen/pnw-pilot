@@ -2,22 +2,26 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from openpilot.system.mapd import installer, mapd_configd
 from openpilot.system.mapd.tests import configd_replay as R
 
 
-def _silent(monkeypatch, refusal, loops, rc=None):
-  """mapd never publishes, tiles are on disk, no mapd process."""
+def _silent(monkeypatch, refusal, loops, rc=None, maps_on_disk=True):
+  """mapd never publishes, no mapd process."""
   started = []
   monkeypatch.setattr(installer, "start_refusal", lambda: refusal)
   monkeypatch.setattr(mapd_configd, "_mapd_process_alive", lambda: False)
   monkeypatch.setattr(mapd_configd.subprocess, "Popen", lambda cmd, **kw: started.append(cmd) or SimpleNamespace(poll=lambda: rc, returncode=rc))
-  res = R.run(monkeypatch, [(float(i), []) for i in range(loops)], maps_on_disk=True)
+  res = R.run(monkeypatch, [(float(i), []) for i in range(loops)], maps_on_disk=maps_on_disk)
   return started, [kw["msg"] for _, kw in res.log.events if "msg" in kw]
 
 
-def test_self_heal_uses_the_command_with_the_checksum_test(monkeypatch):
-  started, lines = _silent(monkeypatch, None, mapd_configd.MAPD_WATCHDOG_LOOPS + 15)   # SubMaster calls a service alive for the first 10 s
+@pytest.mark.parametrize("maps_on_disk", [True, False])
+def test_self_heal_uses_the_command_with_the_checksum_test(monkeypatch, maps_on_disk):
+  # + 15: SubMaster calls a service alive for the first 10 s
+  started, lines = _silent(monkeypatch, None, mapd_configd.MAPD_WATCHDOG_LOOPS + 15, maps_on_disk=maps_on_disk)
   assert started == [installer.MAPD_CMD] and "--run" in installer.MAPD_CMD
   assert any("self-heal relaunch" in ln for ln in lines)
 
@@ -43,6 +47,11 @@ def test_the_process_is_found_by_its_real_file_name(tmp_path, monkeypatch):
   for comm, alive in (("mapd-r25", True), ("mapd", False), ("python3", False)):
     (tmp_path / "1" / "comm").write_text(comm + "\n")
     assert mapd_configd._mapd_process_alive() is alive, comm
+  # it still downloads the binary: a second mapd must not be started beside it
+  (tmp_path / "1" / "cmdline").write_text("\0".join(installer.MAPD_CMD) + "\0")
+  assert mapd_configd._mapd_process_alive()
+  (tmp_path / "1" / "cmdline").write_text("\0".join([*installer.MAPD_CMD[:-1], "--check"]) + "\0")
+  assert not mapd_configd._mapd_process_alive()
 
 
 def test_a_new_message_schema_still_carries_every_field_of_the_bridge(monkeypatch):

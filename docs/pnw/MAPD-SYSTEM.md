@@ -89,16 +89,16 @@ repo root pins `version` / `url` / `sha256` / `size` / `install_path`. `ensure_m
   temp, never accumulating 20 MB orphans.
 - `PYTHONPATH=/data/openpilot:/data/openpilot/opendbc_repo:/data/pnw/agnos19-compat/site-packages /usr/local/venv/bin/python3 -m openpilot.system.mapd.installer --check` reports status without downloading (the venv is required: the installer imports swaglog).
 
-**Who runs it:** gated in the manager by `mapd_running()` = `os.path.exists(MAPD_BINARY)`
-(`process_config.py:53-54`) — manager never execs a missing file. (Where `ensure_mapd()` is invoked on
-boot was not re-verified here; the design intent per the module docstring is download-at-launch.)
+**Who runs it (0.11.3):** the manager starts the `mapd` process always (`process_config.py`). That process is
+`installer.py --run`: it tests the checksum, downloads the pinned file until it is right (10 s to 5 min between tries),
+and then becomes mapd in the same pid. So a new pin starts without a reboot, and the manager has no download thread.
 
 ### 2. The binary — pfeiferj `mapd` (stock pin v2.3.1; device runs override build `77bad867`)
 
 Registered as a `NativeProcess` (`process_config.py:121`):
 
 ```py
-NativeProcess("mapd", "selfdrive", ["/usr/bin/env", "USE_MSGQ_PREFIX=true", MAPD_BINARY], mapd_running)
+NativeProcess("mapd", "openpilot/selfdrive", MAPD_CMD, always_run, enabled=COMMA_HARDWARE)
 ```
 
 Self-contained Go binary (upstream source for context/link only: `~/gh/comma/mapd`,
