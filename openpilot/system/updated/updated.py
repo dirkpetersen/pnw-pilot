@@ -255,15 +255,34 @@ def init_overlay() -> None:
   OVERLAY_INIT.touch()
 
   os.sync()
+  mount_overlay()
+
+  git_diff = run(["git", "diff", "--submodule=diff"], OVERLAY_MERGED)
+  params.put("GitDiff", git_diff, block=True)
+  cloudlog.info(f"git diff output:\n{git_diff}")
+
+
+def mount_overlay() -> None:
   overlay_opts = f"lowerdir={BASEDIR},upperdir={OVERLAY_UPPER},workdir={OVERLAY_METADATA}"
 
   mount_cmd = ["mount", "-t", "overlay", "-o", overlay_opts, "none", OVERLAY_MERGED]
   run(["sudo"] + mount_cmd)
   run(["sudo", "chmod", "755", os.path.join(OVERLAY_METADATA, "work")])
 
-  git_diff = run(["git", "diff", "--submodule=diff"], OVERLAY_MERGED)
-  params.put("GitDiff", git_diff, block=True)
-  cloudlog.info(f"git diff output:\n{git_diff}")
+
+REBUILD_AFTER_FETCHES = 3
+
+
+def rebuild_overlay_keep_staged() -> None:
+  """reviewfix2pnw: a new overlay, for one whose .git may be damaged (a stale lock file, a broken object). FINALIZED does not depend on
+  it, so the staged update stays. OVERLAY_INIT stays as it is: launch_chffrplus.sh compares BASEDIR/.git with its time, and
+  init_overlay() did the same earlier in this pass."""
+  dismount_overlay()
+  dirs = [OVERLAY_UPPER, OVERLAY_METADATA, OVERLAY_MERGED]
+  run(["sudo", "rm", "-rf", *dirs])
+  for dirname in dirs:
+    os.mkdir(dirname, 0o755)
+  mount_overlay()
 
 
 # updlfs2pnw: git options for every command that writes the work tree: the LFS smudge filter OFF. The smudge filter
@@ -473,6 +492,20 @@ class Updater:
     installed = self.get_commit_hash(BASEDIR) == self.branches[self.target_branch] and self.get_branch(BASEDIR) == self.target_branch
     return not (installed or self.update_ready)
 
+  @property
+  def keep_staged(self) -> bool:
+    """The staged update may stay when the fetch of a newer commit fails. Not if it is for another branch, or if the branch went back to an
+    older commit: the next boot would install it. A tip that FINALIZED does not know is taken as newer."""
+    tip = self.branches[self.target_branch]
+    if not tip or not self.update_ready:
+      return False
+    try:
+      run(["git", "merge-base", "--is-ancestor", tip, "HEAD"], FINALIZED)
+    except subprocess.CalledProcessError:   # 1: not older, 128: unknown here
+      return True
+    cloudlog.warning(f"updated: {self.target_branch} went back to {tip[:7]}, the staged update is withdrawn if the fetch fails")
+    return False
+
   def get_branch(self, path: str) -> str:
     return run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path).rstrip()
 
@@ -567,6 +600,8 @@ class Updater:
       self._has_internet = False
 
     setup_git_options(OVERLAY_MERGED)
+    # reviewfix2pnw: a damaged config without a remote must not look like a lost link, which keeps the overlay (see main)
+    run(["git", "config", "--get", "remote.origin.url"], OVERLAY_MERGED)
     output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
 
     self.branches.clear()
@@ -684,6 +719,7 @@ def main() -> None:
       # Attempt an update
       exception = None
       fetch_started = False
+      keep_staged = False
       # ownerfix2pnw (review): a pass that fails before the count above (init_overlay, the ownership repair) was
       # recorded as a success: UpdateFailedCount=0, LastUpdateTime=now. Such a failure is local, not a network one.
       counted = False
@@ -724,7 +760,12 @@ def main() -> None:
           network_type = HARDWARE.get_network_type()
           cloudlog.event("updated: fetching update", metered=params.get_bool("NetworkMetered"),
                          network_type=NETWORK_TYPE_NAMES.get(network_type, network_type), user_requested=user_requested_fetch)
+          keep_staged = updater.keep_staged  # here: the except below must not run git
           fetch_started = True
+          if keep_staged and failed_fetch_count > 0 and failed_fetch_count % REBUILD_AFTER_FETCHES == 0:
+            # `git ls-remote` works, `git fetch` does not: a weak link, or a damaged overlay, which only a new one heals
+            cloudlog.event("updated: rebuilding overlay after failed fetches, staged update kept", failed_fetches=failed_fetch_count)
+            rebuild_overlay_keep_staged()
           updater.fetch_update()
           write_time_to_param(params, "UpdaterLastFetchTime")
         update_failed_count = 0
@@ -748,9 +789,10 @@ def main() -> None:
         # rebuild heals) and anything in fetch, AGNOS or finalize, where the overlay may be half-written. Keeping
         # cannot mark a partial update consistent: only a completed finalize_update() creates .overlay_consistent,
         # and fetch_update() removes it before it writes the work tree.
-        # port0113: a failed `git fetch` keeps an older staged update too. With nothing staged it rebuilds as before.
-        staged = os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent"))
-        if e.cmd[:2] == ["git", "ls-remote"] or (e.cmd[:2] == ["git", "fetch"] and staged):
+        # reviewfix2pnw: a failed `git fetch` keeps an older staged update too, if it is still one to install. A staged
+        # update of another branch, or of a commit that the branch took back, must go: the next boot would install it. A
+        # damaged overlay fails here too, so every REBUILD_AFTER_FETCHES failed fetches build the overlay again.
+        if e.cmd[:2] == ["git", "ls-remote"] or (e.cmd[:2] == ["git", "fetch"] and keep_staged):
           cloudlog.event("updated: kept staged update after a check failure", cmd=e.cmd)
         else:
           cloudlog.event("updated: invalidated overlay after update failure", cmd=e.cmd, fetch_started=fetch_started)

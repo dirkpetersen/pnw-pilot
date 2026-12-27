@@ -124,6 +124,8 @@ def run_updater(mocker, tmp_path):
         heads[cwd] = remote_sha()
       elif cmd[0] == "git" and cmd[-2:] == ["reset", "--hard"] and cwd == updated.FINALIZED and "submodule" not in cmd:
         heads[cwd] = heads[updated.OVERLAY_MERGED]
+      elif cmd[:2] == ["git", "merge-base"]:
+        raise subprocess.CalledProcessError(128, cmd, output="Not a valid commit name")  # the staged tree does not know the new tip
       elif cmd[:2] == ["git", "fetch"]:
         pack = os.path.join(updated.OVERLAY_MERGED, f"pack{remote_sha()}")
         if not os.path.exists(pack):
