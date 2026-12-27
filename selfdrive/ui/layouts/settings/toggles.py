@@ -432,7 +432,7 @@ def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> s
   if on is None or want is None or not 0. <= now - (live.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from the car controller"
   why = live.get("blWhy")   # brakelamplimits2pnw: with blWant False it is what holds the rule off, "" only for an opt-out
-  not_read_yet = disabled if want else not disabled and not why   # a tap is read within 1 s
+  not_read_yet = disabled if want else not disabled and why in (None, "", "toggle unreadable")   # a tap or a repaired file is read within 1 s
   changing = on != want or not_read_yet
   return ("on" if on else "off") + (", changing" if changing else "") + (f" ({why})" if why and not disabled else "")
 

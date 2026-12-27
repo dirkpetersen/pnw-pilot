@@ -80,7 +80,7 @@ Lightning: `stopHand` is always false and `stopHandWhy` begins with `log only:`.
 `{"ev": "wouldStart"}` in `ces_events` 6 s later, without coordinates:
 
 - `start`: time of the would-start, UTC epoch. `mono`: when the record was closed; ces_pnw refuses one from before its own start (the drive before) and logs it.
-- `s`: at most 15 samples, every 0.5 s from 1 s before to 6 s after, each `[t, dRel, yRel, vLead, modelProb, vEgo, model says stop, gas]`. Null = not there, no
+- `s`: about 15 samples, every 0.5 s from 1 s before to 6 s after, each `[t, dRel, yRel, vLead, modelProb, vEgo, model says stop, gas]`. Null = not there, no
   number, or `modelV2` not valid. `t` is real time, so a slow `modeld` gives fewer samples. `gas` = pressed at any time since the sample before.
   Fewer samples after 0 can also mean that a new would-start came first.
 - Known limit: ces_pnw reads about once a second. When the next record closes within that second (would-starts

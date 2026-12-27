@@ -1,6 +1,6 @@
 ---
 updated: 2026-12-26
-status: in the truck since 2026-12-26 17:01 PT as an opt-in, on by default with brakelampdefault2pnw; numbers for opendbc 188ab03d
+status: in the truck since 2026-12-26 17:01 PT as an opt-in, on by default with brakelampdefault2pnw; opendbc pin ce318e28; the replay numbers are from 188ab03d
 ---
 
 # brakelamp2pnw: Smoother Brake Lights on the Lightning with Alpha Long
@@ -19,8 +19,8 @@ The rule (`opendbc/car/ford/carcontroller.py`):
 |---|---|
 | Motor limit `cap` | `min(0x167 PrplWhlRgenMn, 0)` in Nm, without the drive request (`0x200`). More motor braking is believed at 1000 Nm/s only, less at once. Missing, older than 0.1 s or invalid = 0 |
 | Threshold `T` | `max(-0.43, 0.5 * cap / 1500)`, 0 below 2 m/s, full from 5 m/s |
-| Brake bit on | request below -0.5, or request with slope below `T` |
-| Brake bit off | request with slope above `T + 0.3` **and** request above -0.3, on every road |
+| Brake bit on | request below -0.5, or the sent brake value (request with creep compensation and rate limit) with slope below `T` |
+| Brake bit off | sent brake value with slope above `T + 0.3` **and** request above -0.3, on every road |
 | Gas under the brake bit | off when the request is below -0.2 and below 0 with slope; back at a request of 0 or above 0.2 with slope. No regen bias |
 | ABS or stability control active, or the brake module cuts the motor (`PrplDrgCtlActv_B_Actl`) | `cap` = 0 at once, back at 1000 Nm/s; the slope still counts |
 | Battery over 95 % (back at 93 %), under 8 C (back over 10 C), or its message `0x24C` missing, older than 5 s or invalid (then until 10 s of good data without a gap over 1 s) | the stock rule, same bytes. It changes over like the toggle |

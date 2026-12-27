@@ -473,7 +473,8 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
     (True, True, False, "battery over 95 %", "on, changing (battery over 95 %)"),
     (False, True, True, "slope unknown", "on, changing"),
     (True, True, True, "slope unknown", "on (slope unknown)"), (True, False, True, "slope unknown", "off, changing (slope unknown)"),
-    (True, False, False, "toggle unreadable", "off (toggle unreadable)"),
+    (True, False, False, "toggle unreadable", "off, changing (toggle unreadable)"),   # just repaired: the UI can read it
+    (False, False, False, "toggle unreadable", "off"),
   ):
     assert text(toggle_on, live=live | {"blOn": on, "blWant": want, "blWhy": why}) == shown
   # {"mono"}: opendbc without the rule
