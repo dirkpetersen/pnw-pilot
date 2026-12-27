@@ -152,3 +152,16 @@ def test_vision_only_state_falls_back_to_raw_flags_when_radarstatepnw_is_dead(mo
   assert radard.vision_only_state(sm) == (True, ["radarFault"])
   assert radard.vision_only_state(sm) == (True, ["radarFault"])
   assert len(logs) == 1   # said once, not per tick
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_one_bad_lead_speed_does_not_stay_in_the_vision_filter(monkeypatch, bad):
+  said = []
+  monkeypatch.setattr(radard.cloudlog, "error", lambda m, *a, **k: said.append(m))
+  f = radard.VisionLeadFilter(radard.KalmanParams(DT_MDL))
+  for _ in range(40):
+    good = f.update(20.0)
+  for _ in range(3):
+    assert f.update(bad) == pytest.approx(good)
+  assert f.update(20.0) == pytest.approx(good, abs=1e-3)
+  assert len(said) == 1, "once, not in every frame"

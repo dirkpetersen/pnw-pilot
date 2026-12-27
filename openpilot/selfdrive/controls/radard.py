@@ -160,13 +160,20 @@ class VisionLeadFilter:
     self._kalman_params = kalman_params
     self.kf: KF1D | None = None
     self.aLeadTau = FirstOrderFilter(_LEAD_ACCEL_TAU, 0.45, DT_MDL)
+    self._bad_logged = False
 
   def reset(self) -> None:
     self.kf = None
 
   def update(self, v_lead: float) -> tuple[float, float, float]:
     kp = self._kalman_params
-    if self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
+    if not math.isfinite(v_lead):   # hold the last estimate: a NaN in the filter would stay there as long as the lead does
+      if not self._bad_logged:
+        self._bad_logged = True
+        cloudlog.error(f"radarless2pnw: the model's lead speed is {v_lead}, the last estimate is held (logged once)")
+      if self.kf is None:
+        return v_lead, 0.0, float(self.aLeadTau.x)
+    elif self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
       self.kf = KF1D([[v_lead], [0.0]], kp.A, kp.C, kp.K)
     else:
       self.kf.update(v_lead)
