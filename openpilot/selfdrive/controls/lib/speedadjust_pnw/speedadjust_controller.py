@@ -878,7 +878,7 @@ class SpeedAdjustController:
       self._sl_ref = sl
 
   def _limit_drop_cap(self):
-    """Trim the driver's OVER-limit excess as the posted limit drops: cap = SL × (v_set/SL_ref), using
+    """Trim the driver's OVER-limit excess as the posted limit drops: cap = SL * (v_set/SL_ref), using
     the ratio anchored by _update_baseline() (already refreshed this tick, before this is called).
     Persistent while below the baseline; releases once _update_baseline() re-anchors on a rising limit.
     m/s or None.

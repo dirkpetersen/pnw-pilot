@@ -972,7 +972,7 @@ def _db_rows_along(road, rng, arcs, extra_rows=(), p_bad=0.16, k_bias=(0.6, 1.4)
   for a0, a1 in arcs:
     s = a0 - 60.0
     while s < a1:
-      k_row = max(max(abs(road.k[road.idx(x)]) for x in (s, s + 50.0, s + 100.0, s + 150.0)), 2e-4)
+      k_row = max(2e-4, *(abs(road.k[road.idx(x)]) for x in (s, s + 50.0, s + 100.0, s + 150.0)))
       one(s, min(k_row * rng.uniform(*k_bias), 0.05))
       s += rng.uniform(40.0, 60.0)
   for s, k in extra_rows:

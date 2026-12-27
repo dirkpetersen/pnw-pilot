@@ -130,7 +130,8 @@ def test_icbm_step_gating_chill_vs_ces():
   class FakeMem:
     def put(self, k, v): self.last = v
 
-  class Stub: pass
+  class Stub:
+    pass
   mgr = Stub(); mgr.mem_params = FakeMem(); mgr._icbm_ceiling = None
   mgr._veh = PnwVehicle(None)             # curveslow-lightning: non-Lightning -> penalty 0.0
   # descentcurve2pnw: the step now also scans the full map horizon from the cached mapd inputs

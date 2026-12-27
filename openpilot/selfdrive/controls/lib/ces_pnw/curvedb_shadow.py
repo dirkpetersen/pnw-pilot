@@ -553,7 +553,7 @@ class CurveDBShadow:
           # than a slow one.
           read_n = min(size, OBS_MAX_BYTES + OBS_MAX_LINE)
           if read_n < size:
-            cloudlog.error(f"curvedb_shadow: {self._obs_path} is {size} B, over the {OBS_MAX_BYTES} B cap -- "
+            cloudlog.error(f"curvedb_shadow: {self._obs_path} is {size} B, over the {OBS_MAX_BYTES} B cap -- " +
                            f"only the first {read_n} B are loaded; the tail is NOT in this boot's database")
           for line in f.read(read_n).splitlines(True):
             n_lines += 1

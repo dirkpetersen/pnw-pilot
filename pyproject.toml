@@ -151,7 +151,7 @@ lint.ignore = [
   "UP007",  # this doesn't play nice with raylib atm
   "RUF001", "RUF005", "RUF010", "RUF012", "RUF015", "RUF046",
   "PLW0108", "PLW0603", "PLW1510", "PLW1641", "PLW2901",
-  "C408", "RUF007", "RUF021", "RUF059", "PLC0207",  # port0113: style only, our proven code is not edited for them
+  "C408", "E702", "RUF007", "RUF021", "RUF023", "RUF059", "PLC0207",  # port0113: style only, our proven code is not edited for them
 ]
 line-length = 160
 lint.flake8-implicit-str-concat.allow-multiline = false

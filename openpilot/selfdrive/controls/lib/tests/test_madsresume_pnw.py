@@ -285,7 +285,7 @@ def test_a_freeway_set_speed_is_not_resumed_in_a_slow_town():
   assert {"setFar", "staleContext"} & set(d.reasons("refuse")), d.records[-3:]
 
 
-def test_the_freeway_exit_then_yield_case_does_not_resume(): 
+def test_the_freeway_exit_then_yield_case_does_not_resume():
   """Fable finding A1, its exact probe. `staleContext` is time-scoped, so within 60 s of freeway
   speed it still permits this: brake 70 -> 25 mph down an off-ramp, release at the yield onto an
   arterial, and RES would target 70 mph from 11 m/s with cross traffic and no lead to gate on.
@@ -745,7 +745,7 @@ def test_gasset_lifting_off_the_accelerator_sets_that_speed():
   d.tick(60, gas_pressed=True, v_ego=18.0, **hold)             # driver picks a speed on the pedal
   d.tick(400, v_ego=18.0, **hold)                              # ... and lifts off
   assert d.fired(), f"lifting off must set that speed; records={d.records[-3:]}"
-  eid, target = d.offers[-1][1], d.offers[-1][2]
+  target = d.offers[-1][2]
   assert target == pytest.approx(18.0), f"must target the gas-chosen speed, got {target}"
   fires = [r for r in d.records if r["phase"] == "fire"]
   assert fires[-1]["mode"] == "set", f"must tap SET, not RESUME: {fires[-1]}"
@@ -1160,7 +1160,7 @@ def test_the_published_wire_contract_matches_what_the_executor_parses():
   # hand back an old remembered speed when the driver expected the one they just chose.
   assert isinstance(direction, ast.Attribute) and direction.attr == "mode", (
     f"dir must be published from the brain's mode, got {ast.dump(direction)}")
-  assert {m for m in ("res", "set")} == set(M.RESUME_MODES), (
+  assert {"res", "set"} == set(M.RESUME_MODES), (
     "the brain must declare exactly the two modes the executor's parser accepts")
   withdraw = next(c for c in pubs if isinstance(c.args[1], ast.Dict) and not c.args[1].keys)
   assert withdraw is not None, "there must be an explicit empty-dict withdrawal"
