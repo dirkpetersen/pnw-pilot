@@ -82,7 +82,7 @@ def steer_sat_verdict(desired_lat: float, actual_lat: float, saturated: bool, fl
   "fire" = alert as stock; "escape" = below the floor but |ang_err| or the suppression age says it is not ordinary lag, so the alert
   fires as stock; "suppressed" = would have fired at the stock 1.0 floor but is not above `floor` (the caller MUST log it, Rule 2);
   None = no alert condition. floor=1.0 is exactly the old behaviour."""
-  undershooting = abs(desired_lat) / abs(1e-3 + actual_lat) > 1.2
+  undershooting = abs(desired_lat) / max(abs(1e-3 + actual_lat), 1e-6) > 1.2
   if not (undershooting and saturated and abs(desired_lat) > 1.0):
     return None
   if abs(desired_lat) > floor:
@@ -353,6 +353,7 @@ class SelfdriveD:
     self.last_functional_fan_frame = 0
     self.events_prev = []
     self.logged_comm_issue = None
+    self.mads_resume_lead_err = False
     self.attentive_err = False  # dmgate2pnw: the attention read failed (logged once)
     self.locationd_invalid_frames = 0  # locdebounce2pnw: consecutive deviceMotion frames with inputsOK False
     self.not_running_prev = None
@@ -1134,12 +1135,15 @@ class SelfdriveD:
       try:
         if self.sm.alive['radarState'] and self.sm.valid['radarState']:
           lead = self.sm['radarState'].leadOne
-          has_lead = bool(lead.status)
+          has_lead = bool(lead.present)
           if has_lead:
             d_rel = float(lead.dRel)
             v_lead = float(lead.vLead)
       except Exception:
         has_lead = None
+        if not self.mads_resume_lead_err:
+          self.mads_resume_lead_err = True
+          cloudlog.exception("madsresume2pnw: radarState.leadOne cannot be read -- no auto-resume (leadUnknown)")
 
       inputs = ResumeInputs(
         now=now,
