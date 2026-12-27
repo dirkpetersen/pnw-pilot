@@ -28,7 +28,8 @@ The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, 
 modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
 again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.
 `cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`), and also when Ford has a car within 17 m that stands, comes back, or is more
-than 1 m nearer than the camera's lead (`fordOther`).
+than 1 m nearer than the camera's lead (`fordOther`). When the camera has lost its lead for over 0.3 s, a Ford car within 17 m that is not the one from the
+start ends it too.
 `green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`, then up to 17 m and for 0.5 s after it is gone). No start in the
 first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that the MPC
 or these 0.5 s hold back waits for at most 1 s. One tick without the conditions of the alert, or any other reason, drops it. One GO per stop: the next one

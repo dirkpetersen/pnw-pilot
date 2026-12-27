@@ -438,12 +438,30 @@ def test_a_hole_of_ford_does_not_change_which_car_is_nearer():
   assert a.n == 0 and a.why == "fordStands", "the nearer car is still there in the hole"
 
 
-def test_a_nearer_car_of_ford_when_the_camera_has_lost_its_lead():
-  _, a = cam(CAM_STOOD + CAM_OFF[:12])
-  lost = (math.nan, math.nan)
-  both([lost] * 30, off(12., 2., 1.1) + [FAR] * 8, a)
+def test_a_car_of_ford_when_the_camera_has_lost_its_lead():
+  lost, creeps = (math.nan, math.nan), [.02 * i for i in range(20)]
+  _, a = cam(CAM_STOOD + CAM_OFF[:12])   # Ford sees the lead only beyond 17 m, then a car at 11 m
+  both([lost] * 20, off(17.1, 2., .6) + [FAR] * 8, a)
   assert a.path == "cam"
-  both([lost], [11.], a)
+  assert both([lost], [11.], a) == [None] and a.end == "fordOther"
+  a = new()   # Ford sees nothing, the lead drives from 5 to 12 m, then a car at 6 m
+  both([(5., 0.)] * 80 + [(5. + .2 * i, 4.) for i in range(1, 36)], [FAR] * 115, a)
+  both([lost] * 8, [FAR] * 8, a)
+  assert a.path == "cam", "a lost lead alone does not end it"
+  assert both([lost], [6.], a) == [None] and a.end == "fordOther"
+  _, a = cam(CAM_STOOD + CAM_OFF[:12])
+  assert both([lost] * 20, [11. + d for d in creeps], a).index(None) == 6, "not in a hole of 0.3 s"
+  a = new()   # the car that Ford had at the start
+  both(CAM_STOOD + CAM_OFF[:12], [14.5] * 80 + off(14.5, 2., .6), a)
+  both([lost] * 16, off(15.7, 1., .8), a)
+  assert a.path == "cam"
+
+
+def test_a_new_car_of_ford_nearer_than_its_last_one():
+  _, a = cam(CAM_STOOD + CAM_OFF[:12])
+  both([(9.3 + .1 * i, 2.) for i in range(28)], off(11., 2., 1.) + [FAR] * 8, a)
+  assert a.path == "cam"
+  both([(12.1, 2.)], [11.5], a)
   assert a.end == "fordOther"
 
 

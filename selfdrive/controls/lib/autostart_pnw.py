@@ -207,6 +207,7 @@ class AutoStart:
     ford_has = self.ford.last <= FORD_FAR_M   # further away it does not judge a `cam` start
     # Another car: for the same one Ford said -0.6 to +3.3 m more. In a hole Ford's last value is old: the answer stays
     self.ford_nearer = ford_has and (self.ford.last < self.cam.last - FORD_BACK if self.ford.gap_s == 0. else self.ford_nearer)
+    ford_unknown = ford_has and not self.cam.places and self.ford.n != self._ford_n   # the camera has lost its lead: nothing says whose car this is
     self.near = self.ford.last <= (FORD_FAR_M if self.near else FORD_NEAR_M)   # maybe the comma's camera does not see it: not a free path
     self.no_car_s = 0.0 if self.near else self.no_car_s + dt
     if self.near:
@@ -221,7 +222,7 @@ class AutoStart:
     if self.path is not None:
       self.t += dt
       end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
-                      "fordOther" if self.ford_nearer and self.path == "cam" else
+                      "fordOther" if (self.ford_nearer or ford_unknown) and self.path == "cam" else
                       ford_has and self.ford.ended(self._ford_n) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
                       "" if self.path == GL_EV_LEAD else "fordCar" if self.near else
                       "pathShut" if self.shut_s >= PATH_SHUT_S - 1e-6 else "")
