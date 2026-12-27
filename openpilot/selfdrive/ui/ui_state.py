@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+from openpilot.selfdrive.ui.lib.in_control import in_control
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.selfdrive.ui.lib.notifications import Notifications
 from openpilot.system.ui.lib.application import gui_app
@@ -153,6 +154,11 @@ class UIState:
   def engaged(self) -> bool:
     return self.started and self.sm["selfdriveState"].enabled
 
+  @property
+  def in_control(self) -> bool:
+    """engaged, or steering only (MADS): nothing may restart openpilot or the comma now"""
+    return self.started and in_control(self.sm)
+
   def is_onroad(self) -> bool:
     return self.started
 
@@ -178,8 +184,15 @@ class UIState:
   def _params_refresh_worker(self):
     use_helper_cores()
     drop_realtime()
+    failed = False
     while True:
-      self.update_params()
+      try:
+        self.update_params()
+        failed = False
+      except Exception:   # it tries again: a dead thread would keep the settings and the car of now until the UI restarts
+        if not failed:
+          cloudlog.exception("ui: params not read, the old values stay")
+        failed = True
       time.sleep(PARAM_UPDATE_TIME)
 
   def _update_state(self) -> None:
@@ -276,7 +289,7 @@ class UIState:
     # Update longitudinal control state
     CP_bytes = self.params.get("CarParamsPersistent")
     if CP_bytes is not None:
-      self.CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
+      CP = messaging.log_from_bytes(CP_bytes, car.CarParams)
       # oplongfix2pnw (docs/pnw/op-long-features.md §6): native op-long (e.g. Tesla) must win
       # regardless of alphaLongitudinalAvailable. The Tesla sets BOTH openpilotLongitudinalControl
       # =True AND alphaLongitudinalAvailable=True unconditionally (opendbc's tesla
@@ -284,15 +297,16 @@ class UIState:
       # put the Tesla on the alpha branch and made has_longitudinal_control mirror
       # AlphaLongitudinalEnabled -- degrading the exp-button/CES capability (lost forced-Experimental)
       # whenever that param read False. op_long_native is a per-platform constant, not session
-      # state, so a bare PnwVehicle(self.CP) (no live_op_long) is correct here. oplongexp2pnw (F5):
+      # state, so a bare PnwVehicle(CP) (no live_op_long) is correct here. oplongexp2pnw (F5):
       # cache it on self so other UI code (exp_button.py's per-tap handler) doesn't have to
       # construct its own PnwVehicle() -- that does file I/O (curve.json/rain.json) on every call.
       # Only for a new CarParams: update_params runs 5 times a second.
       if CP_bytes != self._caps_cp_bytes:
-        veh = PnwVehicle(self.CP)
+        veh = PnwVehicle(CP)
         self.op_long_native = veh.op_long_native
         self.icbm_display_ceiling = veh.icbm_display_ceiling   # uimax2pnw
         self._caps_cp_bytes = CP_bytes
+      self.CP = CP   # after its capabilities: PnwVehicle reads files, and the render thread may not see the new car with the old ones
       if self.op_long_native:
         self.has_longitudinal_control = True
       elif self.CP.alphaLongitudinalAvailable:

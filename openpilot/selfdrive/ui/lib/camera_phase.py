@@ -34,12 +34,7 @@ class CameraPhase:
 
   def _set_fps(self, fps: int) -> None:
     if fps != self.fps:
-      # raylib writes a log line for each change. application.py sets LOG_DEBUG
-      rl.set_trace_log_level(rl.TraceLogLevel.LOG_WARNING)
-      try:
-        rl.set_target_fps(fps)
-      finally:
-        rl.set_trace_log_level(rl.TraceLogLevel.LOG_DEBUG)
+      rl.set_target_fps(fps)   # its INFO log line does not come: application.py leaves the level at LOG_WARNING
       self.fps = fps
 
   def _next_fps(self, eof_ns: int) -> int:

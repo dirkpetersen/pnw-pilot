@@ -48,7 +48,7 @@ class DrivingLayoutMici(NavScroller):
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
-    enable_openpilot.set_enabled(lambda: not ui_state.engaged)
+    enable_openpilot.set_enabled(lambda: not ui_state.in_control)
     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
 
     if ui_state.params.get_bool("ShowDebugInfo"):

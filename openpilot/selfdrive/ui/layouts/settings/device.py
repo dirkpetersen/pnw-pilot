@@ -91,13 +91,13 @@ class DeviceLayout(Widget):
     gui_app.push_widget(self._select_language_dialog)
 
   def _reset_calibration_prompt(self):
-    if ui_state.engaged:
+    if ui_state.in_control:
       gui_app.push_widget(alert_dialog(tr("Disengage to Reset Calibration")))
       return
 
     def reset_calibration(result: DialogResult):
       # Check engaged again in case it changed while the dialog was open
-      if ui_state.engaged or result != DialogResult.CONFIRM:
+      if ui_state.in_control or result != DialogResult.CONFIRM:
         return
 
       self._params.remove("CalibrationParams")
@@ -159,24 +159,24 @@ class DeviceLayout(Widget):
     self._reset_calib_btn.set_description(desc)
 
   def _reboot_prompt(self):
-    if ui_state.engaged:
+    if ui_state.in_control:
       gui_app.push_widget(alert_dialog(tr("Disengage to Reboot")))
       return
 
     def perform_reboot(result: DialogResult):
-      if not ui_state.engaged and result == DialogResult.CONFIRM:
+      if not ui_state.in_control and result == DialogResult.CONFIRM:
         self._params.put_bool("DoReboot", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to reboot?"), tr("Reboot"), callback=perform_reboot)
     gui_app.push_widget(dialog)
 
   def _power_off_prompt(self):
-    if ui_state.engaged:
+    if ui_state.in_control:
       gui_app.push_widget(alert_dialog(tr("Disengage to Power Off")))
       return
 
     def perform_power_off(result: DialogResult):
-      if not ui_state.engaged and result == DialogResult.CONFIRM:
+      if not ui_state.in_control and result == DialogResult.CONFIRM:
         self._params.put_bool("DoShutdown", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to power off?"), tr("Power Off"), callback=perform_power_off)

@@ -103,10 +103,37 @@ def test_an_old_state_of_the_drive_before_counts_for_nothing(screen, how, servic
   assert screen.frame() is screen.layout and answers == [DialogResult.CANCEL], "and now it does drive"
 
 
-@pytest.mark.parametrize("why", ["no carState", "unknown gear", "ignition off", "no dialog"])
+@pytest.mark.parametrize("kind", ["page", "keyboard", "options"])
+def test_the_other_screens_close_too(screen, kind):
+  """a QR code, a keyboard or a list also hides the driving view and each alert"""
+  answers = []
+  if kind == "page":
+    top = Page()
+  else:
+    top = object.__new__(L.Keyboard if kind == "keyboard" else L.MultiOptionDialog)
+    Widget.__init__(top)
+    top._callback, top.clear = answers.append, lambda: None
+  gui_app.push_widget(top)
+  drive(screen, "drive")
+  assert screen.frame() is screen.layout and answers == ([] if kind == "page" else [DialogResult.CANCEL])
+
+
+def test_a_dialog_that_the_cancel_opens_closes_too(screen):
+  """the list of priority networks asks for one network after the other"""
+  first = Dialog([])
+  first._callback = lambda result: gui_app.push_widget(Dialog([]))
+  gui_app.push_widget(first)
+  drive(screen, "drive")
+  assert screen.frame() is screen.layout and screen.frame() is screen.layout
+
+
+@pytest.mark.parametrize("why", ["no carState", "unknown gear", "ignition off", "onboarding"])
 def test_nothing_else_closes_a_screen(screen, why):
   answers = []
-  gui_app.push_widget(top := Page() if why == "no dialog" else Dialog(answers))
+  top = screen.layout._onboarding_window = Page() if why == "onboarding" else Dialog(answers)
+  if why != "onboarding":
+    screen.layout._onboarding_window = None
+  gui_app.push_widget(top)
   screen.sm["carState"].gearShifter = GEAR.unknown if why == "unknown gear" else GEAR.drive
   screen.sm.alive["carState"] = why != "no carState"
   screen.state.started = why != "ignition off"

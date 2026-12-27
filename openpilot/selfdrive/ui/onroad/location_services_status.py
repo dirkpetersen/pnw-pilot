@@ -76,9 +76,11 @@ class LocationServicesStatusRenderer(Widget):
     try:
       self._mem = Params("/dev/shm/params")
     except Exception:
+      cloudlog.exception("location services: no memory params, the box and the police banner stay off")
       self._mem = None
     self._last_poll = 0.0
     self._st: dict = {}
+    self._read_failed = False
     self.font = gui_app.font(FontWeight.MEDIUM)
     self.font_bold = gui_app.font(FontWeight.BOLD)
     self._banner_active = False    # police banner: 15 s blink window per report
@@ -103,7 +105,11 @@ class LocationServicesStatusRenderer(Widget):
     try:
       st = self._mem.get("LocationServices", return_default=True)
       self._st = st if isinstance(st, dict) else {}
+      self._read_failed = False
     except Exception:
+      if not self._read_failed:   # read at 5 Hz
+        cloudlog.exception("location services: not readable, the box and the police banner are off")
+      self._read_failed = True
       self._st = {}
     # Build the wrapped-line layout HERE (5 Hz) instead of in _render (20 Hz): the string assembly +
     # wrapping only depends on the polled state, so doing it per frame was pure waste.
@@ -121,7 +127,7 @@ class LocationServicesStatusRenderer(Widget):
     return f" ({t})" if t else ""    # nearest-town sanity tag at the END of the line, e.g. " (Cle Elum)"
 
   def _police_line(self):
-    p = self._st.get("police", {})
+    p = self._st.get("police") or {}
     s = p.get("state")
     if s == "alert":
       txt = f"Police   {self._dist_text(p.get('dist_mi'))}"
@@ -170,7 +176,7 @@ class LocationServicesStatusRenderer(Widget):
     return f"{round(d / 0.2) * 0.2:.1f} mi"
 
   def _rest_line(self):
-    r = self._st.get("rest", {})
+    r = self._st.get("rest") or {}
     if r.get("state") == "ok":
       txt = f"Rest     {self._rest_dist_text(r.get('dist_mi'))}"
       name = r.get("name") or ""
@@ -182,7 +188,7 @@ class LocationServicesStatusRenderer(Widget):
     return "Rest     -", _C.DIM
 
   def _ev_line(self):
-    e = self._st.get("ev", {})
+    e = self._st.get("ev") or {}
     if e.get("state") == "ok":
       label = "EV fast" if e.get("fast", True) else "EV L2"   # DC-fast vs slow Level 2 (opt-in)
       approx = "~" if e.get("approx") else ""                  # juiceprice2pnw: position only approximate
@@ -261,7 +267,7 @@ class LocationServicesStatusRenderer(Widget):
     # policemiss2pnw: off a mapd "freeway" (every 2-lane highway) the daemon now publishes a police report
     # while polling at highway speed. Show the line when there IS one; keep the surface-street box free of
     # the "Police -" / reason line otherwise.
-    if freeway or self._st.get("police", {}).get("state") == "alert":
+    if freeway or (self._st.get("police") or {}).get("state") == "alert":
       content.append((*self._police_line(), self.font))
     content.append((*self._rest_line(), self.font))
     content.append((*self._ev_line(), self.font))
@@ -321,7 +327,7 @@ class LocationServicesStatusRenderer(Widget):
     # NOTE: dist_mi rounds to 0.0 when very close (falsy), so test `is not None`, never `or 99.0`.
     # Blink for at most _POLICE_BANNER_MAX_S (15 s) per report, then stop (driver req); a NEW report
     # (different uuid) or a fresh appearance restarts the window.
-    p = self._st.get("police", {})
+    p = self._st.get("police") or {}
     # policetier2pnw: the big flashing banner is the most intrusive channel we have, so it follows the
     # CONTROL channel (`cap` = nearest CONFIRMED report), not the displayed line -- which is
     # proximity-first and may be an amber, display-only report. A payload with no `tier` key predates

@@ -1226,10 +1226,10 @@ class TogglesLayout(Widget):
     for param in self._toggle_defs:
       self._toggles[param].action_item.set_state(self._params.get_bool(param))
 
-    # these toggles need restart, block while engaged
+    # these toggles need restart, block while engaged or steering only. Asked at every frame
     for toggle_def in self._toggle_defs:
       if self._toggle_defs[toggle_def][3] and toggle_def not in self._locked_toggles:
-        self._toggles[toggle_def].action_item.set_enabled(not ui_state.engaged)
+        self._toggles[toggle_def].action_item.set_enabled(lambda: not ui_state.in_control)
 
     # 3pnwtest: apply the per-feature overrides AFTER the generic refresh/engaged loops so they win
     # (Gemini-reviewed: otherwise the refresh loop clobbers a forced state). ces2xnor: CES replaces the
@@ -1308,7 +1308,7 @@ class TogglesLayout(Widget):
     # alternativeExperience=0 whenever either condition fails.
     if "DisengageOnBrake" in self._toggles:
       mads_ok = car_ok["DisengageOnBrake"] and self._params.get_bool("PandaMadsSafety")
-      self._toggles["DisengageOnBrake"].action_item.set_enabled(mads_ok)
+      self._toggles["DisengageOnBrake"].action_item.set_enabled(lambda: mads_ok and not ui_state.in_control)
       if not mads_ok:
         self._toggles["DisengageOnBrake"].action_item.set_state(True)  # stock: disengage on brake
     # madsresume2pnw: the auto-resume needs the SAME two things "Disengage on brake" needs (the
@@ -1333,7 +1333,7 @@ class TogglesLayout(Widget):
     # on a non-capable car, and the manager re-sync overwrites it on the next boot anyway).
     if "NoFordAngleSteering" in self._toggles:
       angle_ok = car_ok["NoFordAngleSteering"]
-      self._toggles["NoFordAngleSteering"].action_item.set_enabled(angle_ok)
+      self._toggles["NoFordAngleSteering"].action_item.set_enabled(lambda: angle_ok and not ui_state.in_control)
       if not angle_ok:
         self._toggles["NoFordAngleSteering"].action_item.set_state(True)
         if self._params.get_bool("FordAngleLateral"):
@@ -1355,7 +1355,8 @@ class TogglesLayout(Widget):
   def _toggle_callback(self, state: bool, param: str, confirmed: bool = False):
     # ces2xnor: ExperimentalMode toggle removed (replaced by CES). CES is a plain bool toggle —
     # no confirm dialog, no icon swap. Full Experimental is reachable via the top-right button.
-    why = jetlink_restart_block(ui_state.sm) if param in JETLINK_TOGGLES else None
+    why = jetlink_restart_block(ui_state.sm) if param in JETLINK_TOGGLES else \
+          "openpilot or MADS is in control" if self._toggle_defs[param][3] and ui_state.in_control else None
     if param == "JetlinkDrive" and state and why is None:   # asked again after the confirmation: the dialog can be open for long
       ok, reason = car_gate(PnwVehicle(ui_state.CP), param)
       why = "Jetlink is OFF" if not self._params.get_bool("Jetlink") else None if ok else reason

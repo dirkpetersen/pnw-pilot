@@ -99,8 +99,7 @@ def test_locks_in_one_second_from_everywhere_and_draws_each_camera_frame_once(mo
 def test_correction_is_quiet_in_raylibs_log_and_rare_without_jitter(mocker):
   s = Sim(mocker, start=15.0, ui_ppm=300).run(1000)
   assert len(s.calls) < 50
-  levels = [c.args[0] for c in s.rl.set_trace_log_level.call_args_list]
-  assert levels == [s.rl.TraceLogLevel.LOG_WARNING, s.rl.TraceLogLevel.LOG_DEBUG] * len(s.calls)
+  s.rl.set_trace_log_level.assert_not_called()   # it stays at the LOG_WARNING of application.py, which hides the INFO line of each change
 
 
 @pytest.mark.parametrize("eof", [0, 1, int(1e15), int((1e6 - 400) * 1e6)], ids=["none", "after boot", "future", "old"])
@@ -180,7 +179,6 @@ def test_set_target_fps_fails_ui_goes_on(mocker, capsys, log_fails):
   s.run(5)
   assert s.phase.failed
   assert s.rl.set_target_fps.call_count == 2  # the correction and the way back
-  assert s.rl.set_trace_log_level.call_args.args == (s.rl.TraceLogLevel.LOG_DEBUG,)
   s.log.exception.assert_called_once()
   assert "RuntimeError" in s.log.exception.call_args.args[0]
   assert ("could not log it" in capsys.readouterr().err) == log_fails

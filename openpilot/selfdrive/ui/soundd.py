@@ -11,6 +11,7 @@ from openpilot.common.realtime import Ratekeeper
 from openpilot.common.utils import retry
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.lib.in_control import in_control
 
 from openpilot.system import micd
 from openpilot.system.jetlink_pnw import adapter as jetlink
@@ -83,7 +84,7 @@ def check_selfdrive_timeout_alert(sm):
   ss_missing = time.monotonic() - sm.recv_time['selfdriveState']
 
   if ss_missing > SELFDRIVE_STATE_TIMEOUT:
-    if sm['selfdriveState'].enabled and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < 10:
+    if in_control(sm) and (ss_missing - SELFDRIVE_STATE_TIMEOUT) < 10:
       return True
 
   return False
@@ -280,7 +281,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure'])
+    sm = messaging.SubMaster(['selfdriveState', 'madsState', 'soundPressure'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
@@ -330,7 +331,7 @@ class Soundd:
               self.siren_near = near
             except Exception:
               cloudlog.exception("soundd: the police siren stops, LocationServices cannot be read")
-              self.siren_sound = None
+              self.mem = None   # not siren_sound: the audio callback, another thread, may be reading that
 
         self.update_tone()   # after get_audible_alert(): a new alert goes first
 

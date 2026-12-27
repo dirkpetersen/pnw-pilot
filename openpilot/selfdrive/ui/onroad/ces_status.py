@@ -291,6 +291,7 @@ class CesStatusRenderer(Widget):
       st = self._mem.get("CESStatus", return_default=True)
       self._st = st if isinstance(st, dict) else {}
     except Exception:
+      _log_once("CESStatus unreadable, it counts as no signal")
       self._st = {}
     # speedlimitdebug2pnw (driver req 2026-07-16): flash the speed-limit line only on a REAL change —
     # a static "limit 55" sitting on screen the whole highway leg is exactly the noise the driver
@@ -315,16 +316,19 @@ class CesStatusRenderer(Widget):
       vt = self._mem.get("VTSCStatus", return_default=True)   # vtsc: rides the CES toggle
       self._vtsc = vt if isinstance(vt, dict) else {}
     except Exception:
+      _log_once("VTSCStatus unreadable, no VTSC line")
       self._vtsc = {}
     try:
       mdl = self._mem.get("MapDownloadStatus", return_default=True)  # OSM DB download state (mapd_configd)
       self._mapdl = mdl.decode() if isinstance(mdl, bytes) else (mdl or "")
     except Exception:
+      _log_once("MapDownloadStatus unreadable, no map download line")
       self._mapdl = ""
     try:
       fl = self._mem.get("FordLatStatus", return_default=True)  # fordlatui2pnw: which lateral path is live
       self._fordlat = fl if isinstance(fl, dict) else {}
     except Exception:
+      _log_once("FordLatStatus unreadable, no STEER warnings")
       self._fordlat = {}
     # fordlatui2pnw (driver req 2026-07-13): the PANDA-mismatch case. When we ARE sending 4-signal
     # (mode=="4sig") but the panda is on STOCK ford safety, it BLOCKS the nonzero curvature_rate and
@@ -351,6 +355,7 @@ class CesStatusRenderer(Widget):
       else:
         self._steerfault_n = 0            # not sending/at speed: no basis to judge (keep the lock)
     except Exception:
+      _log_once("steer fault count failed, no NO 4SIG PANDA warning")
       self._steerfault_n = 0
     # cesui2pnw: standstill detection with hysteresis (enter <0.5 m/s, exit >1.5 m/s) so crawl
     # speeds don't flicker between the dump and the tiered view. Defensive: a dead carState
@@ -451,6 +456,7 @@ class CesStatusRenderer(Widget):
       status = cal.calStatus
       pct = max(0, min(100, int(cal.calPerc)))
     except Exception:
+      _log_once("calibration unreadable, no CALIB line")
       return None
     if status == _CAL_STATUS.calibrated:
       return None
@@ -491,6 +497,7 @@ class CesStatusRenderer(Widget):
     try:
       tier = int(ui_state.params.get("RainMode", return_default=True) or 0)
     except Exception:
+      _log_once("RainMode unreadable, no RAIN line")
       return None
     if tier not in (1, 2):
       return None
@@ -516,6 +523,7 @@ class CesStatusRenderer(Widget):
     try:
       err = ui_state.params.get("LastUploadError")
     except Exception:
+      _log_once("LastUploadError unreadable, no upload line")
       return None
     if not err:
       return None

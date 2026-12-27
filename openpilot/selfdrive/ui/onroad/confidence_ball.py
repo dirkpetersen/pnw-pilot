@@ -42,6 +42,7 @@ class ConfidenceBallRenderer(Widget):
     self._filter = FirstOrderFilter(-0.5, 0.5, 1 / getattr(gui_app, 'target_fps', 60))
     self.big_drives = False   # set by augmented_road_view: the JL mark is filled
     self._radius = BALL_RADIUS
+    self._read_failed = False
     self._no_value = ""   # why the big model's value is not shown while it drives, as logged
 
   def _big_confidence(self) -> float | None:
@@ -71,7 +72,11 @@ class ConfidenceBallRenderer(Widget):
       dp = ui_state.sm['modelV2'].meta.disengagePredictions
       conf = (1 - max(list(dp.brakeDisengageProbs) or [1.0])) * \
              (1 - max(list(dp.steerOverrideProbs) or [1.0]))
+      self._read_failed = False
     except Exception:
+      if not self._read_failed:
+        cloudlog.exception("confidence ball: the model's prediction is not readable, it shows 0")
+      self._read_failed = True
       conf = 0.0
     if (big := self._big_confidence()) is not None:
       conf, self._radius = big, BIG_RADIUS
