@@ -113,19 +113,34 @@ is smoothed over its own last value, the same as the small one's.
 
 ## The "JL" mark on the driving screen
 
-An outlined "JL", 88 x 60 px, at the bottom right (comma 3X layout), read once a second (`ui_mark()` in `adapter.py`, `selfdrive/ui/onroad/jetlink_mark.py`):
+A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read once a second, with `JetlinkDrive` ON 5 times (`ui_mark()` in `adapter.py`, `selfdrive/ui/onroad/jetlink_mark.py`):
 
-| Colour | Meaning |
-|--------|---------|
-| none | the toggle is off, the car has no Jetlink (Tesla), or the car is not identified yet |
-| green | the link is up and the big model answers. The small model still drives |
-| orange | the link is up, but there are no good answers (dropped, or no frame yet), or the state cannot be read (then one line in the log) |
-| grey | no link: no computer, Jetlink refuses to run, or the last heartbeat is older than 4 s |
+| Look | Meaning | What to do |
+|------|---------|------------|
+| none | the toggle is off, the car has no Jetlink (Tesla), or the car is not identified yet | |
+| grey outline | no link: no computer, or the start lock says no | plug it in |
+| orange outline, steady | something is wrong: port protection ("unplug it"), Jetlink does not load, a computer is there but the link failed, no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
+| orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
+| green outline, **blinking** | the big model gets ready: the computer loads it, its history is not full (5 s), or it comes back after a drop | nothing |
+| green outline, steady | the answers are in time. Also while the big model is not used: the two models differ, a lane change, or it only steers | nothing |
+| green, filled | the big model drives. Never blinks, also with a slow computer | |
+
+It blinks at 1 Hz between bright and 35 % and is never gone. A dim part begins only at a full second of the clock, so a state that jumps does not flash faster.
+
+**"Too slow" is one rule, `Shadow.note()` in `shadowd.py`**, and it only changes the mark and the text; who drives is decided in `switch.py`. An answer is late when its round trip takes more
+than 35 ms: modeld hands the frame over about 14 ms after the camera and waits until 46. It takes away as many frames as the link was busy (1 for each full 50 ms, at least 1).
+On: 20 or more of the last 200 frames (10 s, 10 %) are lost in this way, by at least 3 late answers, so one long stop is not enough. Off: 10 or fewer (5 %).
+Data: on 2026-12-26 99 % of the round trips took 33 ms or less, and in the rlogs the worst normal 10 s had 6 lost frames; on 2026-12-27, with a test suite on the laptop,
+25 % took over 35 ms and 17 % over 50. Replayed on the qlogs of these days (only every 5th answer, so an estimate) it is on for 86 % of that drive, and for about 2 % of the time on the day before.
+It also works with `JetlinkDrive` OFF. The Status line then says, for example, "the computer is too slow, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it".
+
+Without a heartbeat (`pnw_jetlink_shadow`) the mark asks Jetlink's own `status()`. "It comes back soon" is `/dev/shm/pnw_jetlink_soon`, from modeld after its frame is out, only at a change. Not to be seen in the mark:
+after "gave up: too many changes" it is steady orange for the 10 minutes of the pause when the computer is fast again.
 
 While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert. The same when a full CES box at a stop would come up
 to the wheel button; then the boxes do not move.
 
-Green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
+Steady green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 
 ## Toggle OFF (default)
 

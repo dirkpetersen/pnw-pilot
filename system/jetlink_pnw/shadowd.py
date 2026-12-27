@@ -4,6 +4,7 @@ It publishes customReserved15 for the log and customReserved7 for modeld's choic
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import os
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import capnp
@@ -16,7 +17,7 @@ from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidenc
 from openpilot.selfdrive.modeld.constants import Meta, Plan
 from openpilot.system.hardware import PC
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
+from openpilot.system.jetlink_pnw.switch import ANSWERS, HISTORY, PATH_POINTS, Practice
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
@@ -30,6 +31,13 @@ FRAME_TIMEOUT_MS = 1000
 # first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
 ANSWER_S = 2.0
 NO_FRAMES = "no frames, modeld is too late or gave up"
+# "The computer is too slow", for the JL mark and the settings row only. modeld has a frame ready for the link about 14 ms after the camera and waits
+# for the answer until 46: a round trip over 35 ms is too late for it. In the drives of 2026-12-26 99 % took 33 ms at most, on 2026-12-27 with
+# a busy laptop 25 % took longer than 35
+LATE_MS = 35.0
+SLOW_FRAMES = 200               # the memory: 10 s
+SLOW_ON, SLOW_OFF = 20, 10      # frames of it without an answer in time: 10 % and it is too slow, until it is 5 % again
+SLOW_ANSWERS = 3                # and from so many late answers: one long stop, as when the computer wakes up, is not a slow computer
 
 
 def confidence(meta: np.ndarray) -> float:
@@ -67,6 +75,12 @@ class Shadow:
     self.choosing = False   # jlswitch2pnw: modeld chooses between the models, it needs every answer
     self.rates: list[float] = []   # customReserved7.path
     self.longest = 0.0   # round trip in ms, since the last message that was logged
+    self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
+    self.lost = 0        # the sum of these
+    self.too_slow = False
+    from jetlink.comma import gadget
+    from jetlink.transport.base import USB_MEDIA
+    self.usb = USB_MEDIA.get(gadget.usb_speed(), "")   # "usb3", or empty: not known
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
     """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
@@ -82,6 +96,8 @@ class Shadow:
     self.missed += gap
     if gap >= RESET_GAP or restarted:
       self.history = 0
+    if restarted:
+      self.lates.clear()
 
     desire = np.array(f.desire, np.float32)
     # the edge against the last frame that got here, so a dropped frame does not lose a lane change
@@ -103,6 +119,7 @@ class Shadow:
       out.serverMs = self.client.last_timings[2] / 1e3
       self.late += out.roundTripMs > FRAME_MS
       self.longest = max(self.longest, out.roundTripMs)
+      self.note(f.frameId, out.roundTripMs)
     if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
       self.history += 1
     else:
@@ -113,6 +130,25 @@ class Shadow:
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg
+
+  def note(self, frame_id: int, ms: float) -> None:
+    """The one rule for "too slow". Display only: switch.py has its own rules for who drives."""
+    if ms > LATE_MS:
+      self.lates.append((frame_id, max(1, int(ms // FRAME_MS))))   # the frames that came while the link was busy are lost too
+    while self.lates and self.lates[0][0] <= frame_id - SLOW_FRAMES:
+      self.lates.popleft()
+    self.lost, was = sum(frames for _, frames in self.lates), self.too_slow
+    self.too_slow = self.lost > SLOW_OFF if was else self.lost >= SLOW_ON and len(self.lates) >= SLOW_ANSWERS
+    if self.too_slow != was:
+      cloudlog.warning(f"jetlink: {self.state()}" if self.too_slow else "jetlink: the computer is fast enough again")
+
+  def state(self) -> str:
+    """The start of the heartbeat text while answers are good."""
+    if self.too_slow:
+      usb = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
+      todo = "use a USB 3 cable and port" if self.usb == "usb2" else "close other programs on it"
+      return f"{J.SLOW}{usb}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s, {todo}"
+    return J.RUNS if self.history >= HISTORY else J.GETS_READY
 
   def read(self, out, raw, f) -> bool:
     """The model's answer into `out`, or False when it is not finite."""
@@ -237,7 +273,7 @@ def answer(shadow: Shadow, sock, pm) -> None:
     if answers % CORE_EVERY == 0:
       take_core()
     answers += 1
-    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
+    J.beat(f"{r.dropReason or shadow.state()}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
            (f"; not on core {CORE}: {slow}" if slow else ""))
 
 
@@ -270,7 +306,7 @@ def run() -> None:
         if not told:
           told = True
           cloudlog.warning("jetlink: the shadow model runs")
-        J.beat("the big model is ready, no frame yet")
+        J.beat(f"{J.GETS_READY}, no frame yet")
         up = time.monotonic()
         serve(shadow, sock, pm)
       except Exception as e:

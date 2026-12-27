@@ -13,6 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
 from openpilot.system.jetlink_pnw import adapter as J, tap
+from openpilot.system.jetlink_pnw.adapter import GAVE_UP, LATE, NOT_FULL, OLD_FRAME, SLOW_FAR, TOO_FAR, TOO_MANY_HELD
 
 SERVICE, ANSWERS = "customReserved8", "customReserved7"
 SOURCE = "customReserved6"   # jlball2pnw: for the confidence ball and Set Speed Assist
@@ -79,11 +80,9 @@ PRACTICE_SLACK_S = 0.2   # the answers must be back so long after the planned en
 FAULTS = (("held back 0.1 s", 0.1), ("held back 0.5 s", 0.5), ("held back 3 s", 3.0), ("not finite", 0.0), ("out of limits", 0.0))   # name, seconds
 
 ENDED = "gave up: "      # each reason that starts so is a refusal: the big model does not drive any more, or not for RETRY_FRAMES
-LATE = "no answer in time"
-WRONG_FRAME, OLD_FRAME = "answer to a frame that modeld does not have", "answer to a frame too long ago"
-TOO_MANY_HELD = "too many late answers"
-NOT_YET, COMING_BACK, GAVE_UP = "no answer yet", "good again, not long enough yet", ENDED + "too many changes"
-TOO_FAR, LANE_CHANGE, TOO_SLOW = "too far from the small model", "turn signal, lane change, or a measurement in Park", ENDED + "the choice takes too long"
+WRONG_FRAME = "answer to a frame that modeld does not have"
+NOT_YET, COMING_BACK = "no answer yet", "good again, not long enough yet"
+LANE_CHANGE, TOO_SLOW = "turn signal, lane change, or a measurement in Park", ENDED + "the choice takes too long"
 NO_RAW = "the big model drives without bigAccelerationRaw, so the small model never starts the car from a standstill"
 START = "start by the small model"   # the one reason while the big model drives: it only steers now
 NO_FRAMES = ENDED + "the big model gets no more frames"
@@ -91,8 +90,8 @@ NO_EARLY = ENDED + "the big model gets its frames too late"
 NO_WAIT = ENDED + "the wait for the answers ends too late"
 NOT_WHOLE = "its path is not whole"
 NO_SPEED = "the speed is not known"
-SLOW_FAR = "too far from the small model at low speed"   # under RAIL_SPEED, often a stop, where the two often differ: no loss, like a lane change
 SMALL_BAD, SMALL_NEW = "the small model's frame is bad", "the small model's history is not full"
+COMES_SOON = (NOT_YET, NOT_FULL, SMALL_NEW, COMING_BACK)   # nothing is wrong, it needs some more good frames: the JL mark blinks green
 
 
 # What a model wants at a frame, "values" from here on: curvature, acceleration, shouldStop, and near_rate(), which is empty in a test of Choice alone
@@ -145,7 +144,7 @@ def unfit(a: Answer, v_ego: float) -> str:
   if not (abs(a.curvature) <= MAX_CURVATURE and abs(a.curvature) * v_ego ** 2 <= MAX_LAT_ACCEL and MIN_ACCEL <= a.acceleration <= MAX_ACCEL):
     return "out of limits"
   if a.history < HISTORY:
-    return "its history is not full"
+    return NOT_FULL
   return ""
 
 
@@ -573,6 +572,7 @@ class ModeldSwitch:
     self.longest = 0.0
     self.now_ns = 0           # the one clock read of a frame
     self.told_reason = ""     # why it does not drive, as the driver can read it now
+    self.told_soon: bool | None = None   # the last tell_soon()
     self.out_frames, self.refusal = 0, ""   # frames without the big model, and the last reason
     self.logged: set[str] = set()   # those reasons
     self.failed: Exception | None = None   # in choose(): report() logs it, modelV2 does not wait for that
@@ -739,6 +739,12 @@ class ModeldSwitch:
         J.tell_lost(self.drives)
       if self.drives and (self.changed or self.choice.big and self.frames % MARK_EVERY == 0):
         J.tell_drives(self.choice.big, self.choice.reason)
+      if self.drives and (soon := self.choice.reason in COMES_SOON) is not self.told_soon:
+        self.told_soon = soon
+        try:
+          J.tell_soon(soon)
+        except OSError:   # only the look of the mark: no reason to end the choice
+          cloudlog.exception("jetlink switch: the JL mark cannot be told if the big model comes back soon")
       if self.changed or self.frames % LOG_EVERY == 0:
         self.log(frame_id, early)
       why = self.why_refused()

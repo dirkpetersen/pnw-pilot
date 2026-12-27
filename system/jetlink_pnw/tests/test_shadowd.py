@@ -405,7 +405,7 @@ def test_the_log_is_rate_limited_also_with_a_computer_that_answers_only_nonsense
   good = client.infer
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
   assert len(sent) == 10 and [m.frameId for m in sent] == list(range(1, 41, shadowd.LOG_EVERY))
-  assert "the big model runs" in J.READY.read_text()
+  assert J.READY.read_text().startswith(J.GETS_READY)
   client.infer = lambda *a, **kw: good(*a, **kw) if len(client.sent) < 6 else bad
   client.sent.clear()
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
@@ -636,3 +636,89 @@ def test_jetlinks_own_open_link_runs_over_our_adapter(monkeypatch, tmp_path):
   client.deadline = 20.   # a busy laptop is not a silent computer
   shadow = shadowd.Shadow(client, spec, op.model_face())
   assert shadow.run(frame(1, pixels=bytes(spec.warped_nbytes))).customReserved15.bigAcceleration > 0
+
+
+# -- "the computer is too slow" ---------------------------------------------------------------
+
+def feed(shadow, trips, first=1):
+  """Round trips in ms as they are on the road: while the link is busy the frames are lost. Returns the frames at which "too slow" changed."""
+  frame_id, changes = first, []
+  for ms in trips:
+    was = shadow.too_slow
+    shadow.note(frame_id, ms)
+    if shadow.too_slow != was:
+      changes.append(frame_id)
+    frame_id += max(1, int(-(-ms // shadowd.FRAME_MS)))
+  return frame_id, changes
+
+
+@pytest.fixture
+def shadow(monkeypatch):
+  lines = []
+  monkeypatch.setattr(shadowd.cloudlog, "warning", lines.append)
+  s = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())
+  s.lines, s.history = lines, 1000
+  return s
+
+
+@pytest.mark.parametrize("ms", [36., 60., 170., 523., 1999.])
+def test_one_or_two_late_answers_are_no_slow_computer(shadow, ms):
+  assert feed(shadow, [24.] * 300 + [ms] + [24.] * 50 + [ms] + [24.] * 300)[1] == [] and shadow.state() == J.RUNS and shadow.lines == []
+
+
+def test_a_normal_drive_is_not_slow(shadow):
+  """2026-12-26: 99 % under 34 ms, and in the worst normal 10 s of the rlogs 6 frames late."""
+  assert feed(shadow, ([24.] * 32 + [40.]) * 200 + [34.9] * 2000)[1] == []
+
+
+def test_a_busy_laptop_is_slow_and_the_text_says_what_to_do(shadow):
+  """2026-12-27: 25 % over 35 ms, and of these one in ten over 135."""
+  shadow.usb = "usb3"
+  trips = np.random.default_rng(0).choice([25., 40., 92., 135., 325.], 1500, p=[.75, .06, .1, .07, .02])
+  at, changes = feed(shadow, trips)
+  assert len(changes) == 1 and changes[0] < 200 and shadow.too_slow, "on within 10 s, and it does not jump"
+  assert shadow.state() == f"{J.SLOW}, connected over USB 3: {100 * shadow.lost // 200} % late answers in the last 10 s, close other programs on it"
+  shadow.usb = "usb2"
+  assert "connected over USB 2" in shadow.state() and "use a USB 3 cable" in shadow.state()
+  shadow.usb = ""
+  assert shadow.state().startswith(f"{J.SLOW}: ")
+  off = feed(shadow, [24.] * 400, first=at)[1]
+  assert len(off) == 1 and off[0] - at <= 200 and shadow.state() == J.RUNS, "10 s without late ones"
+  assert len(shadow.lines) == 2 and J.SLOW in shadow.lines[0] and "fast enough" in shadow.lines[1]
+
+
+def test_the_limits_of_too_slow(shadow):
+  assert feed(shadow, [40.] * (shadowd.SLOW_ON - 1) + [24.] * 100)[1] == []
+  shadow.lates.clear()
+  frame_id, on = feed(shadow, [40.] * shadowd.SLOW_ON, first=1000)
+  assert on == [1000 + shadowd.SLOW_ON - 1]
+  assert feed(shadow, [24.] * 300, first=frame_id)[1] == [1000 + shadowd.SLOW_FRAMES + shadowd.SLOW_ON - shadowd.SLOW_OFF - 1]
+
+
+def test_a_computer_that_is_always_late_never_goes_over_100_percent(shadow):
+  feed(shadow, [350.] * 100)   # 29 answers of 7 frames each touch the last 200
+  assert shadow.lost > shadowd.SLOW_FRAMES and " 100 % late" in shadow.state()
+
+
+def test_a_camerad_that_starts_again_forgets_the_late_ones(shadow):
+  feed(shadow, [40.] * 50, first=5000)
+  assert shadow.too_slow
+  shadow.last_id = 5050
+  shadow.run(frame(1))
+  assert not shadow.too_slow and not shadow.lates
+
+
+def test_the_heartbeat_says_ready_then_runs_then_slow(monkeypatch, tmp_path):
+  """With JetlinkDrive OFF, through the real loop."""
+  said, beat, client = [], J.beat, Client()
+  monkeypatch.setattr(J, "beat", lambda text: (said.append(text), beat(text)))
+  clock, good = [0.], client.infer
+
+  def infer(*args, **kw):
+    clock[0] += .040 if len(client.sent) >= 150 else .024
+    return good(*args, **kw)
+  client.infer = infer
+  monkeypatch.setattr(shadowd, "time", SimpleNamespace(perf_counter=lambda: clock[0], monotonic_ns=shadowd.time.monotonic_ns))
+  serve(monkeypatch, tmp_path, [message(i) for i in range(1, 201)], client)
+  kinds = [next(k for k in (J.GETS_READY, J.RUNS, J.SLOW) if text.startswith(k)) for text in said]
+  assert kinds == [J.GETS_READY] * (shadowd.HISTORY - 1) + [J.RUNS] * (150 - shadowd.HISTORY + shadowd.SLOW_ON) + [J.SLOW] * (51 - shadowd.SLOW_ON)
