@@ -172,3 +172,19 @@ def test_no_silent_except_in_the_warning_boxes():
     for n, line in enumerate(lines):
       if line.strip() == "except Exception:":
         assert re.search("cloudlog|_log_once|_read_failed", lines[n + 1]) or "v_ego = 0.0" in lines[n + 1] or "v_now = 1.0" in lines[n + 1], f"{name}:{n + 1}"
+
+
+@pytest.mark.parametrize("state", [{"engaged": True}, {"mads": True}])
+@pytest.mark.parametrize("silent_s, locked", [(0., True), (14., True), (16., False)])
+def test_the_lock_needs_no_ignition_and_ends_after_a_dead_selfdrived(monkeypatch, state, silent_s, locked):
+  """`started` is False in an ignition flicker, and after a UI restart until pandaStates comes"""
+  sm = ui_sm(**state)
+  sm.recv_time["selfdriveState"] = time.monotonic() - silent_s
+  monkeypatch.setattr(U.ui_state, "sm", sm)
+  monkeypatch.setattr(U.ui_state, "ignition", False)
+  monkeypatch.setattr(U.ui_state, "started", False)
+  assert U.ui_state.in_control is locked
+
+
+def test_the_lock_lasts_as_long_as_the_red_alert():
+  assert U.LAST_STATE_COUNTS == A.SELFDRIVE_STATE_TIMEOUT + A.SELFDRIVE_UNRESPONSIVE_TIMEOUT

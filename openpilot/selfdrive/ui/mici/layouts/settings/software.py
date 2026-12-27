@@ -170,7 +170,7 @@ class CheckUpdateButton(BigButton):
 class InstallUpdateButton(BigButton):
   def __init__(self):
     super().__init__("install now", "", gui_app.texture("icons_mici/settings/device/reboot.png", 64, 70))
-    self.set_visible(lambda: ui_state.is_offroad() and ui_state.params.get_bool("UpdateAvailable"))
+    self.set_visible(lambda: ui_state.is_offroad() and not ui_state.in_control and ui_state.params.get_bool("UpdateAvailable"))
 
   def _update_state(self):
     super()._update_state()
