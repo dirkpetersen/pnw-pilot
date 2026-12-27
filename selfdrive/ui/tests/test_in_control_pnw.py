@@ -19,6 +19,15 @@ from openpilot.selfdrive.ui.widgets import offroad_alerts as O
 RESTARTS = ("OpenpilotEnabledToggle", "DisengageOnBrake", "NoFordAngleSteering", "RecordFront", "RecordAudio")
 
 
+@pytest.fixture(autouse=True)
+def no_font(monkeypatch):
+  """There is no window, so the fonts here are empty ones: raylib reads their null glyph table and the process crashes."""
+  import pyray as rl
+  from openpilot.system.ui.lib import text_measure
+  monkeypatch.setattr(rl, "measure_text_ex", lambda font, text, size, spacing: rl.Vector2(len(text) * size / 2, size))
+  monkeypatch.setattr(text_measure, "_cache", {})   # these sizes stay in this file
+
+
 class Sm(dict):
   pass
 
