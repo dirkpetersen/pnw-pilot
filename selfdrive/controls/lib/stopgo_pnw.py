@@ -58,6 +58,7 @@ ARM_MAX_GAP = 20.0       # m: camera only: and it is at most this far ahead unti
 MOVE_V = 0.1             # m/s: camera only: MAX_HANDOFF_S counts from here on
 JUMP = 2.0               # m: camera only: a gap that is so far from what the lead's speed explains is another car, also when it glides there in some ticks
 JUMP_S = 0.5             # s: over this time a slow error between gap and speed is forgiven
+LOST_S = 0.2             # s: camera only: a shorter gap is camera noise (for the log; the gate itself does not wait)
 SIDE_JUMP = 1.0          # m: camera only: the same for a step to the side from one tick to the next
 STILL_S = 4.0            # s: camera only: if we still stand after so long, or the lead is over ARM_MAX_GAP, it is too late to start: the light may have changed
 REARM_V = 3.0            # m/s: the ego got going properly -> a new context
@@ -78,6 +79,11 @@ class StopGoHandoff:
     self._stand_s = 0.0        # camera only: s that the present lead has stood near us in this stop
     self._d_exp = math.nan     # the gap that we expect from its speed
     self._y_last = math.nan
+    self._vl = math.nan
+    self._lost_s = 0.0
+    self.lead_lost = False     # camera only, for the log: no usable lead in our lane for LOST_S ...
+    self.jumped = False        # ... or in this tick another car took its place
+    self.gap_off = 0.0         # m: the gap minus what the lead's speed explains, in this tick
     self._still_s = 0.0        # camera only: s that we stand in the present hand-off
 
   def _clear(self):
@@ -129,19 +135,31 @@ class StopGoHandoff:
     self._clear()
 
   def _stood(self, v_ego, lead, dt) -> bool:
-    """Is this the lead that we stood behind in this stop? A lost lead, one beside our lane, a jump of the gap or our own start begins it again."""
+    """Is this the lead that we stood behind in this stop? A lost lead, one beside our lane, a jump of the gap or our own start begins it again.
+    lead_lost and jumped are for WouldStart."""
     d = vl = y = mp = math.nan
     if lead is not None and bool(getattr(lead, "status", False)):
       d, vl, y, mp = (float(getattr(lead, k, math.nan)) for k in ("dRel", "vLead", "yRel", "modelProb"))
     if not all(map(math.isfinite, (d, vl, y))) or abs(y) > MAX_YREL or not mp >= MIN_MODEL_PROB:
-      self._forget()
+      self._lost_s += dt
+      self._stand_s = 0.0
+      self._d_exp += (self._vl - v_ego) * dt   # over a short gap we still know where our lead must be
+      self.jumped, self.gap_off = False, 0.0
+      if self._lost_s >= LOST_S - 1e-6:
+        self._forget()
+        self.lead_lost = True
       return False
+    self._lost_s, self._vl, self.lead_lost = 0.0, vl, False
     if not math.isfinite(self._d_exp):
       self._d_exp = d
     self._d_exp += (vl - v_ego) * dt
-    if abs(d - self._d_exp) > JUMP or abs(y - self._y_last) > SIDE_JUMP or (v_ego >= START_V and not self.active):
-      self._forget()
+    self.gap_off = d - self._d_exp
+    self.jumped = abs(self.gap_off) > JUMP or abs(y - self._y_last) > SIDE_JUMP
+    if self.jumped:
+      self._stand_s = 0.0
       self._d_exp = d
+    elif v_ego >= START_V and not self.active:
+      self._stand_s = 0.0
     elif vl < OPEN_V and d <= NEAR_GAP and v_ego < START_V:
       self._stand_s += dt
     self._d_exp += (d - self._d_exp) * dt / JUMP_S
@@ -151,6 +169,8 @@ class StopGoHandoff:
   def _forget(self):
     self._stand_s = 0.0
     self._d_exp = self._y_last = math.nan
+    self.lead_lost = self.jumped = False
+    self.gap_off = 0.0
 
   def _track(self, v_ego, lead, radar_expected, driver_gas, dt):
     """Context tracking that runs every tick: what makes a NEW hand-off legitimate after one was used. A real queue (the lead itself stops),
@@ -250,53 +270,48 @@ class WouldStart:
   the would-start; None = did not happen."""
   WATCH_S = 6.0            # how long the lead is watched after the would-start
   MAX_S = 60.0             # the record is written now at the latest, also if the driver still waits
-  LOST_S = 0.2             # shorter gaps are camera noise
 
   def __init__(self):
     self.last: dict | None = None    # the last complete record
     self._rec: dict | None = None
-    self._age = self._free_s = 0.0   # _free_s: since when the model has not said stop
+    self._age = self._free_s = 0.0   # _free_s: since when the model has not said stop, below 0.3 m/s
     self._was = False
-    self._bad_s: dict = {}
-    self._d = self._y = math.nan
 
-  def step(self, on: bool, why: str, v_ego: float, lead, model_stop: bool, gas: bool, wall: float, dt: float):
+  def step(self, on: bool, why: str, v_ego: float, lead, lost: bool, jumped: bool, gap_off: float,
+           model_stop: bool, gas: bool, wall: float, mono: float, dt: float):
     begins, self._was = on and not self._was, on
-    self._free_s = 0.0 if model_stop else self._free_s + dt
-    d = vl = y = math.nan
-    if lead is not None and bool(getattr(lead, "status", False)):
-      d, vl, y = (float(getattr(lead, k, math.nan)) for k in ("dRel", "vLead", "yRel"))
-    num = lambda x: round(x, 2) if math.isfinite(x) else None  # noqa: E731
-    r = self._rec
-    if r is None:
-      if not begins:
-        return
-      r = self._rec = {"start": round(wall, 2), "gap": num(d), "vLead": num(vl), "yRel": num(y), "release": None if model_stop else round(-self._free_s, 2),
-                       "gas": None, "rolls": None, "ended": None, "endWhy": None, "lost": None, "offLane": None, "jump": None}
-      self._age, self._bad_s = 0.0, {"lost": 0.0, "offLane": 0.0}
-    else:
+    rolls = v_ego >= E2E_BRAKE_V
+    goes = not model_stop and not rolls   # above that speed the model has no stop flag
+    free_s, self._free_s = self._free_s, self._free_s + dt if goes else 0.0
+    if begins:
+      if self._rec is not None:
+        self._close("next", mono)
+      num = lambda k: round(x, 2) if math.isfinite(x := float(getattr(lead, k, math.nan))) else None  # noqa: E731
+      self._rec = {"start": round(wall, 2), "gap": num("dRel"), "vLead": num("vLead"), "yRel": num("yRel"), "release": 0.0 - round(free_s, 2) if goes else None,
+                   "gas": None, "rolls": None, "ended": None, "endWhy": None, "lost": None, "jump": None,
+                   "offBy": 0.0, "offTo": None}
+      self._age = 0.0
+    elif self._rec is not None:
       self._age += dt
-    now = round(self._age, 2)
-
-    def first(key, happened):
+    else:
+      return
+    r, now = self._rec, round(self._age, 2)
+    watch = self._age <= self.WATCH_S
+    for key, happened in (("gas", gas), ("rolls", rolls), ("release", goes and r["rolls"] is None), ("ended", not on), ("lost", lost and watch),
+                          ("jump", jumped and watch)):
       if r[key] is None and happened:
         r[key] = now
-    first("gas", gas)
-    first("rolls", v_ego >= E2E_BRAKE_V)
-    if r["rolls"] is None:   # above that speed the model has no stop flag
-      first("release", not model_stop)
-    if r["ended"] is None and not on:
-      r["ended"], r["endWhy"] = now, why
-    if self._age <= self.WATCH_S:
-      for key, bad in (("lost", not math.isfinite(d)), ("offLane", abs(y) > MAX_YREL)):
-        self._bad_s[key] = self._bad_s[key] + dt if bad else 0.0
-        first(key, self._bad_s[key] >= self.LOST_S - 1e-6)
-      first("jump", abs(d - self._d - (vl - v_ego) * dt) > JUMP or abs(y - self._y) > SIDE_JUMP)   # NaN is no jump
-      if math.isfinite(d):
-        self._d, self._y = d, y
-    if self._age >= self.WATCH_S and (r["gas"] is not None or r["rolls"] is not None) or self._age >= self.MAX_S:
-      self.last, self._rec = r, None
-      self._d = self._y = math.nan
+        if key == "ended":
+          r["endWhy"] = why
+    if watch and abs(gap_off) > abs(r["offBy"]):
+      r["offBy"], r["offTo"] = round(gap_off, 2), round(float(lead.dRel), 2)
+    if self._age >= self.MAX_S:
+      self._close("60 s", mono)
+    elif self._age >= self.WATCH_S and (r["gas"] is not None or r["rolls"] is not None):
+      self._close("done", mono)
+
+  def _close(self, why: str, mono: float):
+    self.last, self._rec = self._rec | {"closed": why, "mono": round(mono, 1)}, None   # mono: ces_pnw drops an old one
 
 
 def combine_stop_plan(experimental: bool, handoff: bool, a_e2e: float, stop_e2e: bool, a_mpc: float, stop_mpc: bool):

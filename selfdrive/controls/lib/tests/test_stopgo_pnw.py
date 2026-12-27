@@ -802,46 +802,81 @@ def test_a_car_with_a_radar_has_none_of_this():
 # ---------------------------------------------------------------- the Lightning: log only
 
 def _watch(rows, dt=DT):
-  """rows: (seconds, dict of what is different from now on). -> the finished records."""
-  w, now, out = sg.WouldStart(), dict(on=False, why="arming", v_ego=0.0, d=9.0, vl=1.0, y=0.1, model_stop=True, gas=False, status=True), []
+  """rows: (seconds, dict of what is different from now on). The lead goes through the real gate, `on` is scripted. -> the finished records."""
+  w, g, now, out = sg.WouldStart(), sg.StopGoHandoff(), dict(on=False, why="arming", v_ego=0.0, d=9.0, vl=1.0, y=0.1, mp=0.9, model_stop=True, gas=False,
+                                                         status=True), []
   for secs, change in rows:
     now |= change
     for _ in range(round(secs / dt)):
       now["d"] += (now["vl"] - now["v_ego"]) * dt
-      last = w.last
-      w.step(now["on"], now["why"], now["v_ego"], lead(d=now["d"], vl=now["vl"], y=now["y"], radar=False, status=now["status"]), now["model_stop"],
-             now["gas"], 1000.0, dt)
+      last, ld = w.last, lead(d=now["d"], vl=now["vl"], y=now["y"], mp=now["mp"], radar=False, status=now["status"])
+      g.update(**kw(lead=ld, radar_expected=False, v_ego=now["v_ego"]))
+      w.step(now["on"], now["why"], now["v_ego"], ld, g.lead_lost, g.jumped, g.gap_off, now["model_stop"], now["gas"], 1000.0, 77.0, dt)
       if w.last is not last:
         out.append(w.last)
   return out
 
 
+START = [(2.0, {}), (1.0, dict(on=True, why="handoff"))]
+GAS = (9.0, dict(gas=True))
+
+
 def test_would_start_writes_one_record_a_stop():
-  start = [(2.0, {}), (1.0, dict(on=True, why="handoff"))]
-  r, = _watch(start + [(1.0, dict(model_stop=False)), (0.5, dict(gas=True)), (9.0, dict(v_ego=0.5, on=False, why="inactive"))])
+  r, = _watch(START + [(1.0, dict(model_stop=False)), (0.5, dict(gas=True)), (9.0, dict(v_ego=0.5, on=False, why="inactive"))])
+  assert r.pop("offTo") > 11
   assert r == {"start": 1000.0, "gap": 11.05, "vLead": 1.0, "yRel": 0.1, "release": 1.0, "gas": 2.0, "rolls": 2.5, "ended": 2.5, "endWhy": "inactive",
-               "lost": None, "offLane": None, "jump": None}
-  assert _watch(start + [(20.0, {})]) == [], "the driver still waits"
-  r, = _watch(start + [(100.0, {})])
-  assert r["gas"] is r["rolls"] is r["release"] is None, "written after 60 s"
-  r, = _watch([(2.0, {}), (0.5, dict(model_stop=False)), (1.0, dict(on=True)), (9.0, dict(gas=True))])
-  assert r["release"] == -0.55, "the model released before"
-  assert _watch(start + [(1.0, dict(gas=True)), (9.0, dict(v_ego=1.0, model_stop=False))])[0]["release"] is None, "over 0.3 m/s it has no stop flag"
+               "lost": None, "jump": None, "offBy": 0.0, "closed": "done", "mono": 77.0}
+  assert _watch(START + [(20.0, {})]) == [], "the driver still waits"
+  r, = _watch(START + [(100.0, {})])
+  assert r["gas"] is r["rolls"] is r["release"] is None and r["closed"] == "60 s"
   assert _watch([(9.0, {})]) == []
 
 
-@pytest.mark.parametrize("key,bad", [("lost", dict(status=False)), ("offLane", dict(y=1.6)), ("offLane", dict(y=-1.6)), ("jump", dict(d=20.0)),
-                                     ("jump", dict(y=1.2))])
+@pytest.mark.parametrize("rows,release", [
+  ([(2.0, {}), (0.5, dict(model_stop=False)), (1.0, dict(on=True)), GAS], -0.5),
+  ([(2.0, {}), (1.0, dict(on=True, model_stop=False)), GAS], 0.0),
+  (START + [(1.0, dict(gas=True)), (9.0, dict(v_ego=1.0, model_stop=False))], None),
+  ([(2.0, {}), (0.5, dict(v_ego=0.35, model_stop=False)), (1.0, dict(on=True)), GAS], None),
+  ([(2.0, {}), (0.5, dict(v_ego=0.35, model_stop=False)), (1.0, dict(on=True, v_ego=0.2)), GAS], 0.0),
+])
+def test_would_start_release_only_counts_below_0_3(rows, release):
+  r, = _watch(rows)
+  assert r["release"] == release and not str(r["release"]).startswith("-0.0")
+
+
+def test_would_start_keeps_the_biggest_step_of_the_gap():
+  """Beyond 20 m the camera's gap of a real lead is often 2 to 4 m off: `jump` alone cannot tell that from another car."""
+  r, = _watch(START + [(0.5, dict(d=15.0)), (0.5, dict(d=40.0)), (0.5, dict(d=43.0)), GAS])
+  assert r["jump"] == 1.0 and r["offBy"] == pytest.approx(24.5, abs=0.3) and r["offTo"] == 40.05
+  r, = _watch(START + [(6.0, {}), (1.0, dict(d=60.0)), (0.1, dict(gas=True))])
+  assert r["offBy"] == 0.0, "only 6 s"
+
+
+def test_a_second_would_start_closes_the_first():
+  first, second = _watch(START + [(1.0, dict(on=False, why="inactive")), (3.0, dict(on=True)), GAS])
+  assert (first["closed"], first["ended"], first["gas"]) == ("next", 1.0, None) and (second["closed"], second["gas"]) == ("done", 3.0)
+
+
+@pytest.mark.parametrize("key,bad", [
+  ("lost", [(2.0, dict(status=False))]), ("lost", [(2.0, dict(y=1.6))]), ("lost", [(2.0, dict(y=-1.6))]), ("lost", [(2.0, dict(mp=0.1))]),
+  ("lost", [(0.1, dict(y=2.0)), (0.1, dict(status=False)), (0.1, dict(status=True, y=0.1, mp=0.1))]),
+  ("jump", [(2.0, dict(d=20.0))]), ("jump", [(2.0, dict(y=1.2))]),
+  ("jump", [(DT, dict(d=d)) for d in (13.5, 15.0, 16.5, 18.0)]),
+  ("jump", [(0.15, dict(status=False)), (2.0, dict(status=True, d=20.0))]),
+])
 def test_would_start_sees_a_false_start(key, bad):
-  start = [(2.0, {}), (1.0, dict(on=True, why="handoff"))]
-  r, = _watch(start + [(2.0, bad), (9.0, dict(gas=True))])
-  assert r[key] is not None and 0.99 < r[key] < 1.21
-  r, = _watch(start + [(6.0, {}), (2.0, bad), (0.1, dict(gas=True))])
-  assert r[key] is None, "only 6 s"
-  if key != "jump":
-    good = dict(status=True, y=0.1)
-    r, = _watch(start + [(0.1, bad), (9.0, good | dict(gas=True))])
-    assert r[key] is None, "a short gap is noise"
+  r, = _watch(START + bad + [GAS])
+  assert r[key] is not None and 0.99 < r[key] < 1.26 and r["lost" if key == "jump" else "jump"] is None
+  r, = _watch(START + [(6.0, {})] + bad + [(0.1, dict(gas=True))])
+  assert r["lost"] is r["jump"] is None, "only 6 s"
+
+
+@pytest.mark.parametrize("v_ego", [0.0, 2.0])
+def test_would_start_a_short_gap_is_no_false_start(v_ego):
+  """The lead is 0.15 s away and comes back where its speed puts it, also when it is fast and when the truck rolls."""
+  gone, back = (0.15, dict(status=False)), (1.0, dict(status=True))
+  r, = _watch(START + [(1.0, dict(vl=14.0, v_ego=v_ego, on=v_ego == 0.0))] + [gone, back] * 4 + [GAS])
+  assert r["lost"] is r["jump"] is None
 
 
 def test_the_truck_never_says_that_it_handed_off(lp):

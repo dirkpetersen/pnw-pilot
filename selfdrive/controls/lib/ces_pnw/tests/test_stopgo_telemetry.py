@@ -6,7 +6,10 @@ ends: _read_map ingests exactly STOPGO_TELE_KEYS, and the real _event_record car
 import inspect
 import json
 import logging
+import time
 from collections import deque
+
+import pytest
 
 from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw as m
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields import _record
@@ -36,6 +39,7 @@ def _read_map(blob):
   g._toggles = {"curves": True}
   g._vtsc_tele = {}
   g._bearing_hist = deque(maxlen=8)
+  g._would_start_line = lambda would: None
   cls._read_map.__get__(g)()
   return g
 
@@ -47,21 +51,46 @@ def test_read_map_ingests_exactly_the_listed_keys():
   assert g._stopgo_tele["mpcA"] == 0.55 and g._stopgo_tele["stopHand"] is True and g._stopgo_tele["stopHandWhy"] == "handoff"
 
 
+def _would(*records, tele=True):
+  """Each record read twice in a row. -> the wouldStart lines, the error log. The tick fields must live on."""
+  cls = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_read_map"))
+  g, lines, errors = _read_map(None), [], []
+  g._would_start, g._append_event, g._car = None, lines.append, "truck"
+  g._would_start_line = cls._would_start_line.__get__(g)
+  with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(m.cloudlog, "error", errors.append)
+    for r in records:
+      for _ in range(2):
+        g.mem_params = _Mem(json.dumps(BLOB | {"wouldStart": r}))
+        cls._read_map.__get__(g)()
+        assert set(g._stopgo_tele) == set(m.STOPGO_TELE_KEYS) and g._stopgo_tele["mpcA"] == 0.55
+  return [x for x in lines if x["ev"] == "wouldStart"], [e for e in errors if "wouldStart" in e]
+
+
+def _rec(start=1.79e9, age=1.0):
+  return {"start": start, "gap": 9.1, "gas": 0.8, "rolls": None, "mono": time.monotonic() - age}
+
+
 def test_the_trucks_would_start_becomes_one_line():
-  would = {"start": 1.5, "gap": 9.1, "gas": 0.8, "rolls": None}
-  g = _read_map(json.dumps(BLOB | {"wouldStart": would}))
-  assert not any("would" in k.lower() for k in g._stopgo_tele), "not in every tick record"
-  lines = []
-  g._would_start, g._append_event = None, lines.append
-  read = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_read_map"))._read_map.__get__(g)
-  g.mem_params = _Mem(BLOB | {"wouldStart": None})
-  read()
-  for start in (1.5, 1.5, 1.5, 99.0, 99.0):
-    g.mem_params = _Mem(json.dumps(BLOB | {"wouldStart": would | {"start": start}}))
-    read()
-  lines = [x for x in lines if x["ev"] == "wouldStart"]
-  assert [(x["ev"], x["start"], x["gap"], x["rolls"]) for x in lines] == [("wouldStart", 1.5, 9.1, None), ("wouldStart", 99.0, 9.1, None)]
-  assert not {"lat", "lon"} & set(lines[0])
+  assert "wouldStart" not in m.STOPGO_TELE_KEYS, "not in every tick record"
+  lines, errors = _would(None, _rec(), None, _rec(1.79e9 + 60), None)
+  assert [(x["start"], x["gap"], x["rolls"], x["car"]) for x in lines] == [(1.79e9, 9.1, None, "truck"), (1.79e9 + 60, 9.1, None, "truck")]
+  assert not {"lat", "lon", "clockBad"} & set(lines[0]) and not errors
+
+
+def test_a_would_start_of_the_drive_before_is_not_written_again():
+  assert _would(_rec(age=m.WOULD_START_FRESH_S + 1), _rec(age=-5.0)) == ([], [])
+
+
+def test_a_would_start_before_the_clock_is_set_says_so():
+  (line,), _ = _would(_rec(start=1000.0))
+  assert line["clockBad"] is True
+
+
+@pytest.mark.parametrize("bad", [5, "x", [1], {}, {"mono": "x"}])
+def test_a_broken_would_start_is_logged_once_and_the_rest_lives_on(bad):
+  lines, errors = _would(bad, _rec())
+  assert len(lines) == 1 and len(errors) == 1
 
 
 def test_absent_blob_is_null_telemetry_not_an_error(caplog):
