@@ -201,3 +201,18 @@ def test_a_quiet_reload_still_logs_a_rejected_config(cfg, log):
   t = tesla()
   _reload_quiet(t, cfg, {"tesla": {"stop_go_handoff": "flase"}}, t._tesla_cfg_poll + 1.0)
   assert any("NOT applied" in e for e in log.at("error"))
+
+
+def test_the_switch_of_the_truck_is_read_again_while_it_stays_on(cfg, log):
+  """Parked and charging, openpilot never restarts."""
+  cfg(None)
+  t = truck()
+  now = t._tesla_cfg_poll
+  for n, (doc, on) in enumerate((({"lightning": {"stop_go_handoff": False}}, False), ({"lightning": {}}, True), ("not json", False),
+                                 ({"lightning": {"stop_go_handoff": True, "launch_accel": .3}}, True)), 1):
+    _reload(t, cfg, doc, now + 10. * n)
+    assert t.stop_go_handoff is on, doc
+  assert t.gentle_launch_accel(0.) == .6, "the rest of the section still waits for a start"
+  stock = truck(op_long=False)
+  _reload(stock, cfg, {"lightning": {"stop_go_handoff": True}}, stock._tesla_cfg_poll + 10.)
+  assert stock.stop_go_handoff is False

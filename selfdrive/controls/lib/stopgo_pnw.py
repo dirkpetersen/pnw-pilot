@@ -18,6 +18,11 @@ the launch accel). It is deliberately narrow:
     the ego above REARM_V, or the driver's gas. A lost lead or a dRel step is NOT one: radar noise on the SAME moving lead does both.
     Otherwise a lead that keeps moving away while the e2e model is
     RIGHT to hold (a red light the lead runs, a pedestrian) would be answered with a lunge every few seconds.
+Without a radar (the Lightning, stopgotruck2pnw 2026-12-26) the camera alone decides, so it is narrower still (the Raven does none of this):
+  * only the lead that we stood behind can start us: it stood within NEAR_GAP for STAND_S with no jump of the gap, and it leaves at most to
+    ARM_MAX_GAP. A car on the far side of the crossing, cross traffic or a drift of the distance is not enough;
+  * the e2e model's braking (accel < -0.3) counts at 0 m/s too;
+  * the lead's own stop is no new context: vision noise or cross traffic near 0 m/s looks the same.
 With NO lead (red light, stop sign, crosswalk) the gate is False on every tick: the e2e stop stays authoritative.
 
 Pure logic, no I/O except cloudlog.event on a change.
@@ -46,6 +51,11 @@ E2E_BRAKE_A = -0.3       # m/s^2: ... so an e2e accel below this while moving me
 QUEUE_V = 0.3            # m/s: the lead itself at (near) standstill ...
 QUEUE_S = 0.5            # s: ... for this long (continuously) is a real queue stop -> a new context
                          # (with REARM_V and the driver's gas, the ONLY ones: a lost lead / a dRel jump is radar noise)
+NEAR_GAP = 12.0          # m: camera only: the lead stood at most this far ahead ...
+STAND_S = 1.0            # s: ... for this long in this stop, slower than OPEN_V
+ARM_MAX_GAP = 20.0       # m: camera only: and it is at most this far ahead when we start
+MOVE_V = 0.1             # m/s: camera only: MAX_HANDOFF_S counts from here on
+JUMP = 2.0               # m: camera only: such a step of the gap from one tick to the next is another car
 REARM_V = 3.0            # m/s: the ego got going properly -> a new context
 ACCEL_CAP = 0.8          # m/s^2: launch accel ceiling while the bypass is active (the Tesla has no gentle_launch_accel: +inf there)
 
@@ -61,6 +71,8 @@ class StopGoHandoff:
     self._dur = 0.0            # s the current hand-off has lasted
     self._used = False         # a hand-off already happened in this stop context: no second until _track says the context changed
     self._stop_s = 0.0
+    self._stand_s = 0.0        # camera only: s that the present lead has stood near us in this stop
+    self._d_last = math.nan
 
   def _clear(self):
     self._t_open = 0.0
@@ -110,7 +122,19 @@ class StopGoHandoff:
     self.active = False
     self._clear()
 
-  def _track(self, v_ego, lead, driver_gas, dt):
+  def _stood(self, v_ego, lead, dt) -> bool:
+    """Is this the lead that we stood behind in this stop? A lost lead, a jump of the gap or our own start begins it again."""
+    d = vl = math.nan
+    if lead is not None and bool(getattr(lead, "status", False)):
+      d, vl = float(getattr(lead, "dRel", math.nan)), float(getattr(lead, "vLead", math.nan))
+    if not (math.isfinite(d) and math.isfinite(vl)) or abs(d - self._d_last) > JUMP or (v_ego >= START_V and not self.active):
+      self._stand_s = 0.0
+    elif vl < OPEN_V and d <= NEAR_GAP and v_ego < START_V:
+      self._stand_s += dt
+    self._d_last = d
+    return self._stand_s >= STAND_S
+
+  def _track(self, v_ego, lead, radar_expected, driver_gas, dt):
     """Context tracking that runs every tick: what makes a NEW hand-off legitimate after one was used. A real queue (the lead itself stops),
     the ego leaving the stop (> REARM_V) or the driver's gas. Anything else -- the e2e braking us back down while
     the lead is still moving away -- is the e2e model being RIGHT, and must not be answered with another lunge."""
@@ -123,7 +147,7 @@ class StopGoHandoff:
       self._stop_s = 0.0      # no usable lead this tick: NOT a new context (radar glitches / dropouts of the SAME moving lead are ordinary)
     elif vl < QUEUE_V:
       self._stop_s += dt
-      if self._stop_s >= QUEUE_S:
+      if self._stop_s >= QUEUE_S and radar_expected:
         self._used = False
     else:
       self._stop_s = 0.0
@@ -139,23 +163,29 @@ class StopGoHandoff:
       self._end()
       self._used = False      # op-long off / driver took over: a new engagement is a new context
       return "inactive"
-    self._track(v_ego, lead, bool(driver_gas), dt)
+    self._track(v_ego, lead, radar_expected, bool(driver_gas), dt)
+    stood = radar_expected or self._stood(v_ego, lead, dt)
     if not experimental:
       self._end()
       return "chill"
     if v_ego >= RELEASE_V or driver_braking or force_decel:
       self._end()
       return "inactive"
-    if v_ego > E2E_BRAKE_V and float(e2e_accel) < E2E_BRAKE_A:   # the e2e model slows the car through its accel above 0.3 m/s, not through shouldStop
+    # above 0.3 m/s the e2e model slows the car through its accel, not through shouldStop
+    if (v_ego > E2E_BRAKE_V or not radar_expected) and float(e2e_accel) < E2E_BRAKE_A:
       self._end()
       return "e2eBraking"
     bad = self._lead_ok(lead, radar_expected, dt)
     if bad is not None:
       self._end()
       return bad
+    if not stood:
+      self._end()
+      return "notOurLead"
     d, vl = float(lead.dRel), float(lead.vLead)
     if self.active:   # sustain: only the lead matters now (v_ego < RELEASE_V is checked above)
-      self._dur += dt
+      if radar_expected or v_ego > MOVE_V:   # the truck stands for seconds until its brake is free: the cap is for the way it rolls
+        self._dur += dt
       if self._dur >= MAX_HANDOFF_S:
         self._end()
         return "timeCap"
@@ -179,7 +209,7 @@ class StopGoHandoff:
         self._d_max = d
       self._t_open += dt
       self._d_max = max(self._d_max, d)
-      if self._t_open >= OPEN_S and d >= MIN_GAP and d - self._d_ref >= MIN_GAIN:
+      if self._t_open >= OPEN_S and d >= MIN_GAP and d - self._d_ref >= MIN_GAIN and (radar_expected or d <= ARM_MAX_GAP):
         self.active = True
         self._dur = 0.0
         return "handoff"

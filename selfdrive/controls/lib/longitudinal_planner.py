@@ -195,9 +195,11 @@ class LongitudinalPlanner:
     try:
       # the planner's own PnwVehicle is a different instance from VTSC's: it needs its own (throttled, never-raising) curve.json reload for the switch
       self.veh.refresh_curve_brain_cfg(log_event=False)
+      radar = not self.CP.radarUnavailable
+      lead_usable = sm.alive['radarState'] and (radar or sm.valid['radarState'])   # camera only: a frozen model frame is no lead
       return self.stopgo.update(
         enabled=self.veh.stop_go_handoff and self.CP.openpilotLongitudinalControl, active=not reset_state, v_ego=v_ego,
-        lead=sm['radarState'].leadOne if sm.alive['radarState'] else None, radar_expected=not self.CP.radarUnavailable,
+        lead=sm['radarState'].leadOne if lead_usable else None, radar_expected=radar,
         driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
         driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
     except Exception:

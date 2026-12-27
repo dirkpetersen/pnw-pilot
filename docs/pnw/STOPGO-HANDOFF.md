@@ -21,7 +21,7 @@ This feature covers the remaining case: op-long ON, stopped, lead gone.
 While stopped, the stop decision is handed to the lead-aware MPC when ALL hold:
 
 - the lead is in lane and vision-confirmed, and radar-backed when the car has a radar for openpilot. The Lightning has none
-  (`radarUnavailable`), so there the camera alone is enough;
+  (`radarUnavailable`), so there the camera alone is enough, with the extra rules below;
 - the lead is pulling away: at least 8 m away and opened at least 1 m over 1 s.
 
 Limits while handed off: acceleration cap 0.8 m/s^2 (Lightning: 0.6 m/s^2 at a standstill, its gentle launch); ONE handoff per stop; at most 5 s.
@@ -32,6 +32,18 @@ It re-arms only after the lead has stopped for 0.5 s, ego is above 3 m/s, the dr
 switch goes off. Radar glitches ("lead lost", distance jumps) deliberately do NOT re-arm it: in a closed-loop sim they
 caused repeated lunges when the model was right to hold.
 
+### Extra rules without a radar (the Lightning)
+
+- Only the lead that the truck stood behind can start it: it stood at most 12 m ahead for 1 s in this stop, it was never lost since then, and
+  the gap never jumped more than 2 m from one tick to the next (another car). It is at most 20 m ahead when the handoff starts.
+- An e2e accel below -0.3 blocks and ends the handoff at a standstill too.
+- The lead's own stop does not re-arm it: vision noise and cross traffic look the same. So in a queue the second start without a drive over
+  3 m/s in between needs the driver's gas.
+- The 5 s count only while the truck moves (over 0.1 m/s), because its brake takes some time to release.
+- An invalid `radarState` (a frozen model frame) is no lead.
+
+A lead that leaves the lane at a red light (right turn on red) can still start the truck, as on the Tesla. The handoff ends when the lead is off-lane or lost.
+
 ## Telemetry
 
 New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `lAct`, `e2eStop`, `mpcA`, `mpcStop`,
@@ -40,7 +52,7 @@ New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `l
 ## Kill switch
 
 `curve.json`, key `tesla.stop_go_handoff` (default ON). Set `false` to restore the previous behaviour.
-Lightning: key `lightning.stop_go_handoff`, same rules, but it is read only when openpilot starts.
+Lightning: key `lightning.stop_go_handoff`, read again within about 1 s when the file changes. A file that cannot be used means OFF.
 There is no on-screen toggle yet (open owner question).
 
 ## Known behaviour change

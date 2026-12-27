@@ -1112,7 +1112,8 @@ class PnwVehicle:
     # read the tunable ramp ONCE at construction (defensive; defaults when absent = the intended ramp)
     self._curve_cfg = _load_curve_config()
     # stopgotruck2pnw: the model held the truck while the lead drove off (2026-12-26). See stop_go_handoff.
-    self._truck_stop_go: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long and self._curve_cfg["stop_go"]
+    self._truck_long: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
+    self._truck_stop_go: bool = self._truck_long and self._curve_cfg["stop_go"]
 
     # curvebrain2pnw 1/8: VTSC on this car may consume the shared curve brain (design s5; nothing does yet). The Raven
     # HW3 only: its lateral target was measured on this car (design s5.4), and curve.json's "tesla" section is read
@@ -1121,7 +1122,7 @@ class PnwVehicle:
     # ovrcar2pnw: the platform key this car's per-curve overrides are filed under (curve_brain.Overrides), or None = this car
     # never reads /data/pnw/curve_overrides.json (owner 2026-09-29: only the Tesla and the Lightning use it).
     self.curve_override_platform: str | None = fp if fp in CURVE_OVERRIDE_PLATFORMS else None
-    self._tesla_cfg_sig = _curve_file_sig() if self.curve_brain_vtsc else None   # curvebrain2b2pnw: hot-reload state
+    self._tesla_cfg_sig = _curve_file_sig() if self.curve_brain_vtsc or self._truck_long else None   # curvebrain2b2pnw: hot-reload state
     self._tesla_curve_cfg = _load_tesla_curve_config() if self.curve_brain_vtsc else None
     self._tesla_cfg_good = bool(self.curve_brain_vtsc and _tesla_cfg_is_honored(self._tesla_curve_cfg))
     if self.curve_brain_vtsc:
@@ -1376,12 +1377,13 @@ class PnwVehicle:
     """curvebrain2b2pnw: hot-reload curve.json's "tesla" section (the owner's kill switch: {"tesla": {"curve_brain":
     "shadow"}} or "off" takes effect within CURVE_CFG_POLL_S plus the caller's own cadence, no restart). One os.stat
     per poll; the file is re-parsed only when its (mtime, size) changed. Returns True when the live config changed.
-    Never raises. A no-op on a car without the capability.
+    Never raises. On the Lightning with op-long only stop_go_handoff is read again (parked and charging, openpilot never restarts);
+    there a file that cannot be used means OFF, as at the start. A no-op on every other car.
 
     A file that is now unreadable, malformed, not an object, or holds a key that cannot be honoured is NOT applied:
     the last config is kept and it is a cloudlog.error -- a typo typed mid-drive must not silently swap "shadow" for
     the acting default. A file that is simply GONE reverts to the documented default (acting), and says so."""
-    if not self.curve_brain_vtsc:
+    if not self.curve_brain_vtsc and not self._truck_long:
       return False
     now = time.monotonic() if now is None else now
     if now - self._tesla_cfg_poll < CURVE_CFG_POLL_S:
@@ -1392,6 +1394,10 @@ class PnwVehicle:
       if sig == self._tesla_cfg_sig:
         return False
       self._tesla_cfg_sig = sig
+      if self._truck_long:
+        was, self._truck_stop_go = self._truck_stop_go, _load_curve_config()["stop_go"]
+        cloudlog.event("stop_go_switch_reload", on=self._truck_stop_go, was=was, file="absent" if sig is None else "present")
+        return self._truck_stop_go != was
       old = self._tesla_curve_cfg
       new = _load_tesla_curve_config()
       if not _tesla_cfg_is_honored(new) and self._tesla_cfg_good:
