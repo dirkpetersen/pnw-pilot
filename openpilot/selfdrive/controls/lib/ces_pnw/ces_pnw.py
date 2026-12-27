@@ -5117,6 +5117,7 @@ class CESController:
       vt = self.mem_params.get("VTSCStatus", return_default=True)
       if isinstance(vt, (bytes, str)):
         vt = json.loads(vt)
+      vt = {} if vt is None else vt   # not published yet (plannerd not running) is normal, not a failure
       self._vtsc_cap = round(float(vt["cap"]), 1) if vt.get("engaged") else None
       self._vtsc_state = vt.get("state")
       # vtsctele2pnw: penalty components VTSC actually applied this cycle (Lightning hump penalty
@@ -5133,8 +5134,7 @@ class CESController:
       # waysel2pnw: apexCurvature/apexDist/vCurveSafe are the FINAL post-fold values that actually set
       # the cap -- they were already being published here and discarded by this very list, so the cap's
       # own curvature had to be back-computed from the cap. curveWin/rsnMap/rsnVis say which source won.
-      for k in VTSC_TELE_KEYS:
-        self._vtsc_tele[k] = vt.get(k)
+      self._vtsc_tele = {k: vt.get(k) for k in VTSC_TELE_KEYS} if vt else {}
     except Exception:
       note_fail("ces_pnw", "VTSCStatus")
       self._vtsc_cap = self._vtsc_state = None
@@ -5153,7 +5153,7 @@ class CESController:
       # missing ones evaporate in /dev/shm -- the exact trap satele2pnw's own commit message named,
       # and it had already caught vCruise + polKey (published, never picked up, while
       # params_keys.h advertised polKey as reaching ces_events).
-      self._sa_tele = {"sa" + k[0].upper() + k[1:]: st.get(k) for k in SA_TELE_KEYS}
+      self._sa_tele = {"sa" + k[0].upper() + k[1:]: st.get(k) for k in SA_TELE_KEYS} if st is not None else {}   # None: not published yet
     except Exception:
       note_fail("ces_pnw", "SpeedAdjustStatus")
       self._sa_tele = {}
