@@ -121,7 +121,7 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read once a second, w
 | grey outline | no computer, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
 | orange outline, steady | something is wrong: port protection ("unplug it"), the start lock says no (ADB, a USB panda), `jetlinkd` is dead, Jetlink does not load, a computer is there but the link failed, no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
-| green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 answers (15 s): steady orange | nothing |
+| green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
 | green outline, steady | the answers are in time. Also while the big model is not used: the two models differ, a lane change, the first 10 s after a drop, or it only steers | nothing |
 | green, filled | the big model drives. Never blinks, also with a slow computer | |
 
@@ -137,7 +137,9 @@ It also works with `JetlinkDrive` OFF. The Status line then says, for example, "
 
 Without a heartbeat (`pnw_jetlink_shadow`) the mark asks the start lock and Jetlink's own `status()`. Only the known loading stages (`LOADS`) are green; any other is orange. With `JetlinkDrive` ON
 no green and no blinking without the word of a living modeld (`pnw_jetlink_refused`). One exception: the file is not there at all (first drive after a restart of the comma) while the computer loads. In a later drive the file of
-the last modeld is still there, so the mark is steady orange until the new modeld has started. modeld gives no hint for the mark alone. After "gave up: too many changes" the mark is steady orange for the
+the last modeld is still there, so the mark is steady orange until the new modeld has started. modeld gives no hint for the mark alone.
+The computer may be plugged in long after the start: a try with an empty port (CC pin) is no failure, so the mark is grey, then green, and `jetlink_shadowd` ends its pause (up to 60 s) within about 1 s
+of the plug, but not sooner than 5 s after its last try. A try that fails with something in the port stays steady orange. After "gave up: too many changes" the mark is steady orange for the
 10 minutes of the pause when the computer is fast again.
 
 While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert. The same when a full CES box at a stop would come up

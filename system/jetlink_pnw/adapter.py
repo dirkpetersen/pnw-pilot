@@ -45,6 +45,7 @@ LATE, OLD_FRAME, TOO_MANY_HELD = "no answer in time", "answer to a frame too lon
 NOT_FULL, GAVE_UP = "its history is not full", "gave up: too many changes"
 TOO_FAR = "too far from the small model"
 SLOW_FAR = "too far from the small model at low speed"   # under RAIL_SPEED, often a stop, where the two often differ: no loss, like a lane change
+LINK_LOST = "link lost"   # the start of the reason, from jetlink_shadowd
 BY_LATE = (LATE, OLD_FRAME, TOO_MANY_HELD, NOT_FULL)   # what a slow computer causes, and what goes away when it is fast again
 DRAW_CUT = Path("/dev/shm/pnw_jetlink_draw_cut")   # there while the USB-C port's current limit is 0. tmpfs, so gone at a reboot, like the limit
 RETRY_S = 60.0         # after a process of ours failed: manager starts it again at once, twice a second
@@ -479,7 +480,7 @@ def _mark_without_link(params) -> str:
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
-  if not s.present or not s.progress:   # no computer, or it has not answered yet
+  if not s.present or s.port == "empty" or not s.progress:   # no computer (`present` holds for 5 s), or it has not answered yet
     return "no link"
   return "ready" if s.progress.get("stage") in LOADS else "dropped"   # else it failed, or nobody knows what this is
 
@@ -509,7 +510,8 @@ def ui_mark(params) -> str | None:
   why = refused()
   if why is None:   # nobody knows if it may drive. But at the start of a drive the computer may load before modeld has said anything
     return state if not live and not REFUSED.exists() else "dropped"
-  passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or state == "slow" and why == GAVE_UP
+  passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or \
+           state == "slow" and why == GAVE_UP or state == "ready" and why.startswith(LINK_LOST)
   return state if passes else "dropped"
 
 

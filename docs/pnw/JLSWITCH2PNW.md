@@ -151,7 +151,7 @@ ever drove; the reason is in the Status line of "Big Model Drives".
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
 The "JL" mark is filled only while the big model really drives. With `JetlinkDrive` ON it is green only when the modeld that runs now has said that the big model may drive
-(`/dev/shm/pnw_jetlink_refused`, written last at the start). No such file, one that cannot be read or one of a dead modeld: steady orange. All looks of the mark: JETLINK2PNW.md. The dry run does not change it. `customReserved15` is sent before modeld chooses, so it cannot
+(`/dev/shm/pnw_jetlink_refused`, written last at the start). No such file, one that cannot be read or one of a dead modeld: steady orange (one exception, while the computer loads: JETLINK2PNW.md). All looks of the mark: JETLINK2PNW.md. The dry run does not change it. `customReserved15` is sent before modeld chooses, so it cannot
 say who drove. Every `customReserved8` is also in the qlog, and `drove` names the source of every frame between two of them.
 
 ## Replay of the drive of 2026-12-25

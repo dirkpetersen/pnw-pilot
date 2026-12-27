@@ -33,7 +33,7 @@ def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
   (tmp_path / "usb").mkdir()
   monkeypatch.setattr(J, "USB_DEVICES", tmp_path / "usb")
-  status = SimpleNamespace(reason=None, present=False, progress=None)
+  status = SimpleNamespace(reason=None, present=False, port=None, progress=None)
   monkeypatch.setattr(J, "_hooks", SimpleNamespace(status=lambda: status))
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   now, lines, params = [100.0], [], Params()
@@ -340,6 +340,7 @@ STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
   "slow, many changes": (SLOW, J.GAVE_UP, None, "orange", True),
   "slow and too far": (SLOW, J.TOO_FAR, None, "orange", True),
   "late, but not by the computer": (RUNS, J.LATE, None, "orange", False),
+  "link lost, but answers": (RUNS, "link lost: pulled", None, "orange", False),
   "many changes": (RUNS, J.GAVE_UP, None, "orange", False),
   "many changes, history": (READY, J.GAVE_UP, None, "orange", False),
   "refused for good": (SLOW, "gave up: the choice takes too long", None, "orange", False),
@@ -381,6 +382,7 @@ NO_LINK = [
   ({"progress": {"stage": "failed"}}, {"grey"}),   # nobody there
   ({"progress": {"stage": "build"}}, {"grey"}),    # unplugged in the middle of it
   ({"present": True}, {"grey"}),
+  ({"present": True, "port": "empty", "progress": {"stage": "connect"}}, {"grey"}),   # pulled out a second ago
   ({"present": True, "progress": {}}, {"grey"}),
   ({"present": True, "progress": {"stage": "load"}}, {"green", "green dim"}),
   *(({"present": True, "progress": {"stage": stage}}, {"green", "green dim"}) for stage in ("connect", "upload", "build", "warm")),
@@ -438,7 +440,8 @@ LOADS = {"present": True, "progress": {"stage": "load"}}
 
 
 @pytest.mark.parametrize("told, look", [
-  ("", {"green", "green dim"}), (J.LATE, {"green", "green dim"}), (J.GAVE_UP, {"orange"}), ("gave up: the choice takes too long", {"orange"}),
+  ("", {"green", "green dim"}), ("link lost: pulled", {"green", "green dim"}),
+  (J.LATE, {"green", "green dim"}), (J.GAVE_UP, {"orange"}), ("gave up: the choice takes too long", {"orange"}),
   ("the choice between the models did not start", {"orange"}), ("dead", {"orange"}), ("garbage", {"orange"}), ("nothing yet", {"green", "green dim"})])
 def test_a_computer_that_loads_does_not_hide_a_modeld_that_will_not_drive(world, monkeypatch, told, look):
   """Neon 2. Nothing yet: the start of the first drive, modeld has written no file."""
