@@ -72,7 +72,7 @@ class ActionButton(Widget):
 
     roundness = AlertConstants.BORDER_RADIUS / self._rect.height
     bg_color = AlertColors.BUTTON if self._style == ButtonStyle.LIGHT else AlertColors.SNOOZE_BG
-    if self.is_pressed:
+    if self.is_pressed or not self.enabled:
       bg_color = AlertColors.BUTTON_PRESSED if self._style == ButtonStyle.LIGHT else AlertColors.SNOOZE_BG_PRESSED
 
     rl.draw_rectangle_rounded(self._rect, roundness, 10, bg_color)
@@ -110,6 +110,7 @@ class AbstractAlert(Widget, ABC):
     self.excessive_actuation_btn.set_click_callback(excessive_actuation_callback)
 
     self.reboot_btn = ActionButton(lambda: tr("Reboot and Update"), min_width=600)
+    self.reboot_btn.set_enabled(lambda: not ui_state.in_control)   # an ignition flicker in a drive shows this page
     self.reboot_btn.set_click_callback(lambda: HARDWARE.reboot() if ui_state.may_restart("reboot and update") else None)
 
     # TODO: just use a Scroller?
@@ -185,7 +186,7 @@ class AbstractAlert(Widget, ABC):
     self.dismiss_btn.set_position(dismiss_x, footer_y)
     self.dismiss_btn.render()
 
-    if self.has_reboot_btn and not ui_state.in_control:   # an ignition flicker in a drive shows this page
+    if self.has_reboot_btn:
       reboot_x = rect.x + rect.width - AlertConstants.MARGIN - self.reboot_btn.rect.width
       self.reboot_btn.set_position(reboot_x, footer_y)
       self.reboot_btn.render()

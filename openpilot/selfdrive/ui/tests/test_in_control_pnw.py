@@ -279,3 +279,17 @@ def test_mici_update_button_comes_back_when_idle(monkeypatch):
 def test_both_uis_take_the_same_alert():
   from openpilot.selfdrive.ui.mici.onroad import alert_renderer as M
   assert M.get_alert is A.get_alert
+
+
+def test_the_locked_reboot_button_is_grey_and_no_other_button_takes_its_place(steers, monkeypatch):
+  """a hidden one left its place to "Acknowledge Excessive Actuation", where a tap deletes that alert"""
+  from openpilot.selfdrive.ui.widgets import offroad_alerts as W
+  monkeypatch.setattr(W.gui_app, "font", lambda *a: None)
+  for name in ("HtmlRenderer", "GuiScrollPanel"):
+    monkeypatch.setattr(W, name, lambda *a, **kw: None)
+  alert, drawn = W.UpdateAlert(), []
+  for name in ("dismiss_btn", "reboot_btn", "excessive_actuation_btn", "snooze_btn"):
+    monkeypatch.setattr(getattr(alert, name), "render", lambda name=name: drawn.append(name))
+  steers.begin()
+  alert._render_footer(W.rl.Rectangle(0, 0, 2000, 1000))
+  assert drawn == ["dismiss_btn", "reboot_btn"] and alert.reboot_btn.enabled is not U.ui_state.in_control
