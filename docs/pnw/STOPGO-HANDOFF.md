@@ -6,8 +6,8 @@ status: current
 # Stop-and-go handoff (`stopgo2pnw`, op-long on the Tesla; log only on the Lightning)
 
 Shipped 2026-10-03 (`ccbac3ad98`, `8d3d1ef9de`, `56f242e18d`). Tesla (Raven) with openpilot longitudinal. On the Lightning with openpilot
-longitudinal ("Alpha Long") this handoff alone starts nothing (`stopgotruck2pnw`, see "The Lightning" below). Since `autostart2pnw` it starts the truck when
-Ford's own lead object agrees: [AUTOSTART2PNW.md](AUTOSTART2PNW.md). Where this file says "log only" or "never starts", it means the handoff alone.
+longitudinal ("Alpha Long") it is **log only** (`stopgotruck2pnw`, see "The Lightning" below). What starts the truck is
+`autostart2pnw`: [AUTOSTART2PNW.md](AUTOSTART2PNW.md).
 
 ## Problem
 
@@ -77,7 +77,7 @@ driver; HOLD keeps the model in the minimum, in Chill too, and never starts by i
 New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `lAct`, `e2eStop`, `mpcA`, `mpcStop`,
 `stopHand`, `stopHandWhy` (why the handoff started or ended).
 
-Lightning: `stopHand` is always false and `stopHandWhy` begins with `gate:`. Each start that the handoff would have made gives one line
+Lightning: `stopHand` is always false and `stopHandWhy` begins with `log only:`. Each start that the handoff would have made gives one line
 `{"ev": "wouldStart"}` in `ces_events` 6 s later, without coordinates:
 
 - `start`: time of the would-start, UTC epoch. `mono`: when the record was closed; ces_pnw refuses one from before its own start (the drive before) and logs it.

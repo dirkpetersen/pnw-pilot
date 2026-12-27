@@ -129,6 +129,7 @@ class Shadow:
       out.bigAccelerationRaw = float(outputs["action"][0, 1])
     if self.knows_confidence:   # else it stays NaN
       out.bigConfidence = confidence(outputs["meta"][0])
+    out.bigPathEnd = float(plan[-1, 0])   # autostart2pnw
     if self.path:
       out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
     return True
