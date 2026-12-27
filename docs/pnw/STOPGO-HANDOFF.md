@@ -45,10 +45,27 @@ caused repeated lunges when the model was right to hold.
 
 A lead that leaves the lane at a red light (right turn on red) can still start the truck, as on the Tesla. The handoff ends when the lead is off-lane or lost.
 
+#### The guard after the handoff (the Lightning only)
+
+Above 0.3 m/s the model has no stop flag, and at a light it wants about 0 there. So a truck that a handoff brought to 1.3 m/s would roll on when the
+lead is gone, and in Chill it would drive off. So from the start of a handoff until the model itself wants 0.1 m/s^2 or more for 0.5 s above 0.3 m/s:
+
+- the model stays in the planner's minimum, also when CES goes to Chill, and Set Speed Assist does not lift it;
+- when there is no lead in our lane for 0.2 s (up to 0.25 m more roll; one lost frame is not enough), the truck stops, also when a lead comes back. It asks
+  for at most -0.8 m/s^2, reached at 1 m/s^3, and for `shouldStop` below 0.3 m/s as always. The truck's normal stops from 1.3 m/s ask for -1.2 (median of 26).
+
+The guard also ends on gas, brake, disengage, the switch, and a new stop in Experimental. In Chill a new stop ends only the braking: the model stays in
+the minimum until it goes, because Chill has no model stop of its own.
+
+There is no time limit. If the model never wants to go, the truck stays at about 1.2 m/s, and stops when the camera loses the lead, until the driver
+presses the gas. In 27 recorded starts behind a lead (24 with the driver's gas) the model wanted to go 0.5 to 1.7 s after 0.3 m/s.
+
+A car that takes the lead's place in our lane without a break counts as a lead here: the MPC follows it.
+
 ## Telemetry
 
 New memory param `StopGoStatus`; per-tick fields in the CES event log: `eng`, `lAct`, `e2eStop`, `mpcA`, `mpcStop`,
-`stopHand`, `stopHandWhy` (why the handoff started or ended).
+`stopHand`, `stopHandWhy` (why the handoff started or ended); `waitForModel` and `leadGone` are the guard. The event `stop_go_lead_gone` marks its stop.
 
 ## Kill switch
 

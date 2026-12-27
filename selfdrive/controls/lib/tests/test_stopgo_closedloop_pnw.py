@@ -6,7 +6,9 @@ cycles, 14.8 m in 30 s). The scenarios below are the review's; the e2e model is 
 
 import functools
 
+import pytest
 
+from openpilot.selfdrive.controls.lib import stopgo_pnw as sg
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import lead_profile, metrics, run
 
 TIMID = lambda t, v, d: 0.02  # noqa: E731  the stuck-stop e2e: "stay", desiredAcceleration ~0.02
@@ -88,3 +90,43 @@ def test_radar_noise_on_a_moving_lead_does_not_bring_the_lunges_back():
   """Review F1-noise: dRel noise (sd 2.5 m, so frequent > 3 m steps and the occasional 0 m reading) on the same moving lead, e2e right to hold."""
   m, _ = sim("e2e_brake_noisy", True)
   assert m["hand_edges"] <= 2 and m["x_end"] <= 3.5, m
+
+
+# ---------------------------------------------------------------- the Lightning: camera only, the guard after a hand-off
+
+def truck(gone_s=1.5, model=-0.1, exp=lambda t, v: True, T=20.0):
+  """The lead stands 6 m ahead, leaves after 3 s and is gone gone_s after the truck rolls. The model wants `model` m/s^2."""
+  from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import lightning_cp
+  profile, rolls = lead_profile([(3, 0.0), (6, 1.2), (99, 0.0)], 6.0), []
+
+  def lead(t, x):
+    if x > 0.02 and not rolls:
+      rolls.append(t)
+    return profile(t, x) | {"present": not (rolls and t >= rolls[0] + gone_s)}
+  out, _ = run(dict(lead=lead, e2e_acc=lambda t, v, d: model), T=T, exp_mode=exp, cp=lightning_cp())
+  t_gone = rolls[0] + gone_s
+  return out, t_gone, next((o[2] for o in out if o[0] >= t_gone), None)
+
+
+CHILL_WHEN_ROLLING = lambda t, v: v < 0.6 and t < 8  # noqa: E731
+
+
+@pytest.mark.parametrize("exp", [lambda t, v: True, CHILL_WHEN_ROLLING])
+def test_truck_stops_softly_when_the_lead_that_started_it_is_gone(exp, monkeypatch):
+  out, t_gone, x_gone = truck(exp=exp)
+  after = [o for o in out if o[0] >= t_gone]
+  v_gone, stands = after[0][1], next(o for o in after if o[1] < 0.02)
+  assert 0.8 < v_gone < 1.7 and stands[2] - x_gone < 3.2
+  assert min(o[4] for o in after) >= sg.GONE_A - 0.01 and min(o[9] for o in after if o[1] > 0.02) > -1.3
+  assert not any(o[5] for o in after if o[1] >= sg.E2E_BRAKE_V), "no stop request to the truck at a speed at which it never had one"
+  assert out[-1][2] - stands[2] < 0.05, "and it stays there, in Chill too"
+  monkeypatch.setattr(sg.StopGoHandoff, "_guard", lambda self, *a: setattr(self, "guard", False))
+  old, _, x_old = truck(exp=exp)
+  assert old[-1][2] - x_old > 2 * (stands[2] - x_gone), "control: it rolled on"
+
+
+def test_truck_in_chill_does_not_outrun_the_model_and_goes_when_the_model_goes():
+  held, _, _ = truck(gone_s=99, model=0.0, exp=CHILL_WHEN_ROLLING)
+  assert max(o[1] for o in held) < 2.0
+  free, _, _ = truck(gone_s=99, model=0.5, exp=CHILL_WHEN_ROLLING)
+  assert max(o[1] for o in free) > 2.5

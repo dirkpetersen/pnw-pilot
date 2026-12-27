@@ -795,3 +795,106 @@ def test_a_car_with_a_radar_has_none_of_this():
   """The Raven: a far lead that never stood, a jump of the gap, model braking at 0 m/s."""
   seq = leaves(30.0, 1.5, 3.0) + leaves(40.0, 1.5, 1.0)
   assert run(sg.StopGoHandoff(), seq, e2e_accel=-2.0)[-1]
+
+
+# ---------------------------------------------------------------- camera only: the guard after a hand-off, until the model says "go" itself
+
+def _rolling(v=1.4, a=0.0, **o):
+  """A camera-only hand-off that ended at v, the model has not said "go". -> gate, one more tick with the lead still ahead."""
+  g = sg.StopGoHandoff()
+  assert cam(g, STANDS + leaves(6.0, secs=2.0))[-1] and g.guard and not g.lead_gone
+
+  def tick(n=1, ld=(12.0, 3.0), y=0.0, **k):
+    seen = None if ld is None else lead(d=ld[0], vl=ld[1], y=y, radar=False)
+    for _ in range(n):
+      g.update(**kw(**dict(lead=seen, radar_expected=False, v_ego=v, e2e_accel=a) | o | k))
+    return g
+  return tick
+
+
+def test_guard_waits_for_the_model_and_says_so():
+  g = _rolling()()
+  assert g.why == "inactive" and not g.active, "the first tick shows why the hand-off ended"
+  g = _rolling()(200)
+  assert g.guard and not g.lead_gone and g.why == "waitForModel"
+  assert _rolling(a=0.09)(200).guard
+
+
+@pytest.mark.parametrize("how", [dict(active=False), dict(enabled=False), dict(driver_braking=True), dict(driver_gas=True), dict(v_ego=0.05),
+                                 dict(v_ego=math.nan)])
+@pytest.mark.parametrize("gone", [False, True])
+def test_guard_ends(how, gone):
+  tick = _rolling()
+  assert tick(10, ld=None if gone else (12.0, 3.0)).lead_gone is gone
+  g = tick(**how)
+  assert not g.guard and not g.lead_gone
+  assert not tick(20, ld=None).guard, "and it stays off"
+
+
+def test_guard_ends_when_the_model_goes_for_half_a_second():
+  tick, n = _rolling(), round(sg.GO_S / DT)
+  assert tick(n - 1, e2e_accel=sg.GO_A).guard
+  assert tick(1).guard and tick(n - 1, e2e_accel=0.5).guard, "without a break"
+  assert not tick(1, e2e_accel=0.5).guard
+  assert _rolling(v=0.25)(100, e2e_accel=0.5).guard, "below 0.3 m/s the model only stops to say stop"
+  tick = _rolling()
+  assert tick(10, ld=None).lead_gone and not tick(n, ld=None, e2e_accel=0.2).guard, "also while the truck stops"
+
+
+@pytest.mark.parametrize("bad", [dict(ld=None), dict(y=1.6), dict(y=-1.6), dict(y=math.nan)])
+def test_a_lost_lead_stops_the_truck_but_not_one_frame(bad):
+  tick, n = _rolling(), round(sg.GONE_S / DT)
+  for _ in range(5):
+    assert not tick(n - 1, **bad).lead_gone and not tick(1).lead_gone
+  g = tick(n, **bad)
+  assert g.lead_gone and g.why == "leadGone" and tick(20).lead_gone, "until it stands, also with a lead again"
+
+
+def test_a_lead_lost_in_the_handoff_stops_the_truck_too():
+  tick = _rolling(v=0.8)
+  assert tick(1, ld=(9.0, 1.5)).active and not tick(1, ld=None).active and tick(5, ld=None).lead_gone
+
+
+def test_the_next_guard_counts_the_models_go_from_zero():
+  g = _rolling()(10, e2e_accel=0.5)
+  _off(g, STANDS, driver_gas=True)
+  for d, v in leaves(6.0, secs=2.0):
+    if g.update(**kw(lead=lead(d=d, vl=v, radar=False), radar_expected=False, v_ego=0.4, e2e_accel=0.2)):
+      break
+  assert g.active and g.guard, "not in its first tick"
+
+
+def test_guard_in_chill_keeps_the_model_also_after_the_stop():
+  tick = _rolling(experimental=False)
+  assert tick(50).guard and tick(5, ld=None).lead_gone
+  g = tick(100, ld=None, v_ego=0.0)
+  assert g.guard and not g.lead_gone, "Chill has no model stop of its own"
+  assert not tick(1, v_ego=0.0, experimental=True).guard
+
+
+def test_a_car_with_a_radar_has_no_guard():
+  g = sg.StopGoHandoff()
+  assert any(run(g, opening())) and not g.guard
+  run(g, [None] * 20, v_ego=1.4)
+  assert not g.guard and not g.lead_gone and g.why == "inactive"
+
+
+def test_lead_gone_stop_is_soft():
+  a, seq = 0.8, []
+  for _ in range(30):
+    a, stop = sg.lead_gone_stop(0.8, False, a, 1.3, DT)
+    seq.append(a)
+    assert not stop
+  assert seq[0] == pytest.approx(-0.05) and min(np.diff(seq)) >= -0.05 - 1e-9 and seq[-1] == sg.GONE_A
+  assert sg.lead_gone_stop(-1.5, False, 0.0, 1.3, DT)[0] == -1.5, "the MPC or the model may brake harder"
+  assert sg.lead_gone_stop(0.0, False, 0.0, 0.29, DT)[1] and sg.lead_gone_stop(0.0, True, 0.0, 1.3, DT)[1]
+
+
+def test_a_raising_gate_leaves_no_guard(lp, monkeypatch):
+  p = _planner(lp, radar_unavailable=True)
+  p.stopgo.guard = p.stopgo.lead_gone = True
+
+  def boom(**k):
+    raise RuntimeError("gate exploded")
+  monkeypatch.setattr(p.stopgo, "update", boom)
+  assert not p._stopgo_step(_sm(lead()), 0.0, False, False) and not p.stopgo.guard and not p.stopgo.lead_gone

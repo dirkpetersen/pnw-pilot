@@ -19,7 +19,7 @@ from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCContro
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
-from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan, lead_gone_stop  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -203,7 +203,7 @@ class LongitudinalPlanner:
         driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
         driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
     except Exception:
-      self.stopgo.active = False
+      self.stopgo.active = self.stopgo.guard = self.stopgo.lead_gone = False
       self._stopgo_log_err("hand-off gate")
       return False
 
@@ -456,14 +456,17 @@ class LongitudinalPlanner:
     # handoff False is exactly the stock combine.
     experimental = bool(sm['selfdriveState'].experimentalMode)
     handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental, output_a_target_e2e)
+    guard = self.stopgo.guard   # only without a radar: after a hand-off the model stays in the minimum, in Chill too, until it says "go"
     # ssaactive2pnw: Set Speed Assist lifts the model's candidate only, so the MPC (lead, every speed cap) and the clips below still bound it.
     # 0.0 when disabled or with stock ACC: the candidate is then the model's own value, untouched.
     long_active = self.CP.openpilotLongitudinalControl and not reset_state
-    lift = self.ssa.lift_step(sm, active=long_active and experimental and not handoff, on=self._set_speed_assist_on(), v_target=v_cruise,
+    lift = self.ssa.lift_step(sm, active=long_active and experimental and not handoff and not guard, on=self._set_speed_assist_on(), v_target=v_cruise,
                               a_model=output_a_target_e2e, a_mpc=output_a_target_mpc)
     a_e2e = output_a_target_e2e + lift if lift > 0. else output_a_target_e2e
-    output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental, handoff, a_e2e,
+    output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental or guard, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    if self.stopgo.lead_gone:
+      output_a_target, should_stop = lead_gone_stop(output_a_target, should_stop, self.output_a_target, v_ego, self.dt)
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(should_stop)
     if e2e_binds:
