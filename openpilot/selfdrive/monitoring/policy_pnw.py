@@ -321,8 +321,8 @@ class PnwDriverMonitoring(DriverMonitoring):
   def get_state_packet(self, valid=True):
     dat = super().get_state_packet(valid=valid)
     dm = dat.driverMonitoringState
-    # an asleep driver is slowed down at once, not after upstream's 5 s of no response
-    dm.noResponseForceDecel = dm.noResponseForceDecel or self.sleep_lvl == AlertLevel.three
+    # red slows the car down at once, as in 3devpnw, not after upstream's 5 s of no response
+    dm.noResponseForceDecel = dm.noResponseForceDecel or self.alert_level == AlertLevel.three
     # no engagement during a sleep alert 2 or 3: with always-on, and while MADS steers alone (RES/SET, madsresume2pnw)
     if (self.always_on or self.long_enabled is False) and self.sleep_lvl >= AlertLevel.two:
       dm.alwaysOnLockout = True

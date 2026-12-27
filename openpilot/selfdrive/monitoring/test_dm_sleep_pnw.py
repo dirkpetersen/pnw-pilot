@@ -392,6 +392,19 @@ def test_phone_orange_goes_away_at_a_stop():
   assert ev[at(stop + 0.5)] == []
 
 
+def test_distracted_red_slows_down_at_once():
+  phone = make_msg()
+  phone.leftDriverData.phoneProb = 1.
+  dm = _dm("off")
+  for _ in range(at(60)):
+    _run(dm, [phone])
+    state = dm.get_state_packet().driverMonitoringState
+    assert state.noResponseForceDecel == (state.alertLevel == "three")   # 3devpnw: awarenessStatus < 0
+    if state.alertLevel == "three":
+      return
+  raise AssertionError("never red")
+
+
 def test_sleep_red_slows_down_at_once():
   dm = _dm("off")
   _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))

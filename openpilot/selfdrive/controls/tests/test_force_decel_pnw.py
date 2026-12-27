@@ -1,5 +1,5 @@
-"""port0113: the forced slow down of driver monitoring needs openpilot's speed control. In steering only mode (madsop2pnw) the
-driver gets the loud alert (selfdrived/tests/test_dm_events_pnw.py), and controlsd asks for no slow down."""
+"""port0113: forceDecel as in 3devpnw, also in steering only mode (madsop2pnw). There the car has no speed control and does not slow
+down, but the planner keeps Set Speed Assist and auto start off. The loud alert is in selfdrived/tests/test_dm_events_pnw.py."""
 import ast
 import pathlib
 from types import SimpleNamespace as NS
@@ -23,7 +23,8 @@ def force_decel(enabled, no_response, state):
 @pytest.mark.parametrize("enabled, no_response, state, want", [
   (True, True, State.enabled, True),
   (True, False, State.enabled, False),
-  (False, True, State.disabled, False),       # steering only: never
+  (False, True, State.disabled, True),        # steering only
+  (False, False, State.disabled, False),
   (True, False, State.softDisabling, True),
 ])
 def test_force_decel(enabled, no_response, state, want):

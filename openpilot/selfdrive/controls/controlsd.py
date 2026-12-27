@@ -102,6 +102,7 @@ class Controls:
     self.calibrated_pose: Pose | None = None
 
     self.LoC = LongControl(self.CP)
+    self._lane_centering_err_logged = False
     self._smooth_p_frame = 0        # wheelnoise2pnw: the toggle DisableSmoothSpeedControl is read at ~1 Hz
     self._smooth_p_err_logged = False
     self.VM = VehicleModel(self.CP)
@@ -294,6 +295,9 @@ class Controls:
       try:
         self._lane_centering_enabled = not self.params.get_bool("DisableLaneCentering")
       except Exception:
+        if not self._lane_centering_err_logged:
+          self._lane_centering_err_logged = True
+          cloudlog.exception("lanecenter2pnw: DisableLaneCentering unreadable, lane centering is OFF")
         self._lane_centering_enabled = False
     self._lane_centering_frame += 1
 
@@ -1077,8 +1081,8 @@ class Controls:
     cs.upAccelCmd = float(self.LoC.pid.p)
     cs.uiAccelCmd = float(self.LoC.pid.i)
     cs.ufAccelCmd = float(self.LoC.pid.f)
-    # In steering only mode (madsop2pnw) openpilot has no speed control: the driver gets the loud DM alert, and nothing asks for a slow down
-    cs.forceDecel = bool((CC.enabled and self.sm['driverMonitoringState'].noResponseForceDecel) or
+    # Not gated on CC.enabled, as in 3devpnw: in steering only mode (madsop2pnw) nothing slows down, but Set Speed Assist and auto start stay off
+    cs.forceDecel = bool(self.sm['driverMonitoringState'].noResponseForceDecel or
                          (self.sm['selfdriveState'].state == State.softDisabling))
 
     # trigger the car's stock driver monitoring escalation
