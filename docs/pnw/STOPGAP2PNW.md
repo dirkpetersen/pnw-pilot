@@ -27,13 +27,18 @@ stops for a light or a stop line. `ces_events` shows who made the stop: `e2eStop
 
 1. **Speed.** All of it below 2 m/s, nothing above 4 m/s, a straight line between. Above 4 m/s the plan is bit-identical to before. 2 to 6 m/s gave the
    same stops in simulation, but 0.1 to 0.25 m less room at a cut-in.
-2. **Never a step.** The stop distance moves with at most 1 m per second, also after a press of the gap button or a lost setting. It starts at 6 m when
-   openpilot is switched on, goes back to 6 m without a lead, and starts at 6 m behind another car (the lead is 1.5 m nearer than 0.05 s before).
-3. **Hard braking.** While openpilot brakes harder than 1 m/s2 it does not grow. A stop that is hard from the start keeps the full room.
+2. **When it may exist.** Only while openpilot controls the speed (not off, no gas or brake override, not the tick of SET, no forced slow-down), with
+   radar, car, model and control messages alive and valid, and with finite numbers. Else the stop distance is 6 m on the same tick. The same at once
+   behind another car: the lead is 1.5 m nearer than when it was last seen.
+3. **When it may grow.** Only behind a lead that was there on the tick before too, above 0.3 m/s, and while openpilot does not brake harder than 1 m/s2.
+   Then it grows with 1 m per second. Else it holds or falls. It falls with 1 m per second: a longer setting, a lost setting, no lead, more speed.
 4. **Too near.** When the lead is nearer than the stop distance in force, the change goes away, 2 m per metre: with setting 1 at 3 m the plan is the old one.
-5. **Standstill.** Below 0.3 m/s it never grows. Behind a stopped car the place where the truck stands is then the stop distance.
+5. **Standstill.** Behind a stopped car the place where the truck stands is the stop distance.
    So the truck does not creep up when it stopped at 6 m, and a press of the gap button at a standstill moves nothing. The new setting
    counts from the next time the truck rolls. A short gas press at a standstill makes the truck roll: it can then close up to the new distance.
+
+**Hard braking holds, it does not give room back.** A change that was already there stays while openpilot brakes hard. Giving it back in the middle of
+a hard stop would ask for even more brake at that moment. A lead that comes nearer takes it away by rule 4.
 
 **Unknown setting.** The last one stays for 5 s, then 6 m. The error line of [FORDGAP2PNW.md](FORDGAP2PNW.md) says it, once per loss.
 
@@ -50,8 +55,6 @@ stops for a light or a stop line. `ces_events` shows who made the stop: `e2eStop
 
 ## Simulation (`test_stopgap_pnw.py`, no road test)
 
-**The numbers are from the first version (07815ba55). After the review fixes of rules 2 and 4 they are not measured again yet.**
-
 Stop behind a standing car, brakes act at once. In brackets: before.
 
 | From | Setting 1 | Setting 2 | Setting 3 |
@@ -62,9 +65,12 @@ Stop behind a standing car, brakes act at once. In brackets: before.
 | 20 m/s | 4.5 m (5.1) | 4.6 m (5.1) | 5.1 m (5.4) |
 
 - **Braking:** the hardest braking is the same as before or up to 0.02 m/s2 less (setting 1: -0.75 / -1.33 / -1.68 / -1.91), and not harder below 2.5 m/s.
-- **Lead that brakes with 3.5 m/s2 to a stop:** with setting 1 the closest distance is a little smaller than before: 3.91 m (3.94) from 45 mph, 3.26 m (3.35)
-  from 62 mph, 2.71 m (2.72) from 74 mph. `test_fordgap_pnw.py` allows 0.1 m. With setting 3 up to 0.3 m less (4.90 m, before 5.21).
-- **Cut-in at 3 m/s, the other car then stands at once:** 3 m ahead: closest 1.2 m (1.3). 4.5 m: 2.0 m (2.4). 6 m: 2.9 m (3.3).
+- **Lead that brakes with 3.5 m/s2 to a stop:** the closest distance with setting 1 is 3.91 m (3.94) from 45 mph, and the same as before from 62 and
+  74 mph (3.35 m, 2.72 m). Setting 2: at most 0.06 m less. Setting 3: up to 0.3 m less (4.90 m, before 5.21).
+- **Cut-in at 3 m/s, the other car then stands at once:** 3 m ahead: closest 1.2 m (1.3). 4.5 m: 2.3 m (2.4). 6 m: 3.2 m (3.3).
+- **The whole change gone on one tick** (rule 2): no jolt, the solver answers slowly. Steady behind a car at 1 to 3 m/s: at most -0.12 m/s2. At 0.7 m/s the truck stops softly instead
+  of rolling on. In the last
+  metres behind a stopped car: brake as without it (-0.75 at 2 m/s, -0.50 at 1 m/s), stop up to 1.1 m earlier. Standing: the truck does not move.
 - **Gap pressed 4 to 1 while stopping:** at 2 m/s it stops at 4.7 m, at 1 m/s at 6.0 m: too late for this stop.
 
 ## How others do it (code read 2026-12-26, after a fetch)

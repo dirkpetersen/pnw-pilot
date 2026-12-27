@@ -27,6 +27,34 @@ def bonus(veh, gap, v, a=0.0, lead=None, ticks=100, active=True):
   return [veh.truck_gap_stop_bonus(gap, leads() if lead is None else lead, v, a, STOP_DISTANCE, DT, active) for _ in range(ticks)]
 
 
+class Sm(dict):
+  """The plant's messages with one of them changed: bad = (alive or valid, service)."""
+  def __init__(self, sm, bad):
+    super().__init__(sm)
+    self.alive, self.valid = sm.alive, sm.valid
+    getattr(self, bad[0])[bad[1]] = False
+    self.freq_ok = self.seen = self.valid
+
+
+def spoil(sm, how):
+  """One way in which openpilot does not control the speed, or an input is not good."""
+  if isinstance(how, tuple):
+    return Sm(sm, how)
+  if how == "gas":
+    sm['carState'].gasPressed = True
+  elif how == "off":            # enabled but not active: gas or brake override, preEnabled
+    sm['controlsState'].longControlState = lp.LongCtrlState.off
+  elif how == "forceDecel":
+    sm['controlsState'].forceDecel = True
+  else:
+    assert how is None
+  return sm
+
+
+SPOIL = ["gas", "off", "forceDecel", *((m, s) for m in ("alive", "valid")
+                                       for s in ("radarState", "carState", "modelV2", "controlsState", "selfdriveState"))]
+
+
 def rolling(d=30.0, gap=1):
   """The whole bonus of this setting, behind a lead d metres ahead."""
   veh = PnwVehicle(lightning_cp())
@@ -36,12 +64,14 @@ def rolling(d=30.0, gap=1):
 
 class Drive:
   """The longitudinal plant with the real planner. v_lead per step; gap_at = {step: setting}; clock = the fake one, else a lost setting is
-  never old; noise = seed for the lead's distance."""
+  never old; noise = seed for the lead's distance. spoil = see spoil()."""
   def __init__(self, gap, v, distance, today=False, cp=None, delay=0, noise=None):
     self.pl, self.planner = plant(cp or lightning_cp(), v, distance, gap, delay=delay)
     if today:
       self.planner.veh.truck_gap_stop_bonus = lambda *args: 0.0
     self.d, self.v, self.a, self.b, self.fcw = [], [], [], [], False
+    self.spoil, real = None, self.pl.planner.update
+    self.pl.planner.update = lambda sm: real(spoil(sm, self.spoil))
     if noise is not None:
       rng, update = np.random.default_rng(noise), self.pl.planner.update
 
@@ -83,7 +113,7 @@ def test_each_setting_below_2_and_above_4_mps(gap):
   assert bonus(veh, gap, 4.0)[-1] == 0.0
 
 
-@pytest.mark.parametrize("bad", [None, 0, 5, -1, 1.5, "1"])
+@pytest.mark.parametrize("bad", [None, 0, 5, -1, 1.5, "1", True, 1.0])
 def test_an_unknown_setting_is_6_m(bad):
   veh = PnwVehicle(lightning_cp())
   assert bonus(veh, bad, 1.0)[-1] == 0.0
@@ -96,6 +126,9 @@ def test_it_never_steps():
   for _ in range(300):
     b += bonus(veh, int(rng.integers(1, 5)), float(rng.uniform(0.3, 8.0)), ticks=int(rng.integers(1, 30)))
   assert np.abs(np.diff(b)).max() <= 1.0 * DT + 1e-9 and min(b) >= 0.0 and max(b) == pytest.approx(2.0)
+  veh = PnwVehicle(lightning_cp())
+  bonus(veh, 1, 1.0, ticks=11)
+  assert STOP_DISTANCE - veh._stop_base == pytest.approx(5.5)      # the stop distance in force too
 
 
 def test_a_lead_nearer_than_the_stop_distance_gets_the_room_of_today_at_once():
@@ -109,6 +142,17 @@ def test_it_does_not_grow_while_braking_hard():
   veh = PnwVehicle(lightning_cp())
   assert bonus(veh, 1, 1.0, a=-1.1)[-1] == 0.0
   assert bonus(veh, 1, 1.0, a=-0.9)[-1] == 2.0
+  assert set(bonus(veh, 1, 1.0, a=-1.1)) == {2.0}                  # begun later: it holds
+  assert bonus(veh, 4, 1.0, a=-1.1)[-1] == 0.0                     # and still falls
+
+
+@pytest.mark.parametrize("v,a,lead", [(0.29, 0.0, leads(4.0)), (1.0, -1.01, leads(4.0)), (0.0, 0.0, leads(8.0, v=2.0)), (1.0, 0.0, leads(status=False))])
+def test_what_the_near_lead_took_away_comes_back_only_when_it_may_grow(v, a, lead):
+  """Neon 3 of 6dd4ca0b2: only the first of the two numbers was held."""
+  veh = rolling(4.0)
+  assert bonus(veh, 1, 1.0, lead=leads(3.2), ticks=1) == pytest.approx([0.4])
+  assert max(bonus(veh, 1, v, a=a, lead=lead)) <= 0.4 + 1e-9
+  assert veh._stop_bonus <= veh._stop_base + 1e-9
 
 
 def test_the_following_gap_grows_with_speed_and_stays_above_fords_shortest():
@@ -124,7 +168,7 @@ def test_standing_behind_a_stopped_lead_the_place_is_kept():
   veh = rolling(4.5)
   assert bonus(veh, 1, 0.0, lead=leads(4.5))[-1] == pytest.approx(1.5)
   assert bonus(veh, 1, 0.0, lead=leads(4.0))[-1] == pytest.approx(0.5)              # nearer than it stopped: more room, not less
-  assert bonus(veh, 1, 0.0, lead=leads(9.0, v=2.0))[-1] == pytest.approx(1.5)    # it drives away: start as today
+  assert bonus(veh, 1, 0.0, lead=leads(9.0, v=2.0))[-1] == pytest.approx(0.5)    # it drives away: no growth, start as today
   assert bonus(veh, 1, 0.0, lead=leads(9.0))[-1] == 0.0
 
 
@@ -171,9 +215,19 @@ def test_a_free_road_gives_nothing_for_a_lead_that_appears():
 
 def test_a_lead_lost_for_a_moment_costs_little():
   veh = rolling(8.0)
-  assert bonus(veh, 1, 1.0, lead=leads(status=False), ticks=4)[-1] == pytest.approx(1.8)
-  assert bonus(veh, 1, 1.0, lead=leads(7.8), ticks=4)[-1] == pytest.approx(2.0)
-  assert bonus(veh, 1, 1.0, lead=())[-1] == 0.0                     # radard is dead
+  assert bonus(veh, 1, 1.0, lead=leads(status=False), ticks=4) == pytest.approx([1.95, 1.9, 1.85, 1.8])
+  assert bonus(veh, 1, 1.0, lead=leads(7.8), ticks=5) == pytest.approx([1.8, 1.85, 1.9, 1.95, 2.0])    # not on the tick when it is back
+
+
+def test_a_lead_that_flickers_never_lets_it_grow():
+  veh = PnwVehicle(lightning_cp())
+  assert {bonus(veh, 1, 1.0, lead=leads(status=i % 2 == 0), ticks=1)[0] for i in range(100)} == {0.0}
+
+
+def test_another_car_after_a_dropout_gets_all_the_room():
+  veh = rolling(9.0)
+  bonus(veh, 1, 1.0, lead=leads(status=False), ticks=4)
+  assert bonus(veh, 1, 1.0, lead=leads(5.0), ticks=1) == [0.0]
 
 
 def test_openpilot_off_has_none_and_set_starts_with_none():
@@ -188,12 +242,25 @@ def test_openpilot_off_has_none_and_set_starts_with_none():
   assert drive.run([1.0]).b[-1] == 0.0
 
 
-@pytest.mark.parametrize("v,a,d", [(math.nan, 0.0, 8.0), (0.0, 0.0, math.nan), (1.0, 0.0, math.nan), (1.0, math.nan, 8.0)])
-def test_a_nan_does_not_stay(v, a, d):
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("which", ["v", "a", "d", "v_lead", "second lead"])
+def test_a_number_that_is_not_finite_gives_0_on_the_same_tick_and_does_not_stay(which, bad):
   veh = rolling(8.0)
-  assert all(math.isfinite(x) for x in bonus(veh, 1, v, a=a, lead=leads(d), ticks=5))
+  lead = (leads(8.0)[0], leads(bad)[0]) if which == "second lead" else leads(bad if which == "d" else 8.0, v=bad if which == "v_lead" else 0.0)
+  assert set(bonus(veh, 1, bad if which == "v" else 1.0, a=bad if which == "a" else 0.0, lead=lead, ticks=5)) == {0.0}
   assert bonus(veh, 1, 1.0, lead=leads(8.0))[-1] == pytest.approx(2.0)
-  assert bonus(PnwVehicle(lightning_cp()), 1, 1.0, a=math.nan)[-1] == 0.0
+
+
+@pytest.mark.parametrize("how", SPOIL, ids=str)
+def test_the_planner_gives_0_on_the_same_tick_when_it_may_not_exist(how):
+  """Neon 1 and 2 of 6dd4ca0b2: a dead radard kept it for 2 s, and it grew during a gas override."""
+  drive = Drive(1, 1.0, 9.0).run(np.ones(60))
+  assert drive.b[-1] == pytest.approx(2.0)
+  drive.spoil = how
+  assert set(drive.run(np.ones(5)).b[60:]) == {0.0}
+  drive.spoil = None
+  again = drive.run(np.ones(20)).b[64:]
+  assert max(np.diff(again)) <= DT + 1e-9 and again[-1] > 0.5
 
 
 @pytest.mark.parametrize("cp", [tesla_cp(), lightning_cp(alpha_long=False), None])
@@ -282,6 +349,45 @@ def test_after_the_model_stopped_the_truck_at_6_m_it_stays_there(d):
   assert now.trace == today.trace
 
 
+@pytest.mark.parametrize("ticks", [1, 1000])
+@pytest.mark.parametrize("v", [2.0, 1.0, 0.5, 0.0])
+def test_0_on_the_same_tick_near_a_stopped_car_is_no_brake_jolt(v, ticks):
+  """Setting 1, the last metres of a stop: all of it goes away at once (radarState invalid), for one tick or for good."""
+  whole = approach(1, 10)
+  at = int(np.argmax(np.array(whole.v) <= v))
+  now = Drive(1, 10, 3.0 * 10 + 100 / 3 + 10).run(np.zeros(at))
+  now.spoil = ("valid", "radarState")
+  now.run(np.zeros(ticks))
+  now.spoil = None
+  now.run(np.zeros(max(0, 900 - at - ticks)))
+  a, before = np.array(now.a), np.array(whole.a)
+  rolls = np.array(now.v[at:]) > 0.0
+  step = -np.diff(a[at - 1:at + 20]).min()
+  print(f"0 at {v} m/s, {now.d[at - 1]:.2f} m, {ticks} ticks: brake {before[at - 1]:.2f}, then {a[at:][rolls].min() if rolls.any() else 0:.2f} " +
+        f"(without it {before[at:].min():.2f}), biggest step in a tick {step:.2f}, stop {now.d[-1]:.2f} m (without it {whole.d[-1]:.2f})")
+  assert now.v[-1] == 0.0 and now.d[-1] <= now.d[at - 1]
+  if v == 0.0:
+    assert set(now.v[at:]) == {0.0} and now.d[-1] == whole.d[-1]
+  else:
+    assert a[at:].min() > -2.0
+
+
+@pytest.mark.parametrize("ticks", [1, 400])
+@pytest.mark.parametrize("v", [0.7, 1.0, 1.9, 3.0])
+def test_0_on_the_same_tick_behind_a_slow_car(v, ticks):
+  """The worst case for a jolt: steady behind a car at walking speed the truck is up to 2 m nearer than the plan of before wants."""
+  drive = Drive(1, v, T[1] * v + 6).run(np.full(600, v))
+  had, d = drive.b[-1], drive.d[-1]
+  drive.spoil = ("valid", "radarState")
+  drive.run(np.full(ticks, v))
+  drive.spoil = None
+  drive.run(np.full(400 - ticks, v))
+  a = np.array(drive.a[599:])
+  print(f"slow car {v} m/s, {ticks} ticks: change {had:.2f} m gone at {d:.2f} m: brake {a.min():.2f} after {int(a.argmin()) * DT:.2f} s, " +
+        f"biggest step in a tick {-np.diff(a).min():.2f}, slowest {min(drive.v[600:]):.2f} m/s, nearest {min(drive.d[600:]):.2f} m")
+  assert a.min() > -1.2 and min(drive.d[600:]) > d - 0.1 and not drive.fcw
+
+
 @pytest.mark.parametrize("a,b", [(4, 1), (1, 4), (2, 4), (1, None)])
 @pytest.mark.parametrize("v_change", [4.0, 2.0, 1.0])
 def test_a_gap_change_while_stopping(a, b, v_change, clock):  # noqa: F811
@@ -289,8 +395,10 @@ def test_a_gap_change_while_stopping(a, b, v_change, clock):  # noqa: F811
   at = int(np.argmax(np.array(before.v) < v_change))
   now = Drive(a, 10, 3.0 * 10 + 100 / 3 + 10).run(np.zeros(900), gap_at={at - (100 if b is None else 0): b}, clock=clock)   # lost = unknown after 5 s
   assert now.planner.truck_gap_ok is (b is not None)
-  steps = np.diff(now.b)[np.array(now.v[:-1]) >= 0.3]      # below it the place of the stop becomes the stop distance
-  assert min(steps) >= -3.0 * DT - 1e-9 and max(steps) <= DT + 1e-9
+  v = np.array(now.v[:-1])
+  steps, v = np.diff(now.b)[v >= 0.3], v[v >= 0.3]         # below it the place of the stop becomes the stop distance
+  # 1 m/s of its own, and 2 m per metre that the distance in force grows and the truck rolls (its speed at the tick before)
+  assert min(steps + (3.0 + 2.0 * (v + 0.1)) * DT) >= 0.0 and max(steps) <= DT + 1e-9
   print(f"{a}->{b} at {v_change} m/s: stop {now.d[-1]:.2f} m, brake after it {min(now.a[at:]):.2f} ({min(before.a[at:]):.2f})")
   assert now.v[-1] == 0.0 and max(now.a[at:]) < 0.1
   assert min(now.a[at:]) > -1.6 and STOP[min(a, b or 4)] - 0.4 < now.d[-1] < 6.4
@@ -317,6 +425,18 @@ def test_without_a_lead_nothing_changes():
     x.pl.speed = 1.0
     x.run(np.zeros(400), prob_lead=0.0, v_cruise=25.0)
   assert set(now.b) == {0.0} and now.trace == today.trace
+
+
+def test_only_a_real_lead_is_moved():
+  """Without a lead the MPC has a fake one, which can limit the plan at 35 m/s."""
+  lead = SimpleNamespace(status=False, dRel=0.0, yRel=0.0, vRel=0.0, vLead=0.0, aLeadK=0.0, aLeadTau=1.5, modelProb=0.0, radarTrackId=-1)
+  out = []
+  for b in (0.0, 2.0):
+    mpc = LongitudinalMpc()
+    mpc.set_cur_state(35.0, 0.0)
+    mpc.update(SimpleNamespace(leadOne=lead, leadTwo=lead), 60.0, t_follow_override=2.1, stop_bonus=b)
+    out.append(mpc.params[:, 2].copy())
+  assert np.array_equal(*out)
 
 
 def test_fcw_sees_the_real_distance():

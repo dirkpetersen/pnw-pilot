@@ -414,10 +414,12 @@ class LongitudinalPlanner:
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # stopgap2pnw: a shorter gap setting also stops closer behind a lead. An unknown setting is None here: 6 m
-    radar = sm['radarState']
-    leads = (radar.leadOne, radar.leadTwo) if sm.alive['radarState'] else ()
-    self.stop_bonus = self.veh.truck_gap_stop_bonus(self.truck_gap.last if self.truck_gap_ok else None, leads, sm['carState'].vEgo,
-                                                    self.output_a_target, STOP_DISTANCE, self.dt, enabled and not just_set)
+    # Only while openpilot controls the speed (reset_state: off, gas or brake override) and with live, valid inputs; else 0 on this tick
+    stop_bonus_ok = enabled and not (just_set or reset_state or force_slow_decel or sm['carState'].gasPressed) and all(
+      sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
+    self.stop_bonus = self.veh.truck_gap_stop_bonus(self.truck_gap.last if self.truck_gap_ok else None,
+                                                    (sm['radarState'].leadOne, sm['radarState'].leadTwo), sm['carState'].vEgo,
+                                                    self.output_a_target, STOP_DISTANCE, self.dt, stop_bonus_ok)
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
