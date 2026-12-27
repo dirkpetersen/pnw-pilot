@@ -337,6 +337,7 @@ class _SM(dict):
 
 def _sm(ld, brake=False, enabled=True, long_active=True, alive=True, gas=False, valid=True):
   return _SM({"radarState": SimpleNamespace(leadOne=ld), "carState": SimpleNamespace(brakePressed=brake, gasPressed=gas),
+              "modelV2": SimpleNamespace(action=SimpleNamespace(shouldStop=True)),
               "selfdriveState": SimpleNamespace(enabled=enabled), "carControl": SimpleNamespace(longActive=long_active)}, alive=alive, valid=valid)
 
 
@@ -372,7 +373,8 @@ def test_planner_step_dead_radarstate_is_no_lead(lp):
 def test_planner_radarless_car_uses_vision_only_lead(lp):
   seq = STANDS + opening(secs=3.0)
   p = _planner(lp, radar_unavailable=True)
-  assert any(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False) for d, v in seq)
+  ran = [(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False), p.stopgo.active) for d, v in seq]
+  assert any(on for _, on in ran) and not any(x for x, _ in ran), "the gate runs, and the planner never gets it"
   assert not p._stopgo_step(_sm(lead(d=10., vl=1.2, radar=False), valid=False), 0.0, False, False), "a frozen model frame is no lead"
   assert p.stopgo.why == "noLead"
   for bad in ("radarState", "modelV2"):
@@ -380,12 +382,12 @@ def test_planner_radarless_car_uses_vision_only_lead(lp):
     ticks = [_sm(lead(d=d, vl=v, radar=False)) for d, v in seq]
     for x in ticks:
       x.valid[bad] = False
-    assert not any(p._stopgo_step(x, 0.0, False, False) for x in ticks), bad
+    assert not any((p._stopgo_step(x, 0.0, False, False), p.stopgo.active)[1] for x in ticks), bad
   p = _planner(lp, radar_unavailable=False)
   assert not any(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False) for d, v in opening(secs=3.0))
 
 
-def test_the_lightning_hands_off_behind_the_lead_of_2026_12_26(lp, monkeypatch, tmp_path):
+def test_the_lightning_would_hand_off_behind_the_lead_of_2026_12_26(lp, monkeypatch, tmp_path):
   """16:08:48 to 16:08:54 PT, the values of each second: the lead, seen by the camera only, drove off, the MPC wanted to go and the model said "stop"."""
   monkeypatch.setattr("openpilot.selfdrive.controls.lib.pnw_vehicle.CURVE_CONFIG_PATH", str(tmp_path / "absent.json"))
   drive = [(10., .1), (10., .4), (12., 1.2), (14., 2.2), (18., 2.7), (22., 2.9)]
@@ -394,7 +396,7 @@ def test_the_lightning_hands_off_behind_the_lead_of_2026_12_26(lp, monkeypatch, 
                                                          openpilotLongitudinalControl=op_long, radarUnavailable=True))
     at = [i * DT for i in range(5 * 20 + 1)]
     seq = [(9.6, 0.)] * 40 + list(zip(np.interp(at, range(6), [d for d, _ in drive]), np.interp(at, range(6), [v for _, v in drive]), strict=True))
-    on = [p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0., False, False, e2e_accel=-.17) for d, v in seq][40:]
+    on = [(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0., False, False, e2e_accel=-.17), p.stopgo.active)[1] for d, v in seq][40:]
     assert any(on) is op_long and p.stopgo.why == ("used" if op_long else "off")
     if op_long:
       first = on.index(True)
@@ -444,7 +446,7 @@ def test_published_keys_equal_the_ces_cherry_pick_list(lp):
   p._stopgo_mem = SimpleNamespace(put_nonblocking=lambda k, v: put.append((k, v)))
   p._stopgo_publish(_sm(lead()), 0.15, False, True)
   assert put and put[0][0] == "StopGoStatus"
-  assert set(put[0][1]) == set(m.STOPGO_TELE_KEYS)                          # a key published but not listed would evaporate
+  assert set(put[0][1]) - {"wouldStart"} == set(m.STOPGO_TELE_KEYS)                          # a key published but not listed would evaporate
   assert put[0][1]["e2eStop"] is True and put[0][1]["mpcStop"] is False and put[0][1]["lAct"] is True and put[0][1]["eng"] is True
 
 
@@ -797,104 +799,67 @@ def test_a_car_with_a_radar_has_none_of_this():
   assert run(sg.StopGoHandoff(), seq, e2e_accel=-2.0)[-1]
 
 
-# ---------------------------------------------------------------- camera only: the guard after a hand-off, until the model says "go" itself
+# ---------------------------------------------------------------- the Lightning: log only
 
-def _rolling(v=1.4, a=0.0, **o):
-  """A camera-only hand-off that ended at v, the model has not said "go". -> gate, one more tick with the lead still ahead."""
-  g = sg.StopGoHandoff()
-  assert cam(g, STANDS + leaves(6.0, secs=2.0))[-1] and g.guard and not g.lead_gone
-
-  def tick(n=1, ld=(12.0, 3.0), y=0.0, **k):
-    seen = None if ld is None else lead(d=ld[0], vl=ld[1], y=y, radar=False)
-    for _ in range(n):
-      g.update(**kw(**dict(lead=seen, radar_expected=False, v_ego=v, e2e_accel=a) | o | k))
-    return g
-  return tick
-
-
-def test_guard_waits_for_the_model_and_says_so():
-  g = _rolling()()
-  assert g.why == "inactive" and not g.active, "the first tick shows why the hand-off ended"
-  g = _rolling()(200)
-  assert g.guard and not g.lead_gone and g.why == "waitForModel"
-  assert _rolling(a=0.09)(200).guard
+def _watch(rows, dt=DT):
+  """rows: (seconds, dict of what is different from now on). -> the finished records."""
+  w, now, out = sg.WouldStart(), dict(on=False, why="arming", v_ego=0.0, d=9.0, vl=1.0, y=0.1, model_stop=True, gas=False, status=True), []
+  for secs, change in rows:
+    now |= change
+    for _ in range(round(secs / dt)):
+      now["d"] += (now["vl"] - now["v_ego"]) * dt
+      last = w.last
+      w.step(now["on"], now["why"], now["v_ego"], lead(d=now["d"], vl=now["vl"], y=now["y"], radar=False, status=now["status"]), now["model_stop"],
+             now["gas"], 1000.0, dt)
+      if w.last is not last:
+        out.append(w.last)
+  return out
 
 
-@pytest.mark.parametrize("how", [dict(active=False), dict(enabled=False), dict(driver_braking=True), dict(driver_gas=True), dict(v_ego=0.05),
-                                 dict(v_ego=math.nan)])
-@pytest.mark.parametrize("gone", [False, True])
-def test_guard_ends(how, gone):
-  tick = _rolling()
-  assert tick(10, ld=None if gone else (12.0, 3.0)).lead_gone is gone
-  g = tick(**how)
-  assert not g.guard and not g.lead_gone
-  assert not tick(20, ld=None).guard, "and it stays off"
+def test_would_start_writes_one_record_a_stop():
+  start = [(2.0, {}), (1.0, dict(on=True, why="handoff"))]
+  r, = _watch(start + [(1.0, dict(model_stop=False)), (0.5, dict(gas=True)), (9.0, dict(v_ego=0.5, on=False, why="inactive"))])
+  assert r == {"start": 1000.0, "gap": 11.05, "vLead": 1.0, "yRel": 0.1, "release": 1.0, "gas": 2.0, "rolls": 2.5, "ended": 2.5, "endWhy": "inactive",
+               "lost": None, "offLane": None, "jump": None}
+  assert _watch(start + [(20.0, {})]) == [], "the driver still waits"
+  r, = _watch(start + [(100.0, {})])
+  assert r["gas"] is r["rolls"] is r["release"] is None, "written after 60 s"
+  r, = _watch([(2.0, {}), (0.5, dict(model_stop=False)), (1.0, dict(on=True)), (9.0, dict(gas=True))])
+  assert r["release"] == -0.55, "the model released before"
+  assert _watch(start + [(1.0, dict(gas=True)), (9.0, dict(v_ego=1.0, model_stop=False))])[0]["release"] is None, "over 0.3 m/s it has no stop flag"
+  assert _watch([(9.0, {})]) == []
 
 
-def test_guard_ends_when_the_model_goes_for_half_a_second():
-  tick, n = _rolling(), round(sg.GO_S / DT)
-  assert tick(n - 1, e2e_accel=sg.GO_A).guard
-  assert tick(1).guard and tick(n - 1, e2e_accel=0.5).guard, "without a break"
-  assert not tick(1, e2e_accel=0.5).guard
-  assert _rolling(v=0.25)(100, e2e_accel=0.5).guard, "below 0.3 m/s the model only stops to say stop"
-  tick = _rolling()
-  assert tick(10, ld=None).lead_gone and not tick(n, ld=None, e2e_accel=0.2).guard, "also while the truck stops"
+@pytest.mark.parametrize("key,bad", [("lost", dict(status=False)), ("offLane", dict(y=1.6)), ("offLane", dict(y=-1.6)), ("jump", dict(d=20.0)),
+                                     ("jump", dict(y=1.2))])
+def test_would_start_sees_a_false_start(key, bad):
+  start = [(2.0, {}), (1.0, dict(on=True, why="handoff"))]
+  r, = _watch(start + [(2.0, bad), (9.0, dict(gas=True))])
+  assert r[key] is not None and 0.99 < r[key] < 1.21
+  r, = _watch(start + [(6.0, {}), (2.0, bad), (0.1, dict(gas=True))])
+  assert r[key] is None, "only 6 s"
+  if key != "jump":
+    good = dict(status=True, y=0.1)
+    r, = _watch(start + [(0.1, bad), (9.0, good | dict(gas=True))])
+    assert r[key] is None, "a short gap is noise"
 
 
-@pytest.mark.parametrize("bad", [dict(ld=None), dict(y=1.6), dict(y=-1.6), dict(y=math.nan)])
-def test_a_lost_lead_stops_the_truck_but_not_one_frame(bad):
-  tick, n = _rolling(), round(sg.GONE_S / DT)
-  for _ in range(5):
-    assert not tick(n - 1, **bad).lead_gone and not tick(1).lead_gone
-  g = tick(n, **bad)
-  assert g.lead_gone and g.why == "leadGone" and tick(20).lead_gone, "until it stands, also with a lead again"
+def test_the_truck_never_says_that_it_handed_off(lp):
+  put = []
+  for radarless in (True, False):
+    p = _planner(lp, radar_unavailable=radarless)
+    p._stopgo_mem = SimpleNamespace(put_nonblocking=lambda k, v: put.append(v))
+    for d, v in STANDS + opening(secs=3.0):
+      p._stopgo_step(_sm(lead(d=d, vl=v, radar=not radarless)), 0.0, False, False)
+    assert p.stopgo.active and (p.would_start._rec is not None) is radarless
+    p._stopgo_publish(_sm(lead()), 0.15, False, True)
+  truck, raven = put
+  assert truck["stopHand"] is False and truck["stopHandWhy"] == "log only: handoff"
+  assert raven["stopHand"] is True and raven["stopHandWhy"] == "handoff" and raven["wouldStart"] is None
 
 
-def test_a_lead_lost_in_the_handoff_stops_the_truck_too():
-  tick = _rolling(v=0.8)
-  assert tick(1, ld=(9.0, 1.5)).active and not tick(1, ld=None).active and tick(5, ld=None).lead_gone
-
-
-def test_the_next_guard_counts_the_models_go_from_zero():
-  g = _rolling()(10, e2e_accel=0.5)
-  _off(g, STANDS, driver_gas=True)
-  for d, v in leaves(6.0, secs=2.0):
-    if g.update(**kw(lead=lead(d=d, vl=v, radar=False), radar_expected=False, v_ego=0.4, e2e_accel=0.2)):
-      break
-  assert g.active and g.guard, "not in its first tick"
-
-
-def test_guard_in_chill_keeps_the_model_also_after_the_stop():
-  tick = _rolling(experimental=False)
-  assert tick(50).guard and tick(5, ld=None).lead_gone
-  g = tick(100, ld=None, v_ego=0.0)
-  assert g.guard and not g.lead_gone, "Chill has no model stop of its own"
-  assert not tick(1, v_ego=0.0, experimental=True).guard
-
-
-def test_a_car_with_a_radar_has_no_guard():
-  g = sg.StopGoHandoff()
-  assert any(run(g, opening())) and not g.guard
-  run(g, [None] * 20, v_ego=1.4)
-  assert not g.guard and not g.lead_gone and g.why == "inactive"
-
-
-def test_lead_gone_stop_is_soft():
-  a, seq = 0.8, []
-  for _ in range(30):
-    a, stop = sg.lead_gone_stop(0.8, False, a, 1.3, DT)
-    seq.append(a)
-    assert not stop
-  assert seq[0] == pytest.approx(-0.05) and min(np.diff(seq)) >= -0.05 - 1e-9 and seq[-1] == sg.GONE_A
-  assert sg.lead_gone_stop(-1.5, False, 0.0, 1.3, DT)[0] == -1.5, "the MPC or the model may brake harder"
-  assert sg.lead_gone_stop(0.0, False, 0.0, 0.29, DT)[1] and sg.lead_gone_stop(0.0, True, 0.0, 1.3, DT)[1]
-
-
-def test_a_raising_gate_leaves_no_guard(lp, monkeypatch):
-  p = _planner(lp, radar_unavailable=True)
-  p.stopgo.guard = p.stopgo.lead_gone = True
-
-  def boom(**k):
-    raise RuntimeError("gate exploded")
-  monkeypatch.setattr(p.stopgo, "update", boom)
-  assert not p._stopgo_step(_sm(lead()), 0.0, False, False) and not p.stopgo.guard and not p.stopgo.lead_gone
+def test_only_the_raven_logs_a_handoff(monkeypatch):
+  seen = []
+  monkeypatch.setattr("openpilot.common.swaglog.cloudlog.event", lambda name, **k: seen.append(name))
+  assert any(cam(sg.StopGoHandoff(), STANDS + opening())) and seen == []
+  assert any(run(sg.StopGoHandoff(), opening())) and seen == ["stop_go_handoff"]

@@ -504,12 +504,12 @@ VTSC_HOLD_ENVELOPE_DEFAULT = True
 # {"tesla": {"vtsc_db_first": false}} in curve.json (hot-reloaded with the rest of the tesla section); same fail-safe as the other switches: a
 # present-but-unreadable file / bad value turns it OFF = today's flat notch.
 VTSC_DB_FIRST_DEFAULT = True
-# stopgo2pnw (owner 2026-10-03): on the Raven, and since stopgotruck2pnw (2026-12-26) on the Lightning, with op-long: while stopped behind a
-# lead that is demonstrably pulling away, the planner lets the lead-aware MPC decide the stop instead of the
-# e2e model's (often stuck) shouldStop -- see stopgo_pnw.py. DEFAULT ON. Kill switch:
+# stopgo2pnw (owner 2026-10-03): on the Raven with op-long: while stopped behind a lead that is demonstrably pulling away, the planner lets the
+# lead-aware MPC decide the stop instead of the e2e model's (often stuck) shouldStop -- see stopgo_pnw.py. DEFAULT ON. Kill switch:
 # {"tesla": {"stop_go_handoff": false}} in curve.json (hot-reloaded with the rest of the tesla section); same fail-safe as the other switches: a
 # present-but-unreadable file / bad value turns it OFF = today's behaviour (byte-identical planner path).
-# Lightning: {"lightning": {"stop_go_handoff": false}}, hot-reloaded too; a file that cannot be used turns it OFF.
+# Lightning (stopgotruck2pnw 2026-12-26), LOG ONLY, the planner ignores the gate: {"lightning": {"stop_go_handoff": false}}, hot-reloaded too; a
+# file that cannot be used turns it OFF.
 STOP_GO_DEFAULT = True
 # noaccelcurve2pnw (owner-approved 2026-10-26, drive 2026-10-26 20:09 PT): on the Raven, VTSC does not let the car ACCELERATE toward the set
 # speed while a curve within vtsc_constants.NO_ACCEL_CURVE_AHEAD_M would be uncomfortable at the set speed (set^2 x k > A_LAT_TARGET); the cap
@@ -1111,7 +1111,7 @@ class PnwVehicle:
     self._tight_t_follow: float | None = None
     # read the tunable ramp ONCE at construction (defensive; defaults when absent = the intended ramp)
     self._curve_cfg = _load_curve_config()
-    # stopgotruck2pnw: the model held the truck while the lead drove off (2026-12-26). See stop_go_handoff.
+    # stopgotruck2pnw: log only: the model held the truck while the lead drove off (2026-12-26). See stop_go_handoff.
     self._truck_long: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_stop_go: bool = self._truck_long and self._curve_cfg["stop_go"]
 
@@ -1474,8 +1474,8 @@ class PnwVehicle:
   @property
   def stop_go_handoff(self) -> bool:
     """stopgo2pnw: may the planner hand the stop decision to the lead-aware MPC while a lead pulls away from a standstill (stopgo_pnw)? The
-    Raven (curve_brain_vtsc), and the Lightning with openpilot longitudinal, while stop_go_handoff in the car's own section of curve.json is
-    not switched off. False on every other car."""
+    Raven (curve_brain_vtsc), and the Lightning with openpilot longitudinal, where the planner only logs what it would do (no radar), while
+    stop_go_handoff in the car's own section of curve.json is not switched off. False on every other car."""
     return self._truck_stop_go or bool(self.curve_brain_vtsc and self._tesla_curve_cfg["stop_go"])
 
   @property

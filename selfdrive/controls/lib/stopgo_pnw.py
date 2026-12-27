@@ -18,14 +18,12 @@ the launch accel). It is deliberately narrow:
     the ego above REARM_V, or the driver's gas. A lost lead or a dRel step is NOT one: radar noise on the SAME moving lead does both.
     Otherwise a lead that keeps moving away while the e2e model is
     RIGHT to hold (a red light the lead runs, a pedestrian) would be answered with a lunge every few seconds.
-Without a radar (the Lightning, stopgotruck2pnw 2026-12-26) the camera alone decides, so it is narrower still (the Raven does none of this):
+Without a radar (the Lightning, stopgotruck2pnw 2026-12-26) the gate is LOG ONLY: the planner ignores it and WouldStart writes one record per start
+that it would have made (docs/pnw/STOPGO-HANDOFF.md says why). The camera alone decides, so it is narrower still (the Raven does none of this):
   * only the lead that we stood behind can start us: it stood within NEAR_GAP for STAND_S with no jump of the gap, and it leaves at most to
     ARM_MAX_GAP. A car on the far side of the crossing, cross traffic or a drift of the distance is not enough;
   * the e2e model's braking (accel < -0.3) counts at 0 m/s too;
-  * the lead's own stop is no new context: vision noise or cross traffic near 0 m/s looks the same;
-  * the hand-off leaves a guard behind, until the e2e model itself wants to go (accel >= GO_A for GO_S above 0.3 m/s): the model stays in the
-    planner's minimum, in Chill too, and when the lead is gone the truck stops. Above 0.3 m/s the model has no stop flag and wants about 0, so
-    without this the truck would roll on, at a red light too.
+  * the lead's own stop is no new context: vision noise or cross traffic near 0 m/s looks the same.
 With NO lead (red light, stop sign, crosswalk) the gate is False on every tick: the e2e stop stays authoritative.
 
 Pure logic, no I/O except cloudlog.event on a change.
@@ -62,11 +60,6 @@ JUMP = 2.0               # m: camera only: a gap that is so far from what the le
 JUMP_S = 0.5             # s: over this time a slow error between gap and speed is forgiven
 SIDE_JUMP = 1.0          # m: camera only: the same for a step to the side from one tick to the next
 STILL_S = 4.0            # s: camera only: if we still stand after so long, or the lead is over ARM_MAX_GAP, it is too late to start: the light may have changed
-GO_A = 0.1               # m/s^2: camera only: the e2e model wants to go (its own limit for "stop") ...
-GO_S = 0.5               # s: ... for this long
-GONE_S = 0.2             # s: camera only: no lead, or none in our lane, for this long = it is gone (0.26 m at 1.3 m/s; one lost frame is not)
-GONE_A = -0.8            # m/s^2: camera only: how hard we then brake. The truck's normal stops ask for up to -0.9 at 0.3 m/s ...
-GONE_JERK = 1.0          # m/s^3: ... and this is how fast we get there
 REARM_V = 3.0            # m/s: the ego got going properly -> a new context
 ACCEL_CAP = 0.8          # m/s^2: launch accel ceiling while the bypass is active (the Tesla has no gentle_launch_accel: +inf there)
 
@@ -86,10 +79,6 @@ class StopGoHandoff:
     self._d_exp = math.nan     # the gap that we expect from its speed
     self._y_last = math.nan
     self._still_s = 0.0        # camera only: s that we stand in the present hand-off
-    self.guard = False         # camera only: we started by a hand-off and the e2e model has not said "go" yet
-    self.lead_gone = False     # camera only: ... and the lead is gone: stop
-    self._go_s = 0.0
-    self._gone_s = 0.0
 
   def _clear(self):
     self._t_open = 0.0
@@ -123,38 +112,14 @@ class StopGoHandoff:
     was = self.active
     why = self._step(enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental)
     self.why = why
-    if self.active != was:
+    if self.active != was and radar_expected:   # without a radar nothing is handed off: WouldStart has the record
       d = float(getattr(lead, "dRel", float("nan"))) if lead is not None else float("nan")
       vl = float(getattr(lead, "vLead", float("nan"))) if lead is not None else float("nan")
       cloudlog.event("stop_go_handoff", on=self.active, why=why, v_ego=round(float(v_ego), 2), dRel=round(d, 1), vLead=round(vl, 2),
                      gain=round(self._d_max - self._d_ref, 1), radar=bool(getattr(lead, "radar", False)),
                      modelProb=round(float(getattr(lead, "modelProb", 0.0)), 2) if lead is not None else None,
                      e2e_accel=round(float(e2e_accel), 2), dur=round(self._dur, 1))
-    if not radar_expected:
-      if self.active and not was:
-        self.guard = True
-        self._go_s = 0.0
-      if self.guard:
-        self._guard(enabled and active and not driver_braking and not driver_gas, v_ego, lead, dt, float(e2e_accel), experimental)
-        if self.guard and not was:   # not in the first tick: it shows why the hand-off ended
-          self.why = "leadGone" if self.lead_gone else "waitForModel"
     return self.active
-
-  def _guard(self, active, v_ego, lead, dt, e2e_accel, experimental):
-    self._go_s = self._go_s + dt if v_ego > E2E_BRAKE_V and e2e_accel >= GO_A else 0.0
-    stands = not self.active and v_ego < MOVE_V
-    if not active or not math.isfinite(v_ego) or self._go_s >= GO_S - 1e-6 or stands and experimental:
-      self.guard = self.lead_gone = False
-      return
-    if stands:   # Chill: without the guard the planner would forget the model and start with no lead
-      self.lead_gone = False
-      self._gone_s = 0.0
-      return
-    seen = lead is not None and bool(getattr(lead, "status", False)) and abs(float(getattr(lead, "yRel", math.nan))) <= MAX_YREL
-    self._gone_s = 0.0 if seen else self._gone_s + dt
-    if self._gone_s >= GONE_S - 1e-6 and not self.lead_gone:
-      self.lead_gone = True   # until we stand, also when a lead comes back
-      cloudlog.event("stop_go_lead_gone", v_ego=round(float(v_ego), 2), e2e_accel=round(e2e_accel, 2), experimental=experimental)
 
   def _end(self):
     """A hand-off ends (for ANY reason): it is USED -- no second one until the stop context changes (see _track)."""
@@ -280,6 +245,60 @@ class StopGoHandoff:
     return "notOpening"
 
 
+class WouldStart:
+  """stopgotruck2pnw, log only: one record per start that the hand-off would have made, for the ces_events line "wouldStart". All times are s from
+  the would-start; None = did not happen."""
+  WATCH_S = 6.0            # how long the lead is watched after the would-start
+  MAX_S = 60.0             # the record is written now at the latest, also if the driver still waits
+  LOST_S = 0.2             # shorter gaps are camera noise
+
+  def __init__(self):
+    self.last: dict | None = None    # the last complete record
+    self._rec: dict | None = None
+    self._age = self._free_s = 0.0   # _free_s: since when the model has not said stop
+    self._was = False
+    self._bad_s: dict = {}
+    self._d = self._y = math.nan
+
+  def step(self, on: bool, why: str, v_ego: float, lead, model_stop: bool, gas: bool, wall: float, dt: float):
+    begins, self._was = on and not self._was, on
+    self._free_s = 0.0 if model_stop else self._free_s + dt
+    d = vl = y = math.nan
+    if lead is not None and bool(getattr(lead, "status", False)):
+      d, vl, y = (float(getattr(lead, k, math.nan)) for k in ("dRel", "vLead", "yRel"))
+    num = lambda x: round(x, 2) if math.isfinite(x) else None  # noqa: E731
+    r = self._rec
+    if r is None:
+      if not begins:
+        return
+      r = self._rec = {"start": round(wall, 2), "gap": num(d), "vLead": num(vl), "yRel": num(y), "release": None if model_stop else round(-self._free_s, 2),
+                       "gas": None, "rolls": None, "ended": None, "endWhy": None, "lost": None, "offLane": None, "jump": None}
+      self._age, self._bad_s = 0.0, {"lost": 0.0, "offLane": 0.0}
+    else:
+      self._age += dt
+    now = round(self._age, 2)
+
+    def first(key, happened):
+      if r[key] is None and happened:
+        r[key] = now
+    first("gas", gas)
+    first("rolls", v_ego >= E2E_BRAKE_V)
+    if r["rolls"] is None:   # above that speed the model has no stop flag
+      first("release", not model_stop)
+    if r["ended"] is None and not on:
+      r["ended"], r["endWhy"] = now, why
+    if self._age <= self.WATCH_S:
+      for key, bad in (("lost", not math.isfinite(d)), ("offLane", abs(y) > MAX_YREL)):
+        self._bad_s[key] = self._bad_s[key] + dt if bad else 0.0
+        first(key, self._bad_s[key] >= self.LOST_S - 1e-6)
+      first("jump", abs(d - self._d - (vl - v_ego) * dt) > JUMP or abs(y - self._y) > SIDE_JUMP)   # NaN is no jump
+      if math.isfinite(d):
+        self._d, self._y = d, y
+    if self._age >= self.WATCH_S and (r["gas"] is not None or r["rolls"] is not None) or self._age >= self.MAX_S:
+      self.last, self._rec = r, None
+      self._d = self._y = math.nan
+
+
 def combine_stop_plan(experimental: bool, handoff: bool, a_e2e: float, stop_e2e: bool, a_mpc: float, stop_mpc: bool):
   """The planner's e2e/MPC combine -> (a_target, should_stop, e2e_binds). handoff False is EXACTLY the stock logic (Experimental: min accel,
   OR of the stops; Chill: MPC only); handoff True (only ever with experimental) uses the MPC's stop and accel, capped at ACCEL_CAP."""
@@ -288,9 +307,3 @@ def combine_stop_plan(experimental: bool, handoff: bool, a_e2e: float, stop_e2e:
   if handoff:
     return min(a_mpc, ACCEL_CAP), stop_mpc, False
   return min(a_e2e, a_mpc), bool(stop_e2e or stop_mpc), a_e2e < a_mpc
-
-
-def lead_gone_stop(a_target: float, should_stop: bool, a_last: float, v_ego: float, dt: float):
-  """The lead that started us is gone: a normal, soft stop -> (a_target, should_stop). Not should_stop alone: over 0.3 m/s the truck never had
-  it, and longcontrol then goes on to stopAccel (-2)."""
-  return min(a_target, max(min(a_last, 0.0) - GONE_JERK * dt, GONE_A)), should_stop or v_ego < E2E_BRAKE_V

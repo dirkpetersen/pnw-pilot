@@ -5,11 +5,15 @@ cycles, 14.8 m in 30 s). The scenarios below are the review's; the e2e model is 
 """
 
 import functools
+import math
 
+import numpy as np
 import pytest
 
-from openpilot.selfdrive.controls.lib import stopgo_pnw as sg
+from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import lead_profile, metrics, run
+from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import lightning_cp
+from openpilot.selfdrive.controls.lib.tests.test_setspeed_shadow_pnw import DT, build_sm
 
 TIMID = lambda t, v, d: 0.02  # noqa: E731  the stuck-stop e2e: "stay", desiredAcceleration ~0.02
 BRAKE = lambda a: lambda t, v, d: 0.0 if v < 0.05 else a  # noqa: E731  the e2e model is right to hold: it brakes the moving car back down
@@ -92,41 +96,42 @@ def test_radar_noise_on_a_moving_lead_does_not_bring_the_lunges_back():
   assert m["hand_edges"] <= 2 and m["x_end"] <= 3.5, m
 
 
-# ---------------------------------------------------------------- the Lightning: camera only, the guard after a hand-off
+# ---------------------------------------------------------------- the Lightning: log only
 
-def truck(gone_s=1.5, model=-0.1, exp=lambda t, v: True, T=20.0):
-  """The lead stands 6 m ahead, leaves after 3 s and is gone gone_s after the truck rolls. The model wants `model` m/s^2."""
-  from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import lightning_cp
-  profile, rolls = lead_profile([(3, 0.0), (6, 1.2), (99, 0.0)], 6.0), []
-
-  def lead(t, x):
-    if x > 0.02 and not rolls:
-      rolls.append(t)
-    return profile(t, x) | {"present": not (rolls and t >= rolls[0] + gone_s)}
-  out, _ = run(dict(lead=lead, e2e_acc=lambda t, v, d: model), T=T, exp_mode=exp, cp=lightning_cp())
-  t_gone = rolls[0] + gone_s
-  return out, t_gone, next((o[2] for o in out if o[0] >= t_gone), None)
-
-
-CHILL_WHEN_ROLLING = lambda t, v: v < 0.6 and t < 8  # noqa: E731
-
-
-@pytest.mark.parametrize("exp", [lambda t, v: True, CHILL_WHEN_ROLLING])
-def test_truck_stops_softly_when_the_lead_that_started_it_is_gone(exp, monkeypatch):
-  out, t_gone, x_gone = truck(exp=exp)
-  after = [o for o in out if o[0] >= t_gone]
-  v_gone, stands = after[0][1], next(o for o in after if o[1] < 0.02)
-  assert 0.8 < v_gone < 1.7 and stands[2] - x_gone < 3.2
-  assert min(o[4] for o in after) >= sg.GONE_A - 0.01 and min(o[9] for o in after if o[1] > 0.02) > -1.3
-  assert not any(o[5] for o in after if o[1] >= sg.E2E_BRAKE_V), "no stop request to the truck at a speed at which it never had one"
-  assert out[-1][2] - stands[2] < 0.05, "and it stays there, in Chill too"
-  monkeypatch.setattr(sg.StopGoHandoff, "_guard", lambda self, *a: setattr(self, "guard", False))
-  old, _, x_old = truck(exp=exp)
-  assert old[-1][2] - x_old > 2 * (stands[2] - x_gone), "control: it rolled on"
+def _truck_plans(on, accel, boom=None):
+  """The real planner of the truck: 3 s behind a standing lead that then leaves, the driver's gas 3 s later. -> its outputs, the planner."""
+  p = LongitudinalPlanner(lightning_cp())
+  p._stopgo_mem = None
+  p.veh._truck_stop_go, p.veh._tesla_cfg_poll = on, 1e18
+  if boom:
+    def bang(*a, **k):
+      raise RuntimeError("gate exploded")
+    setattr(getattr(p, boom[0]), boom[1], bang)
+  out, d, v, active = [], 6.0, 0.0, False
+  for i in range(round(14 / DT)):
+    t = i * DT
+    vl = min(max(t - 3.0, 0.0) * 1.2, 6.0)
+    v = min(max(t - 8.0, 0.0), 5.0)
+    d += (vl - v) * DT
+    a = accel(t)
+    sm = build_sm(v_ego=v, lead=(d, vl - v), a_model=a, should_stop=v < 0.3 and not a >= 0.1, plan_v=v)
+    sm["carState"].gasPressed = 8.0 < t < 8.5
+    p.update(sm)
+    active |= p.stopgo.active
+    out.append([p.output_a_target, p.output_should_stop, *p.prev_accel_clip, *p.v_desired_trajectory, *p.a_desired_trajectory, str(p.mpc.source) == "e2e"])
+  return np.array(out, dtype=float), p, active
 
 
-def test_truck_in_chill_does_not_outrun_the_model_and_goes_when_the_model_goes():
-  held, _, _ = truck(gone_s=99, model=0.0, exp=CHILL_WHEN_ROLLING)
-  assert max(o[1] for o in held) < 2.0
-  free, _, _ = truck(gone_s=99, model=0.5, exp=CHILL_WHEN_ROLLING)
-  assert max(o[1] for o in free) > 2.5
+@pytest.mark.parametrize("name,accel,boom", [
+  ("normal", lambda t: -0.1, None), ("the model goes", lambda t: 0.5 if t > 7 else -0.1, None),
+  ("no number from the start", lambda t: math.nan, None), ("no number for a moment", lambda t: math.nan if 6 < t < 6.2 else -0.1, None),
+  ("the gate raises", lambda t: -0.1, ("stopgo", "update")), ("the log raises", lambda t: -0.1, ("would_start", "step"))])
+def test_the_trucks_plan_is_the_same_with_and_without_the_gate(name, accel, boom):
+  off, _, _ = _truck_plans(False, accel)
+  on, p, active = _truck_plans(True, accel, boom)
+  np.testing.assert_array_equal(on, off)
+  assert len(on) == 280 and np.isfinite(on[:, 2:]).all()
+  if boom is None and name != "no number from the start":
+    assert active and p.would_start.last["gap"] > 8, "the gate really ran"
+  if boom:
+    assert p._stopgo_err_t is not None and p.would_start.last is None

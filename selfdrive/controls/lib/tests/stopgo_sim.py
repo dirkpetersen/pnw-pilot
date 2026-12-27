@@ -32,14 +32,12 @@ def make_cp():
   return CP
 
 
-def run(scn, handoff_on=True, T=30.0, exp_mode='ces', seed=0, verbose=False, cp=None):
-  """cp: another car than the Tesla, with its own hand-off switch. exp_mode can be a function t, v -> experimental."""
+def run(scn, handoff_on=True, T=30.0, exp_mode='ces', seed=0, verbose=False):
   rng = np.random.default_rng(seed)
-  CP = cp or make_cp()
+  CP = make_cp()
   pl = LongitudinalPlanner(CP, init_v=0.0)
   pl._stopgo_mem = None
-  if cp is None:
-    pl.veh._tesla_curve_cfg = dict(pl.veh._tesla_curve_cfg, stop_go=handoff_on)
+  pl.veh._tesla_curve_cfg = dict(pl.veh._tesla_curve_cfg, stop_go=handoff_on)
   pl.veh._tesla_cfg_poll = 1e18  # no reloads
   assert pl.veh.stop_go_handoff == handoff_on, (pl.veh.stop_go_handoff, pl.veh.curve_brain_vtsc)
   lc = LongControl(CP)
@@ -95,8 +93,6 @@ def run(scn, handoff_on=True, T=30.0, exp_mode='ces', seed=0, verbose=False, cp=
       if ss_hold and (v > 5.0 or d_true > 25):
         ss_hold = False
       exp = True if exp_mode == 'always' else ((ces_mode == 'experimental') if exp_mode == 'real' else (armed or ss_hold))
-      if callable(exp_mode):
-        exp = bool(exp_mode(t, v))
       radar = messaging.new_message('radarState')
       lead = radar.radarState.leadOne
       present = L.get('present', True)
@@ -111,7 +107,7 @@ def run(scn, handoff_on=True, T=30.0, exp_mode='ces', seed=0, verbose=False, cp=
       lead.aLeadTau = 1.5
       lead.status = bool(present)
       lead.modelProb = float(L.get('prob', 0.99))
-      lead.radar = bool(L.get('radar', not CP.radarUnavailable))
+      lead.radar = bool(L.get('radar', True))
       cs = messaging.new_message('carState').carState
       cs.vEgo = float(v)
       cs.aEgo = float(a_act)

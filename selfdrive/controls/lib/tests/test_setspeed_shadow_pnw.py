@@ -514,7 +514,7 @@ def test_the_planner_hands_over_its_final_values():
   p._stopgo_pub_t = -1e9
   p.update(build_sm(a_model=0.05))
   from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import STOPGO_TELE_KEYS
-  assert set(put[-1]) == set(STOPGO_TELE_KEYS)
+  assert set(put[-1]) - {"wouldStart"} == set(STOPGO_TELE_KEYS)
   assert put[-1]["ssa"]["lift"] > 0.3
   p.update(build_sm(a_model=0.05, experimental=False))
   assert p.ssa.lift == 0. and not p.ssa.active
@@ -523,12 +523,6 @@ def test_the_planner_hands_over_its_final_values():
   p.ssa.step = lambda sm, **kw: seen.update(kw)
   p.update(build_sm(experimental=False))
   assert seen["long_active"] and not seen["active"]                    # Chill: openpilot still controls the speed
-  p.update(build_sm())
-  assert seen["active"]
-  p.stopgo.guard = True                                                # stopgotruck2pnw: a car without a radar waits for the model's own "go"
-  p.update(build_sm())
-  assert not seen["active"]
-  p.stopgo.guard = False
   off = build_sm()
   off['controlsState'].longControlState = LongCtrlState.off
   p.update(off)

@@ -47,6 +47,23 @@ def test_read_map_ingests_exactly_the_listed_keys():
   assert g._stopgo_tele["mpcA"] == 0.55 and g._stopgo_tele["stopHand"] is True and g._stopgo_tele["stopHandWhy"] == "handoff"
 
 
+def test_the_trucks_would_start_becomes_one_line():
+  would = {"start": 1.5, "gap": 9.1, "gas": 0.8, "rolls": None}
+  g = _read_map(json.dumps(BLOB | {"wouldStart": would}))
+  assert not any("would" in k.lower() for k in g._stopgo_tele), "not in every tick record"
+  lines = []
+  g._would_start, g._append_event = None, lines.append
+  read = next(o for o in vars(m).values() if inspect.isclass(o) and hasattr(o, "_read_map"))._read_map.__get__(g)
+  g.mem_params = _Mem(BLOB | {"wouldStart": None})
+  read()
+  for start in (1.5, 1.5, 1.5, 99.0, 99.0):
+    g.mem_params = _Mem(json.dumps(BLOB | {"wouldStart": would | {"start": start}}))
+    read()
+  lines = [x for x in lines if x["ev"] == "wouldStart"]
+  assert [(x["ev"], x["start"], x["gap"], x["rolls"]) for x in lines] == [("wouldStart", 1.5, 9.1, None), ("wouldStart", 99.0, 9.1, None)]
+  assert not {"lat", "lon"} & set(lines[0])
+
+
 def test_absent_blob_is_null_telemetry_not_an_error(caplog):
   g = _read_map(None)
   assert g._stopgo_tele == {}

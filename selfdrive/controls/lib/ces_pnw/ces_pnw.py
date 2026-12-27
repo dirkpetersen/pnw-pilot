@@ -4639,6 +4639,7 @@ class CESController:
     self._vtsc_tele: dict = {}   # curve-source forensics from VTSCStatus
     self._sa_tele: dict = {}     # satele2pnw: speedadjust forensics from SpeedAdjustStatus
     self._stopgo_tele: dict = {}  # stopgo2pnw: stop/launch forensics from StopGoStatus
+    self._would_start: dict | None = None  # stopgotruck2pnw: the last record that was written
     # lanecenter2pnw telemetry: lane-centering trim status (from LaneCenterStatus, published by
     # controlsd — see selfdrive/controls/lib/lane_centering.py) — logging only, never gates control
     # here. Defaulted so a missing/never-published param (feature disabled, or before the first
@@ -5142,6 +5143,11 @@ class CESController:
       if isinstance(sg, (bytes, str)):
         sg = json.loads(sg)
       self._stopgo_tele = {k: sg.get(k) for k in STOPGO_TELE_KEYS} if isinstance(sg, dict) else {}
+      # stopgotruck2pnw, log only: one line per start that the hand-off would have made on the truck (stopgo_pnw.WouldStart)
+      would = sg.get("wouldStart") if isinstance(sg, dict) else None
+      if would and would != self._would_start:
+        self._would_start = would
+        self._append_event({"t": round(time.time(), 1), "ev": "wouldStart", "car": self._car, **would})  # noqa: TID251 -- wall clock
     except Exception as e:
       self._stopgo_tele = {}
       now_sg = time.monotonic()
