@@ -105,9 +105,13 @@ def set_consistent_flag(consistent: bool) -> None:
 def invalidate_overlay() -> None:
   """Make the next init_overlay() build the staging area again. ownerfix2pnw (review): without OVERLAY_INIT
   launch_chffrplus.sh does not install a staged update, so withdraw it too; the UI must not offer it."""
+  withdraw_staged_update()
+  OVERLAY_INIT.unlink(missing_ok=True)
+
+
+def withdraw_staged_update() -> None:
   set_consistent_flag(False)
   Params().put_bool("UpdateAvailable", False)
-  OVERLAY_INIT.unlink(missing_ok=True)
 
 
 def parse_release_notes(basedir: str) -> bytes:
@@ -400,16 +404,23 @@ def finalize_update() -> None:
   cloudlog.info("done finalizing overlay")
 
 
-def handle_agnos_update() -> None:
+def handle_agnos_update(tree: str) -> None:
   from openpilot.system.hardware.tici.agnos import flash_agnos_update, get_target_slot_number
 
   cur_version = HARDWARE.get_os_version()
   updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
-                          echo -n $AGNOS_VERSION"], OVERLAY_MERGED).strip()
+                          echo -n $AGNOS_VERSION"], tree).strip()
 
   cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}")
   if cur_version == updated_version:
     return
+
+  # Rule 2: say which link the download is spending
+  params = Params()
+  network_type = HARDWARE.get_network_type()
+  cloudlog.event("updated: fetching AGNOS", version=updated_version, metered=params.get_bool("NetworkMetered"),
+                 network_type=NETWORK_TYPE_NAMES.get(network_type, network_type))
+  params.put("UpdaterState", "downloading...")
 
   # prevent an openpilot getting swapped in with a mismatched or partially downloaded agnos
   set_consistent_flag(False)
@@ -417,10 +428,12 @@ def handle_agnos_update() -> None:
   cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
   set_offroad_alert("Offroad_NeosUpdate", True)
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "system/hardware/tici/agnos.json")
-  target_slot_number = get_target_slot_number()
-  flash_agnos_update(manifest_path, target_slot_number, cloudlog)
-  set_offroad_alert("Offroad_NeosUpdate", False)
+  manifest_path = os.path.join(tree, "system/hardware/tici/agnos.json")
+  try:
+    target_slot_number = get_target_slot_number()
+    flash_agnos_update(manifest_path, target_slot_number, cloudlog)
+  finally:
+    set_offroad_alert("Offroad_NeosUpdate", False)
 
 
 
@@ -458,11 +471,23 @@ class Updater:
 
   @property
   def update_available(self) -> bool:
-    if os.path.isdir(OVERLAY_MERGED) and len(self.branches) > 0:
-      hash_mismatch = self.get_commit_hash(OVERLAY_MERGED) != self.branches[self.target_branch]
-      branch_mismatch = self.get_branch(OVERLAY_MERGED) != self.target_branch
-      return hash_mismatch or branch_mismatch
-    return False
+    """The target commit is not installed and not staged, so a fetch is needed. Without this every pass built the staged tree again."""
+    return len(self.branches) > 0 and self.target not in (self.staged, self.installed)
+
+  @property
+  def target(self) -> tuple[str, str]:
+    return self.target_branch, self.branches[self.target_branch]
+
+  @property
+  def installed(self) -> tuple[str, str]:
+    return self.get_branch(BASEDIR), self.get_commit_hash(BASEDIR)
+
+  @property
+  def staged(self) -> tuple[str, str] | None:
+    """Branch and commit that launch_chffrplus.sh installs at the next boot"""
+    if OVERLAY_INIT.is_file() and os.path.isfile(os.path.join(FINALIZED, ".overlay_consistent")):
+      return self.get_branch(FINALIZED), self.get_commit_hash(FINALIZED)
+    return None
 
   def get_branch(self, path: str) -> str:
     return run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path).rstrip()
@@ -551,7 +576,20 @@ class Updater:
   def check_for_update(self) -> None:
     cloudlog.info("checking for updates")
 
+    # updater2pnw: only the target commit may stay staged. A wrong branch goes here, also without a link; a wrong commit below
+    if (staged := self.staged) is not None and staged[0] != self.target_branch:
+      cloudlog.warning(f"updated: withdrew the staged update {staged}, the target branch is {self.target_branch}")
+      withdraw_staged_update()
+
     excluded_branches = ('release2', 'release2-staging')
+
+    # a damaged overlay config must not look like a lost link: that keeps the overlay, and no internet would fix it
+    self.local_failure = True
+    setup_git_options(OVERLAY_MERGED)
+    url_overlay, url = (run(["git", "config", "--get-all", "remote.origin.url"], path) for path in (OVERLAY_MERGED, BASEDIR))
+    if url_overlay != url:
+      raise RuntimeError(f"overlay .git/config is damaged, origin is {url_overlay!r}")
+    self.local_failure = False
 
     try:
       run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
@@ -559,8 +597,7 @@ class Updater:
     except subprocess.CalledProcessError:
       self._has_internet = False
 
-    setup_git_options(OVERLAY_MERGED)
-    output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
+    output = run(["git", "ls-remote", "--heads", "origin"], OVERLAY_MERGED)
 
     self.branches = defaultdict(lambda: None)
     for line in output.split('\n'):
@@ -568,6 +605,11 @@ class Updater:
       x = re.fullmatch(ls_remotes_re, line.strip())
       if x is not None and x.group('branch_name') not in excluded_branches:
         self.branches[x.group('branch_name')] = x.group('commit_sha')
+
+    # the installed commit can be staged if the branch moved between `git ls-remote` and `git fetch`: a swap for nothing
+    if (staged := self.staged) is not None and (staged != self.target or staged == self.installed):
+      cloudlog.warning(f"updated: withdrew the staged update {staged}, the target is {self.target}")
+      withdraw_staged_update()
 
     cur_branch = self.get_branch(OVERLAY_MERGED)
     cur_commit = self.get_commit_hash(OVERLAY_MERGED)
@@ -617,7 +659,7 @@ class Updater:
 
     # TODO: show agnos download progress
     if AGNOS:
-      handle_agnos_update()
+      handle_agnos_update(OVERLAY_MERGED)
 
     # Create the finalized, ready-to-swap update
     self.params.put("UpdaterState", "finalizing update...")
@@ -711,6 +753,14 @@ def main() -> None:
         user_requested_fetch = wait_helper.user_request == UserRequest.FETCH
         if wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
+        elif not updater.update_available:
+          cloudlog.info("skipping fetch, the target commit is installed or staged")
+          if AGNOS and updater.staged is None:  # the installed tree can still wait for its AGNOS, e.g. after an offline boot
+            if not params.get_bool("IsOffroad") and not params.get_bool("GearPark"):
+              cloudlog.info("skipping the AGNOS check, the car is being driven")
+            else:
+              fetch_started = True  # a failed download backs off like a failed fetch
+              handle_agnos_update(BASEDIR)
         else:
           # Rule 2: say which link the fetch is spending, on every fetch, so "metered" is never a guess.
           network_type = HARDWARE.get_network_type()
