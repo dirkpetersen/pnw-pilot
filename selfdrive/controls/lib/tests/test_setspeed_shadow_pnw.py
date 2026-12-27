@@ -514,7 +514,7 @@ def test_the_planner_hands_over_its_final_values():
   p._stopgo_pub_t = -1e9
   p.update(build_sm(a_model=0.05))
   from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import STOPGO_TELE_KEYS
-  assert set(put[-1]) == set(STOPGO_TELE_KEYS)
+  assert set(put[-1]) - {"wouldStart"} == set(STOPGO_TELE_KEYS)
   assert put[-1]["ssa"]["lift"] > 0.3
   p.update(build_sm(a_model=0.05, experimental=False))
   assert p.ssa.lift == 0. and not p.ssa.active

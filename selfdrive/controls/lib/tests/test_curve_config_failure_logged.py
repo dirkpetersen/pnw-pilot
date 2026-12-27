@@ -45,7 +45,7 @@ def _cfg(monkeypatch, tmp_path, text=None, name="curve.json"):
 def _is_defaults(cfg):
   """curveshape2pnw: the loader also returns the string knob icbm_shape (+ its why), outside _CURVE_DEFAULTS. A
   fallback is the numeric defaults AND the stage's default mode."""
-  numeric = {k: v for k, v in cfg.items() if k not in ("icbm_shape", "icbm_shape_why")}
+  numeric = {k: v for k, v in cfg.items() if k not in ("icbm_shape", "icbm_shape_why", "stop_go")}
   return numeric == pv._CURVE_DEFAULTS and cfg["icbm_shape"] == pv.SHAPE_MODE_DEFAULT
 
 

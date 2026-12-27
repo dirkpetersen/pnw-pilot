@@ -2827,6 +2827,7 @@ BRAKE_LAMP_TELE_KEYS = ("blOn", "blBit", "blCap", "blT")
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
                     # fordgap2pnw: the truck's gap setting (1 to 4), whether it is valid now, and the T_FOLLOW in force (s)
                     "gapSet", "gapOk", "gapT")
+WOULD_START_FRESH_S = 30.0   # stopgotruck2pnw: this is read about once a second
 SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise", "lastSet",
                 "ovr", "eng", "polLatch", "polSupp", "polKey", "polAhead", "polTgt", "epLim", "noRst", "zoneTgt", "zoneN", "zoneLast",
                 "icbmHold", "inst",
@@ -4639,6 +4640,7 @@ class CESController:
     self._vtsc_tele: dict = {}   # curve-source forensics from VTSCStatus
     self._sa_tele: dict = {}     # satele2pnw: speedadjust forensics from SpeedAdjustStatus
     self._stopgo_tele: dict = {}  # stopgo2pnw: stop/launch forensics from StopGoStatus
+    self._would_start: dict | None = None  # stopgotruck2pnw: the last record that was written
     # lanecenter2pnw telemetry: lane-centering trim status (from LaneCenterStatus, published by
     # controlsd — see selfdrive/controls/lib/lane_centering.py) — logging only, never gates control
     # here. Defaulted so a missing/never-published param (feature disabled, or before the first
@@ -5143,11 +5145,14 @@ class CESController:
         sg = json.loads(sg)
       self._stopgo_tele = {k: sg.get(k) for k in STOPGO_TELE_KEYS} if isinstance(sg, dict) else {}
     except Exception as e:
+      sg = None
       self._stopgo_tele = {}
       now_sg = time.monotonic()
       if now_sg - (getattr(self, "_stopgo_err_t", None) or -1e9) > 60.0:
         self._stopgo_err_t = now_sg
         cloudlog.error(f"stopgo2pnw: StopGoStatus read FAILED ({type(e).__name__}: {e}) -- stop/launch telemetry is null")
+    if isinstance(sg, dict) and sg.get("wouldStart") is not None:
+      self._would_start_line(sg["wouldStart"])
     # brakelamp2pnw: logging only. Absent on every car but the Lightning; a status older than 3 s is not shown (it is written at 4 Hz).
     try:
       fl = self.mem_params.get("FordLatStatus", return_default=True)
@@ -5610,6 +5615,23 @@ class CESController:
       ev = None
     self.green_light = ev == GL_EV_GREEN
     self.lead_departing = ev == GL_EV_LEAD
+
+  def _would_start_line(self, would) -> None:
+    """stopgotruck2pnw, log only: one line per start that the hand-off would have made on the truck (stopgo_pnw.WouldStart). StopGoStatus lives
+    until the manager starts again, so a record of the drive before is still there: only a fresh one counts."""
+    if would == self._would_start:
+      return
+    self._would_start = would
+    try:
+      if not 0.0 <= time.monotonic() - would["mono"] < WOULD_START_FRESH_S:
+        return
+      now_wall = time.time()  # noqa: TID251 -- wall clock, for route/time correlation
+      rec = {"t": round(now_wall, 1), "ev": "wouldStart", "car": self._car, **would}
+      if clock_bad(now_wall) or clock_bad(would["start"]):
+        rec["clockBad"] = True
+      self._append_event(rec)
+    except Exception as e:   # once per record: the same one is not tried again
+      cloudlog.error(f"stopgotruck2pnw: wouldStart record LOST ({type(e).__name__}: {e}): {would!r:.200}")
 
   def _steer_log_step(self, car_state, sm) -> None:
     """cessteerlog2pnw: LOGGING ONLY. The sl*/lc*/vtsc* steering/lane-centering diagnostics in the
