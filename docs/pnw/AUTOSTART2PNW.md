@@ -22,9 +22,10 @@ The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, 
 1.3 m/s or after 4 s, and at once by: brake, gas, openpilot off, forceDecel, the MPC wants to stop or brake, model accel below -0.3, a stale or invalid
 modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
 again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.
-`green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`). No start in the first 0.5 s after such a reason (brake, gas,
-off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). One GO per stop: the next one needs a drive over 3 m/s, the gas, or openpilot
-off and on. So in a slow queue the second start is the model's own.
+`green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`, then up to 17 m and for 0.5 s after it is gone). No start in the
+first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that comes too
+early waits for at most 1 s and is dropped when the model stops again. One GO per stop: the next one needs a drive over 3 m/s, the gas, or openpilot off and
+on. So in a slow queue the second start is the model's own.
 
 **Known risk.** Nothing looks at the colour of the lamp: a path that opens on red starts the truck. A person in front of the truck at green: the model's stop
 flag alone does not stop a running GO, only an accel below -0.3 or a path under 10 m does. Below 1.3 m/s the driver must watch.
@@ -34,7 +35,8 @@ flag alone does not stop a running GO, only an accel below -0.3 or a path under 
 can start the truck. Class and confidence were always 1 (vehicle, low), so a higher confidence limit would switch `ford` off.
 
 **Ford's obstacle.** A pedestrian, bicycle or unknown object of Ford at most 14 m ahead and 1.5 m to the side (`carStatePnw.fordObstacle`) blocks every start
-and ends a running one (`fordObstacle`). No message = no obstacle. In the rlogs of 2026-12-26 Ford never reported one of these classes.
+and ends a running one (`fordObstacle`). No 0x3D7 on the bus = no obstacle. No valid `carStatePnw` =
+no start (`noFordMsg`), logged after 5 s. In the rlogs of 2026-12-26 Ford never reported one of these classes.
 
 **Ford's object.** `carstate.py` reads it (nan frequency, never touches `canValid`), card sends it as `carStatePnw.fordLeadDist` (NaN = none). It goes to the
 planner only, not to `radard`. Nothing is sent on CAN, the panda is unchanged.

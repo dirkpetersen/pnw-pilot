@@ -222,7 +222,7 @@ struct CarStatePnw @0xb057204d7deadf3f {
   # Lane_Assist_Data3_FD1.LatCtlLim_D_Stat, the steering module's own lateral-limit report:
   # 0 LimitNotReached, 1 LimitClose, 2 LimitReached, 3 LimitWithDriverActive. Read only if pscmLatCtlLimSeen.
   pscmLatCtlLim @0 :UInt8;
-  pscmLatCtlLimSeen @1 :Bool;   # false until the first Lane_Assist_Data3_FD1 frame of this card session
+  pscmLatCtlLimSeen @1 :Bool;   # false until the first Lane_Assist_Data3_FD1 frame of this card session, and when it was not decoded in this tick
   fordLeadDist @2 :Float32 = nan;   # autostart2pnw: m, Steer_Assist_Data (0x3D7), Ford's own lead object. NaN: no object or no message. For starts only
   fordObstacle @3 :Bool;   # autostart2pnw: 0x3D7 has a pedestrian, bicycle or unknown object at most 14 m in front. false: none or no message
 }

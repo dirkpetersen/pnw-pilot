@@ -14,12 +14,12 @@ NO = SimpleNamespace(status=False)
 
 def new():
   a = au.AutoStart()
-  a.clear_s = au.CLEAR_S   # nothing spoke against a start for long enough
+  a.clear_s = a.no_car_s = au.CLEAR_S   # nothing spoke against a start for long enough
   return a
 
 
 def step(a, event=None, **o):
-  k = dict(active=True, stale=False, v_ego=0., event=event, ford=math.nan, obstacle=False, brake=False, gas=False, force_decel=False,
+  k = dict(active=True, stale=False, v_ego=0., event=event, ford_msg=True, ford=math.nan, obstacle=False, brake=False, gas=False, force_decel=False,
            a_model=0., a_mpc=1., stop_mpc=False, dt=DT) | o
   return a.step(**k)
 
@@ -52,9 +52,9 @@ def test_a_start_holds_through_a_flicker_up_to_the_time_limit_once_per_stop():
 
 
 ABORTS = [("gas", dict(gas=True)), ("brake", dict(brake=True)), ("off", dict(active=False)), ("forceDecel", dict(force_decel=True)),
-          ("stale", dict(stale=True)), ("fordObstacle", dict(obstacle=True)),
+          ("stale", dict(stale=True)), ("fordObstacle", dict(obstacle=True)), ("noFordMsg", dict(ford_msg=False)),
           ("mpc", dict(stop_mpc=True)), ("mpc", dict(a_mpc=-.01)), ("mpc", dict(a_mpc=math.nan)), ("modelBrakes", dict(a_model=-.31)),
-          ("modelBrakes", dict(a_model=math.nan)), ("released", dict(v_ego=sg.RELEASE_V)), ("released", dict(v_ego=math.nan))]
+          ("modelBrakes", dict(a_model=math.nan)), ("released", dict(v_ego=sg.RELEASE_V)), ("stale", dict(v_ego=math.nan)), ("stale", dict(v_ego=-math.inf))]
 
 
 @pytest.mark.parametrize("why,o", ABORTS)
@@ -125,7 +125,7 @@ def test_a_ford_start_ends_when_the_object_stops_or_comes_back_and_not_when_it_i
   go = STOOD + off()
   for more, end in (([12.25] * 60, "fordStopped"), ([12.25 - .3 * i for i in range(30)], "fordBack"), ([FAR] * 60, ""),
                     ([5.] * 9, "fordOther"), ([FAR] * 7 + [11.] * 9, "fordOther"), ([FAR] * 20 + [11.] * 9, "fordOther"),
-                    ([30.] * 60, "fordOther"), (off(30.), ""), ([FAR] * 7 + off(12.5), ""),
+                    ([30.] * 60, "fordOther"), ([FAR] * 7 + [12.9] * 7, "fordOther"), (off(30.), ""), ([FAR] * 7 + off(12.5), ""),
                     ([d for i in range(10) for d in [12.25] + [FAR] * 4], "fordStopped")):
     _, a = ford(go)
     assert a.path == "ford"
@@ -198,7 +198,8 @@ def test_a_car_that_only_ford_sees_blocks_and_ends_a_start_on_a_free_path_in_the
   assert (step(a, ford=5.) is None) is no and a.end == ("fordCar" if no else "")
 
 
-@pytest.mark.parametrize("o", [dict(obstacle=True), dict(stale=True), dict(force_decel=True), dict(brake=True), dict(active=False), dict(gas=True)])
+@pytest.mark.parametrize("o", [dict(obstacle=True), dict(ford_msg=False), dict(stale=True), dict(force_decel=True), dict(brake=True),
+                               dict(active=False), dict(gas=True)])
 def test_a_flicker_or_the_first_ticks_after_a_reason_start_nothing(o):
   for path in ("green", "lead", "greenPath"):
     a = new()
@@ -228,6 +229,65 @@ def test_an_obstacle_makes_fords_car_stand_anew():
   _, a = ford(STOOD)
   step(a, obstacle=True)
   assert ford(off(), a)[0] is None
+
+
+@pytest.mark.parametrize("path", ["green", "greenPath"])
+@pytest.mark.parametrize("name,seq", [("13.9 to 14.1 m", [13.9] * 20 + [14.1] * 40), ("lost for 0.35 s", [6.] * 20 + [FAR] * 7 + [6.] * 20)])
+def test_a_flicker_of_fords_car_starts_nothing(path, name, seq):
+  a = new()
+  a.open_s = 1.
+  assert [step(a, path, ford=d) for d in seq] == [None] * len(seq) and a.why == "fordCar" and a.open_s == 0.
+  got = [step(a, path) for _ in range(20)]
+  assert got.index(au.GO_ACCEL) == 15, "0.3 s until it counts as lost and 0.5 s without it"
+
+
+@pytest.mark.parametrize("late", [0., .2, .5])   # s: the MPC lets go this long after the model
+@pytest.mark.parametrize("path", ["lead", "green"])
+def test_an_alert_that_the_gate_holds_back_starts_when_it_opens(path, late):
+  a, first = new(), None
+  ld = lead(d=5., vl=0.) if path == "lead" else NO
+  for t in range(200):
+    go = t >= 80
+    ev = a.event(DT, 0., False, not go, 60. if go else 20., lead(d=14., vl=3.) if go and path == "lead" else ld)
+    if step(a, ev, stop_mpc=t < 80 + round(late / DT)) and first is None:
+      first = t
+  assert a.n == 1 and a.last == path
+  assert (first - 80) * DT == pytest.approx(late + au.CLEAR_S, abs=.06)
+
+
+@pytest.mark.parametrize("name,o,stop", [("the gate opens too late", dict(stop_mpc=True), False), ("the model stops again", {}, True)])
+def test_a_waiting_alert_is_dropped(name, o, stop):
+  a = new()
+  a.clear_s = 0.
+  a.model_stop = False
+  step(a, "lead", **o)
+  a.model_stop = stop
+  for _ in range(20):
+    assert step(a, **o) is None
+  assert a.pending is None or not stop
+  assert [step(a) for _ in range(30)] == [None] * 30
+
+
+@pytest.mark.parametrize("o", [dict(active=False), dict(gas=True)])
+def test_a_waiting_alert_does_not_live_through_off_or_gas(o):
+  a = new()
+  a.clear_s, a.model_stop = 0., False
+  assert step(a, "lead") is None and a.pending == "lead"
+  step(a, **o)
+  assert [step(a) for _ in range(30)] == [None] * 30
+
+
+def test_the_car_behind_the_one_that_left_ends_the_start_after_0_3_s():
+  _, a = ford(STOOD + off(secs=.9))   # 11.35 m
+  assert a.path == "ford"
+  got = [step(a, ford=13.5) for _ in range(20)]
+  assert got.index(None) * DT == pytest.approx(au.FORD_GROW_S, abs=.01) and a.end == "fordOther"
+
+
+def test_a_speed_that_is_no_number_does_not_stay_in_fords_place():
+  _, a = ford(STOOD)
+  assert step(a, ford=10., v_ego=math.nan) is None and a.why == "stale"
+  assert ford(STOOD + off(), a)[0] is not None
 
 
 def test_a_pedestrian_while_it_turns_green_only_delays_the_start():
@@ -325,11 +385,14 @@ def test_a_dead_or_invalid_input_ends_the_go(lp, monkeypatch, tmp_path, name, wh
   assert _run(p, [(6., 0.)], dead=(which, name)) == [None] and p.autostart.end == "stale"
 
 
-def test_fords_obstacle_ends_the_go_and_a_dead_service_is_none(lp, monkeypatch, tmp_path):  # noqa: F811
+def test_fords_obstacle_or_a_dead_message_ends_the_go(lp, monkeypatch, tmp_path):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path)
   p.autostart.path = "lead"
-  assert _run(p, [(6., 0.)], obstacle=True, dead=("valid", "carStatePnw")) == [au.GO_ACCEL]
+  assert _run(p, [(6., 0.)]) == [au.GO_ACCEL]
   assert _run(p, [(6., 0.)], obstacle=True) == [None] and p.autostart.end == "fordObstacle"
+  for which in ("alive", "valid"):
+    p.autostart.path = "lead"
+    assert _run(p, [(6., 0.)], dead=(which, "carStatePnw")) == [None] and p.autostart.end == "noFordMsg"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"0", True), (b"1", False), (b"x", None)])
@@ -342,9 +405,22 @@ def test_the_toggle_is_read_while_parked(lp, logs, monkeypatch, tmp_path, toggle
 def test_an_exception_is_no_go_and_is_logged(lp, logs, monkeypatch, tmp_path):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path)
   p.autostart.path = "green"
+  p.autostart.open_s = 1.
   p.autostart.event = None
+  p._stopgo_err_t = lp.time.monotonic()   # another log line of the hand-off does not hide it
   assert _run(p, [(6., 0.)] * 3) == [None] * 3 and p.autostart.path is None
-  assert sum("auto start" in r.getMessage() and r.exc_info is not None for r in logs.records) == 1
+  assert p.autostart.clear_s == p.autostart.open_s == 0. and p.autostart.why == "error"
+  assert sum("autostart2pnw: step FAILED" in r.getMessage() and r.exc_info is not None for r in logs.records) == 1
+
+
+def test_a_dead_ford_message_is_logged_once(lp, logs, monkeypatch, tmp_path):  # noqa: F811
+  def said():
+    return sum("carStatePnw alive=" in r.getMessage() for r in logs.records)
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(6., 0.)] * 98, dead=("alive", "carStatePnw"))
+  assert said() == 0
+  _run(p, [(6., 0.)] * 200, dead=("alive", "carStatePnw"))
+  assert said() == 1
 
 
 def test_the_raven_has_none_of_it(lp, monkeypatch, tmp_path):  # noqa: F811

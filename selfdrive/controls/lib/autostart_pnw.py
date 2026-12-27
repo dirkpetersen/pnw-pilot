@@ -18,8 +18,10 @@ GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.
 GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
 MODEL_BRAKE_A = -0.3   # m/s^2: a model accel below this ends a GO
 CLEAR_S = 0.5          # s: no start before every reason against it is gone for this long, so a flicker or the first tick after it starts nothing
+PEND_S = 1.0           # s: the alert fires once. When a reason or CLEAR_S holds it back, it waits this long
 FORD_NEAR_M = 14.0     # m: Ford's object stood at most this far ahead (it says 1 to 2 m more than the camera) ...
 FORD_FAR_M = 17.0      # m: before a start: further away than this it is no longer the car that stood near us
+# Once near, a car counts as near up to FORD_FAR_M
 FORD_STOOD_S = 1.0     # s: ... for this long, within FORD_STILL
 FORD_STILL = 0.5       # m
 FORD_REF_S = 3.0       # s: its place is compared with the nearest one of this time: a standing object drifts away, 0.7 m in 12 s at 16:08
@@ -84,7 +86,10 @@ class FordLead:
     if not self.places:
       return ""
     why = "fordBack" if self.places[-1] < self.top - FORD_BACK else "fordStopped" if self._moved(FORD_STOP_S) < FORD_GROW else ""
-    return why if n == self.n else "fordOther" if why or self.last < self.prev else ""
+    if n == self.n:
+      return why
+    stands = self.last <= FORD_NEAR_M and self._moved(FORD_GROW_S) < FORD_GROW   # no time for FORD_STOP_S: it stood behind the car that left
+    return "fordOther" if why or stands or self.last < self.prev else ""
 
 
 class AutoStart:
@@ -102,9 +107,15 @@ class AutoStart:
     self.path_x = math.nan          # m, the end of the model's path
     self.held_s = self.open_s = self.shut_s = 0.0
     self.clear_s = 0.0              # since the last reason against a GO
+    self.no_car_s = 0.0             # since Ford's last vehicle near us
+    self.near = False               # Ford has a vehicle near us
+    self.model_stop = True
+    self.pending: str | None = None   # the alert's event that waits
+    self.pend_s = 0.0
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
     end_x = end_x if math.isfinite(end_x) else 0.0
+    self.model_stop = model_stop
     has = bool(lead.status)
     fired = self.detector.state == GL_FIRED
     ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, lead.dRel if has else 0., lead.vLead if has else 0.)
@@ -121,11 +132,20 @@ class AutoStart:
     settled = self.detector._stopped_s >= GL_MIN_STOP_S and self.detector._lead_absent_s >= GL_NO_LEAD_S
     return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled else None
 
-  def step(self, active, stale, v_ego, event, ford, obstacle, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
-    """ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
+  def step(self, active, stale, v_ego, event, ford_msg, ford, obstacle, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
+    """ford_msg: carStatePnw is alive and valid. ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
     -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
+    if not math.isfinite(v_ego):
+      stale, v_ego = True, 0.0
+      self.ford._new()
+    if event in (GL_EV_GREEN, GL_EV_LEAD):
+      self.pending, self.pend_s = event, 0.0
+    elif self.pending is not None:
+      self.pend_s += dt
+      if self.model_stop or self.pend_s > PEND_S + 1e-6:
+        self.pending = None
     if not active or gas or v_ego > REARM_V:
-      self.used = False
+      self.used, self.pending = False, None
       self.held_s = self.open_s = 0.0   # what happened before openpilot was on starts nothing
       self.detector = GreenLightDetector()
       self.ford._new()
@@ -134,27 +154,32 @@ class AutoStart:
     if obstacle or self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
       self.ford._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
-    ford_car = self.ford.last <= FORD_NEAR_M   # maybe the comma's camera does not see it: not a free path
+    self.near = self.ford.last <= (FORD_FAR_M if self.near else FORD_NEAR_M)   # maybe the comma's camera does not see it: not a free path
+    self.no_car_s = 0.0 if self.near else self.no_car_s + dt
+    if self.near:
+      self.open_s = 0.0
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
-             "fordObstacle" if obstacle else "mpc" if stop_mpc or not a_mpc >= 0. else "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
+             "noFordMsg" if not ford_msg else "fordObstacle" if obstacle else "mpc" if stop_mpc or not a_mpc >= 0. else
+             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
     self.clear_s = 0.0 if block else self.clear_s + dt
     block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
       self.t += dt
       end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
-                      "" if self.path == GL_EV_LEAD else "fordCar" if ford_car else
+                      "" if self.path == GL_EV_LEAD else "fordCar" if self.near else
                       "pathShut" if self.shut_s >= PATH_SHUT_S - 1e-6 else "")
       if end:
         self.stop(end, v_ego)
     else:
-      no_way = ford_car and event in (GL_EV_GREEN, "greenPath")
+      event = self.pending or event
+      no_way = self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath")
       path = event if event and not no_way else "ford" if leaves else None
       self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
                            "" if path else "fordCar" if no_way else "noFordObject" if self.ford.dist is None else
                            "fordNotStood" if self.ford.stood_s < FORD_STOOD_S else "")
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
-        self._ford_n = self.ford.n
+        self._ford_n, self.pending = self.ford.n, None
         cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, x=round(self.path_x, 1),
                        a_mpc=round(float(a_mpc), 2), a_model=round(float(a_model), 2))
     return None if self.path is None else GO_ACCEL
@@ -163,6 +188,11 @@ class AutoStart:
     if self.path is not None:
       cloudlog.event("auto_start", on=False, path=self.path, why=end, dur=round(self.t, 2), v_ego=round(float(v_ego), 2))
       self.path, self.end = None, end
+
+  def error(self) -> None:
+    """An exception in this tick: no GO, and the next start needs all its time again."""
+    self.stop("error")
+    self.clear_s, self.open_s, self.pending, self.why = 0.0, 0.0, None, "error"
 
   def status(self) -> dict:
     return {"go": self.path, "last": self.last, "n": self.n, "end": self.end, "why": self.why,

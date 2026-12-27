@@ -56,6 +56,7 @@ LEADLOSS_ERR_LOG_S = 60.0
 
 # stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
 STOPGO_ERR_LOG_S = 60.0
+FORD_DEAD_S = 5.0   # autostart2pnw: s of a dead or invalid carStatePnw before the log line
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
 TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
 
@@ -116,6 +117,8 @@ class LongitudinalPlanner:
     self.autostart_on: bool | None = None   # opt-OUT toggle DisableAutoStart, read at 1 Hz. None = not readable = off
     self._autostart_read_t = -1e9
     self._autostart_err_t = -1e9
+    self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
+    self._ford_dead_s = 0.0
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -245,19 +248,27 @@ class LongitudinalPlanner:
     try:
       on = self._auto_start_on()   # also when not active: the row and the log show the live state while parked
       model, CS, lead = sm['modelV2'], sm['carState'], sm['radarState'].leadOne
-      stale = not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
+      stale = not math.isfinite(v_ego) or not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
       event = None
       if not stale:
         end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
       ford, obstacle = math.nan, False
-      if sm.alive['carStatePnw'] and sm.valid['carStatePnw']:
+      ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
+      if ford_msg:
         ford, obstacle = sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle
-      return self.autostart.step(active and on, stale, v_ego, event, ford, obstacle, bool(CS.brakePressed),
+        self._ford_dead_s = 0.0
+      elif on:
+        self._ford_dead_s += self.dt
+        if FORD_DEAD_S <= self._ford_dead_s < FORD_DEAD_S + self.dt:
+          cloudlog.error(f"autostart2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']} for {FORD_DEAD_S:.0f} s: no auto start")
+      return self.autostart.step(active and on, stale, v_ego, event, ford_msg, ford, obstacle, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
     except Exception:
-      self.autostart.stop("error")
-      self._stopgo_log_err("autostart2pnw: auto start")
+      self.autostart.error()
+      if time.monotonic() - self._autostart_fail_t >= STOPGO_ERR_LOG_S:
+        self._autostart_fail_t = time.monotonic()
+        cloudlog.exception("autostart2pnw: step FAILED, no auto start this tick")
       return None
 
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):

@@ -457,7 +457,8 @@ def test_card_publishes_the_pscm_report():
   assert (m2.carStatePnw.pscmLatCtlLim, m2.carStatePnw.pscmLatCtlLimSeen, m2.valid) == (0, False, False)
   assert m1.carStatePnw.fordObstacle is True
   assert m1.carStatePnw.fordLeadDist == 12.5                   # autostart2pnw
-  assert m3.valid is False                                      # Carbon 0149c694 #4: never a frozen value as live
+  assert (m3.carStatePnw.pscmLatCtlLim, m3.carStatePnw.pscmLatCtlLimSeen) == (0, False)   # Carbon 0149c694 #4: never a frozen value as live
+  assert m3.valid and m3.carStatePnw.fordObstacle and m2.valid is False   # autostart2pnw: Ford's object does not need the decode
 
 
 def test_card_send_failure_never_escapes_and_has_its_own_counter():

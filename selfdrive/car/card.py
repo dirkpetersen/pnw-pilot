@@ -254,6 +254,7 @@ class Car:
     # pscmlimlog2pnw: LOGGING ONLY -- one ces_events record per change of the PSCM's lateral-limit report (pscmlim_pnw.py).
     self._pscmlim = self._pscm_limit_logger()
     self._pscmlim_err = 0
+    self._auto_start = PnwVehicle(self.CP).auto_start   # autostart2pnw: carStatePnw is needed without the logger too
     self._cspnw_err = 0   # pscmtakecontrol2pnw: carStatePnw send failures (its own counter, so neither log hides the other)
 
     # teslastalk2pnw: LOGGING ONLY -- one ces_events record per change of the Raven's EPS-refusal verdict (epsref_pnw.py).
@@ -585,8 +586,8 @@ class Car:
       self._accdrop_sends = []
 
     # pscmlimlog2pnw: also after sendcan. None on every car PnwVehicle names no message for (the Tesla).
-    if self._pscmlim is not None:
-      self._send_car_state_pnw(CS, self._log_pscm_limit(CS))
+    if self._pscmlim is not None or self._auto_start:
+      self._send_car_state_pnw(CS, self._pscmlim is not None and self._log_pscm_limit(CS))
 
     # teslastalk2pnw: after sendcan, like the loggers above. None on every car but the Raven.
     if self._epsref is not None:
@@ -613,11 +614,12 @@ class Car:
 
   def _send_car_state_pnw(self, CS, fresh: bool) -> None:
     """pscmtakecontrol2pnw: publish the PSCM's lateral-limit report for selfdrived's Take Control check, every tick on a
-    car with the logger (the Lightning). valid is False when carState is not valid or the decode did not run this tick
-    (fresh False), so a stale or frozen value is never published as live (Carbon 0149c694 #4); selfdrived logs it."""
+    car with the logger or auto start (the Lightning). valid is False when carState is not valid. pscmLatCtlLimSeen is False
+    when the decode did not run this tick (fresh False) or there is no logger, so a stale or frozen value is never published
+    as live (Carbon 0149c694 #4), and Ford's lead object does not depend on it; selfdrived needs both and logs it."""
     try:
-      msg = messaging.new_message('carStatePnw', valid=CS.canValid and fresh)
-      val = self._pscmlim.value
+      msg = messaging.new_message('carStatePnw', valid=CS.canValid)
+      val = self._pscmlim.value if fresh else None
       msg.carStatePnw.pscmLatCtlLimSeen = val is not None
       msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
       msg.carStatePnw.fordLeadDist = self.CI.CS.lead_object_dist   # autostart2pnw
