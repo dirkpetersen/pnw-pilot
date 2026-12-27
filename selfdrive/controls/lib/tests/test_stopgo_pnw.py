@@ -7,6 +7,7 @@ the e2e model keeps shouldStop=1 for ~7 s.
 import importlib
 import itertools
 import logging
+import math
 import sys
 import types
 from types import SimpleNamespace
@@ -331,7 +332,7 @@ class _SM(dict):
   def __init__(self, *a, alive=True, valid=True, **k):
     super().__init__(*a, **k)
     self.alive = {"radarState": alive}
-    self.valid = {"radarState": valid}
+    self.valid = {"radarState": valid, "modelV2": valid}
 
 
 def _sm(ld, brake=False, enabled=True, long_active=True, alive=True, gas=False, valid=True):
@@ -374,6 +375,12 @@ def test_planner_radarless_car_uses_vision_only_lead(lp):
   assert any(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False) for d, v in seq)
   assert not p._stopgo_step(_sm(lead(d=10., vl=1.2, radar=False), valid=False), 0.0, False, False), "a frozen model frame is no lead"
   assert p.stopgo.why == "noLead"
+  for bad in ("radarState", "modelV2"):
+    p = _planner(lp, radar_unavailable=True)
+    ticks = [_sm(lead(d=d, vl=v, radar=False)) for d, v in seq]
+    for x in ticks:
+      x.valid[bad] = False
+    assert not any(p._stopgo_step(x, 0.0, False, False) for x in ticks), bad
   p = _planner(lp, radar_unavailable=False)
   assert not any(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False) for d, v in opening(secs=3.0))
 
@@ -388,9 +395,10 @@ def test_the_lightning_hands_off_behind_the_lead_of_2026_12_26(lp, monkeypatch, 
     at = [i * DT for i in range(5 * 20 + 1)]
     seq = [(9.6, 0.)] * 40 + list(zip(np.interp(at, range(6), [d for d, _ in drive]), np.interp(at, range(6), [v for _, v in drive]), strict=True))
     on = [p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0., False, False, e2e_accel=-.17) for d, v in seq][40:]
-    assert any(on) is op_long and p.stopgo.why == ("handoff" if op_long else "off")
+    assert any(on) is op_long and p.stopgo.why == ("used" if op_long else "off")
     if op_long:
-      assert on.index(True) <= 3 * 20 and all(on[on.index(True):]), "2 s or more before the driver's gas"
+      first = on.index(True)
+      assert first <= 3 * 20 and sum(on) >= 2 * 20 and all(on[first:first + sum(on)]), "over 2 s to roll, until the lead is 20 m ahead"
 
 
 def test_a_raising_gate_fails_closed_and_says_so_once(lp, logs, monkeypatch):
@@ -664,7 +672,8 @@ def leaves(d0, vl=1.5, secs=6.0):
   ("it stood too short", [(7.0, 0.0)] * (int(sg.STAND_S / DT) - 1) + leaves(7.0)),
   ("our lead is gone and another car drives away", STANDS + [None] + leaves(9.0)),
   ("the lead changes lanes, the camera takes the next car without a break", STANDS + leaves(6.0, 1.5, 0.8) + leaves(14.0, 1.0)),
-  ("it is far away before it was clear that it leaves", STANDS + [(6.0 + 14.5 * i / 16, 0.4) for i in range(17)] + leaves(sg.ARM_MAX_GAP + 0.5)),
+  ("the camera glides to the next car in some ticks", STANDS + leaves(6.0, 1.5, 0.8) + [(d, 1.5) for d in (8.5, 10., 11.5, 13.)] + leaves(14., 1.5)),
+  ("it is far away before it was clear that it leaves", STANDS + [(6.0 + 0.4 * i * DT, 0.4) for i in range(int(36 / DT))] + leaves(20.4)),
 ])
 def test_camera_only_no_start_by_another_car(name, seq):
   g = sg.StopGoHandoff()
@@ -675,6 +684,69 @@ def test_camera_only_the_lead_behind_which_we_stood_starts_us():
   for d0 in (6.0, sg.NEAR_GAP):
     on = cam(sg.StopGoHandoff(), [(d0, 0.0)] * 40 + leaves(d0))
     assert any(on) and on.index(True) * DT < 2.0 + 2.5
+
+
+def _cam_y(g, seq):
+  return [g.update(**kw(lead=lead(d=d, vl=v, y=y, radar=False), radar_expected=False)) for d, v, y in seq]
+
+
+def test_camera_only_a_car_beside_our_lane_is_not_our_lead():
+  away = [(d, v, 1.2) for d, v in leaves(9.0)]
+  assert any(_cam_y(sg.StopGoHandoff(), [(9.0, 0.0, 1.2)] * 60 + away))
+  assert not any(_cam_y(sg.StopGoHandoff(), [(9.0, 0.0, 2.2)] * 60 + away)), "it stood in the turn lane"
+  assert not any(_cam_y(sg.StopGoHandoff(), [(9.0, 0.0, 2.2)] * 60 + [(9.0, 0.6, 1.8)] + away)), "and it comes over slowly"
+  assert not any(_cam_y(sg.StopGoHandoff(), [(9.0, 0.0, -1.2)] * 60 + away)), "it steps to the side in one tick: another car"
+  assert not any(_cam_y(sg.StopGoHandoff(), [(9.0, 0.0, 0.0)] * 60 + [(9.5, 1.0, -2.0)] + away)), "ours left the lane, this is the next one"
+
+
+def _off(g, seq, **o):
+  """The driver has the car: longitudinal is not active, also while he presses the gas."""
+  for d, v in seq:
+    assert not g.update(**kw(lead=lead(d=d, vl=v, radar=False), radar_expected=False, **(dict(active=False) | o)))
+
+
+def test_camera_only_the_drivers_way_to_the_next_stop_forgets_the_lead():
+  g = sg.StopGoHandoff()
+  cam(g, STANDS)
+  _off(g, [(6.0, 4.0)] * 20, v_ego=4.0)
+  assert not any(cam(g, leaves(6.5))), "first at a red light, another car leaves"
+  for o in (dict(enabled=False), dict(v_ego=math.nan)):
+    g = sg.StopGoHandoff()
+    cam(g, STANDS)
+    _off(g, [(6.0, 0.0)], **o)
+    assert not any(cam(g, leaves(6.5)))
+
+
+def test_camera_only_a_short_gas_in_a_queue_allows_the_next_start():
+  g = sg.StopGoHandoff()
+  assert cam(g, STANDS + leaves(6.0, 1.5, 3.0))[-1]
+  cam(g, [(10.5, 0.0)] * 40)
+  assert g.why == "used"
+  way = leaves(10.5, 1.0, 1.0)
+  _off(g, way, v_ego=0.3, driver_gas=True)
+  assert sum(cam(g, leaves(11.5, 1.0, 9.0))) * DT == pytest.approx(sg.STILL_S, abs=0.1), "with its own 4 s"
+
+
+def test_camera_only_a_doubtful_lead_did_not_stand():
+  def go(mp):
+    g = sg.StopGoHandoff()
+    [g.update(**kw(lead=lead(d=6.0, vl=0.0, mp=mp, radar=False), radar_expected=False)) for _ in range(60)]
+    return any(cam(g, leaves(6.0)))
+  assert go(sg.MIN_MODEL_PROB) and not go(sg.MIN_MODEL_PROB - .01)
+
+
+def test_camera_only_no_late_start():
+  """The truck does not roll: a lead that is far, or 4 s, ends it, and the stop is used up."""
+  g = sg.StopGoHandoff()
+  on = cam(g, STANDS + leaves(6.0, 4.0, 9.0))
+  last = len(on) - on[::-1].index(True) - 40
+  assert 6.0 + 4.0 * last * DT == pytest.approx(sg.ARM_MAX_GAP, abs=0.5) and g.why == "used"
+  assert sum(cam(sg.StopGoHandoff(), STANDS + leaves(6.0, 1.0, 9.0))) * DT == pytest.approx(sg.STILL_S, abs=0.1) and sg.STILL_S == 4.0
+
+
+def test_camera_only_a_model_without_a_number_blocks():
+  g = sg.StopGoHandoff()
+  assert not any(cam(g, STANDS + leaves(6.0), e2e_accel=math.nan)) and g.why == "e2eBraking"
 
 
 def test_camera_only_another_car_ends_a_handoff():
@@ -714,8 +786,8 @@ def test_camera_only_a_new_stop_needs_its_own_standing_lead():
 
 def test_camera_only_the_time_cap_counts_while_it_rolls():
   g = sg.StopGoHandoff()
-  assert cam(g, STANDS + leaves(6.0, 1.0, 9.0))[-1], "it stands until the brake is free"
-  on = cam(g, leaves(15.0, 1.0, 9.0), v_ego=0.6)
+  assert cam(g, STANDS + leaves(6.0, 1.0, 5.0))[-1], "it stands until the brake is free"
+  on = cam(g, [(11.0, .6)] * 180, v_ego=0.6)
   assert on.index(False) == pytest.approx(sg.MAX_HANDOFF_S / DT, abs=2) and not any(on[on.index(False):])
 
 

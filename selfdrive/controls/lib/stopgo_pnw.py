@@ -53,9 +53,12 @@ QUEUE_S = 0.5            # s: ... for this long (continuously) is a real queue s
                          # (with REARM_V and the driver's gas, the ONLY ones: a lost lead / a dRel jump is radar noise)
 NEAR_GAP = 12.0          # m: camera only: the lead stood at most this far ahead ...
 STAND_S = 1.0            # s: ... for this long in this stop, slower than OPEN_V
-ARM_MAX_GAP = 20.0       # m: camera only: and it is at most this far ahead when we start
+ARM_MAX_GAP = 20.0       # m: camera only: and it is at most this far ahead until we roll
 MOVE_V = 0.1             # m/s: camera only: MAX_HANDOFF_S counts from here on
-JUMP = 2.0               # m: camera only: such a step of the gap from one tick to the next is another car
+JUMP = 2.0               # m: camera only: a gap that is so far from what the lead's speed explains is another car, also when it glides there in some ticks
+JUMP_S = 0.5             # s: over this time a slow error between gap and speed is forgiven
+SIDE_JUMP = 1.0          # m: camera only: the same for a step to the side from one tick to the next
+STILL_S = 4.0            # s: camera only: if we still stand after so long, or the lead is over ARM_MAX_GAP, it is too late to start: the light may have changed
 REARM_V = 3.0            # m/s: the ego got going properly -> a new context
 ACCEL_CAP = 0.8          # m/s^2: launch accel ceiling while the bypass is active (the Tesla has no gentle_launch_accel: +inf there)
 
@@ -72,7 +75,9 @@ class StopGoHandoff:
     self._used = False         # a hand-off already happened in this stop context: no second until _track says the context changed
     self._stop_s = 0.0
     self._stand_s = 0.0        # camera only: s that the present lead has stood near us in this stop
-    self._d_last = math.nan
+    self._d_exp = math.nan     # the gap that we expect from its speed
+    self._y_last = math.nan
+    self._still_s = 0.0        # camera only: s that we stand in the present hand-off
 
   def _clear(self):
     self._t_open = 0.0
@@ -123,16 +128,28 @@ class StopGoHandoff:
     self._clear()
 
   def _stood(self, v_ego, lead, dt) -> bool:
-    """Is this the lead that we stood behind in this stop? A lost lead, a jump of the gap or our own start begins it again."""
-    d = vl = math.nan
+    """Is this the lead that we stood behind in this stop? A lost lead, one beside our lane, a jump of the gap or our own start begins it again."""
+    d = vl = y = mp = math.nan
     if lead is not None and bool(getattr(lead, "status", False)):
-      d, vl = float(getattr(lead, "dRel", math.nan)), float(getattr(lead, "vLead", math.nan))
-    if not (math.isfinite(d) and math.isfinite(vl)) or abs(d - self._d_last) > JUMP or (v_ego >= START_V and not self.active):
-      self._stand_s = 0.0
+      d, vl, y, mp = (float(getattr(lead, k, math.nan)) for k in ("dRel", "vLead", "yRel", "modelProb"))
+    if not all(map(math.isfinite, (d, vl, y))) or abs(y) > MAX_YREL or not mp >= MIN_MODEL_PROB:
+      self._forget()
+      return False
+    if not math.isfinite(self._d_exp):
+      self._d_exp = d
+    self._d_exp += (vl - v_ego) * dt
+    if abs(d - self._d_exp) > JUMP or abs(y - self._y_last) > SIDE_JUMP or (v_ego >= START_V and not self.active):
+      self._forget()
+      self._d_exp = d
     elif vl < OPEN_V and d <= NEAR_GAP and v_ego < START_V:
       self._stand_s += dt
-    self._d_last = d
+    self._d_exp += (d - self._d_exp) * dt / JUMP_S
+    self._y_last = y
     return self._stand_s >= STAND_S
+
+  def _forget(self):
+    self._stand_s = 0.0
+    self._d_exp = self._y_last = math.nan
 
   def _track(self, v_ego, lead, radar_expected, driver_gas, dt):
     """Context tracking that runs every tick: what makes a NEW hand-off legitimate after one was used. A real queue (the lead itself stops),
@@ -155,6 +172,11 @@ class StopGoHandoff:
       self._used = False
 
   def _step(self, enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental) -> str:
+    if not enabled or not math.isfinite(v_ego):
+      self._forget()
+      stood = False
+    else:   # also while the driver has the car: his gas in a queue keeps the lead, his drive to another stop does not
+      stood = radar_expected or self._stood(v_ego, lead, dt)
     if not enabled:
       self._end()
       self._used = False
@@ -164,7 +186,6 @@ class StopGoHandoff:
       self._used = False      # op-long off / driver took over: a new engagement is a new context
       return "inactive"
     self._track(v_ego, lead, radar_expected, bool(driver_gas), dt)
-    stood = radar_expected or self._stood(v_ego, lead, dt)
     if not experimental:
       self._end()
       return "chill"
@@ -172,7 +193,7 @@ class StopGoHandoff:
       self._end()
       return "inactive"
     # above 0.3 m/s the e2e model slows the car through its accel, not through shouldStop
-    if (v_ego > E2E_BRAKE_V or not radar_expected) and float(e2e_accel) < E2E_BRAKE_A:
+    if v_ego > E2E_BRAKE_V and float(e2e_accel) < E2E_BRAKE_A or not radar_expected and not float(e2e_accel) >= E2E_BRAKE_A:   # not >=: NaN too
       self._end()
       return "e2eBraking"
     bad = self._lead_ok(lead, radar_expected, dt)
@@ -186,6 +207,11 @@ class StopGoHandoff:
     if self.active:   # sustain: only the lead matters now (v_ego < RELEASE_V is checked above)
       if radar_expected or v_ego > MOVE_V:   # the truck stands for seconds until its brake is free: the cap is for the way it rolls
         self._dur += dt
+      else:
+        self._still_s += dt
+        if self._still_s >= STILL_S or d > ARM_MAX_GAP:
+          self._end()
+          return "tooLate"
       if self._dur >= MAX_HANDOFF_S:
         self._end()
         return "timeCap"
@@ -211,7 +237,7 @@ class StopGoHandoff:
       self._d_max = max(self._d_max, d)
       if self._t_open >= OPEN_S and d >= MIN_GAP and d - self._d_ref >= MIN_GAIN and (radar_expected or d <= ARM_MAX_GAP):
         self.active = True
-        self._dur = 0.0
+        self._dur = self._still_s = 0.0
         return "handoff"
       return "arming"
     self._clear()

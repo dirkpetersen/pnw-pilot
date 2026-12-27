@@ -34,13 +34,14 @@ caused repeated lunges when the model was right to hold.
 
 ### Extra rules without a radar (the Lightning)
 
-- Only the lead that the truck stood behind can start it: it stood at most 12 m ahead for 1 s in this stop, it was never lost since then, and
-  the gap never jumped more than 2 m from one tick to the next (another car). It is at most 20 m ahead when the handoff starts.
-- An e2e accel below -0.3 blocks and ends the handoff at a standstill too.
+- Only the lead that the truck stood behind can start it: it stood in our lane, clearly seen, at most 12 m ahead for 1 s in this stop. A lost lead,
+  a lead beside our lane, a gap that its speed does not explain (2 m) or a step of 1 m to the side in one tick is another car.
+- An e2e accel below -0.3, or no number, blocks and ends the handoff at a standstill too.
 - The lead's own stop does not re-arm it: vision noise and cross traffic look the same. So in a queue the second start without a drive over
   3 m/s in between needs the driver's gas.
-- The 5 s count only while the truck moves (over 0.1 m/s), because its brake takes some time to release.
-- An invalid `radarState` (a frozen model frame) is no lead.
+- While the truck still stands, the handoff ends after 4 s, or when the lead is over 20 m ahead: later the light may be red again. The 5 s count
+  from when the truck moves (over 0.1 m/s), because its brake takes some time to release.
+- An invalid `radarState` or `modelV2` is no lead.
 
 A lead that leaves the lane at a red light (right turn on red) can still start the truck, as on the Tesla. The handoff ends when the lead is off-lane or lost.
 

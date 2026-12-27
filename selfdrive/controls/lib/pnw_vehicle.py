@@ -509,7 +509,7 @@ VTSC_DB_FIRST_DEFAULT = True
 # e2e model's (often stuck) shouldStop -- see stopgo_pnw.py. DEFAULT ON. Kill switch:
 # {"tesla": {"stop_go_handoff": false}} in curve.json (hot-reloaded with the rest of the tesla section); same fail-safe as the other switches: a
 # present-but-unreadable file / bad value turns it OFF = today's behaviour (byte-identical planner path).
-# Lightning: {"lightning": {"stop_go_handoff": false}}, same rules, but read only when openpilot starts, like the rest of that section.
+# Lightning: {"lightning": {"stop_go_handoff": false}}, hot-reloaded too; a file that cannot be used turns it OFF.
 STOP_GO_DEFAULT = True
 # noaccelcurve2pnw (owner-approved 2026-10-26, drive 2026-10-26 20:09 PT): on the Raven, VTSC does not let the car ACCELERATE toward the set
 # speed while a curve within vtsc_constants.NO_ACCEL_CURVE_AHEAD_M would be uncomfortable at the set speed (set^2 x k > A_LAT_TARGET); the cap
@@ -1396,7 +1396,8 @@ class PnwVehicle:
       self._tesla_cfg_sig = sig
       if self._truck_long:
         was, self._truck_stop_go = self._truck_stop_go, _load_curve_config()["stop_go"]
-        cloudlog.event("stop_go_switch_reload", on=self._truck_stop_go, was=was, file="absent" if sig is None else "present")
+        if log_event:   # one of plannerd's two instances
+          cloudlog.event("stop_go_switch_reload", on=self._truck_stop_go, was=was, file="absent" if sig is None else "present")
         return self._truck_stop_go != was
       old = self._tesla_curve_cfg
       new = _load_tesla_curve_config()
