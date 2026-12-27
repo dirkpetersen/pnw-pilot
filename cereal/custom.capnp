@@ -29,7 +29,7 @@ struct CustomReserved5 @0xa5cd762cd951a455 {
 }
 
 # jlswitch2pnw: modeld -> UI (confidence ball) and plannerd (Set Speed Assist), never logged: which model's values are in the modelV2 of this frame.
-# Sent right before it, at every frame, only with JetlinkDrive
+# Sent right before it, at every frame, only on a car with Jetlink, and not when it is disabled
 struct CustomReserved6 @0xf98d843bfd7004a3 {
   frameId @0 :UInt32;               # modelV2.frameId of that frame
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
@@ -43,7 +43,7 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
 }
 
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
-# DRY RUN, the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and the
+# DRY RUN (only in logs before 2026-12-27), the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and the
 # first 0.8 s of modelV2.orientationRate.z are the big model's too. All the rest of modelV2 is always the small model's.
 # At every change of source, reason or rail, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
 # Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
@@ -51,7 +51,7 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
   big @1 :Bool;                     # the source that drives (with drives = false: that WOULD drive)
   reason @2 :Text;                  # why not the big model; empty = big, or "start by ..." = big, but it only steers. "gave up: ...": it is over, or for 10 min. The last message always says it
-  practice @3 :Text;                # not empty: a practice fault of jetlink_shadowd, not a real one
+  practice @3 :Text;                # not written since 2026-12-27. Not empty: a practice fault of the dry run
   curvature @4 :Float32;            # the result: inside the rails and with the fade
   acceleration @5 :Float32;
   shouldStop @6 :Bool;
@@ -76,14 +76,14 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   newAnswer @25 :Bool;              # the answer to this frame was there. false: the last one was looked at again, and used if it may be held
   reused @26 :UInt32;               # count: frames that "big" stayed on such an old answer
   earlyStopped @27 :Bool;           # the early hand-over ended for this drive, the log says why
-  drives @28 :Bool;                 # JetlinkDrive: the result was published. false: a dry run
+  drives @28 :Bool;                 # the result was published: always true since 2026-12-27. false: a dry run
   drove @29 :UInt32;                # one bit for each of the last 32 frames, this frame is bit 0: big. So each frame's source is known between two messages
   held @30 :Text;                   # the rail that held the big model at this frame: "lateral", "acceleration", or both
   waitMs @31 :Float32;              # the longest time the choice took before modelV2, since the message before. A part of @20, without @32
   answerWaitMs @32 :Float32;        # the longest time modelV2 waited for the big model's answer to its own frame, since the message before
   waitEndMs @33 :Float32;           # and the latest end of such a wait, after the camera's end of frame
   waits @34 :Bool;                  # false: that wait ended too late too often, no more of it in this drive
-  droveWithoutPause @35 :UInt32;    # a dry run: as @29, when nothing gives up after 5 losses in 5 min. With drives it is the same as @29
+  droveWithoutPause @35 :UInt32;    # not written since 2026-12-27. A dry run: as @29, when nothing gives up
   gapFrames @36 :UInt32;            # frames in a row without an answer in time: the gap that ended at this frame, or that is still open. Each end is logged
   gapOpen @37 :Bool;
   gapReason @38 :Text;              # at its first frame: "answer late", "frame not handed over early", or the dropReason of customReserved15 (the link)

@@ -1,10 +1,10 @@
 """jetlink2pnw: the only module that knows Jetlink (jetlink_repo, MIT, Copyright (c) 2026-, Zeph Leggett).
 
-Jetlink runs the big driving model on a computer on the comma's USB-C port. The small model runs on
-every frame and drives; the big one's answer is only logged (tap.py in modeld, shadowd.py), unless JetlinkDrive is ON (switch.py).
+Jetlink runs the big driving model on a computer on the comma's USB-C port. The small model runs on every frame; the big one gets the
+same frame (tap.py in modeld, shadowd.py), and switch.py chooses which of the two drives. One opt-out toggle for all of it: enabled().
 This module is the adapter on this fork, the start lock, and jetlinkd (main), which holds the USB port. Design and limits: docs/pnw/JETLINK2PNW.md.
 
-The top level imports the standard library only: manager imports it on every car, also with the toggle OFF.
+The top level imports the standard library only: manager imports it on every car, also with Jetlink disabled.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 API = 4          # the jetlink.openpilot API this adapter is written to
-TOGGLE = "Jetlink"   # BOOL; jetlink reads the same file as an index into its MODES, so "1" is its USB mode
+TOGGLE = "DisableJetlink"   # BOOL, opt-out
 
 USB_DEVICES = Path("/sys/bus/usb/devices")
 # every USB id a panda shows: running and bootstub (panda.Panda.USB_VIDS x USB_PIDS), and the STM32 ROM's DFU
@@ -30,7 +30,7 @@ LOST = Path("/dev/shm/pnw_jetlink_lost")   # tell_lost() of modeld, for the sign
 DRIVES = Path("/dev/shm/pnw_jetlink_drives")   # tell_drives() of modeld, there while the big model drives
 BIG_DRIVES = "THE BIG MODEL DRIVES"
 DRIVES_S = 1.5         # older: its modeld is dead. modeld writes it once a second
-REFUSED = Path("/dev/shm/pnw_jetlink_refused")   # tell_refused() of modeld: why the big model does not drive with JetlinkDrive ON
+REFUSED = Path("/dev/shm/pnw_jetlink_refused")   # tell_refused() of modeld: why the big model does not drive
 BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
 # policy_engine's and the USB controller's switch that keep the comma a USB device, as jetlink-root.sh names them
 USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Path("/sys/devices/platform/soc/a600000.ssusb/usb_compliance_mode")]
@@ -52,12 +52,18 @@ RETRY_S = 60.0         # after a process of ours failed: manager starts it again
 ROOT_RETRY_S = 10.0    # after the current limit could not be set
 STOP_GRACE_S = 1.0     # for a child of jetlinkd at a stop: manager kills jetlinkd after 5 s
 NMCLI_TIMEOUT_S = 5.0
+PANDA_THERE = "an external USB panda is connected"
 RESTART_HINT = "Restart the comma before you use this USB-C port for a USB panda or any other device."
 
 
 def _log():
   from openpilot.common.swaglog import cloudlog
   return cloudlog
+
+
+def enabled(params) -> bool:
+  """The one read of the toggle, for all of the fork."""
+  return not params.get_bool(TOGGLE)
 
 
 # -- the start lock -----------------------------------------------------------------
@@ -80,7 +86,7 @@ def usb_panda_block() -> str | None:
         continue   # it left while we looked
       return f"{unknown} ({e})"
     if ids in PANDA_USB_IDS:
-      return f"an external USB panda is connected ({ids[0]:04x}:{ids[1]:04x})"
+      return f"{PANDA_THERE} ({ids[0]:04x}:{ids[1]:04x})"
   return None
 
 
@@ -125,9 +131,9 @@ def _note(why: str | None) -> None:
 
 def _why_not(started: bool, params) -> str | None:
   """Why Jetlink may not run, or None: the toggle, start_block() and Jetlink's own answer. Any error is a reason not to run. It never
-  raises: manager asks on every car, also with the toggle OFF, and an error there would stop all of openpilot."""
+  raises: manager asks on every car, also with Jetlink disabled, and an error there would stop all of openpilot."""
   try:
-    if not params.get_bool(TOGGLE):
+    if not enabled(params):
       return "off"
     if (why := start_block(started, params)) is not None:
       return why
@@ -159,9 +165,9 @@ def _write(path: Path, text: str) -> None:
   new.replace(path)   # whole, or a reader could meet it half made
 
 
-def tell_lost(drove: bool) -> None:
-  """modeld: the big model is lost. `drove`: it really drove, this was no dry run."""
-  _write(LOST, "drove" if drove else "dry run")
+def tell_lost() -> None:
+  """modeld: the big model drove and is lost, or it was to drive and cannot."""
+  _write(LOST, "")
 
 
 def tell_drives(big: bool, but: str = "") -> None:
@@ -212,16 +218,21 @@ def drives() -> str:
   return f"the big model steers, {but}" if but else BIG_DRIVES
 
 
-def lost() -> tuple[int, bool] | None:
-  """The last loss: its CLOCK_MONOTONIC time in ns, which is also its name, and tell_lost()'s `drove`. Raises when it cannot be read."""
+def lost() -> int | None:
+  """The last loss: its CLOCK_MONOTONIC time in ns, which is also its name. Raises when it cannot be read."""
   try:
-    with LOST.open() as f:
-      at, text = os.fstat(f.fileno()).st_mtime_ns, f.read()
+    return os.stat(LOST).st_mtime_ns
   except FileNotFoundError:
     return None
-  if text not in ("drove", "dry run"):
-    raise ValueError(f"{LOST} holds {text[:40]!r}")
-  return at, text == "drove"
+
+
+def no_computer() -> bool:
+  """Nothing is in the USB-C port: most trucks have no computer, and there nothing of this may look like a fault. An unknown port is a no."""
+  try:
+    from jetlink.comma import gadget
+    return gadget.cc_orientation() == 0
+  except ImportError:
+    return False
 
 
 def link_is_up() -> bool:
@@ -281,7 +292,10 @@ def _limit_network() -> None:
 @functools.cache
 def _adapter_class():
   from jetlink.openpilot.interface import Keys
+  from jetlink.openpilot.settings import Settings
   from jetlink.openpilot.stock import Stock
+  # Jetlink's own setting is an index into its MODES, ours is an opt-out. Never set is the default, as in Params
+  Settings.mode = lambda self: "off" if self.params.get_bool(self.keys.link) else "usb"
 
   class Adapter(Stock):
     """jetlink.openpilot.interface.Openpilot over this fork (openpilot 0.11.1 paths)."""
@@ -385,7 +399,7 @@ def _owner_class():
       pass   # cut_draw() did it, for good
 
     def link_wanted(self) -> bool:
-      return False   # at a stop the link and the gadget go, also with the toggle ON
+      return False   # at a stop the link and the gadget go, also with Jetlink enabled
 
     def release_tuning(self, final: bool = False) -> bool:
       """The end of the link: no computer can connect any more. The link first: a kill before the close can wedge the USB port."""
@@ -451,7 +465,7 @@ def _make_hooks():
       return _Off("jetlink_repo is empty")
     from jetlink.openpilot.hooks import Hooks
     from openpilot.common.params import Params
-    return Hooks(API, adapter, link_on=lambda: Params().get_bool(TOGGLE), log=_log)
+    return Hooks(API, adapter, link_on=lambda: enabled(Params()), log=_log)
   except ModuleNotFoundError as e:
     return _Off("jetlink_repo is not checked out" if e.name == "jetlink" else f"jetlink does not load ({e})")
   except Exception as e:
@@ -475,8 +489,8 @@ def hooks():
 
 def _mark_without_link(params) -> str:
   """ui_mark() while there is no heartbeat. Jetlink's own status, made for a UI that asks 5 times a second."""
-  if start_block(True, params) is not None:   # ADB, a USB panda: Jetlink may not run, whatever is plugged in
-    return "dropped"
+  if (why := start_block(True, params)) is not None:   # ADB, a USB panda: Jetlink may not run. A fault only when a computer can be there
+    return "no link" if no_computer() or why.startswith(PANDA_THERE) else "dropped"
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
@@ -487,9 +501,9 @@ def _mark_without_link(params) -> str:
 
 def ui_mark(params) -> str | None:
   """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (the computer is too slow), "dropped"
-  (something is wrong, or the big model refuses to drive), "no link", or None: the toggle is off, or the car has no Jetlink or is not
+  (something is wrong, or the big model refuses to drive), "no link", or None: Jetlink is disabled, or the car has no Jetlink or is not
   identified yet. Raises when the state cannot be read. The UI asks up to 5 times a second."""
-  if not params.get_bool(TOGGLE):
+  if not enabled(params):
     return None
   cp_bytes = params.get("CarParams")
   if not cp_bytes or _car_block(cp_bytes) is not None:
@@ -505,7 +519,7 @@ def ui_mark(params) -> str | None:
     return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
   else:
     state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow")) if text.startswith(start)), "dropped")
-  if state in ("no link", "dropped") or not params.get_bool("JetlinkDrive"):
+  if state in ("no link", "dropped"):
     return state
   why = refused()
   if why is None:   # nobody knows if it may drive. But at the start of a drive the computer may load before modeld has said anything
@@ -515,44 +529,30 @@ def ui_mark(params) -> str | None:
   return state if passes else "dropped"
 
 
-# -- the settings rows --------------------------------------------------------------
+# -- the settings row ---------------------------------------------------------------
 
-def drive_text(started: bool, params) -> str:
-  """The Status line under "Big Model Drives"."""
-  if not params.get_bool(TOGGLE):
-    return "does nothing, Jetlink is OFF"
-  if not params.get_bool("JetlinkDrive"):
-    return "off"
+def ui_text(started: bool, params) -> str:
+  """The Status line under the toggle: who drives, and the link."""
   if (why := _why_not(started, params)) is not None:
-    return f"the small model drives: {why}"
-  if big := drives():
-    return big
-  text = ""
+    return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
+  why = refused()
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
       text = READY.read_text()
-  if why := refused():
-    return f"the small model drives: {why}" + (f"; {text}" if text.startswith(SLOW) else "")
-  if not text:
-    return "the small model drives, no link to the computer"
-  if why is None:
-    return "modeld is starting, it is dead, or it cannot tell"
-  return "the small model drives, " + ("waiting for good answers" if text.startswith(RUNS) else text)
+      who = drives() or ("the small model drives, modeld is starting, it is dead, or it cannot tell" if why is None else
+                         f"the small model drives, {why}" if why else "the small model drives")
+      return f"{who}: {text}"
+  return _link_text() + (f"; the small model drives, {why}" if why else "")
 
 
-def ui_text(started: bool, params) -> str:
-  """The Status line under the toggle."""
-  if (why := _why_not(started, params)) is not None:
-    return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
-  if link_is_up():
-    with contextlib.suppress(FileNotFoundError):   # the link went down since
-      return f"{drives() or 'shadow, the small model drives'}: {READY.read_text()}"
+def _link_text() -> str:
+  """ui_text() while there is no link."""
   s = hooks().status() or SimpleNamespace(phase="error, no status", reason=None, progress=None, active_model=None, model=None, port=None)
   if s.reason:
     return f"no link: {s.reason}"
   if not DRAW_CUT.exists():
     return "getting the USB-C port ready: do not plug in the computer yet"
   if s.port == "empty":
-    return "ready: plug in the computer now"
+    return "no computer, ready: plug in the computer now"
   detail = (s.progress or {}).get("msg") or s.active_model or s.model
   return f"{s.phase} - {detail}" if detail else s.phase

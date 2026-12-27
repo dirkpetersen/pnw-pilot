@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +34,7 @@ def world(tmp_path, tmp_path_factory, monkeypatch):
   monkeypatch.setattr(J, "USB_DEVICES", usb(tmp_path, (0x1d6b, 0x0002)))
   monkeypatch.setattr(J, "_hooks", None)
   monkeypatch.setattr(J, "_last_block", "off")
+  monkeypatch.setattr(J, "REFUSED", tmp_path_factory.mktemp("told") / "refused")
   monkeypatch.setattr(J, "DRAW_CUT", (shm := tmp_path_factory.mktemp("shm")) / "draw_cut")
   monkeypatch.setattr(J, "READY", shm / "ready")
   lines = []
@@ -42,7 +44,7 @@ def world(tmp_path, tmp_path_factory, monkeypatch):
       return lambda msg, *args, **kw: lines.append(msg % args if args else msg)
   monkeypatch.setattr(J, "_log", Log)
   params = Params()
-  params.put_bool("Jetlink", True)
+  params.put_bool("DisableJetlink", False)
   set_car(params, LIGHTNING)
   return params, lines
 
@@ -57,11 +59,14 @@ def test_the_lightning_may_start(world):
   assert lines == ["jetlink: allowed to run"]
 
 
-def test_the_toggle_is_off_by_default_and_off_starts_nothing(world):
+def test_jetlink_works_by_default_and_disabled_starts_nothing(world):
   params, lines = world
-  assert params.get_default_value("Jetlink") is False
-  params.put_bool("Jetlink", False)
+  assert params.get_default_value("DisableJetlink") is False
+  params.remove("DisableJetlink")
+  assert J.enabled(params), "never set is the default"
+  params.put_bool("DisableJetlink", True)
   assert J.should_run(True, params, None) is False
+  assert J.ui_text(True, params) == "off"
   assert lines == [] and J._hooks is None, "OFF must not even load jetlink"
 
 
@@ -142,8 +147,8 @@ def test_the_car_is_looked_at_once_until_it_changes(world, monkeypatch):
   assert not J.should_run(True, params, None) and len(built) == 2
 
 
-@pytest.mark.parametrize("where", ["Jetlink", "CarParams", "AdbEnabled", "PnwVehicle", "hooks"])
-@pytest.mark.parametrize("error", [UnknownKeyName("Jetlink"), OSError(5, "I/O error"), RuntimeError("anything")])
+@pytest.mark.parametrize("where", ["DisableJetlink", "CarParams", "AdbEnabled", "PnwVehicle", "hooks"])
+@pytest.mark.parametrize("error", [UnknownKeyName("DisableJetlink"), OSError(5, "I/O error"), RuntimeError("anything")])
 def test_no_error_reaches_manager(world, monkeypatch, where, error):
   """manager asks twice a second on every car, also with the toggle OFF: an error that got out would stop all of openpilot."""
   from openpilot.selfdrive.controls.lib import pnw_vehicle
@@ -266,7 +271,7 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert text() == "failed - no jetson attached"
   J.beat("the big model runs, 31 ms")
   monkeypatch.setattr(J, "DRIVES", J.READY.with_name("drives"))
-  assert text() == "shadow, the small model drives: the big model runs, 31 ms"
+  assert text() == "the small model drives, modeld is starting, it is dead, or it cannot tell: the big model runs, 31 ms"
   J.tell_drives(True)
   assert text() == "THE BIG MODEL DRIVES: the big model runs, 31 ms"
   J.tell_drives(True, "start by the small model")
@@ -286,61 +291,47 @@ def test_the_row_says_when_to_plug_in_and_what_is_wrong(world, monkeypatch):
   assert J.ui_text(False, params) == "waiting for the car to start"
 
 
-def test_the_row_of_the_driving_mode(world, monkeypatch):
+def test_the_row_says_who_drives_and_why(world, monkeypatch):
   params, _ = world
   monkeypatch.setattr(J, "DRIVES", J.READY.with_name("drives"))
-  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
-  text = lambda: J.drive_text(True, params)   # noqa: E731
-  assert text() == "off"
-  params.put_bool("JetlinkDrive", True)
-  assert text() == "the small model drives, no link to the computer"
+  status = SimpleNamespace(reason=None, port="empty", phase="connecting", progress=None, active_model=None, model="Big")
+  monkeypatch.setattr(J, "_hooks", SimpleNamespace(should_run=lambda *a: True, status=lambda: status))
+  J.DRAW_CUT.touch()
+  text = lambda: J.ui_text(True, params)   # noqa: E731
+  J.tell_refused("")
+  assert text() == "no computer, ready: plug in the computer now"
+  J.tell_refused("the choice failed (X)")
+  assert text() == "no computer, ready: plug in the computer now; the small model drives, the choice failed (X)"
   J.beat("the big model runs, 31 ms")
-  assert text() == "modeld is starting, it is dead, or it cannot tell"
+  assert text() == "the small model drives, the choice failed (X): the big model runs, 31 ms"
   J.tell_refused("")
-  assert text() == "the small model drives, waiting for good answers"
-  J.beat("no frames, modeld is too late or gave up")
-  assert text() == "the small model drives, no frames, modeld is too late or gave up"
-  J.tell_refused("gave up: too many changes")
-  assert text() == "the small model drives: gave up: too many changes"
-  slow = f"{J.SLOW}, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it, 92 ms"
-  J.beat(slow)
-  assert text() == f"the small model drives: gave up: too many changes; {slow}"
-  J.tell_refused("")
-  assert text() == f"the small model drives, {slow}"
-  J.tell_drives(True)
-  assert text() == "THE BIG MODEL DRIVES"
-  J.tell_drives(True, "start by the small model")
-  assert text() == "the big model steers, start by the small model"
-  assert J.drive_text(False, params) == "the small model drives: waiting for the car to start"
-  params.put_bool("Jetlink", False)
-  assert text() == "does nothing, Jetlink is OFF"
+  assert text() == "the small model drives: the big model runs, 31 ms"
 
 
-def test_the_link_goes_down_while_the_row_is_read(world, monkeypatch):
-  """Neon 5 B, Carbon 5 B: FileNotFoundError, and both rows said "error"."""
+@pytest.mark.parametrize("disabled", [False, True])
+@pytest.mark.parametrize("old", ["0", "1"])
+def test_old_stored_toggles_mean_nothing(world, old, disabled):
   params, _ = world
-  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
-  params.put_bool("JetlinkDrive", True)
-  J.tell_refused("")
-  J.beat("the big model runs, 31 ms")
-  real = J.link_is_up
-  monkeypatch.setattr(J, "link_is_up", lambda: real() and (J.READY.unlink() or True))
-  assert J.drive_text(True, params) == "the small model drives, no link to the computer"
+  for key in ("Jetlink", "JetlinkDrive", "JetlinkSwitchTest"):
+    with pytest.raises(UnknownKeyName):
+      params.get_bool(key)
+    Path(params.get_param_path(key)).write_text(old)
+  params.put_bool("DisableJetlink", disabled)
+  assert J.enabled(params) is not disabled
+  assert J.should_run(True, params, None) is not disabled
 
 
 @pytest.mark.parametrize("ended", ["dead", "zombie", "same number, later"])
 def test_a_refusal_ends_with_its_modeld(world, monkeypatch, ended):
   """Carbon 7: it showed in the next drive, and a dead modeld was "waiting for good answers"."""
   params, _ = world
-  monkeypatch.setattr(J, "REFUSED", J.READY.with_name("refused"))
-  params.put_bool("JetlinkDrive", True)
   p = subprocess.Popen(["sleep", "60"])
   try:
     with monkeypatch.context() as m:
       m.setattr(J.os, "getpid", lambda: p.pid)
       J.tell_refused("gave up: too many changes")
     J.beat("the big model runs, 31 ms")
-    assert J.refused() == "gave up: too many changes" and J.drive_text(True, params) == "the small model drives: gave up: too many changes"
+    assert J.refused() == "gave up: too many changes" and J.ui_text(True, params).startswith("the small model drives, gave up: too many changes: the big")
     if ended == "same number, later":
       who, _, why = J.REFUSED.read_text().partition("\n")
       J.REFUSED.write_text(f"{p.pid} {int(who.split()[1]) - 1}\n{why}")
@@ -349,7 +340,7 @@ def test_a_refusal_ends_with_its_modeld(world, monkeypatch, ended):
       os.waitid(os.P_PID, p.pid, os.WEXITED | os.WNOWAIT)   # a zombie from here on
       if ended == "dead":
         p.wait()
-    assert J.refused() is None and J.drive_text(True, params) == "modeld is starting, it is dead, or it cannot tell"
+    assert J.refused() is None and "modeld is starting, it is dead, or it cannot tell" in J.ui_text(True, params)
   finally:
     p.kill()
     p.wait()

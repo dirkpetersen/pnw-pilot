@@ -42,7 +42,7 @@ def test_once_for_each_loss(world):
   assert not world.play(3).any(), "no file, no tone"
   tone = world.s.tone_sound
   for _ in range(2):
-    J.tell_lost(drove=True)
+    J.tell_lost()
     got = world.play(20)
     at = np.flatnonzero(got)[0] // N * N
     np.testing.assert_array_equal(got[at:at + len(tone)], tone * .5)
@@ -56,7 +56,7 @@ def test_an_openpilot_sound_goes_first_and_is_unchanged(world):
     fresh.current_volume = .5
     fresh.update_alert(AudibleAlert.warningImmediate)
     want = np.concatenate([fresh.get_sound_data(N) for _ in range(20)])
-    J.tell_lost(drove=True)
+    J.tell_lost()
     if start_tone_first:
       assert world.play(.3).any()
     got = world.play(20 * N / soundd.SAMPLE_RATE, AudibleAlert.warningImmediate)
@@ -74,7 +74,7 @@ def test_an_alert_that_starts_between_the_loop_and_the_audio_thread(world):
 
 
 def test_a_tone_that_an_alert_cut_does_not_come_back(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert world.play(.3).any()
   world.play(1, AudibleAlert.refuse)
   world.s.update_alert(AudibleAlert.none)
@@ -83,7 +83,7 @@ def test_a_tone_that_an_alert_cut_does_not_come_back(world):
 
 def test_a_loss_during_an_alert_is_played_after_it_only_when_it_is_still_new(world):
   for wait, plays in ((1, True), (5, False)):
-    J.tell_lost(drove=True)
+    J.tell_lost()
     world.play(wait, AudibleAlert.warningSoft)
     world.s.current_sound_frame = 10**9
     world.s.update_alert(AudibleAlert.none)
@@ -96,7 +96,7 @@ def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
 
   def lost():
     world.now[0] += .00005
-    J.tell_lost(drove=True)
+    J.tell_lost()
     monkeypatch.setattr(J, "lost", real)
     return real()
   monkeypatch.setattr(J, "lost", lost)
@@ -104,27 +104,28 @@ def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
 
 
 def test_a_time_from_the_future_is_judged_later(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.now[0] -= 1
   assert not world.play(.5).any() and world.play(2).any()
 
 
 def test_an_old_file_at_the_start_is_silent(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.now[0] += 100
   world.s = Soundd()
   assert not world.play(3).any()
 
 
-@pytest.mark.parametrize("fault", ["no sound file", "file is a directory", "read raises", "bad frame", "bad sound"])
+@pytest.mark.parametrize("fault", ["no sound file", "file cannot be read", "read raises", "bad frame", "bad sound"])
 def test_no_fault_stops_an_openpilot_sound(world, monkeypatch, fault):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   if fault == "no sound file":
     monkeypatch.setattr(soundd, "LOST_FILE", "missing.wav")
     world.s = Soundd()
-  elif fault == "file is a directory":
+  elif fault == "file cannot be read":
     J.LOST.unlink()
-    J.LOST.mkdir()
+    (J.LOST.parent / "f").touch()
+    monkeypatch.setattr(J, "LOST", J.LOST.parent / "f" / "lost")   # NotADirectoryError
   elif fault == "read raises":
     monkeypatch.setattr(J, "lost", lambda: 1 / 0)
   elif fault == "bad frame":

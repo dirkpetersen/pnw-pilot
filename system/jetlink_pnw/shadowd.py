@@ -11,13 +11,12 @@ import capnp
 import numpy as np
 
 from openpilot.cereal import log, messaging
-from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.selfdrive.modeld.constants import Meta, Plan
 from openpilot.system.hardware import PC
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.switch import ANSWERS, HISTORY, PATH_POINTS, Practice
+from openpilot.system.jetlink_pnw.switch import ANSWERS, HISTORY, PATH_POINTS
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
 PORT_POLL_S = 1.0
@@ -74,7 +73,6 @@ class Shadow:
     self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
     self.path = True     # put the path into the log
-    self.choosing = False   # jlswitch2pnw: modeld chooses between the models, it needs every answer
     self.rates: list[float] = []   # customReserved7.path
     self.longest = 0.0   # round trip in ms, since the last message that was logged
     self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
@@ -241,22 +239,17 @@ def serve(shadow: Shadow, sock, pm) -> None:
 
 
 def send(shadow: Shadow, pm, msg) -> None:
-  """To modeld first, when it chooses."""
-  if shadow.choosing:
-    both = messaging.new_message(ANSWERS, valid=True)
-    both.logMonoTime = msg.logMonoTime   # when the answer was complete
-    both.customReserved7.answer = msg.customReserved15
-    both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
-    pm.send(ANSWERS, both)
+  """To modeld first."""
+  both = messaging.new_message(ANSWERS, valid=True)
+  both.logMonoTime = msg.logMonoTime   # when the answer was complete
+  both.customReserved7.answer = msg.customReserved15
+  both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
+  pm.send(ANSWERS, both)
   pm.send("customReserved15", msg)
 
 
 def answer(shadow: Shadow, sock, pm) -> None:
-  params = Params()   # jlswitch2pnw
-  drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
-  every = shadow.choosing = drives or test
-  practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
-  answers, said, silent = 0, None, False
+  answers, silent = 0, False
   while True:
     dat = sock.receive()
     if dat is None:
@@ -269,15 +262,13 @@ def answer(shadow: Shadow, sock, pm) -> None:
       shadow.client.ping(timeout=2.0)
       J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
       continue
-    shadow.path = not every or answers % LOG_EVERY == 0
+    shadow.path = answers % LOG_EVERY == 0
     with log.Event.from_bytes(dat) as event:
       msg = shadow.run(event.customReserved16)
     silent = False
     r = msg.customReserved15
-    if every or answers % LOG_EVERY == 0 or r.dropReason != said:
-      if practice is None or practice.apply(r):
-        send(shadow, pm, msg)
-      said, shadow.longest = r.dropReason, 0.0
+    send(shadow, pm, msg)   # modeld needs every answer
+    shadow.longest = 0.0
     if answers % CORE_EVERY == 0:
       take_core()
     answers += 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""jlswitch2pnw: run on the comma, truck on and in Park, Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, the computer connected and answering.
+"""jlswitch2pnw: run on the comma, truck on and in Park, Jetlink not disabled, the computer connected and answering.
 
 Turns the early hand-over off and on in blocks and compares: when the warp is ready, how long the early copy takes, and what it does to the
 small model and to driver monitoring. It only listens and makes one file in /dev/shm. Stops when the truck leaves Park.
@@ -122,7 +122,7 @@ def main() -> int:
   while not all(sm.seen.values()) and time.monotonic() < end:
     sm.update(100)
   if not all(sm.seen.values()):
-    print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Are Jetlink and JetlinkSwitchTest (or JetlinkDrive) ON, and is the truck on?")
+    print(f"STOP: no {' and '.join(s for s in sm.seen if not sm.seen[s])}. Is Jetlink disabled, or is the truck off?")
     return 1
   keys = ("small", "out", "ids", "dm", "choice", "wait", "answer wait", "wait end", "answers", "same frame", "in time", "submit", "warp",
           "copy", "handed")
@@ -141,9 +141,6 @@ def main() -> int:
   report("LATE copy, as today", results[False])
   report("EARLY hand-over", results[True])
   print(f"\nchanges to the small model that count as a loss: {sm['customReserved8'].changes - changes}. None is normal")
-  if not sm["customReserved8"].drives:
-    print("This was a dry run: writing the big model's values into modelV2 is not in the time of the choice. Measure that again with " +
-          "JetlinkDrive ON, in Park, before the first drive")
   names = {"answers": "usable answers", "answer wait": "wait for the answer"}
   empty = [f"{'EARLY' if early else 'LATE'} {names.get(k, k)}" for early, got in results.items()
            for k in ("small", "out", "dm", "choice", "wait", "answers") + ("answer wait",) * early if not got[k]]
@@ -153,7 +150,7 @@ def main() -> int:
     why = f"no frame was handed over early: the warp is not ready at {START_S * 1e3:.0f} ms, or the early hand-over stopped (see the log)"
   # the EARLY blocks alone: in the LATE ones modeld never waits and never writes, so the choice is cheap there
   if why is None and (p99 := np.percentile(results[True]["wait"], 99)) >= switch.CHOOSE_S * 1e3:
-    print(f"\nFAIL: modelV2 waits {p99:.2f} ms for the choice (99 %, EARLY blocks), {switch.CHOOSE_S * 1e3:.0f} is the limit: do not turn JetlinkDrive ON")
+    print(f"\nFAIL: modelV2 waits {p99:.2f} ms for the choice (99 %, EARLY blocks), {switch.CHOOSE_S * 1e3:.0f} is the limit: turn Disable Jetlink ON")
     return 1
   print(f"\nSTOPPED EARLY: {why}. The numbers above are not complete." if why else "\nAges count from the frame's arrival. Done. This is no pass yet: " +
         "compare the numbers with the table in docs/pnw/JLSWITCH2PNW.md.")

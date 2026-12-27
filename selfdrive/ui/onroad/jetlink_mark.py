@@ -14,7 +14,7 @@ from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 REFRESH_S = 1.0
-DRIVE_REFRESH_S = 0.2   # with JetlinkDrive ON, as the sign for a loss: the box may not say "drives" into a lane change
+DRIVE_REFRESH_S = 0.2   # while there is a mark, as the sign for a loss: the box may not say "drives" into a lane change
 HALF_S = 0.5   # bright, then dim: 1 Hz
 TEXT = "JL"
 FONT_SIZE, W, H, LINE = 48, 88, 60, 5   # all halved while an alert is up
@@ -67,7 +67,7 @@ class JetlinkMarkRenderer(Widget):
     try:
       state = jetlink.ui_mark(ui_state.params)
       self._color = None if state is None else COLORS[state]
-      self._every = DRIVE_REFRESH_S if state is not None and ui_state.params.get_bool("JetlinkDrive") else REFRESH_S
+      self._every = DRIVE_REFRESH_S if state is not None else REFRESH_S
       self._filled, self._blinks = state == "drives", state in BLINKS
       self._logged = ""   # the same error later is a new one
     except Exception as e:   # any error of the read: it must not take the UI down, and it must not look like "no link"

@@ -136,14 +136,16 @@ def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
 
 
 def jetlink_tap(CP):
-  """jetlink2pnw: copies each frame to jetlink_shadowd after it is published, or None. OFF (default) imports nothing."""
+  """jetlink2pnw: copies each frame to jetlink_shadowd and chooses between the two models, or None. Disabled, or on another car, it loads neither."""
   try:
-    if not Params().get_bool("Jetlink"):
+    from openpilot.system.jetlink_pnw import adapter
+    from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+    if not adapter.enabled(Params()) or not PnwVehicle(CP).jetlink:   # the toggle is stored across cars
       return None
     from openpilot.system.jetlink_pnw.tap import FrameTap
-    return FrameTap(CP)
+    return FrameTap()
   except Exception:
-    cloudlog.exception("jetlink: no shadow frames this drive")
+    cloudlog.exception("jetlink: the small model drives alone in this drive")
     return None
 
 
@@ -392,7 +394,7 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
-    if tap is not None and model.nonfinite.settled:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest or JetlinkDrive is on
+    if tap is not None and model.nonfinite.settled:
       tap.before(model, inputs, meta_main.frame_id, v_ego, sm)
     mt1 = time.perf_counter()
     model_output = model.run(bufs, transforms, inputs)
@@ -422,7 +424,7 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
       waited = False
-      if tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own
+      if tap is not None:  # jlswitch2pnw: the big model's values may come in here. prev_action stays the small model's own
         waited = tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, live_calib_seen)

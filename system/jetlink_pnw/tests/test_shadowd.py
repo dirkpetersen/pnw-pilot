@@ -30,7 +30,7 @@ def pair():
 
 def drive(monkeypatch, tmp_path, server, until, answer_s=20., **kw):
   """answer_s: for the one frame. Wide, so that a busy laptop loses no link; the tests of a silent computer take the real one."""
-  Params().put_bool("Jetlink", True)
+  Params().put_bool("DisableJetlink", False)
   monkeypatch.setattr(shadowd, "ANSWER_S", answer_s)
   with ShadowProcess(monkeypatch, server, tmp_path) as shadow:
     d = Drive(monkeypatch, frames=4000, until=lambda _: until(shadow), pace=kw.pop("pace", 0.01), **kw).run()
@@ -400,16 +400,16 @@ def serve(monkeypatch, tmp_path, frames, client):
   return bus.sent
 
 
-def test_the_log_is_rate_limited_also_with_a_computer_that_answers_only_nonsense(monkeypatch, tmp_path):
+def test_a_computer_that_answers_only_nonsense(monkeypatch, tmp_path):
   client, bad = Client(), raw_output(float("nan"))
   good = client.infer
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
-  assert len(sent) == 10 and [m.frameId for m in sent] == list(range(1, 41, shadowd.LOG_EVERY))
+  assert [m.frameId for m in sent] == list(range(1, 41)), "modeld chooses at each frame"
   assert J.READY.read_text().startswith(J.GETS_READY)
   client.infer = lambda *a, **kw: good(*a, **kw) if len(client.sent) < 6 else bad
   client.sent.clear()
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
-  assert [m.dropReason for m in sent].count("not finite") <= 10 and sent[-1].bad > 30
+  assert [m.dropReason for m in sent].count("not finite") > 30 and sent[-1].bad > 30
   assert "not finite" in J.READY.read_text()
 
 
@@ -431,7 +431,7 @@ def test_the_counts_survive_a_lost_link(monkeypatch, tmp_path, while_silent):
     shadowd.serve(shadow, bus, bus)
   last = bus.sent[-1]
   assert last.dropReason == "link lost: pulled" and last.frameId == (9 if while_silent else 10)
-  assert (last.missed, last.bad) == (7, 2) and last.late >= 5 and last.maxRoundTripMs > 0
+  assert (last.missed, last.bad) == (7, 2) and last.late >= 5 and bus.sent[0].maxRoundTripMs == 180.
 
 
 def test_an_answer_that_is_not_finite_after_all_does_not_stay(monkeypatch):
@@ -709,7 +709,7 @@ def test_a_camerad_that_starts_again_forgets_the_late_ones(shadow):
 
 
 def test_the_heartbeat_says_ready_then_runs_then_slow(monkeypatch, tmp_path):
-  """With JetlinkDrive OFF, through the real loop."""
+  """Through the real loop."""
   said, beat, client = [], J.beat, Client()
   monkeypatch.setattr(J, "beat", lambda text: (said.append(text), beat(text)))
   clock, good = [0.], client.infer

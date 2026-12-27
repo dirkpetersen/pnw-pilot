@@ -308,13 +308,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // lanechgui2pnw: opt-OUT. Default 0 = openpilot shows its lane change on the cluster's own lane-change display (0x4D6). Becomes
     // Ford safety-param bit 0x4000 (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
     {"DisableFordLaneChangeDisplay", {PERSISTENT, BOOL, "0"}},
-    // jetlink2pnw: opt-IN. ON = log what a big driving model on a computer on the USB-C port would do; it never drives (system/jetlink_pnw). Stored
-    // across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. The other two are Jetlink's records.
-    {"Jetlink", {PERSISTENT, BOOL, "0"}},
-    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = practise the choice between the two models and log it; the small model still drives
-    {"JetlinkSwitchTest", {PERSISTENT, BOOL, "0"}},
-    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = the big model really steers and brakes, inside the rails of system/jetlink_pnw/switch.py
-    {"JetlinkDrive", {PERSISTENT, BOOL, "0"}},
+    // jltoggle2pnw: opt-OUT, the one toggle of Jetlink. OFF = with a computer on the USB-C port the big model drives when it is ready, inside the
+    // rails of system/jetlink_pnw/switch.py. Stored across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. Read only
+    // through enabled() in system/jetlink_pnw/adapter.py. The other two are Jetlink's records.
+    {"DisableJetlink", {PERSISTENT, BOOL, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control

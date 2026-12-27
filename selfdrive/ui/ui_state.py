@@ -61,7 +61,7 @@ class UIState:
         "rawAudioData",
         "mapdOut",  # mapd2pnw: official mapd OSM speed limits + road name for the on-road display/warning
         "madsState",  # madsop2pnw: MADS is holding lateral alone -- must not paint "disengaged"
-        "customReserved6",  # jlball2pnw: the big model's confidence for the ball. Not there without JetlinkDrive, nothing checks that it is alive
+        "customReserved6",  # jlball2pnw: the big model's confidence for the ball. Not there with Jetlink disabled, nothing checks that it is alive
       ]
     )
 

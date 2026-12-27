@@ -38,11 +38,14 @@ def test_keys_and_ids():
   assert op.camera() == (1928, 1208, 512, 256)
 
 
-@pytest.mark.parametrize("on, mode", [(True, "usb"), (False, "off")])
-def test_jetlink_reads_our_bool_as_its_usb_mode(on, mode):
+@pytest.mark.parametrize("disabled, mode", [(None, "usb"), (False, "usb"), (True, "off")])
+def test_jetlink_reads_our_opt_out_as_its_setting(disabled, mode):
+  """In every process that has our adapter: jetlinkd and its children read the params file themselves. None: never set."""
   from jetlink.openpilot.parts import for_this_process
-  Params().put_bool("Jetlink", on)
+  if disabled is not None:
+    Params().put_bool("DisableJetlink", disabled)
   assert for_this_process(J.adapter()).settings.mode() == mode
+  assert J.hooks().should_run(True, None, None) is (mode == "usb")
 
 
 # -- jetlinkd ------------------------------------------------------------------------------
@@ -93,7 +96,7 @@ def world(monkeypatch, tmp_path):
   monkeypatch.setattr(root, "run", root_run)
   monkeypatch.setattr(port, "power_role", lambda: now.role)
   monkeypatch.setattr(ffs, "FfsTransport", Transport)
-  Params().put_bool("Jetlink", True)
+  Params().put_bool("DisableJetlink", False)
   config = J.owner_config()
 
   def make():
@@ -232,7 +235,7 @@ def test_the_link_switched_off_gives_nothing_back_either(world):
   """jetlinkd sees the toggle before manager stops it, and a borrower can still be on the gadget."""
   o, _, done, _ = world
   o.step()
-  Params().put_bool("Jetlink", False)
+  Params().put_bool("DisableJetlink", True)
   o.lender._lent.set()
   done.clear()
   o.step()
