@@ -113,7 +113,7 @@ def run_updater(mocker, tmp_path):
       elif cmd[:2] in (["sudo", "mount"], ["sudo", "umount"]):
         state["mounted"] = cmd[1] == "mount"
         heads[updated.OVERLAY_MERGED] = INSTALLED_SHA
-      elif cmd == ["git", "ls-remote", "--heads"]:
+      elif cmd == ["git", "ls-remote", "--heads", "origin"]:
         return f"{remote_sha()}\trefs/heads/{BRANCH}\n"
       elif cmd == ["git", "rev-parse", "--abbrev-ref", "HEAD"]:
         return BRANCH + "\n"
@@ -170,7 +170,7 @@ def test_offline_check_keeps_the_staged_update(run_updater):
   assert [o["consistent"] for o in r.observed] == [True, True, True]
   assert r.observed[1]["exception"] is not None  # the offline pass still counts as failed
   assert r.wipes == 1  # only the startup init_overlay built the staging area
-  assert events(r, KEPT) == [{"cmd": ["git", "ls-remote", "--heads"]}] * 2
+  assert events(r, KEPT) == [{"cmd": ["git", "ls-remote", "--heads", "origin"]}] * 2
   assert events(r, INVALIDATED) == []
 
 
@@ -225,7 +225,7 @@ def test_non_command_error_in_check_still_invalidates(run_updater):
   # The keep is for a git command that ran and failed, not for any error at that step (git missing, bad output).
   probe = run_updater([OK, OK])
   pass1 = probe.timeline[[i for i, e in enumerate(probe.timeline) if e[0] == "sleep"][1] + 1:]
-  k = [e[1] for e in pass1 if e[0] == "run"].index(["git", "ls-remote", "--heads"])
+  k = [e[1] for e in pass1 if e[0] == "run"].index(["git", "ls-remote", "--heads", "origin"])
   r = run_updater([OK, (k, OSError("git: not found")), OFFLINE])
   # ownerfix2pnw: the invalidation withdraws the staged update at once (was [True, True, False]: the UI offered an
   # update for one more pass that launch_chffrplus.sh would not install, because .overlay_init was already gone)

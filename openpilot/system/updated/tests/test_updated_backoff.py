@@ -55,7 +55,7 @@ def run_updater(mocker, tmp_path):
     def check_for_update():
       timeline.append(("check", current_pass()))
       if passes[current_pass()] == OFFLINE:
-        raise subprocess.CalledProcessError(128, ["git", "ls-remote", "--heads"], output="Could not resolve host")
+        raise subprocess.CalledProcessError(128, ["git", "ls-remote", "--heads", "origin"], output="Could not resolve host")
 
     def fetch_update():
       i = current_pass()

@@ -25,7 +25,7 @@ class _StopLoop(BaseException):  # not an Exception: main() must not catch it
 class Device:
   def __init__(self, mocker, root: Path):
     self.root, self.params, self.mounted = root, Params(), False
-    self.lost, self.fetches = None, 0
+    self.lost, self.fetches, self.before_fetch = None, 0, None
     self.github, self.base, staging = root / "github", root / "openpilot", root / "safe_staging"
     self.init = self.base / ".overlay_init"
     for name, path in {"BASEDIR": self.base, "STAGING_ROOT": staging, "OVERLAY_UPPER": staging / "upper", "OVERLAY_METADATA": staging / "metadata",
@@ -77,6 +77,8 @@ class Device:
       return ""
     if "lfs" in cmd or "submodule" in cmd:
       return ""
+    if cmd[:2] == ["git", "fetch"] and self.before_fetch:
+      self.before_fetch()
     self.fetches += cmd[:2] == ["git", "fetch"]
     if self.lost is None or cmd[:2] != ["git", self.lost]:
       return self.real_run(cmd, cwd)
@@ -88,6 +90,7 @@ class Device:
 
   def sleep(self, helper, t):
     """The waits of the loop. Here the test goes on: it checks the last pass and says what the next one is."""
+    self.wait = t
     if self.todo is None:
       try:
         self.todo = next(self.test)
@@ -346,6 +349,8 @@ DAMAGE = {"lock": lock, "objects": no_objects, "FETCH_HEAD": fetch_head, "config
           "config broken": lambda git, sha: (git / "config").write_text("[remote"), "config empty": lambda git, sha: (git / "config").write_text(""),
           "url empty": lambda git, sha: (git / "config").write_text('[remote "origin"]\n\turl =\n'),
           "url damaged": lambda git, sha: (git / "config").write_text('[remote "origin"]\n\turl = /nowhere\n'),
+          "url twice": lambda git, sha: (git / "config").write_text((git / "config").read_text().replace("\turl =", "\turl = /nowhere\n\turl =")),
+          "branch remote": lambda git, sha: (git / "config").write_text((git / "config").read_text() + '[branch "3devpnw"]\n\tremote = nowhere\n'),
           "HEAD": lambda git, sha: (git / "HEAD").write_text("")}
 
 
@@ -379,4 +384,41 @@ def test_the_branch_goes_back_to_a_commit_between_installed_and_staged(device, n
     assert d.offered == d.staged == (None if next_pass else two)
     yield {}
     assert d.offered == two
+  device.play(test)
+
+
+def test_a_staged_tree_that_is_installed_already_is_withdrawn(device):
+  """The branch goes back between `git ls-remote` and `git fetch`"""
+  def test(d):
+    one = d.head
+    d.push("two")
+    d.before_fetch = lambda: d.git("reset", "-q", "--hard", one)
+    yield {}
+    assert d.staged == one
+    for _ in range(2):
+      yield {}
+      assert d.offered is None and d.staged is None and d.fetches == 0
+  device.play(test)
+
+
+def test_the_installed_tree_still_gets_its_agnos(device, mocker):
+  """An offline first boot after an AGNOS bump: the updater flashes it later, without a new commit and without a copy of the tree"""
+  from openpilot.common.hardware.comma import agnos
+  mocker.patch.object(updated, "AGNOS", True)
+  mocker.patch.object(updated.HARDWARE, "get_os_version", return_value="1")
+  mocker.patch.object(agnos, "get_target_slot_number", return_value=1)
+  flash = mocker.patch.object(agnos, "flash_agnos_update", side_effect=Exception("Maximum retries exceeded"))
+  finalize = mocker.spy(updated, "finalize_update")
+  def test(d):
+    (d.base / "launch_env.sh").write_text("export AGNOS_VERSION=2")
+    for failed in (1, 2, 3):
+      yield {}
+      assert flash.call_count == failed == d.params.get("UpdateFailedCount") and d.wait == 300 * 2**(failed - 1)
+    flash.side_effect = None
+    yield {}
+    assert flash.call_count == 4 and d.params.get("UpdateFailedCount") == 0
+    assert flash.call_args.args[0].startswith(updated.BASEDIR)
+    updated.HARDWARE.get_os_version.return_value = "2"
+    yield {}
+    assert flash.call_count == 4 and finalize.call_count == 0 and d.fetches == 0 and d.staged is None
   device.play(test)

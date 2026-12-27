@@ -402,12 +402,12 @@ def finalize_update() -> None:
   cloudlog.info("done finalizing overlay")
 
 
-def handle_agnos_update() -> None:
+def handle_agnos_update(tree: str) -> None:
   from openpilot.common.hardware.comma.agnos import flash_agnos_update, get_target_slot_number
 
   cur_version = HARDWARE.get_os_version()
   updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
-                          echo -n $AGNOS_VERSION"], OVERLAY_MERGED).strip()
+                          echo -n $AGNOS_VERSION"], tree).strip()
 
   cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}")
   if cur_version == updated_version:
@@ -418,9 +418,9 @@ def handle_agnos_update() -> None:
 
   cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/comma/agnos.json")
+  manifest_path = os.path.join(tree, "openpilot/system/hardware/comma/agnos.json")
   if not os.path.isfile(manifest_path):  # releases before the openpilot/ move
-    manifest_path = os.path.join(OVERLAY_MERGED, "system/hardware/tici/agnos.json")
+    manifest_path = os.path.join(tree, "system/hardware/tici/agnos.json")
   target_slot_number = get_target_slot_number()
   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
 
@@ -463,11 +463,15 @@ class Updater:
   @property
   def update_available(self) -> bool:
     """The target commit is not installed and not staged, so a fetch is needed. Without this every pass built the staged tree again."""
-    return len(self.branches) > 0 and self.target not in (self.staged, (self.get_branch(BASEDIR), self.get_commit_hash(BASEDIR)))
+    return len(self.branches) > 0 and self.target not in (self.staged, self.installed)
 
   @property
   def target(self) -> tuple[str, str]:
     return self.target_branch, self.branches[self.target_branch]
+
+  @property
+  def installed(self) -> tuple[str, str]:
+    return self.get_branch(BASEDIR), self.get_commit_hash(BASEDIR)
 
   @property
   def staged(self) -> tuple[str, str] | None:
@@ -576,10 +580,10 @@ class Updater:
 
     setup_git_options(OVERLAY_MERGED)
     # a damaged overlay config must not look like a lost link, which keeps the overlay
-    url_overlay, url = (run(["git", "config", "--get", "remote.origin.url"], path) for path in (OVERLAY_MERGED, BASEDIR))
+    url_overlay, url = (run(["git", "config", "--get-all", "remote.origin.url"], path) for path in (OVERLAY_MERGED, BASEDIR))
     if url_overlay != url:
       raise RuntimeError(f"overlay .git/config is damaged, origin is {url_overlay!r}")
-    output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
+    output = run(["git", "ls-remote", "--heads", "origin"], OVERLAY_MERGED)
 
     self.branches.clear()
     for line in output.split('\n'):
@@ -588,7 +592,8 @@ class Updater:
       if x is not None and x.group('branch_name') not in excluded_branches:
         self.branches[x.group('branch_name')] = x.group('commit_sha')
 
-    if (staged := self.staged) not in (None, self.target):
+    # the installed commit can be staged if the branch moved between `git ls-remote` and `git fetch`: a swap for nothing
+    if (staged := self.staged) is not None and (staged != self.target or staged == self.installed):
       cloudlog.warning(f"updated: withdrew the staged update {staged}, the target is {self.target}")
       withdraw_staged_update()
 
@@ -640,7 +645,7 @@ class Updater:
 
     # TODO: show agnos download progress
     if AGNOS:
-      handle_agnos_update()
+      handle_agnos_update(OVERLAY_MERGED)
 
     # Create the finalized, ready-to-swap update
     self.params.put("UpdaterState", "finalizing update...", block=True)
@@ -734,6 +739,9 @@ def main() -> None:
           cloudlog.info("skipping fetch, only checking")
         elif not updater.update_available:
           cloudlog.info("skipping fetch, the target commit is installed or staged")
+          if AGNOS and updater.staged is None:  # the installed tree can still wait for its AGNOS, e.g. after an offline boot
+            fetch_started = True  # a failed download backs off like a failed fetch
+            handle_agnos_update(BASEDIR)
         else:
           # Rule 2: say which link the fetch is spending, on every fetch, so "metered" is never a guess.
           network_type = HARDWARE.get_network_type()
