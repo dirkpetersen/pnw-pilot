@@ -357,7 +357,8 @@ def test_a_hole_of_0_2_s_keeps_the_camera_lead():
 def test_why_names_the_state_of_the_lead_that_decides():
   a = new()
   for o, why in ((dict(cam=(8., 0., 0., True)), "camNotStood"), (dict(ford=9.), "fordNotStood"), ({}, "noLead")):
-    step(a, **o)
+    for _ in range(8):   # longer than a hole
+      step(a, **o)
     assert a.why == why
   assert cam(CAM_STOOD)[1].why == "camNotLeft" and ford(STOOD)[1].why == "fordNotLeft"
 
@@ -403,11 +404,40 @@ def test_fords_car_ends_a_camera_start():
     assert a.end == end and (None in got) is bool(end) and (tick is None or got.index(None) == tick), (fords[:3], a.end)
   _, a = cam(CAM_STOOD + CAM_OFF[:10])
   assert a.path == "cam" and both(driving, [12.] * 60, a).index(None) == 6, "Ford's first object comes in the next tick"
-  _, a = cam(CAM_STOOD, ford=16.)
-  both(CAM_OFF, off(16., 2., 1.45), a)
+  _, a = cam(CAM_STOOD, ford=14.5)
+  both(CAM_OFF[:20], off(14.5, 2., 1.), a)
   assert a.path == "cam"
-  got = both(driving, [18.9] * 60, a)
+  got = both(driving, [16.5] * 60, a)
   assert a.end == "fordStopped" and got.index(None) * DT == pytest.approx(au.FORD_STOP_S, abs=.11), "the car that left has a second, as after `ford`"
+
+
+def test_a_far_car_of_ford_is_no_judge():
+  driving = [(11. + .1 * i, 2.) for i in range(40)]
+  # it stands; then our lead; then one that stands
+  for fords, end in (([25.] * 40, ""), ([25.] * 9 + off(11., 2., 1.55), ""), ([25.] * 9 + [11.] * 31, "fordOther")):
+    _, a = cam(CAM_STOOD, ford=25.)
+    assert a.why == "camNotLeft"
+    cam(CAM_OFF[:12], a, ford=25.)
+    assert a.path == "cam"
+    both(driving, fords, a)
+    assert a.end == end and (a.path is None) is bool(end), (fords[-1], a.end)
+
+
+def test_a_car_of_ford_that_came_back_does_not_use_up_the_start():
+  back, stopped = [12.] * 77 + [10.5 + .1 * i for i in range(8)], [10.] * 74 + [9.5] * 3 + [9.55 + .05 * i for i in range(8)]
+  for fords in (back, stopped):
+    a = new()
+    both(CAM_STOOD[:75] + CAM_OFF[:10], fords, a)
+    assert a.ford.grows() and a.ford.ended(a.ford.n) and a.n == 0 and a.why == "fordStands"
+
+
+def test_the_side_of_a_new_lead_is_kept():
+  c = au.CamLead()
+  for d in (10., 10., 10., 12.1):   # the last one is a new object by its distance, not by its speed
+    c.update(d, 0., DT, 5., 0., True)
+  n = c.n
+  c.update(12.2, 0., DT, 5., 1.4, True)
+  assert c.n == n + 1
 
 
 @pytest.mark.parametrize("o", [dict(active=False), dict(gas=True), dict(obstacle=True)])

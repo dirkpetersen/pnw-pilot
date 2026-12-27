@@ -19,13 +19,14 @@ Owner decision 2026-12-26: start by itself, on by default, tune on the road.
   Only a vehicle (class 1, 2, 3, 6) at most 1.5 m to the side counts. No Ford object = no start by this way.
 - `cam`: the comma's camera lead (`radarState.leadOne`, vision only) stood at most 14 m ahead for 1 s and drives off: 1 m further, still going,
   and faster than 0.5 m/s for 0.3 s of new messages. Only a lead at most 1.5 m to the side counts. A step of 1 m to the side, or a place that its speed
-  does not explain (2 m), is another car. Whichever sees it first starts the truck, but when Ford has a car within 17 m, that one must move away too (else `fordStands`). At least 0.6 m/s².
+  does not explain (2 m), is another car. Whichever sees it first starts the truck, but when Ford has a car within
+  17 m, that one must move away too (else `fordStands`). A Ford car further away does not judge. At least 0.6 m/s².
 
 The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, speed caps) and the gentle launch limit are always the ceiling. A GO ends at
 1.3 m/s or after 4 s, and at once by: brake, gas, openpilot off, forceDecel, the MPC wants to stop or brake, model accel below -0.3, a stale or invalid
 modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
 again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.
-`cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`), and also when Ford has a car that stands, comes back, or is more
+`cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`), and also when Ford has a car within 17 m that stands, comes back, or is more
 than 1 m nearer than the camera's lead was at the start (`fordOther`).
 `green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`, then up to 17 m and for 0.5 s after it is gone). No start in the
 first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that the MPC

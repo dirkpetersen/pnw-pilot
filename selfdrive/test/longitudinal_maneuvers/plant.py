@@ -35,6 +35,7 @@ class _PlantSubMaster(dict):
 
   freq_ok = valid  # ssaactive2pnw reads it
   seen = valid  # jlball2pnw
+  updated = valid  # autostartcam2pnw
 
   def __getitem__(self, key):
     # A missing key here would otherwise be a KeyError deep inside the planner. Say which key, and

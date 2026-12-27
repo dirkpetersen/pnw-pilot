@@ -118,9 +118,9 @@ class CamLead(FordLead):
     self.place_exp += v_lead * dt
     if abs(d + self.ego + v_ego * dt - self.place_exp) > JUMP or abs(y - self.side) > SIDE_JUMP:
       self._new()
-    self.side = y
     self.v_s = self.v_s + dt * new if v_lead >= CAM_V else 0.0
-    leaves = super().update(d, v_ego, dt)
+    leaves = super().update(d, v_ego, dt)   # it may begin a new object
+    self.side = y
     self.place_exp = self.places[-1] if math.isnan(self.place_exp) else self.place_exp + (self.places[-1] - self.place_exp) * dt / JUMP_S
     return leaves
 
@@ -198,7 +198,7 @@ class AutoStart:
     for who, d in ((self.ford, ford), (self.cam, cam[0])):
       if obstacle or self.path is None and (v_ego >= START_V or d > FORD_FAR_M):
         who._new()   # driving: the next stop needs its own standing object
-    leaves = self.ford.update(ford, v_ego, dt)
+    leaves = self.ford.update(math.nan if self.path == "cam" and ford > FORD_FAR_M else ford, v_ego, dt)   # a far car does not judge
     cam_leaves = self.cam.update(cam[0], v_ego, dt, *cam[1:])
     self.near = self.ford.last <= (FORD_FAR_M if self.near else FORD_NEAR_M)   # maybe the comma's camera does not see it: not a free path
     self.no_car_s = 0.0 if self.near else self.no_car_s + dt
@@ -225,15 +225,18 @@ class AutoStart:
       if no_way:
         self.pending = None
       ford_has = self.ford.last <= FORD_FAR_M   # it says 1 to 2 m more than the camera
-      path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and (not ford_has or self.ford.grows()) else None
-      who = self.cam if self.ford.dist is None else self.ford
+      ford_goes = self.ford.grows() and not self.ford.ended(self.ford.n)
+      path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and (not ford_has or ford_goes) else None
+      who = self.ford if ford_has else self.cam
       self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
-                           "" if path else no_way if no_way else "fordStands" if cam_leaves else "noLead" if who.dist is None else
+                           "" if path else no_way if no_way else "fordStands" if cam_leaves else "noLead" if not who.places else
                            ("cam" if who is self.cam else "ford") + ("NotStood" if who.stood_s < FORD_STOOD_S else "NotLeft"))
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
-        self._cam_n, self._ford_n, self.pending = self.cam.n, self.ford.n if self.ford.places else -1, None
+        self._cam_n, self._ford_n, self.pending = self.cam.n, self.ford.n, None
         if path == "cam":
+          if not ford_has:
+            self.ford._new()   # what Ford sees from now on is not self._ford_n
           self.ford.prev = self.cam.last - FORD_BACK   # the first object of Ford after this: nearer is not the car that left
         cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, cam=self.cam.dist, x=round(self.path_x, 1),
                        a_mpc=round(float(a_mpc), 2), a_model=round(float(a_model), 2))

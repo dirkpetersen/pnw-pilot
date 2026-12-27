@@ -404,6 +404,13 @@ def distance_after(pl, v_lead, steps):
   return out["distance_lead"] - out["distance"]
 
 
+def test_auto_start_runs_in_the_plant():
+  pl, planner = plant(lightning_cp(), 0., 8., 1)
+  distance_after(pl, 0., 40)
+  auto = planner.autostart.status()
+  assert auto["cam"] == pytest.approx(8., abs=1.) and auto["why"] not in ("", "error") and auto["end"] != "error"
+
+
 @pytest.mark.parametrize("mph", [45, 62, 74])
 def test_steady_gap_of_each_setting(mph):
   v, gaps = mph * MPH, []
