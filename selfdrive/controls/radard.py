@@ -295,8 +295,8 @@ class RadarD:
     self.bad_lead_n = [0, 0]   # bad model leads in a row
 
     self.v_ego = 0.0
-    self.v_ego_ok, self.v_ego_seen = True, False   # the newest carState.vEgo is finite; there was a finite one
-    self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
+    self.v_ego_ok, self.v_ego_seen = True, False   # the newest carState.vEgo is finite; there was a finite one in a valid carState
+    self.v_ego_hist: deque[float] = deque(maxlen=int(round(delay / DT_MDL))+1)
     self.last_v_ego_frame = -1
 
     self.radar_state: capnp._DynamicStructBuilder | None = None
@@ -338,10 +338,12 @@ class RadarD:
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
       v_ego_was_ok, self.v_ego_ok = self.v_ego_ok, math.isfinite(sm['carState'].vEgo)
       if self.v_ego_ok:
-        self.v_ego, self.v_ego_seen = sm['carState'].vEgo, True
+        self.v_ego = sm['carState'].vEgo
+        self.v_ego_seen |= sm.valid['carState']   # not before the first message, nor while card waits for the speed from CAN (0.0)
       elif v_ego_was_ok:
         cloudlog.error("radard: carState.vEgo is NaN or inf: radarState is invalid, the lead filters keep the last speed")
-      self.v_ego_hist.append(self.v_ego)
+      if self.v_ego_seen:
+        self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
     self.ready = sm.seen['modelV2'] and self.v_ego_seen   # without a speed there is no lead: 0.0 would make every car ahead a stopped one
 
@@ -413,6 +415,9 @@ class RadarD:
           if self.bad_lead_n[i] >= BAD_LEAD_RESET_N:   # too long: a lead that is gone by now must not come back from the filters
             prob_filter.x = 0.0
             vision_filter.reset()
+            self.radar_state_valid = False   # and blind for this long must be loud: commIssue
+            if self.bad_lead_n[i] == BAD_LEAD_RESET_N:
+              cloudlog.error(f"radard: lead {i} of the model is NaN, inf or empty for {BAD_LEAD_RESET_N} frames: radarState is invalid")
           lead_prob, vision_filter = 0.0, None
         leads.append(get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[i], model_v_ego, lead_prob, low_speed_override=i == 0,
                               vision_filter=vision_filter))
