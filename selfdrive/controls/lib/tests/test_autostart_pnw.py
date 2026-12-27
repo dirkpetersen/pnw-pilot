@@ -423,12 +423,83 @@ def test_a_far_car_of_ford_is_no_judge():
     assert a.end == end and (a.path is None) is bool(end), (fords[-1], a.end)
 
 
+  _, a = cam(CAM_STOOD, ford=17.5)
+  cam(CAM_OFF[:12], a, ford=17.5)
+  both([(9.2 + .3 * i, 6.) for i in range(1, 36)], [17.5] * 35, a)
+  assert a.path == "cam", "also when the camera's lead is even further away"
+
+
+def test_a_hole_of_ford_does_not_change_which_car_is_nearer():
+  _, a = cam(CAM_STOOD + CAM_OFF[:12])
+  both([(9.2 + .3 * i, 6.) for i in range(1, 12)], [9.3 + .3 * i for i in range(1, 7)] + [FAR] * 5, a)
+  assert a.path == "cam", "15:43:56: the camera's lead drives on in the hole"
+  a = new()
+  both(CAM_STOOD + CAM_OFF[:15], [FAR] * 80 + [4.5 + .04 * i for i in range(9)] + [FAR] * 6, a)
+  assert a.n == 0 and a.why == "fordStands", "the nearer car is still there in the hole"
+
+
+def test_a_nearer_car_of_ford_when_the_camera_has_lost_its_lead():
+  _, a = cam(CAM_STOOD + CAM_OFF[:12])
+  lost = (math.nan, math.nan)
+  both([lost] * 30, off(12., 2., 1.1) + [FAR] * 8, a)
+  assert a.path == "cam"
+  both([lost], [11.], a)
+  assert a.end == "fordOther"
+
+
 def test_a_car_of_ford_that_came_back_does_not_use_up_the_start():
-  back, stopped = [12.] * 77 + [10.5 + .1 * i for i in range(8)], [10.] * 74 + [9.5] * 3 + [9.55 + .05 * i for i in range(8)]
-  for fords in (back, stopped):
+  back, stopped = [11.9] * 77 + [10.1 + .1 * i for i in range(8)], [10.] * 74 + [9.5] * 3 + [9.55 + .05 * i for i in range(8)]
+  for fords, end in ((back, "fordBack"), (stopped, "fordStopped")):
     a = new()
     both(CAM_STOOD[:75] + CAM_OFF[:10], fords, a)
-    assert a.ford.grows() and a.ford.ended(a.ford.n) and a.n == 0 and a.why == "fordStands"
+    assert a.ford.grows() and a.ford.ended(a.ford.n) == end and a.n == 0 and a.why == "fordStands"
+
+
+def test_a_car_of_ford_nearer_than_the_cameras_lead_creeps():
+  creeps = [4.5 + .025 * i for i in range(60)]
+  stood, leaves = [(11., 0.)] * 80, [(11. + .11 * i, 2.2) for i in range(1, 40)]
+  a = new()
+  both(stood + leaves, [FAR] * 83 + creeps[:36], a)
+  assert a.n == 0 and a.why == "fordStands", "it holds the start"
+  a = new()
+  both(stood + leaves[:12], [FAR] * 92, a)
+  assert a.path == "cam" and both([leaves[12]], creeps[:1], a) == [None] and a.end == "fordOther", "it ends the start"
+  a = new()
+  step(a, "lead", cam=(11., 2., 0., True))
+  both([(12., 2.)] * 3, creeps[:3], a)
+  assert a.path == "lead", "only for a camera start"
+  a = new()   # the same car of Ford goes with the lead, then only the lead goes on
+  both(stood + leaves[:12], [15.] * 80 + off(15., 1., .6), a)
+  assert a.path == "cam"
+  both([(12.3 + .3 * i, 6.) for i in range(1, 19)], [15.6 + .025 * i for i in range(1, 19)], a)
+  assert a.end == "fordOther" and a.t < au.FORD_STOP_S
+
+
+def test_the_lead_passes_17_m_and_comes_back():
+  a = new()
+  both([(13., 0.)] * 80 + [(13. + .1 * i, 2.) for i in range(1, 21)], [15.] * 80 + off(15., 2., 1.), a)
+  assert a.path == "cam"
+  both([(15.1, 1.)] * 7, [17.1] * 7, a)
+  assert a.status()["ford"] == 17.1
+  both([(14.9, 1.)] * 3, [16.9] * 3, a)
+  assert a.path == "cam"
+  both([(15.1 + .05 * i, 1.) for i in range(11)], [17.3] * 2 + [FAR] * 8 + [16.5], a)
+  assert a.path == "cam", "Ford lost it beyond 17 m and sees it again nearer"
+
+
+def test_the_lead_hesitates_below_17_m_and_then_drives_on():
+  a = new()
+  both([(13.5, 0.)] * 80 + [(13.5 + .1 * i, 2.) for i in range(1, 11)], [15.95] * 80 + off(15.95, 2., .5), a)
+  assert a.path == "cam"
+  both([(14.5 + .02 * i, .6) for i in range(15)] + [(14.8 + .3 * i, 6.) for i in range(1, 6)],
+       [16.95 + .05 * i / 14 for i in range(15)] + [17.15 + .3 * i for i in range(5)], a)
+  assert a.path == "cam"
+
+
+def test_a_ford_start_needs_an_object_that_did_not_come_back():
+  _, a = ford([14.] * 5 + [12.5] * 5 + [11.] * 70)
+  assert ford(off(11., 2., .9), a)[0] is None and a.ford.ended(a.ford.n) == "fordBack"
+  assert ford(off(12.8, 2., .5), a)[0] is not None
 
 
 def test_the_side_of_a_new_lead_is_kept():

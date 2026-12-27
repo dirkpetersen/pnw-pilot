@@ -85,7 +85,7 @@ class FordLead:
     gain = place - min(self.places)
     if gain < FORD_STILL and ford <= FORD_NEAR_M:
       self.stood_s += dt
-    return self.stood_s >= FORD_STOOD_S and gain >= FORD_GAIN and self.grows()
+    return self.stood_s >= FORD_STOOD_S and gain >= FORD_GAIN and self.grows() and not self.ended(self.n)
 
   def ended(self, n: int) -> str:
     """Why the start behind object n is over. No object, or another one that is further away and drives: nothing."""
@@ -108,7 +108,7 @@ class CamLead(FordLead):
 
   def grows(self) -> bool:
     # the speed is filtered and stays up for 0.3 s after the lead stopped: its place decides too
-    return self.v_s >= CAM_V_S - 1e-6 and super().grows() and not self.ended(self.n)
+    return self.v_s >= CAM_V_S - 1e-6 and super().grows()
 
   def update(self, d: float, v_ego: float, dt: float, v_lead: float = math.nan, y: float = math.nan, new: bool = False) -> bool:
     """new: not the message of the last tick again."""
@@ -143,6 +143,7 @@ class AutoStart:
     self.clear_s = 0.0              # since the last reason against a GO
     self.no_car_s = 0.0             # since Ford's last vehicle near us
     self.near = False               # Ford has a vehicle near us
+    self.ford_nearer = False        # ... and it is not the camera's lead but one before it
     self.pending: str | None = None   # the alert's event that waits
     self.pend_s = 0.0
 
@@ -198,8 +199,14 @@ class AutoStart:
     for who, d in ((self.ford, ford), (self.cam, cam[0])):
       if obstacle or self.path is None and (v_ego >= START_V or d > FORD_FAR_M):
         who._new()   # driving: the next stop needs its own standing object
-    leaves = self.ford.update(math.nan if self.path == "cam" and ford > FORD_FAR_M else ford, v_ego, dt)   # a far car does not judge
+    far_prev = self.ford.prev if self.path == "cam" and self.ford.last > FORD_FAR_M else None
+    leaves = self.ford.update(ford, v_ego, dt)
+    if far_prev is not None:
+      self.ford.prev = far_prev   # a far car is nothing to compare the next one with
     cam_leaves = self.cam.update(cam[0], v_ego, dt, *cam[1:])
+    ford_has = self.ford.last <= FORD_FAR_M   # further away it does not judge a `cam` start
+    # Another car: for the same one Ford said -0.6 to +3.3 m more. In a hole Ford's last value is old: the answer stays
+    self.ford_nearer = ford_has and (self.ford.last < self.cam.last - FORD_BACK if self.ford.gap_s == 0. else self.ford_nearer)
     self.near = self.ford.last <= (FORD_FAR_M if self.near else FORD_NEAR_M)   # maybe the comma's camera does not see it: not a free path
     self.no_car_s = 0.0 if self.near else self.no_car_s + dt
     if self.near:
@@ -214,7 +221,8 @@ class AutoStart:
     if self.path is not None:
       self.t += dt
       end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
-                      self.ford.ended(self._ford_n) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
+                      "fordOther" if self.ford_nearer and self.path == "cam" else
+                      ford_has and self.ford.ended(self._ford_n) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
                       "" if self.path == GL_EV_LEAD else "fordCar" if self.near else
                       "pathShut" if self.shut_s >= PATH_SHUT_S - 1e-6 else "")
       if end:
@@ -224,8 +232,7 @@ class AutoStart:
       no_way = "pathShut" if event and self.shut_s > 0. else "fordCar" if self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath") else ""
       if no_way:
         self.pending = None
-      ford_has = self.ford.last <= FORD_FAR_M   # it says 1 to 2 m more than the camera
-      ford_goes = self.ford.grows() and not self.ford.ended(self.ford.n)
+      ford_goes = self.ford.grows() and not self.ford_nearer and not self.ford.ended(self.ford.n)
       path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and (not ford_has or ford_goes) else None
       who = self.ford if ford_has else self.cam
       self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
