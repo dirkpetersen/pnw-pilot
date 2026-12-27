@@ -20,9 +20,9 @@ class Feed:
     self.sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
     self.t = 1.0
 
-  def tick(self, rd, v_rel=0.0, bad=None, **errors):
+  def tick(self, rd, v_rel=0.0, bad=None, next_lane=False, v_ego=20.0, model_v=20.0, near=False, **errors):
     model = messaging.new_message('modelV2', valid=True)
-    model.modelV2.velocity.x = [20.0] * 33
+    model.modelV2.velocity.x = [model_v] * 33
     for ld in model.modelV2.init('leadsV3', 2):
       ld.prob = 0.9
       ld.x, ld.y, ld.v, ld.a = [30.0] * 6, [0.0] * 6, [20.0] * 6, [0.0] * 6
@@ -30,10 +30,15 @@ class Feed:
       for k, v in (bad or {}).items():
         setattr(ld, k, v if k == "prob" else [v] * 6)
     cs = messaging.new_message('carState', valid=True)
-    cs.carState.vEgo = 20.0
+    cs.carState.vEgo = v_ego
     lt = messaging.new_message('radarTracks')
-    pt = lt.radarTracks.init('points', 1)[0]
+    pts = lt.radarTracks.init('points', 1 + next_lane)
+    pt = pts[-1]
     pt.trackId, pt.dRel, pt.yRel, pt.vRel = 7, 30.0 - radard.RADAR_TO_CAMERA, 0.0, v_rel
+    if near:   # inside the 25 m of the low speed rule
+      pt.dRel = 10.0
+    if next_lane:   # radard sees this slower car first
+      pts[0].trackId, pts[0].dRel, pts[0].yRel, pts[0].vRel = 1, 25.0, -3.6, -8.0
     for k, v in errors.items():
       setattr(lt.radarTracks.errors, k, v)
     lt.valid = not any(lt.radarTracks.errors.to_dict().values())   # card.py, verbatim
@@ -174,29 +179,46 @@ def finite(lead):
 
 
 @pytest.mark.parametrize("bad", BAD)
-@pytest.mark.parametrize("field", ["x", "y", "v", "a", "prob"])
+@pytest.mark.parametrize("field", ["x", "y", "v", "a", "xStd", "yStd", "vStd", "prob"])
+@pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
 @pytest.mark.parametrize("warm", [True, False], ids=["warm", "first frame"])
-def test_a_bad_model_lead_never_leaves_radard_and_costs_only_its_own_frames(rd, said, warm, field, bad):
-  feed = Feed()
+def test_a_bad_model_lead_costs_only_its_own_frame(rd, said, warm, radar, field, bad):
+  """With a radar: the car in the next lane, which is first in the list, is never taken for the lead."""
+  feed, kw = Feed(), {"next_lane": True} if radar else {"radarFault": True}
   if warm:
-    good = run(rd, feed, 40, radarFault=True)
-    assert good.present
-  for _ in range(3):
-    lead = feed.tick(rd, bad={field: bad}, radarFault=True)
-    assert finite(lead)
-    if field == "a" or (warm and field in ("v", "prob")):   # radard does not use `a`; the speed and the probability are held
-      assert lead.present and lead.vRel == pytest.approx(lead.vLead - 20.0, abs=1e-3)
-    else:
-      assert not lead.present
-  lead = feed.tick(rd, radarFault=True)
-  assert lead.present and finite(lead) and lead.vLead == pytest.approx(20.0, abs=1e-3)
-  assert len(said) == (field != "a") + (field == "v" and not warm), "once, not in every frame"
+    before = run(rd, feed, 40, **kw)
+    assert before.present and before.radar == radar
+  lead = feed.tick(rd, bad={field: bad}, **kw)
+  assert finite(lead) and not lead.present
+  lead = feed.tick(rd, **kw)
+  assert lead.present and finite(lead) and lead.radarTrackId == (7 if radar else -1) and lead.vLead == pytest.approx(20.0, abs=1e-3)
+  if warm:
+    assert lead.vLeadK == pytest.approx(before.vLeadK, abs=1e-3) and lead.modelProb == pytest.approx(before.modelProb)
+  feed.tick(rd, bad={field: bad}, **kw)
+  assert len(said) == 2, "once for each of the two leads, not in every frame"
+
+
+def test_a_refused_frame_does_not_change_the_filters(said):
+  def speed_after(refused):
+    rd, feed = RadarD(), Feed()
+    run(rd, feed, 40, radarFault=True)
+    run(rd, feed, 2, bad={"v": 23.0}, radarFault=True)   # the filter is on its way from 20 to 23
+    if refused:
+      feed.tick(rd, bad={"x": float("nan"), "v": 5.0}, radarFault=True)   # v alone looks good
+    return feed.tick(rd, bad={"v": 23.0}, radarFault=True).vLeadK
+  assert 20.0 < speed_after(False) < 23.0 and speed_after(True) == speed_after(False)
 
 
 @pytest.mark.parametrize("bad", BAD)
-def test_a_bad_lead_probability_does_not_hide_the_radar_lead(rd, said, bad):
+def test_the_low_speed_radar_lead_does_not_need_the_model(rd, said, bad):
   feed = Feed()
-  run(rd, feed, 5)
-  feed.tick(rd, bad={"prob": bad})
-  lead = feed.tick(rd)
-  assert lead.present and lead.radar
+  for _ in range(3):
+    lead = feed.tick(rd, bad={"x": bad}, v_ego=2.0, v_rel=0.0, near=True)
+  assert lead.present and lead.radar and lead.radarTrackId == 7
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_a_bad_model_speed_falls_back_to_the_speed_of_the_car(rd, said, bad):
+  lead = run(rd, Feed(), 3, model_v=bad, radarFault=True)
+  assert lead.present and lead.vRel == pytest.approx(0.0) and lead.vLead == pytest.approx(20.0)
+  assert len(said) == 1
