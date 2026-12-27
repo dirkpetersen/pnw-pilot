@@ -2,6 +2,7 @@
 radar is healthy again for RADAR_RECOVER_S. canError does NOT (selfdrived disengages on it, as before).
 Drives the real RadarD.update with a REAL SubMaster (real alive/freq/valid checks), fed liveTracks exactly as card.py
 builds it (valid = no error flag), one model lead at 30 m and one radar point that matches it."""
+import numpy as np
 import pytest
 
 from cereal import car, log, messaging
@@ -18,13 +19,15 @@ class Feed:
     self.sm = messaging.SubMaster(['modelV2', 'carState', 'liveTracks'], poll='modelV2')
     self.t = 1.0
 
-  def tick(self, rd, v_rel=0.0, **errors):
+  def tick(self, rd, v_rel=0.0, bad=None, **errors):
     model = messaging.new_message('modelV2', valid=True)
     model.modelV2.velocity.x = [20.0] * 33
     for ld in model.modelV2.init('leadsV3', 2):
       ld.prob = 0.9
       ld.x, ld.y, ld.v, ld.a = [30.0] * 6, [0.0] * 6, [20.0] * 6, [0.0] * 6
       ld.xStd, ld.yStd, ld.vStd = [1.0] * 6, [1.0] * 6, [1.0] * 6
+      for k, v in (bad or {}).items():
+        setattr(ld, k, v if k == "prob" else [v] * 6)
     cs = messaging.new_message('carState', valid=True)
     cs.carState.vEgo = 20.0
     lt = messaging.new_message('liveTracks')
@@ -151,3 +154,48 @@ def test_vision_only_state_falls_back_to_raw_flags_when_radarstatepnw_is_dead(mo
   assert radard.vision_only_state(sm) == (True, ["radarFault"])
   assert radard.vision_only_state(sm) == (True, ["radarFault"])
   assert len(logs) == 1   # said once, not per tick
+
+
+BAD = [float("nan"), float("inf"), float("-inf")]
+
+
+@pytest.fixture
+def said(monkeypatch):
+  radard.log_bad_lead.cache_clear()
+  logs = []
+  monkeypatch.setattr(radard.cloudlog, "error", lambda m, *a, **k: logs.append(m) if "NaN" in m else None)
+  yield logs
+  radard.log_bad_lead.cache_clear()
+
+
+def finite(lead):
+  return all(np.isfinite(getattr(lead, k)) for k in ("dRel", "yRel", "vRel", "vLead", "vLeadK", "aLeadK", "aLeadTau", "modelProb"))
+
+
+@pytest.mark.parametrize("bad", BAD)
+@pytest.mark.parametrize("field", ["x", "y", "v", "a", "prob"])
+@pytest.mark.parametrize("warm", [True, False], ids=["warm", "first frame"])
+def test_a_bad_model_lead_never_leaves_radard_and_costs_only_its_own_frames(rd, said, warm, field, bad):
+  feed = Feed()
+  if warm:
+    good = run(rd, feed, 40, radarFault=True)
+    assert good.status
+  for _ in range(3):
+    lead = feed.tick(rd, bad={field: bad}, radarFault=True)
+    assert finite(lead)
+    if field == "a" or (warm and field in ("v", "prob")):   # radard does not use `a`; the speed and the probability are held
+      assert lead.status and lead.vRel == pytest.approx(lead.vLead - 20.0, abs=1e-3)
+    else:
+      assert not lead.status
+  lead = feed.tick(rd, radarFault=True)
+  assert lead.status and finite(lead) and lead.vLead == pytest.approx(20.0, abs=1e-3)
+  assert len(said) == (field != "a") + (field == "v" and not warm), "once, not in every frame"
+
+
+@pytest.mark.parametrize("bad", BAD)
+def test_a_bad_lead_probability_does_not_hide_the_radar_lead(rd, said, bad):
+  feed = Feed()
+  run(rd, feed, 5)
+  feed.tick(rd, bad={"prob": bad})
+  lead = feed.tick(rd)
+  assert lead.status and lead.radar
