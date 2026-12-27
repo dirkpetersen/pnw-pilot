@@ -708,14 +708,31 @@ def test_amber_lifts_as_green_and_red_ends_it(monkeypatch, red_fall):
   assert s.status()["why"] == "confidence" and s.status()["conf"] == 0.2
 
 
-def test_a_value_that_wanders_around_red_does_not_pump_the_lift():
+@pytest.mark.parametrize("red_fall", [c.RED_FALL, 1.])
+@pytest.mark.parametrize("models", [[.15] * 15, [.07 * i for i in range(1, 6)] + [.35] * 10])
+def test_in_red_the_sum_falls_also_when_the_model_speeds_up(monkeypatch, red_fall, models):
+  """Neon round 2: at the red rate from the last sum, and never under the model. Where the model itself is higher, the sum is the model's alone."""
+  monkeypatch.setattr(c, "RED_FALL", red_fall)
   s = green()
-  drive(s, 200, build_sm())
+  want = drive(s, 200, build_sm())[-1]
+  s.conf.x = 0.1
+  for a_model in models:
+    want = max(a_model, want - red_fall * DT)
+    lift = drive(s, 1, build_sm(conf=0.1), a_model=a_model)[0]
+    assert a_model + lift == pytest.approx(want)
+  assert lift == 0.
+
+
+@pytest.mark.parametrize("red_fall", [c.RED_FALL, 1.])
+def test_a_value_that_wanders_around_red_does_not_pump_the_lift(monkeypatch, red_fall):
+  monkeypatch.setattr(c, "RED_FALL", red_fall)
+  s = green()
+  top = drive(s, 200, build_sm())[-1]
   got = []
   for i in range(400):   # 1 s under the limit, 1 s over it
     s.conf.x = conf = 0.19 if i // 20 % 2 == 0 else 0.245
     got += drive(s, 1, build_sm(conf=conf)).tolist()
-  assert not any(got[6:]), "it ends once and stays out"
+  assert got[0] > 0. and not any(got[math.ceil(top / (red_fall * DT)):]), "it ends once and stays out"
   s.conf.x = 0.26
   assert drive(s, 5, build_sm(conf=0.26)) == pytest.approx(c.RISE_JERK * DT * np.arange(1, 6)), "still amber: it rises from the model, slowly"
 
@@ -747,7 +764,7 @@ def test_red_goes_on_after_a_bad_frame_while_the_assist_rests(way):
   drive(s, 200, build_sm())
   assert drive(s, 1, build_sm(conf=math.nan))[0] == 0. and s.red
   no_lift(s, way, 3, 1.)
-  assert drive(s, 1, build_sm(conf=0.))[0] == 0. and c.CONF_RED < s.conf.x < c.CONF_RED_END and s.why == "confidence"
+  assert not drive(s, 5, build_sm(conf=.24)).any() and c.CONF_RED < s.conf.x < c.CONF_RED_END and s.why == "confidence"
 
 
 @WAYS

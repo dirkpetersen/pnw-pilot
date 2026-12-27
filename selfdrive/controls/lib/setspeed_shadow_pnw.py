@@ -270,8 +270,8 @@ class SetSpeedShadow:
     fall = max(LIFT_FALL * self.dt, (1. - self.gain) * self.lift)
     # the sum falls, not only the lift: when the model speeds up itself the lift gives way at once
     lift = max(min(target, rise), min(self.lift, self.e2e - a_model) - fall)
-    if self.red:
-      lift = max(0., min(lift, self.lift - RED_FALL * self.dt))
+    if self.red:   # the sum, too
+      lift = max(0., min(lift, min(self.lift, self.e2e - a_model) - RED_FALL * self.dt))
     # never against a stop request, not even for the frames the lift takes to fall
     self.lift = 0. if self.model_stop else lift
     self.e2e = a_model + self.lift
