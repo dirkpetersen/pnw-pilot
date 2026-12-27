@@ -1,8 +1,9 @@
 """stopgo2pnw -- the kill switch and the capability gate for the stop-go hand-off (stopgo_pnw).
 
 PnwVehicle.stop_go_handoff: True on the Raven while curve.json's tesla.stop_go_handoff is not switched off (default ON, owner request
-2026-10-03); False on every other car (the Lightning is never affected); an unreadable/invalid file turns it OFF (today's e2e-authoritative
-stop) and says so (Rule 2); a mid-drive typo keeps the last good config like every other tesla key.
+2026-10-03), and on the Lightning with openpilot longitudinal while lightning.stop_go_handoff is not (stopgotruck2pnw, 2026-12-26); False on
+every other car; an unreadable/invalid file turns it OFF (today's e2e-authoritative stop) and says so (Rule 2); a mid-drive typo keeps the last
+good config like every other tesla key.
 """
 import json
 import os
@@ -65,11 +66,15 @@ def tesla():
   return pv.PnwVehicle(CP(TESLA, "tesla", True))
 
 
-def test_default_is_on_for_the_raven_and_off_for_everyone_else(cfg):
+def truck(op_long=True):
+  return pv.PnwVehicle(CP(LIGHTNING, "ford", op_long))
+
+
+def test_default_is_on_for_the_raven_and_the_truck_with_op_long(cfg):
   cfg(None)
   assert tesla().stop_go_handoff is True
-  assert pv.PnwVehicle(CP(LIGHTNING, "ford", False)).stop_go_handoff is False
-  assert pv.PnwVehicle(CP(LIGHTNING, "ford", True)).stop_go_handoff is False        # Lightning op-long: still no
+  assert truck().stop_go_handoff is True and truck(op_long=False).stop_go_handoff is False
+  assert pv.PnwVehicle(CP("FORD_F_150_MK14", "ford", True)).stop_go_handoff is False
   assert pv.PnwVehicle(CP("MOCK", "mock", False)).stop_go_handoff is False
 
 
@@ -105,9 +110,32 @@ def test_a_directory_in_place_of_the_file_turns_it_off(cfg, tmp_path, monkeypatc
   assert log.at("error")
 
 
-def test_the_tesla_section_never_touches_the_lightning(cfg):
-  cfg({"tesla": {"stop_go_handoff": True}})
-  assert pv.PnwVehicle(CP(LIGHTNING, "ford", True)).stop_go_handoff is False
+def test_each_car_reads_only_its_own_section(cfg, log):
+  cfg({"tesla": {"stop_go_handoff": False}})
+  assert truck().stop_go_handoff is True and tesla().stop_go_handoff is False
+  cfg({"lightning": {"stop_go_handoff": False}})
+  assert truck().stop_go_handoff is False and tesla().stop_go_handoff is True
+  assert log.at("error") == []
+
+
+@pytest.mark.parametrize("val,expect,errors", [(True, True, 0), (1, True, 0), (False, False, 0), (0, False, 0), ("no", False, 1), (2, False, 1),
+                                               (None, False, 1), (0.5, False, 1)])
+def test_the_kill_switch_of_the_truck(cfg, log, val, expect, errors):
+  cfg({"lightning": {"stop_go_handoff": val, "launch_accel": .5}})
+  t = truck()
+  assert t.stop_go_handoff is expect and t.gentle_launch_accel(0.) == .5, "the rest of the section still counts"
+  assert len([e for e in log.at("error") if "stop_go_handoff" in e]) == errors
+
+
+@pytest.mark.parametrize("doc", ["not json", '{"lightning": [1]}', '{"lightning": {"launch_accel": "x"}}', "[]"])
+def test_a_corrupt_file_turns_it_off_on_the_truck_too(cfg, log, doc):
+  cfg(doc)
+  assert truck().stop_go_handoff is False and log.at("error")
+
+
+def test_a_directory_in_place_of_the_file_turns_it_off_on_the_truck_too(cfg, tmp_path, monkeypatch, log):
+  monkeypatch.setattr(pv, "CURVE_CONFIG_PATH", str(tmp_path))
+  assert truck().stop_go_handoff is False and log.at("error")
 
 
 def _reload(t, cfg_writer, doc, now):
@@ -173,3 +201,18 @@ def test_a_quiet_reload_still_logs_a_rejected_config(cfg, log):
   t = tesla()
   _reload_quiet(t, cfg, {"tesla": {"stop_go_handoff": "flase"}}, t._tesla_cfg_poll + 1.0)
   assert any("NOT applied" in e for e in log.at("error"))
+
+
+def test_the_switch_of_the_truck_is_read_again_while_it_stays_on(cfg, log):
+  """Parked and charging, openpilot never restarts."""
+  cfg(None)
+  t = truck()
+  now = t._tesla_cfg_poll
+  for n, (doc, on) in enumerate((({"lightning": {"stop_go_handoff": False}}, False), ({"lightning": {}}, True), ("not json", False),
+                                 ({"lightning": {"stop_go_handoff": True, "launch_accel": .3}}, True)), 1):
+    _reload(t, cfg, doc, now + 10. * n)
+    assert t.stop_go_handoff is on, doc
+  assert t.gentle_launch_accel(0.) == .6, "the rest of the section still waits for a start"
+  stock = truck(op_long=False)
+  _reload(stock, cfg, {"lightning": {"stop_go_handoff": True}}, stock._tesla_cfg_poll + 10.)
+  assert stock.stop_go_handoff is False

@@ -19,7 +19,7 @@ from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCContro
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
-from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -110,6 +110,7 @@ class LongitudinalPlanner:
     self._leadloss_err_t = None   # leadlossr2pnw: monotonic time of the last logged detector failure (None = never)
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
+    self.would_start = WouldStart()   # stopgotruck2pnw: log only, a car without a radar
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -191,15 +192,24 @@ class LongitudinalPlanner:
       self._stopgo_err_t = now
 
   def _stopgo_step(self, sm, v_ego, reset_state, force_slow_decel, experimental=True, e2e_accel=0.0) -> bool:
-    """stopgo2pnw: True = hand the stop decision to the MPC this tick. Fail-closed: any exception is logged and means False."""
+    """stopgo2pnw: True = hand the stop decision to the MPC this tick. Fail-closed: any exception is logged and means False.
+    Without a radar always False: the gate runs only for the log (stopgotruck2pnw)."""
     try:
       # the planner's own PnwVehicle is a different instance from VTSC's: it needs its own (throttled, never-raising) curve.json reload for the switch
       self.veh.refresh_curve_brain_cfg(log_event=False)
-      return self.stopgo.update(
+      radar = not self.CP.radarUnavailable
+      lead_usable = sm.alive['radarState'] and (radar or sm.valid['radarState'] and sm.valid['modelV2'])   # camera only: a frozen model frame is no lead
+      lead = sm['radarState'].leadOne if lead_usable else None
+      on = self.stopgo.update(
         enabled=self.veh.stop_go_handoff and self.CP.openpilotLongitudinalControl, active=not reset_state, v_ego=v_ego,
-        lead=sm['radarState'].leadOne if sm.alive['radarState'] else None, radar_expected=not self.CP.radarUnavailable,
+        lead=lead, radar_expected=radar,
         driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
         driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
+      if not radar:
+        model_stop = bool(sm['modelV2'].action.shouldStop) if sm.valid['modelV2'] else None
+        self.would_start.step(on, v_ego, lead, model_stop, bool(sm['carState'].gasPressed),
+                              time.time(), time.monotonic())  # noqa: TID251 -- wall clock, to find the stop in the logs
+      return on and radar
     except Exception:
       self.stopgo.active = False
       self._stopgo_log_err("hand-off gate")
@@ -214,10 +224,12 @@ class LongitudinalPlanner:
     if now - self._stopgo_pub_t < STOPGO_PUB_S:
       return
     self._stopgo_pub_t = now
+    log_only = self.CP.radarUnavailable
     try:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
-        "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active), "stopHandWhy": self.stopgo.why,
+        "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active and not log_only),
+        "stopHandWhy": ("log only: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
     except Exception:
