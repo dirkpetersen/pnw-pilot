@@ -1,8 +1,8 @@
 """keepstaged2pnw: a pass whose `git ls-remote` fails (offline, captive portal) keeps the staging overlay and the
 finalized update waiting for the next reboot. Stock unlinked OVERLAY_INIT on every failure, so the next pass's
-init_overlay() deleted STAGING_ROOT, finalized update included, and the device downloaded all of it again. port0113: a
-failed `git fetch` keeps a staged update too, and a check that finds no new commit fetches nothing. Any other failure
-still invalidates as stock.
+init_overlay() deleted STAGING_ROOT, finalized update included, and the device downloaded all of it again. Any other
+failure, and every failure once the fetch has started, still invalidates as stock. updater2pnw: a check that finds no new
+commit fetches nothing, and one that does withdraws the older staged update.
 
 Unlike test_updated_backoff.py, the updater is NOT mocked here. The REAL main() loop, init_overlay(), check_for_update(),
 fetch_update(), finalize_update(), set_consistent_flag() and Updater.set_params() run against a tmp staging tree. Only
@@ -31,7 +31,6 @@ FETCH_FAIL = "fetch_fail"  # the check succeeds, `git fetch` fails
 KEPT = "updated: kept staged update after a check failure"
 INVALIDATED = "updated: invalidated overlay after update failure"
 FETCH_START = "attempting git fetch inside staging overlay"  # fetch_update()'s first log line
-FETCH_DONE = "git fetch success: %s"                         # logged right after the staged update is withdrawn
 FINALIZE_DONE = "done finalizing overlay"                    # logged right after set_consistent_flag(True)
 NOOP_CMDS = {("find",), ("sudo", "chmod"), ("git", "config"), ("git", "diff"), ("git", "ls-remote"), ("git", "checkout"),
              ("git", "branch"), ("git", "reset"), ("git", "clean"), ("git", "submodule"), ("git", "gc"), ("git", "lfs"),
@@ -94,9 +93,9 @@ def run_updater(mocker, tmp_path):
       return f"{sum(p not in (OK, OFFLINE) for p in passes[:current_pass() + 1]) + 1:040x}"
 
     def assert_invariant():
-      # .overlay_consistent may only exist while no work tree was written since the last COMPLETED finalize. Checked at
+      # .overlay_consistent may only exist while no fetch has started since the last COMPLETED finalize. Checked at
       # every subprocess boundary, i.e. wherever a reboot could land while the updater works.
-      markers = [e[1] for e in timeline if e[0] == "log" and e[1] in (FETCH_DONE, FINALIZE_DONE)]
+      markers = [e[1] for e in timeline if e[0] == "log" and e[1] in (FETCH_START, FINALIZE_DONE)]
       if consistent() and markers[-1:] != [FINALIZE_DONE]:
         raise _InvariantViolated(timeline)
 
@@ -124,8 +123,6 @@ def run_updater(mocker, tmp_path):
         heads[cwd] = remote_sha()
       elif cmd[0] == "git" and cmd[-2:] == ["reset", "--hard"] and cwd == updated.FINALIZED and "submodule" not in cmd:
         heads[cwd] = heads[updated.OVERLAY_MERGED]
-      elif cmd[:2] == ["git", "merge-base"]:
-        raise subprocess.CalledProcessError(128, cmd, output="Not a valid commit name")  # the staged tree does not know the new tip
       elif cmd[:2] == ["git", "fetch"]:
         pack = os.path.join(updated.OVERLAY_MERGED, f"pack{remote_sha()}")
         if not os.path.exists(pack):
@@ -177,14 +174,12 @@ def test_offline_check_keeps_the_staged_update(run_updater):
   assert events(r, INVALIDATED) == []
 
 
-def test_fetch_failure_keeps_the_staged_update(run_updater):
-  # a link that goes away in `git fetch` of a newer commit: the update that waits for the reboot stays installable
-  r = run_updater([OK, FETCH_FAIL, OFFLINE, OK])
-  assert [o["update_available"] for o in r.observed] == [True] * 4
-  assert [o["consistent"] for o in r.observed] == [True] * 4
-  assert r.observed[1]["exception"] is not None
-  assert (r.wipes, r.downloads) == (1, 2)
-  assert events(r, INVALIDATED) == []
+def test_fetch_failure_still_invalidates(run_updater):
+  r = run_updater([OK, FETCH_FAIL, OFFLINE])
+  assert [o["update_available"] for o in r.observed] == [True, False, False]
+  assert [o["consistent"] for o in r.observed] == [True, False, False]
+  assert r.wipes == 2  # the pass after the failed fetch rebuilt the staging area
+  assert events(r, INVALIDATED) == [{"cmd": ["git", "fetch", "origin", BRANCH], "fetch_started": True}]
 
 
 @pytest.mark.parametrize("request_type", [updated.UserRequest.NONE, updated.UserRequest.FETCH])
@@ -195,38 +190,13 @@ def test_no_new_commit_means_no_fetch(run_updater, request_type):
   assert (r.wipes, r.downloads) == (1, 2)
 
 
-@pytest.mark.parametrize("installed, overlay, staged, needed", [
-  ("new", "new", False, False),  # up to date, nothing staged: the state after each reboot
-  ("old", "new", True, False),   # staged, waits for the reboot
-  ("old", "new", False, True),   # the updater was started again and dropped its staged copy: build it again
-  ("old", "old", False, True),
-  ("old", "older", True, True),
-])
-def test_fetch_needed(mocker, installed, overlay, staged, needed):
-  mocker.patch.object(updated.os.path, "isdir", return_value=True)
-  mocker.patch.object(updated.Updater, "target_branch", BRANCH)
-  mocker.patch.object(updated.Updater, "update_ready", staged)
-  mocker.patch.object(updated.Updater, "get_branch", return_value=BRANCH)
-  mocker.patch.object(updated.Updater, "get_commit_hash", side_effect=lambda p: {updated.BASEDIR: installed, updated.OVERLAY_MERGED: overlay}[p])
-  u = updated.Updater()
-  u.branches[BRANCH] = "new"
-  assert u.fetch_needed is needed
-
-
-def test_fetch_failure_with_nothing_staged_invalidates(run_updater):
-  r = run_updater([FETCH_FAIL, OFFLINE])
-  assert [o["update_available"] for o in r.observed] == [False, False]
-  assert r.wipes == 2  # the pass after the failed fetch rebuilt the staging area
-  assert events(r, INVALIDATED) == [{"cmd": ["git", "fetch", "origin", BRANCH], "fetch_started": True}]
-
-
 def test_offline_then_online_reuses_the_download(run_updater):
   r = run_updater([OK, OFFLINE, OK])
   assert [o["update_available"] for o in r.observed] == [True, True, True]
   assert (r.wipes, r.downloads) == (1, 1)  # stock: (2, 2), the whole update downloaded twice
 
 
-def test_only_a_failed_ls_remote_or_fetch_keeps_the_overlay(run_updater):
+def test_only_a_failed_ls_remote_keeps_the_overlay(run_updater):
   # Fail each subprocess of a normal pass in turn, in the pass after an update was finalized. OVERLAY_INIT decides
   # whether the next pass wipes the staging area (the tests above), so it is the outcome. The consistent-flag
   # invariant is asserted at every subprocess boundary of every one of these runs (in the harness).
@@ -244,8 +214,8 @@ def test_only_a_failed_ls_remote_or_fetch_keeps_the_overlay(run_updater):
     if in_fetch and outcome == "invalidated":
       assert not o["consistent"]
 
-  assert [(f, c) for f, c, out in outcomes if out == "kept"] == [(False, ["git", "ls-remote"]), (True, ["git", "fetch"])]
-  assert [c for f, c, out in outcomes if f and out == "not failed"] == [["git", "gc"], ["git", "lfs"]]  # cleanup, as stock
+  assert [(f, c) for f, c, out in outcomes if out == "kept"] == [(False, ["git", "ls-remote"])]
+  assert [c for f, c, out in outcomes if f and out != "invalidated"] == [["git", "gc"], ["git", "lfs"]]  # cleanup, as stock
   pre_fetch_invalidated = {tuple(c) for f, c, out in outcomes if not f and out == "invalidated"}
   assert pre_fetch_invalidated == {("find",), ("git", "rev-parse"), ("git", "config")}  # a broken overlay: rebuild, as stock
   assert (False, ["git", "ls-remote"], "not failed") in outcomes  # `ls-remote origin HEAD`, caught to set has_internet

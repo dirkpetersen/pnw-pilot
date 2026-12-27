@@ -1,4 +1,4 @@
-"""reviewfix2pnw: the update flow with REAL git repos, for the pass without a new commit and for a lost link. The real main() loop, its
+"""updater2pnw: the update flow with REAL git repos, for the pass without a new commit and for a lost link. The real main() loop, its
 git commands and the real signals run against a "GitHub" in a folder. Faked: the overlay mount (a copy; needs sudo), git-lfs, the
 submodules and the waiting. A reboot does what launch_chffrplus.sh does."""
 import os
@@ -69,8 +69,7 @@ class Device:
   def run(self, cmd, cwd=None):
     if cmd[0] == "sudo":
       if cmd[1] == "rm":
-        for path in cmd[3:]:
-          shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(cmd[3], ignore_errors=True)
       elif cmd[1] in ("mount", "umount"):
         self.mounted = cmd[1] == "mount"
         if self.mounted:
@@ -176,21 +175,31 @@ def test_from_a_new_commit_to_the_next_one(device, request_type):
 
 
 @pytest.mark.parametrize("lost", ["ls-remote", "fetch"])
-def test_a_lost_link_keeps_the_staged_update_and_the_next_pass_goes_on(device, lost):
+def test_a_lost_link_keeps_the_right_staged_update(device, lost):
   def test(d):
     two = d.push("two")
     yield {}
-    three = d.push("three")
-    for failed in (1, 2, 3):
+    for n in range(1, 9):
       yield {"request": HUP, "lost": lost}
-      assert d.offered == two and d.params.get("UpdateFailedCount") == failed and d.params.get("LastUpdateException") is not None
+      assert d.offered == two and d.fetches == 0 and d.params.get("UpdateFailedCount") == (n if lost == "ls-remote" else 0)
+    three = d.push("three")
     yield {}
-    assert d.offered == three and d.params.get("LastUpdateException") is None and d.params.get("UpdateFailedCount") == 0
-    four = d.push("four")
-    yield {"lost": lost}
-    assert d.reboot() == three
-    yield {"start": True}
-    assert d.offered == four
+    assert d.offered == three and d.params.get("UpdateFailedCount") == 0
+  device.play(test)
+
+
+def test_a_newer_commit_that_cannot_be_fetched(device):
+  def test(d):
+    d.push("two")
+    yield {}
+    three = d.push("three")
+    yield {"lost": "ls-remote"}
+    assert d.offered is not None, "not known yet"
+    for failed in (2, 3):
+      yield {"lost": "fetch"}
+      assert d.offered is None and d.staged is None and d.params.get("UpdateFailedCount") == failed
+    yield {}
+    assert d.offered == three
   device.play(test)
 
 
@@ -204,16 +213,21 @@ def test_a_lost_link_with_nothing_staged(device):
   device.play(test)
 
 
+LEFT = [{"request": HUP}, {"request": CHECK}, {}, {"request": HUP, "lost": "fetch"}, {"request": CHECK, "lost": "ls-remote"}]
+
+
+@pytest.mark.parametrize("first", LEFT, ids=str)
 @pytest.mark.parametrize("staged", [False, True])
-def test_a_branch_switch(device, staged):
+def test_a_branch_switch(device, staged, first):
+  """The pass after the switch, also without a link: the next boot may not install the branch that the driver left"""
   def test(d):
     two, other = d.push("two"), d.push("other", "3testpnw")
     if staged:
       yield {}
       assert d.offered == two
     d.params.put("UpdaterTargetBranch", "3testpnw", block=True)
-    yield {"request": HUP, "lost": "fetch"}
-    assert d.offered is None and d.staged is None, "the next boot may not install the branch that the driver left"
+    yield first
+    assert d.staged in (None, other) and d.offered == d.staged
     yield {"request": HUP}
     assert d.offered == other
     yield {}
@@ -237,17 +251,56 @@ def test_a_branch_switch_on_the_same_commit(device):
   device.play(test)
 
 
-@pytest.mark.parametrize("lost", [None, "fetch"])
-def test_a_commit_that_the_branch_took_back_is_not_installed(device, lost):
+@pytest.mark.parametrize("failed_before", [0, 4])
+@pytest.mark.parametrize("request_type", [None, HUP, CHECK])
+def test_a_commit_that_the_branch_took_back_is_not_installed(device, request_type, failed_before):
+  """Neon, scenario A: with failed fetches of a newer commit before it"""
   def test(d):
-    one, two = d.head, d.push("two")
+    one = d.head
+    d.push("two")
     yield {}
-    assert d.offered == two
+    if failed_before:
+      d.push("three")
+    for _ in range(failed_before):
+      yield {"lost": "fetch"}
     d.git("reset", "-q", "--hard", one)
-    yield {"lost": lost}
-    assert d.offered is None and d.staged == (one if lost is None else None)
+    yield {"request": request_type}
+    assert d.offered is None and d.staged is None and d.fetches == 0 and not d.params.get_bool("UpdaterFetchAvailable")
+    assert d.reboot() == one
+  device.play(test)
+
+
+@pytest.mark.parametrize("request_type", [HUP, CHECK])
+def test_a_branch_that_the_driver_tried_and_left_is_not_installed(device, request_type):
+  """Neon, scenario B: 3testpnw is staged, its next commit fails to come, and the driver goes back to the installed branch"""
+  def test(d):
+    one, _ = d.head, d.push("two", "3testpnw")
+    d.params.put("UpdaterTargetBranch", "3testpnw", block=True)
     yield {}
-    assert d.offered is None and d.fetches == 0 and d.reboot() == one
+    assert d.offered is not None
+    d.push("three", "3testpnw")
+    for _ in range(4):
+      yield {"lost": "fetch"}
+    d.params.put("UpdaterTargetBranch", "3devpnw", block=True)
+    yield {"request": request_type}
+    assert d.offered is None and d.staged is None and d.fetches == 0
+    assert d.reboot() == one
+  device.play(test)
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_the_branch_goes_back_to_the_staged_commit(device, seen):
+  """Neon, finding 2: a staged update that is the target again stays, if no pass saw the commit in between"""
+  def test(d):
+    two = d.push("two")
+    yield {}
+    d.push("three")
+    yield {"lost": "fetch" if seen else "ls-remote"}
+    d.git("reset", "-q", "--hard", two)
+    yield {"lost": "fetch"}
+    assert d.staged == (None if seen else two)
+    yield {}
+    assert d.offered == two and d.fetches == seen
   device.play(test)
 
 
@@ -291,6 +344,8 @@ def fetch_head(git, sha):
 
 DAMAGE = {"lock": lock, "objects": no_objects, "FETCH_HEAD": fetch_head, "config lock": lambda git, sha: (git / "config.lock").touch(),
           "config broken": lambda git, sha: (git / "config").write_text("[remote"), "config empty": lambda git, sha: (git / "config").write_text(""),
+          "url empty": lambda git, sha: (git / "config").write_text('[remote "origin"]\n\turl =\n'),
+          "url damaged": lambda git, sha: (git / "config").write_text('[remote "origin"]\n\turl = /nowhere\n'),
           "HEAD": lambda git, sha: (git / "HEAD").write_text("")}
 
 
@@ -307,54 +362,21 @@ def test_a_damaged_overlay_heals_without_a_reboot(device, damage, newer):
     if not newer:
       yield {}
       target = d.push("three")
-    for _ in range(5):
-      yield {}
-      if d.offered == target:
-        break
+    yield {}
+    yield {}   # the first one can fail, and the second one starts with a new overlay
     assert d.offered == target and d.params.get("UpdateFailedCount") == 0
     assert d.reboot() == target
   device.play(test)
 
 
-def test_a_long_loss_of_the_fetch_never_costs_the_staged_update(device):
-  def test(d):
-    two = d.push("two")
-    yield {}
-    three = d.push("three")
-    for failed in range(1, 9):
-      yield {"lost": "fetch"}
-      assert d.offered == two and d.params.get("UpdateFailedCount") == failed
-    yield {"lost": "ls-remote"}
-    assert d.offered == two
-    yield {}
-    assert d.offered == three
-  device.play(test)
-
-
-def test_a_rebuild_that_fails_starts_from_zero(device, mocker):
-  def test(d):
-    d.push("two")
-    yield {}
-    three = d.push("three")
-    for _ in range(3):
-      yield {"lost": "fetch"}
-    broken = mocker.patch.object(updated, "mount_overlay", side_effect=subprocess.CalledProcessError(32, ["sudo", "mount"]))
-    yield {}
-    assert d.offered is None and d.staged is None
-    mocker.stop(broken)
-    yield {}
-    assert d.offered == three
-  device.play(test)
-
-
-@pytest.mark.parametrize("lost", [None, "fetch"])
-def test_the_branch_goes_back_to_a_commit_between_installed_and_staged(device, lost):
+@pytest.mark.parametrize("next_pass", [{}, {"lost": "fetch"}, {"request": CHECK}], ids=str)
+def test_the_branch_goes_back_to_a_commit_between_installed_and_staged(device, next_pass):
   def test(d):
     two, _ = d.push("two"), d.push("three")
     yield {}
     d.git("reset", "-q", "--hard", two)
-    yield {"lost": lost}
-    assert d.offered == d.staged == (two if lost is None else None)
+    yield next_pass
+    assert d.offered == d.staged == (None if next_pass else two)
     yield {}
     assert d.offered == two
   device.play(test)
