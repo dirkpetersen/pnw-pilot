@@ -61,7 +61,7 @@ mapd_release.json  ──(url+sha256)──►  installer.py  ──►  /data/m
                          download                             ▼
                          triggers)                     mapd_configd.py  (bridge daemon)
                                                               │
-                        writes /dev/shm/params: LastGPSPosition, MapSpeedLimit,
+                        writes /dev/shm/params: LastGPSPositionPnw, MapSpeedLimit,
                         RoadName, WayRef, RoadContext, MapTargetVelocities, MapDownloadStatus
                         writes /data/params:   MapForLocationCovered
                         reads system/mapd/coverage.py + regions.json (GPS -> region + download key)
@@ -117,7 +117,7 @@ A small `always_run` daemon (`process_config.py:122`, TICI-only) that does three
 
 1. **cereal → legacy mem params.** CES (`selfdrive/controls/lib/ces_pnw`) and the on-road overlay still
    read the in-memory params the OLD binary used to write. `mapd_configd` translates the v2 cereal
-   output into `/dev/shm/params`: `LastGPSPosition` (from the GPS service), `MapSpeedLimit`
+   output into `/dev/shm/params`: `LastGPSPositionPnw` (from the GPS service), `MapSpeedLimit`
    (`mapdOut.speedLimit`, m/s), `RoadName` / `WayRef` / `RoadContext` (road identity/class), and
    `MapTargetVelocities` (from `mapdExtendedOut.path` — the per-point curve list VTSC/CES consume)
    (`mapd_configd.py:63-84`).
@@ -146,7 +146,7 @@ A small `always_run` daemon (`process_config.py:122`, TICI-only) that does three
 | Speed-limit display | `mapdOut` directly (`selfdrive/ui/onroad/speed_limit.py`, subscribed via `ui_state.py:58`) | On-road speed-limit sign; gated by `ShowSpeedLimit` (`ui_state.py:73,186`) |
 | Longitudinal planner | `mapdOut.suggestedSpeed` (`longitudinal_planner.py:154-157`) | Caps `v_cruise` down to the mapd suggested speed. **Inert by default** — `suggestedSpeed` is 0 unless a mapd control is enabled in `MapdSettings`. Only ever *reduces* speed, only when `openpilotLongitudinalControl`, gated on `alive` (not just `valid`) + a low-speed floor |
 | VTSC (`vtsc_pnw`) | `MapTargetVelocities` mem param (`vtsc_controller.py:117-123`) | Optional map-curve fold (MTSC), gated by `VtscMapCurves` (default ON). Folds pfeiferj map curve speeds into vision turn-speed control for earlier braking |
-| CES (`ces_pnw`) | mem map params (`MapTargetVelocities`, `MapSpeedLimit`, `LastGPSPosition`) | Map-curve trigger + overlay road line |
+| CES (`ces_pnw`) | mem map params (`MapTargetVelocities`, `MapSpeedLimit`, `LastGPSPositionPnw`) | Map-curve trigger + overlay road line |
 
 ---
 
