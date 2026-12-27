@@ -25,7 +25,7 @@ SETTLE = round(2. / (c.RISE_JERK * DT)) + 10
 
 
 class SM(dict):
-  alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False}
+  alive = dict.fromkeys(("modelV2", "radarState", "carState", "controlsState", "selfdriveState"), True) | {"mapdOut": False, "carStatePnw": False}
   valid = dict(alive)
   freq_ok = dict(alive)
   seen = alive | {c.SOURCE: False}

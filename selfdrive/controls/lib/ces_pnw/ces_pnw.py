@@ -2826,6 +2826,7 @@ BRAKE_LAMP_TELE_KEYS = ("blOn", "blBit", "blCap", "blT", "blWhy")
 # stopgo2pnw: the StopGoStatus mem-param fields (plannerd) that reach ces_events verbatim. ADD A KEY IN longitudinal_planner._stopgo_publish ->
 # ADD IT HERE, or it evaporates in /dev/shm (test_stopgo_telemetry pins both directions).
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
+                    "auto",   # autostart2pnw: which path started, why it ended, Ford's object distance
                     # fordgap2pnw: the truck's gap setting (1 to 4), whether it is valid now, and the T_FOLLOW in force (s)
                     "gapSet", "gapOk", "gapT")
 SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise", "lastSet",

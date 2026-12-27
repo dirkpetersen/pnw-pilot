@@ -190,6 +190,7 @@ class _StepCar(_StubCar):
     self._pscmlim = pscmlim
     self.calls: list = []
     self.sent: list = []
+    self.CI = SimpleNamespace(CS=SimpleNamespace(lead_object_dist=float("nan")))   # autostart2pnw
     self.pm = SimpleNamespace(send=lambda name, msg: self.sent.append(name))   # pscmtakecontrol2pnw: carStatePnw
 
   def state_update(self):

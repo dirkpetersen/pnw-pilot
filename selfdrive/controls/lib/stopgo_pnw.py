@@ -18,8 +18,9 @@ the launch accel). It is deliberately narrow:
     the ego above REARM_V, or the driver's gas. A lost lead or a dRel step is NOT one: radar noise on the SAME moving lead does both.
     Otherwise a lead that keeps moving away while the e2e model is
     RIGHT to hold (a red light the lead runs, a pedestrian) would be answered with a lunge every few seconds.
-Without a radar (the Lightning, stopgotruck2pnw 2026-12-26) the gate is LOG ONLY: the planner ignores it and WouldStart writes one record per start
-that it would have made (docs/pnw/STOPGO-HANDOFF.md says why). The camera alone decides, so it is narrower still (the Raven does none of this):
+Without a radar (the Lightning, stopgotruck2pnw 2026-12-26) the gate alone starts nothing: autostart_pnw uses it only when Ford's own lead object
+agrees, and WouldStart writes one record per start that it would have made (docs/pnw/STOPGO-HANDOFF.md says why). The camera alone
+decides, so it is narrower still (the Raven does none of this):
   * only the lead that we stood behind can start us: it stood within NEAR_GAP for STAND_S with no jump of the gap, and it leaves at most to
     ARM_MAX_GAP. A car on the far side of the crossing, cross traffic or a drift of the distance is not enough;
   * the e2e model's braking (accel < -0.3) counts at 0 m/s too;
@@ -40,6 +41,8 @@ MIN_GAP = 8.0            # m: lead at least this far ahead to arm
 OPEN_V = 0.5             # m/s: lead speed that counts as pulling away
 KEEP_V = 0.3             # m/s: hysteresis -- below this once engaged the lead has stopped/reversed -> re-latch
 OPEN_S = 1.0             # s: lead must have been opening this long
+QUICK_OPEN_S = 0.5       # s, autostart2pnw: the same while Ford's own lead object drives off too ...
+QUICK_MIN_GAIN = 0.5     # m: ... and MIN_GAIN then
 MIN_GAIN = 1.0           # m: gap must have grown this much since the window began
 SHRINK_TOL = 0.5         # m: gap may dip this far below its running max before it counts as shrinking (radar noise)
 KEEP_SHRINK_TOL = 1.0    # m: same, once engaged (the car is rolling up behind the lead)
@@ -108,10 +111,10 @@ class StopGoHandoff:
     return None
 
   def update(self, enabled: bool, active: bool, v_ego: float, lead, radar_expected: bool, driver_braking: bool,
-             force_decel: bool, dt: float, driver_gas: bool = False, e2e_accel: float = 0.0, experimental: bool = True) -> bool:
+             force_decel: bool, dt: float, driver_gas: bool = False, e2e_accel: float = 0.0, experimental: bool = True, quick: bool = False) -> bool:
     """One planner tick. True = the MPC's stop decision replaces the e2e veto this tick."""
     was = self.active
-    why = self._step(enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental)
+    why = self._step(enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental, quick)
     self.why = why
     if self.active != was and radar_expected:   # without a radar nothing is handed off: WouldStart has the record
       d = float(getattr(lead, "dRel", float("nan"))) if lead is not None else float("nan")
@@ -173,7 +176,7 @@ class StopGoHandoff:
     if v_ego > REARM_V or driver_gas:
       self._used = False
 
-  def _step(self, enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental) -> str:
+  def _step(self, enabled, active, v_ego, lead, radar_expected, driver_braking, force_decel, dt, driver_gas, e2e_accel, experimental, quick) -> str:
     if not enabled or not math.isfinite(v_ego):
       self._forget()
       stood = False
@@ -237,7 +240,8 @@ class StopGoHandoff:
         self._d_max = d
       self._t_open += dt
       self._d_max = max(self._d_max, d)
-      if self._t_open >= OPEN_S and d >= MIN_GAP and d - self._d_ref >= MIN_GAIN and (radar_expected or d <= ARM_MAX_GAP):
+      if self._t_open >= (QUICK_OPEN_S if quick else OPEN_S) and d >= MIN_GAP and \
+         d - self._d_ref >= (QUICK_MIN_GAIN if quick else MIN_GAIN) and (radar_expected or d <= ARM_MAX_GAP):
         self.active = True
         self._dur = self._still_s = 0.0
         return "handoff"

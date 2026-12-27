@@ -439,7 +439,8 @@ def test_selfdrived_feed_dropout_not_silenced_by_the_input_log(monkeypatch):
 def _stub(value, send=None):
   sent = []
   return SimpleNamespace(pm=SimpleNamespace(send=send or (lambda name, msg: sent.append((name, msg)))), _cspnw_err=0,
-                         _pscmlim_err=0, _pscmlim=SimpleNamespace(value=value)), sent
+                         _pscmlim_err=0, _pscmlim=SimpleNamespace(value=value),
+                         CI=SimpleNamespace(CS=SimpleNamespace(lead_object_dist=12.5))), sent
 
 
 def test_card_publishes_the_pscm_report():
@@ -454,6 +455,7 @@ def test_card_publishes_the_pscm_report():
   assert n1 == n2 == n3 == 'carStatePnw'
   assert (m1.carStatePnw.pscmLatCtlLim, m1.carStatePnw.pscmLatCtlLimSeen, m1.valid) == (2, True, True)
   assert (m2.carStatePnw.pscmLatCtlLim, m2.carStatePnw.pscmLatCtlLimSeen, m2.valid) == (0, False, False)
+  assert m1.carStatePnw.fordLeadDist == 12.5                   # autostart2pnw
   assert m3.valid is False                                      # Carbon 0149c694 #4: never a frozen value as live
 
 

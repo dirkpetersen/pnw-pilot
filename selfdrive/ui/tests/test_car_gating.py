@@ -38,6 +38,7 @@ OPERABLE_ON = {
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableFordSmootherBrakeLights": set(),  # brakelamp2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableAutoStart": set(),  # autostart2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "Jetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "JetlinkSwitchTest": {"lightning"},  # jlswitch2pnw
   "JetlinkDrive": {"lightning"},
@@ -135,8 +136,8 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     assert param in me._toggles, "greyed means present, never removed"
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
-                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights", "DisableFordLaneChangeDisplay", "Jetlink",
-                 "JetlinkSwitchTest", "JetlinkDrive"):
+                 "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights", "DisableAutoStart", "DisableFordLaneChangeDisplay",
+                 "Jetlink", "JetlinkSwitchTest", "JetlinkDrive"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -502,6 +503,37 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
       monkeypatch.setattr(ui_state, "started", started, raising=False)
       me._brake_lamp_read_at = -1e9
       assert T.TogglesLayout._brake_lamp_suffix(me).startswith("\n\nStatus: error toggle file missing or damaged")
+
+
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("lightning", True, True), ("lightning", False, False)])
+def test_auto_start_row(monkeypatch, car, op_long, want):
+  """autostart2pnw: opt-out, default OFF = the truck starts by itself, no restart, greyed with a reason elsewhere"""
+  from openpilot.common.params import Params
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, car, op_long=op_long)
+  assert me._toggles["DisableAutoStart"].enabled is want and params.writes == []
+  assert me._grey_reason["DisableAutoStart"] == (None if want else "F-150 Lightning with Alpha Long only")
+  assert Params().get("DisableAutoStart", return_default=True) is False
+  if not want:
+    assert T.TogglesLayout._auto_start_suffix(me) == ""
+
+
+def test_auto_start_status(monkeypatch, tmp_path):
+  """autostart2pnw"""
+  from openpilot.common.params import Params as real_params
+  def text(disabled, on, started=True, now=101.):
+    return T.auto_start_status_text(disabled, started, {"auto": {"on": on, "mono": 100.}}, now)
+  assert (text(False, True), text(True, False), text(True, True), text(False, False)) == ("on", "off", "on, changing", "off, changing")
+  assert (text(False, True, False), text(True, True, False)) == ("on at the next drive", "off")
+  assert {text(False, None), text(False, True, now=104.), T.auto_start_status_text(False, True, None, 0.),
+          T.auto_start_status_text(False, True, {"auto": None}, 0.)} == {"error no live state from the planner"}
+  monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
+  monkeypatch.setattr(ui_state, "started", False, raising=False)
+  me = SimpleNamespace(_grey_reason={}, _auto_start_read_at=-1e9, _auto_start_text_v="", _params=real_params(), _ford_bit_text={},
+                       _toggle_defs={"DisableAutoStart": (None, None, None, False)})
+  assert "auto start is off" in T.TogglesLayout._auto_start_suffix(me) and "error" in me._auto_start_text_v, "no file"
+  T.TogglesLayout._toggle_callback(me, True, "DisableAutoStart")
+  assert T.TogglesLayout._auto_start_suffix(me) == "\n\nStatus: off", "the tap shows at once"
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

@@ -331,7 +331,7 @@ def logs():
 class _SM(dict):
   def __init__(self, *a, alive=True, valid=True, **k):
     super().__init__(*a, **k)
-    self.alive = {"radarState": alive}
+    self.alive = {"radarState": alive, "carStatePnw": False}   # autostart2pnw: no Ford object here
     self.valid = {"radarState": valid, "modelV2": valid}
 
 
@@ -879,7 +879,7 @@ def test_the_truck_never_says_that_it_handed_off(lp):
     assert p.stopgo.active and (p.would_start._rec is not None) is radarless
     p._stopgo_publish(_sm(lead()), 0.15, False, True)
   truck, raven = put
-  assert truck["stopHand"] is False and truck["stopHandWhy"] == "log only: handoff"
+  assert truck["stopHand"] is False and truck["stopHandWhy"] == "gate: handoff"
   assert raven["stopHand"] is True and raven["stopHandWhy"] == "handoff" and raven["wouldStart"] is None
 
 

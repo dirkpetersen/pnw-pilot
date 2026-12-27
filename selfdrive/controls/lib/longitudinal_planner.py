@@ -20,6 +20,7 @@ from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller imp
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -111,6 +112,11 @@ class LongitudinalPlanner:
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
     self.would_start = WouldStart()   # stopgotruck2pnw: log only, a car without a radar
+    self.autostart = AutoStart() if self.veh.auto_start else None   # autostart2pnw: None on every other car
+    self.autostart_on: bool | None = None   # opt-OUT toggle DisableAutoStart, read at 1 Hz. None = not readable = off
+    self._autostart_read_t = -1e9
+    self._autostart_err_t = -1e9
+    self._ford_ok = False
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -193,27 +199,67 @@ class LongitudinalPlanner:
 
   def _stopgo_step(self, sm, v_ego, reset_state, force_slow_decel, experimental=True, e2e_accel=0.0) -> bool:
     """stopgo2pnw: True = hand the stop decision to the MPC this tick. Fail-closed: any exception is logged and means False.
-    Without a radar always False: the gate runs only for the log (stopgotruck2pnw)."""
+    Without a radar always False: there the gate is for the log (stopgotruck2pnw) and for _autostart_step."""
     try:
       # the planner's own PnwVehicle is a different instance from VTSC's: it needs its own (throttled, never-raising) curve.json reload for the switch
       self.veh.refresh_curve_brain_cfg(log_event=False)
       radar = not self.CP.radarUnavailable
       lead_usable = sm.alive['radarState'] and (radar or sm.valid['radarState'] and sm.valid['modelV2'])   # camera only: a frozen model frame is no lead
       lead = sm['radarState'].leadOne if lead_usable else None
+      if self.autostart is not None:
+        feed_ok = sm.alive['carStatePnw'] and sm.valid['carStatePnw']
+        self._ford_ok = self.autostart.ford_leaves(sm['carStatePnw'].fordLeadDist if feed_ok else math.nan,
+                                                   lead.dRel if lead is not None and lead.status else math.nan, v_ego)
       on = self.stopgo.update(
         enabled=self.veh.stop_go_handoff and self.CP.openpilotLongitudinalControl, active=not reset_state, v_ego=v_ego,
         lead=lead, radar_expected=radar,
         driver_braking=bool(sm['carState'].brakePressed), force_decel=bool(force_slow_decel), dt=self.dt,
-        driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental))
+        driver_gas=bool(sm['carState'].gasPressed), e2e_accel=float(e2e_accel), experimental=bool(experimental), quick=self._ford_ok)
       if not radar:
         model_stop = bool(sm['modelV2'].action.shouldStop) if sm.valid['modelV2'] else None
         self.would_start.step(on, v_ego, lead, model_stop, bool(sm['carState'].gasPressed),
                               time.time(), time.monotonic())  # noqa: TID251 -- wall clock, to find the stop in the logs
       return on and radar
     except Exception:
-      self.stopgo.active = False
+      self.stopgo.active = self._ford_ok = False
       self._stopgo_log_err("hand-off gate")
       return False
+
+  def _auto_start_on(self) -> bool:
+    # autostart2pnw: it moves the truck, so unreadable = off until it is readable again. The bytes on disk: get_bool() reads a damaged file as False = run
+    now = time.monotonic()
+    if now - self._autostart_read_t >= 1.0:
+      self._autostart_read_t = now
+      try:
+        with open(self._params.get_param_path("DisableAutoStart"), "rb") as f:
+          on = {b"0": True, b"1": False}[f.read(2)]
+        if on is not self.autostart_on:
+          cloudlog.warning(f"autostart2pnw: auto start on = {on}")
+        self.autostart_on = on
+      except Exception:
+        self.autostart_on = None
+        if now - self._autostart_err_t >= 60.:
+          self._autostart_err_t = now
+          cloudlog.exception("autostart2pnw: DisableAutoStart unreadable, auto start is off until it can be read")
+    return bool(self.autostart_on)
+
+  def _autostart_step(self, sm, v_ego, active, force_slow_decel, a_model, a_mpc, stop_mpc) -> float | None:
+    """autostart2pnw, after _stopgo_step: the least accel of a running GO, None = no GO (always on another car). Any exception is logged and means None."""
+    if self.autostart is None:
+      return None
+    try:
+      model, CS, lead = sm['modelV2'], sm['carState'], sm['radarState'].leadOne
+      stale = not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState'))
+      event = None
+      if not stale:
+        end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
+        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
+      return self.autostart.step(active and self._auto_start_on(), stale, v_ego, event, self.stopgo.active, self._ford_ok, bool(CS.brakePressed),
+                                 bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
+    except Exception:
+      self.autostart.stop("error")
+      self._stopgo_log_err("autostart2pnw: auto start")
+      return None
 
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
     """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
@@ -229,7 +275,8 @@ class LongitudinalPlanner:
       self._stopgo_mem.put_nonblocking("StopGoStatus", {
         "eng": bool(sm['selfdriveState'].enabled), "lAct": bool(sm['carControl'].longActive), "e2eStop": bool(e2e_stop),
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active and not log_only),
-        "stopHandWhy": ("log only: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
+        "stopHandWhy": ("gate: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
+        "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
     except Exception:
@@ -474,6 +521,10 @@ class LongitudinalPlanner:
     a_e2e = output_a_target_e2e + lift if lift > 0. else output_a_target_e2e
     output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    # autostart2pnw: the Lightning only
+    floor = self._autostart_step(sm, v_ego, long_active and experimental, force_slow_decel, output_a_target_e2e, output_a_target_mpc, output_should_stop_mpc)
+    if floor is not None:
+      output_a_target, should_stop, e2e_binds = go_plan(floor, a_e2e, output_a_target_mpc, bool(output_should_stop_mpc))
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(should_stop)
     if e2e_binds:

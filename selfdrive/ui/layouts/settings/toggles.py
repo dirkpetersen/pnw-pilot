@@ -163,6 +163,12 @@ DESCRIPTIONS = {
     "load: it is not tested there. Above 95 % charge or with a battery colder than 46 F (8 C) it goes off by itself. It changes within " +
     "about a second, also while driving; during a slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
   ),
+  # autostart2pnw: runs by default, read by plannerd; this is the opt-OUT toggle.
+  "DisableAutoStart": tr_noop(
+    "By default the truck starts by itself from a stop when the light turns green or the car ahead drives off, in Experimental mode. " +
+    "It can be wrong: watch the road and be ready to brake. The brake or the gas pedal ends the start at once. Turn this ON to " +
+    "disable it. It changes within about a second, also while driving. F-150 Lightning with Alpha Long only."
+  ),
   # jetlink2pnw: opt-IN. The live status line is appended in TogglesLayout._jetlink_text().
   "Jetlink": tr_noop(
     "Test only: run the big driving model on a computer connected to the comma's USB-C port, with the Jetlink server running on " +
@@ -375,6 +381,7 @@ CAR_GATED = {
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
+  "DisableAutoStart": (lambda v: v.auto_start, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -415,13 +422,23 @@ FORD_SAFETY_LKA_FALLBACK = 0x2000  # lkafwd2pnw: opendbc FordSafetyFlags.LKA_FAL
 FORD_SAFETY_LANE_CHANGE_UI = 0x4000  # lanechgui2pnw: opendbc FordSafetyFlags.LANE_CHANGE_UI
 
 
-def strict_param_bool(params, key: str) -> bool:
+def strict_param_bool(params, key: str, effect: str = "stock brakes") -> bool:
   """The bytes on disk: get() and get_bool() give False for a damaged file. The Ford carcontroller reads this toggle the same way."""
   try:
     with open(params.get_param_path(key), "rb") as f:
       return {b"0": False, b"1": True}[f.read(2)]
   except (OSError, KeyError) as e:
-    raise ValueError("toggle file missing or damaged, stock brakes: switch the toggle ON and OFF") from e
+    raise ValueError(f"toggle file missing or damaged, {effect}: switch the toggle ON and OFF") from e
+
+
+def auto_start_status_text(disabled: bool, started: bool, live, now: float) -> str:
+  """autostart2pnw: the live line under Disable Auto Start. live = plannerd's StopGoStatus, now = time.monotonic()."""
+  if not started:
+    return "off" if disabled else "on at the next drive"
+  auto = live.get("auto") if isinstance(live, dict) else None
+  if not isinstance(auto, dict) or auto["on"] is None or not 0. <= now - auto["mono"] < SMOOTH_P_LIVE_S:
+    return "error no live state from the planner"
+  return ("on" if auto["on"] else "off") + (", changing" if auto["on"] == disabled else "")
 
 
 def brake_lamp_status_text(disabled: bool, started: bool, live, now: float) -> str:
@@ -507,6 +524,8 @@ class TogglesLayout(Widget):
     self._smooth_p_text_v = ""
     self._brake_lamp_read_at = -1e9  # brakelamp2pnw: throttle for the status line
     self._brake_lamp_text_v = ""
+    self._auto_start_read_at = -1e9  # autostart2pnw: throttle for the status line
+    self._auto_start_text_v = ""
     self._jetlink_read_at = -1e9  # jetlink2pnw: throttle for the status line
     self._jetlink_text_v = "", ""  # of the rows Jetlink and JetlinkDrive
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
@@ -718,6 +737,13 @@ class TogglesLayout(Widget):
       "DisableFordSmootherBrakeLights": (
         lambda: tr("Disable Smoother Brake Lights"),
         DESCRIPTIONS["DisableFordSmootherBrakeLights"],
+        "speed_limit.png",
+        False,
+      ),
+      # autostart2pnw: opt-OUT (default OFF = the truck starts by itself); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableAutoStart": (
+        lambda: tr("Disable Auto Start"),
+        DESCRIPTIONS["DisableAutoStart"],
         "speed_limit.png",
         False,
       ),
@@ -965,6 +991,9 @@ class TogglesLayout(Widget):
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._brake_lamp_suffix()
                                + self._grey_suffix("DisableFordSmootherBrakeLights"))
 
+      if param == "DisableAutoStart":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._auto_start_suffix() + self._grey_suffix("DisableAutoStart"))
+
       # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
       if param == "AllowFordLkaFallback":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
@@ -1092,6 +1121,23 @@ class TogglesLayout(Widget):
         self._brake_lamp_text_v = text
     return "\n\nStatus: " + self._brake_lamp_text_v
 
+  def _auto_start_suffix(self) -> str:
+    """Status under Disable Auto Start, re-read at most every 2 s. A greyed row has no status."""
+    if self._grey_reason.get("DisableAutoStart"):
+      return ""
+    now = time.monotonic()
+    if now - self._auto_start_read_at > 2.0:
+      self._auto_start_read_at = now
+      try:
+        disabled = strict_param_bool(self._params, "DisableAutoStart", "auto start is off")
+        self._auto_start_text_v = auto_start_status_text(disabled, ui_state.started, Params("/dev/shm/params").get("StopGoStatus"), time.monotonic())
+      except Exception as e:  # the status line must not take the UI down
+        text = f"error {e}"
+        if text != self._auto_start_text_v:
+          cloudlog.exception("toggles: no status for DisableAutoStart")
+        self._auto_start_text_v = text
+    return "\n\nStatus: " + self._auto_start_text_v
+
   def _jetlink_text(self, drive: bool = False) -> str:
     """Status under the Jetlink toggle, re-read at most every 2 s."""
     now = time.monotonic()
@@ -1214,7 +1260,8 @@ class TogglesLayout(Widget):
     self._ford_bit_text.clear()  # the car may have changed
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
-                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights"):
+                  "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
+                  "DisableAutoStart"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 
@@ -1314,6 +1361,7 @@ class TogglesLayout(Widget):
     self._ford_bit_text.pop(param, None)  # lkafwd2pnw / lanechgui2pnw: show the new state at once, not up to 2 s later
     self._smooth_p_read_at = -1e9  # wheelnoise2pnw: the same
     self._brake_lamp_read_at = -1e9  # brakelamp2pnw: the same
+    self._auto_start_read_at = -1e9  # autostart2pnw: the same
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,
     # a SEPARATE repo on pnw-opendbc's master-pnw branch) which still reads the LEGACY FordAngleLateral

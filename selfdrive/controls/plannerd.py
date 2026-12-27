@@ -21,8 +21,10 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'liveParameters', 'radarState', 'modelV2', 'selfdriveState',
                             'mapdOut',  # mapd2pnw: official mapd suggested speed (speed-limit + curve control)
+                            'carStatePnw',  # autostart2pnw: Ford's own lead object. Only on the Lightning
                             'customReserved6'],  # jlball2pnw: does the big model drive, and its confidence, for Set Speed Assist only
-                           poll='modelV2', ignore_alive=['customReserved6'], ignore_avg_freq=['customReserved6'], ignore_valid=['customReserved6'])
+                           poll='modelV2', ignore_alive=['customReserved6', 'carStatePnw'], ignore_avg_freq=['customReserved6', 'carStatePnw'],
+                           ignore_valid=['customReserved6', 'carStatePnw'])
 
   while True:
     sm.update()

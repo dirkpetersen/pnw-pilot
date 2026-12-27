@@ -142,3 +142,17 @@ def test_the_trucks_plan_is_the_same_with_and_without_the_gate(name, accel, boom
     assert active and p.would_start.last["s"][2][1] > 8, "the gate really ran"
   if boom:
     assert p._stopgo_err_t is not None and p.would_start.last is None
+
+
+def test_a_go_reaches_the_plan_of_the_truck(monkeypatch):
+  """autostart2pnw, the whole planner: the model says stop, a GO starts the truck, and without it nothing moves."""
+  monkeypatch.setattr(longitudinal_planner, "time", CLOCK)
+  for event in ("green", None):
+    p = LongitudinalPlanner(lightning_cp())
+    p._stopgo_mem = None
+    p._auto_start_on = lambda: True
+    for i in range(20):
+      p.autostart.event = lambda *a, i=i, event=event: event if i == 5 else None
+      p.update(build_sm(v_ego=0., a_model=-0.1, should_stop=True, plan_v=0.))
+    assert p.output_should_stop is (event is None)
+    assert p.output_a_target == pytest.approx(0.6 if event else -0.1, abs=.01)
