@@ -120,6 +120,7 @@ class Controls:
     # _read_lane_centering_enabled below) — a Params() disk read on every frame is unnecessary
     # here since a toggle flip only needs to take effect within about a second.
     self._lane_centering_frame = 0
+    self._lane_centering_err_logged = False
     # Fail-safe initial value: stays False (feature inactive) until the first param read below
     # succeeds, even though the feature is enabled-by-default once that read completes. This avoids
     # ever computing a correction before we've actually confirmed the disable-toggle's live state.
@@ -282,6 +283,9 @@ class Controls:
       try:
         self._lane_centering_enabled = not self.params.get_bool("DisableLaneCentering")
       except Exception:
+        if not self._lane_centering_err_logged:
+          self._lane_centering_err_logged = True
+          cloudlog.exception("lanecenter2pnw: DisableLaneCentering unreadable, lane centering is OFF")
         self._lane_centering_enabled = False
     self._lane_centering_frame += 1
 

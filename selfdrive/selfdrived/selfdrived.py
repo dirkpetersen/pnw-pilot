@@ -80,7 +80,7 @@ def steer_sat_verdict(desired_lat: float, actual_lat: float, saturated: bool, fl
   "fire" = alert as stock; "escape" = below the floor but |ang_err| or the suppression age says it is not ordinary lag, so the alert
   fires as stock; "suppressed" = would have fired at the stock 1.0 floor but is not above `floor` (the caller MUST log it, Rule 2);
   None = no alert condition. floor=1.0 is exactly the old behaviour."""
-  undershooting = abs(desired_lat) / abs(1e-3 + actual_lat) > 1.2
+  undershooting = abs(desired_lat) / max(abs(1e-3 + actual_lat), 1e-6) > 1.2
   if not (undershooting and saturated and abs(desired_lat) > 1.0):
     return None
   if abs(desired_lat) > floor:
@@ -634,7 +634,8 @@ class SelfdriveD:
     # or still downloading on a slow link. Exclude them from the processNotRunning gate so openpilot
     # still drives when mapd is down (map features just go inert). Does not touch panda/control safety.
     # tailscale2pnw: tailscale_pnw (remote SSH) is likewise non-essential
-    NON_ESSENTIAL_PROCS = {"mapd", "mapd_configd", "location_servicesd", "tailscale_pnw", "jetlinkd", "jetlink_shadowd"}
+    NON_ESSENTIAL_PROCS = {"mapd", "mapd_configd", "location_servicesd", "tailscale_pnw", "jetlinkd", "jetlink_shadowd",
+                           "updated", "network_arbiterd"}  # updates and the Wi-Fi/LTE choice: no control process reads them
     not_running = {p.name for p in self.sm['managerState'].processes
                    if not p.running and p.shouldBeRunning and p.name not in NON_ESSENTIAL_PROCS}
     if self.sm.recv_frame['managerState'] and len(not_running):

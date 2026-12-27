@@ -103,6 +103,11 @@ def test_floor_follows_the_lateral_mode_actually_in_use():
     assert sd.steer_sat_floor_now == 2.2
 
 
+def test_verdict_no_division_by_zero():
+  for actual in (-1e-3, 0., 1e-3):
+    assert steer_sat_verdict(2., actual, True, 1.0) == "fire"
+
+
 def test_verdict_stock_floor_identical_to_old_logic():
   for d in (1.01, 1.5, 3.0):
     assert steer_sat_verdict(d, 0.8 * d, True, 1.0) == "fire"

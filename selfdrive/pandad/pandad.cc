@@ -550,8 +550,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
     rk.keepTime();
   }
 
-  // Close relay on exit to prevent a fault
-  if (is_onroad && !engaged) {
+  // Close relay on exit to prevent a fault. Not while openpilot steers, also in steering only mode (madsop2pnw)
+  if (is_onroad && !engaged && !engaged_mads) {
     for (auto &p : pandas) {
       if (p->connected()) {
         p->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);

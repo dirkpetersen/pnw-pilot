@@ -6073,7 +6073,7 @@ class CESController:
         self._icbm_firm_t, self._icbm_late_t, self._icbm_late_vmax_t, self._icbm_start_why = None, None, None, None   # icbmlatestart2pnw: per-tick only
         self._icbm_late_latch = False
         self._icbm_late_hold_t, self._icbm_late_anchor, self._icbm_late_anchor_t = None, None, None
-        if sig.get("has_lead", False):
+        if sig is not None and sig.get("has_lead", False):   # None: no signals this tick. The target must still be cleared below
           self._icbm_lead_seen_t = now      # a lead seen during a Chill interlude still counts
         self._icbm_gps_age = None         # gpslag2pnw
         self._icbm_stale_hold = None      # gpsdrgate2pnw

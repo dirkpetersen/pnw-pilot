@@ -621,6 +621,22 @@ class TestSkipWideListing:
     assert "ecamera.hevc" not in names
     assert names == {"fcamera.hevc", "rlog.zst"}     # nothing else collaterally dropped
 
+  def test_an_unreadable_toggle_is_logged_once_and_leaves_the_other_one_on(self, tmp_path, mocker):
+    self._segment(tmp_path)
+    u = self._uploader(tmp_path, skip_wide=True)
+    u._toggle_errs = set()
+    read = u.params.get_bool
+
+    def get_bool(k):
+      if k == "DeferHDVideoUpload":
+        raise RuntimeError("unknown key")
+      return read(k)
+    u.params.get_bool = get_bool
+    log_exc = mocker.patch.object(cloudlog, "exception")
+    for _ in range(3):
+      assert "ecamera.hevc" not in {n for n, _, _ in u.list_upload_files(metered=False, pass2=True)}
+    assert log_exc.call_count == 1 and "DeferHDVideoUpload" in log_exc.call_args.args[0]
+
   def test_segment_with_logs_but_no_video_is_listed_cleanly(self, tmp_path):
     # deleterhdfirst2pnw: the deleter now strips fcamera/ecamera/dcamera and keeps the logs. The uploader lists by
     # os.listdir, so that segment must yield its logs, raise nothing, and never ask for the missing video.
