@@ -461,16 +461,23 @@ def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
 def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatch, tmp_path):
   """brakelamp2pnw"""
   from openpilot.common.params import Params as real_params
-  live = {"blOn": True, "mono": 100.}
+  live = {"blOn": True, "blWant": True, "blWhy": "", "mono": 100.}
   def text(wanted, started=True, live=live, now=101.):
     return T.brake_lamp_status_text(not wanted, started, live, now)
   assert (text(True, False, None), text(False, False)) == ("on at the next drive", "off")
-  high = {"blWhy": "battery over 95 %"}
-  assert (text(True, live=live | {"blOn": False} | high), text(True, live=live | high), text(False, live=live | {"blOn": False} | high)) == \
-         ("off (battery over 95 %)", "on (battery over 95 %)", "off")
-  assert (text(True), text(False, live=live | {"blOn": False}), text(False), text(True, live=live | {"blOn": False})) == \
-         ("on", "off", "on, changing", "off, changing")
-  for bad in (None, {}, {"mono": 100.}, live | {"mono": None}, live | {"mono": 97.}, live | {"mono": 102.}):   # {"mono"}: opendbc without the rule
+  for toggle_on, on, want, why, shown in (
+    (True, True, True, "", "on"), (False, False, False, "", "off"),
+    (False, True, True, "", "on, changing"), (True, False, False, "", "off, changing"),   # tapped, not read yet
+    (False, True, False, "", "on, changing"), (True, False, True, "", "off, changing"),   # read, waits for the end of a braking
+    (True, False, False, "battery over 95 %", "off (battery over 95 %)"),
+    (True, True, False, "battery over 95 %", "on, changing (battery over 95 %)"),
+    (False, True, True, "slope unknown", "on, changing"),
+    (True, True, True, "slope unknown", "on (slope unknown)"), (True, False, True, "slope unknown", "off, changing (slope unknown)"),
+    (True, False, False, "toggle unreadable", "off (toggle unreadable)"),
+  ):
+    assert text(toggle_on, live=live | {"blOn": on, "blWant": want, "blWhy": why}) == shown
+  # {"mono"}: opendbc without the rule
+  for bad in (None, {}, {"mono": 100.}, live | {"blWant": None}, live | {"mono": None}, live | {"mono": 97.}, live | {"mono": 102.}):
     assert text(True, live=bad) == "error no live state from the car controller"
 
   monkeypatch.setattr(ui_state, "started", True, raising=False)

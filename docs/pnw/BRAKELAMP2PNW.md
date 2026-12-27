@@ -23,7 +23,7 @@ The rule (`opendbc/car/ford/carcontroller.py`):
 | Brake bit off | request with slope above `T + 0.3` **and** request above -0.3, on every road |
 | Gas under the brake bit | off when the request is below -0.2 and below 0 with slope; back at a request of 0 or above 0.2 with slope. No regen bias |
 | ABS or stability control active, or the brake module cuts the motor (`PrplDrgCtlActv_B_Actl`) | `cap` = 0 at once, back at 1000 Nm/s; the slope still counts |
-| Battery over 95 % (back at 93 %), under 8 C (back over 10 C), or its message `0x24C` missing, older than 5 s or invalid | the stock rule, same bytes. It changes over like the toggle: not in the middle of a braking |
+| Battery over 95 % (back at 93 %), under 8 C (back over 10 C), or its message `0x24C` missing, older than 5 s or invalid (then until 10 s of good data) | the stock rule, same bytes. It changes over like the toggle |
 | Slope or speed unknown | `T` = 0: the stock rule on the sent brake value, without slope if that is the unknown one; request below -0.5 still sets the bit |
 | Log | reason for the stock thresholds, at most one line per 10 s, only while the rule runs |
 
@@ -48,11 +48,12 @@ The rule (`opendbc/car/ford/carcontroller.py`):
   costs 0.64 m/s of slowing in all (sent then: 0.01), at most 0.25 m/s2 at one moment. Calculated hard braking, simple truck model: same peak, at
   most 3.1 m longer (434 m from 65 mph at -1.0, downhill) and 1.1 m longer at -3.5 (136 m).
 
-**Switch while driving.** The carcontroller reads the toggle once per second. During a slowdown it changes over only when both rules want the same
-brake bit, or when the request is above 0. So a switch never drops the brakes. It can take longer than 1 s in a long light slowdown.
+**Switch while driving.** The carcontroller reads the toggle once per second. During a slowdown it changes over only when both rules
+brake with the gas off (request below -0.5), or when the request is above 0. So a switch changes neither the brakes nor the gas in a slowdown. It can take longer than 1 s in a long light slowdown.
 
-**Telemetry.** `ces_events.jsonl`, about 1 Hz: `blOn` (rule in force, not the switch), `blBit` (brake bit), `blCap` (Nm), `blT` (m/s2). The reason (`blWhy`) is only in `FordLatStatus`. The
-rlog has each frame: `sendcan` 0x186, `can` 0x167. `carlog` has a line at each change of the rule.
+**Telemetry.** `ces_events.jsonl`, about 1 Hz: `blOn` (rule in force, not the switch), `blBit` (brake bit), `blCap` (Nm), `blT` (m/s2),
+`blWhy` (what holds the rule off, or why it runs with the stock thresholds; empty for an opt-out). The rlog has each frame: `sendcan` 0x186, `can` 0x167. `carlog` has a line when the state or its
+reason changes, at most one per 10 s.
 **Status line** under the toggle, from `FordLatStatus`: the rule in force with the reason
 (`off (battery over 95 %)`), `changing`, or an error when the car controller does not report it or the toggle file is damaged.
 

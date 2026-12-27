@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_ces_record_fields impor
 from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_leadrate2pnw import _FakeLead, _run_steer_log_step
 from openpilot.selfdrive.controls.lib.tests.test_coopsteer_pnw import _ces_cls, _MemParams, _stub_after_read_map
 
-TELE = {"blOn": True, "blBit": False, "blCap": -3076, "blT": -0.43}
+TELE = {"blOn": True, "blBit": False, "blCap": -3076, "blT": -0.43, "blWhy": "battery over 95 %"}
 
 
 def _read(monkeypatch, status):
