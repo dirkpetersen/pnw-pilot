@@ -4,7 +4,7 @@ A GO replaces the model's stop for some seconds, so that a flicker of the model 
   green / lead: the detector of the green light alert (GreenLightDetector) fires, also when the ding itself is held back by its cooldown;
   greenPath:    the end of the model's path (modelV2, always the small model) opens from near to far, no lead: the model's stop may stay on for seconds;
   ford:         Ford's own lead object (0x3D7) stood near us and drives off. The comma's camera is no condition here, only the ceiling through the MPC;
-  cam:          the comma's camera lead stood near us and drives off: Ford's object is often missing at a stop. Not while Ford's car stands.
+  cam:          the comma's camera lead stood near us and drives off: Ford's object is often missing at a stop. Ford is the judge when it has a car.
 Pure logic, no I/O except cloudlog.event at the start and end of a GO.
 """
 import math
@@ -14,7 +14,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ces_pnw.green_light import (GL_EV_GREEN, GL_EV_LEAD, GL_FIRED, GL_LEAD_MOVING_V, GL_LEAD_NEAR_M, GL_MIN_STOP_S,
                                                                   GL_MOVING_V, GL_NO_LEAD_S, GL_X_GO_M, GreenLightDetector)
-from openpilot.selfdrive.controls.lib.stopgo_pnw import REARM_V, RELEASE_V, START_V
+from openpilot.selfdrive.controls.lib.stopgo_pnw import JUMP, JUMP_S, MAX_YREL, REARM_V, RELEASE_V, SIDE_JUMP, START_V
 
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
 GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
@@ -40,7 +40,7 @@ PATH_SHUT_M, PATH_SHUT_S = 10.0, 0.3   # m, s: after a green / greenPath start: 
 
 
 class FordLead:
-  """Ford's own lead object, or the camera's lead with the same limits. Its place counts, not its distance: the way of the truck is added."""
+  """Ford's own lead object. Its place counts, not its distance: the way of the truck is added."""
   def __init__(self):
     self.dist: float | None = None   # m now, None = no object
     self.n = 0                       # another number = not the same object
@@ -51,7 +51,7 @@ class FordLead:
     self.n += 1
     if math.isfinite(self.last):
       self.prev = self.last
-    self.stood_s = self.gap_s = self.ego = self.v_s = 0.0
+    self.stood_s = self.gap_s = self.ego = 0.0
     self.last = math.nan
     self.top = -math.inf
     self.places: deque[float] = deque(maxlen=round(FORD_REF_S / DT_MDL))
@@ -60,12 +60,13 @@ class FordLead:
     n = round(secs / DT_MDL)
     return self.places[-1] - self.places[-1 - n] if len(self.places) > n else math.inf
 
-  @property
-  def stands(self) -> bool:
-    return bool(self.places) and self.places[-1] - min(self.places) < FORD_STILL
+  def grows(self) -> bool:
+    """It moves away now."""
+    half = self._moved(FORD_GROW_S / 2)
+    return len(self.places) > round(FORD_GROW_S / DT_MDL) and FORD_GROW / 2 <= half <= self._moved(FORD_GROW_S) - FORD_GROW / 2
 
-  def update(self, ford: float, v_ego: float, dt: float, v_lead: float | None = None) -> bool:
-    """ford: m, NaN = none. v_lead: m/s, the camera's lead only. True = it stood near us and drives off."""
+  def update(self, ford: float, v_ego: float, dt: float) -> bool:
+    """ford: m, NaN = none. True = it stood near us and drives off."""
     self.dist = ford if math.isfinite(ford) else None
     self.ego += v_ego * dt
     if self.dist is None:
@@ -84,12 +85,7 @@ class FordLead:
     gain = place - min(self.places)
     if gain < FORD_STILL and ford <= FORD_NEAR_M:
       self.stood_s += dt
-    half = self._moved(FORD_GROW_S / 2)
-    grows = len(self.places) > round(FORD_GROW_S / DT_MDL) and FORD_GROW / 2 <= half <= self._moved(FORD_GROW_S) - FORD_GROW / 2
-    if v_lead is not None:
-      self.v_s = self.v_s + dt if v_lead >= CAM_V else 0.0
-      grows = self.v_s >= CAM_V_S - 1e-6
-    return self.stood_s >= FORD_STOOD_S and gain >= FORD_GAIN and grows
+    return self.stood_s >= FORD_STOOD_S and gain >= FORD_GAIN and self.grows()
 
   def ended(self, n: int) -> str:
     """Why the start behind object n is over. No object, or another one that is further away and drives: nothing."""
@@ -98,8 +94,35 @@ class FordLead:
     why = "fordBack" if self.places[-1] < self.top - FORD_BACK else "fordStopped" if self._moved(FORD_STOP_S) < FORD_GROW else ""
     if n == self.n:
       return why
-    stands = self.last <= FORD_NEAR_M and self._moved(FORD_GROW_S) < FORD_GROW   # no time for FORD_STOP_S: it stood behind the car that left
+    # no time for FORD_STOP_S: it stood behind the car that left. Not in a hole, where the place only repeats
+    stands = self.gap_s == 0. and self.last <= FORD_NEAR_M and self._moved(FORD_GROW_S) < FORD_GROW
     return "fordOther" if why or stands or self.last < self.prev else ""
+
+
+class CamLead(FordLead):
+  """The camera's lead with the same limits. Only in our lane, and one whose place its speed explains: as StopGoHandoff._stood."""
+  def _new(self):
+    super()._new()
+    self.v_s = 0.0
+    self.place_exp = self.side = math.nan
+
+  def grows(self) -> bool:
+    # the speed is filtered and stays up for 0.3 s after the lead stopped: its place decides too
+    return self.v_s >= CAM_V_S - 1e-6 and super().grows() and not self.ended(self.n)
+
+  def update(self, d: float, v_ego: float, dt: float, v_lead: float = math.nan, y: float = math.nan, new: bool = False) -> bool:
+    """new: not the message of the last tick again."""
+    if not (0. < d < math.inf and math.isfinite(v_lead) and abs(y) <= MAX_YREL):
+      self.v_s = 0.0
+      return super().update(math.nan, v_ego, dt)
+    self.place_exp += v_lead * dt
+    if abs(d + self.ego + v_ego * dt - self.place_exp) > JUMP or abs(y - self.side) > SIDE_JUMP:
+      self._new()
+    self.side = y
+    self.v_s = self.v_s + dt * new if v_lead >= CAM_V else 0.0
+    leaves = super().update(d, v_ego, dt)
+    self.place_exp = self.places[-1] if math.isnan(self.place_exp) else self.place_exp + (self.places[-1] - self.place_exp) * dt / JUMP_S
+    return leaves
 
 
 class AutoStart:
@@ -113,8 +136,8 @@ class AutoStart:
     self.end = ""                   # why the last GO ended
     self.why = ""                   # why there is no GO now
     self.ford = FordLead()
-    self.cam = FordLead()           # the comma's camera lead
-    self._lead_n = 0                # the object that a `ford` or `cam` GO started behind
+    self.cam = CamLead()
+    self._ford_n = self._cam_n = 0  # the objects that a `ford` or `cam` GO started behind
     self.path_x = math.nan          # m, the end of the model's path
     self.held_s = self.open_s = self.shut_s = 0.0
     self.clear_s = 0.0              # since the last reason against a GO
@@ -134,12 +157,12 @@ class AutoStart:
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
     end_x = end_x if math.isfinite(end_x) else 0.0
     has = bool(lead.status)
-    lead_ok = has and 0. <= lead.dRel < math.inf and math.isfinite(lead.vLead) and (lead.dRel >= GL_LEAD_NEAR_M or lead.vLead >= GL_LEAD_MOVING_V)
-    lead_blocks = has and (self.pending == GL_EV_GREEN or not lead_ok)
+    d, v = (lead.dRel, lead.vLead) if has and 0. <= lead.dRel < math.inf and math.isfinite(lead.vLead) else (0., 0.)   # no number = it stands here
+    lead_blocks = has and (self.pending == GL_EV_GREEN or d < GL_LEAD_NEAR_M and v < GL_LEAD_MOVING_V)
     if model_stop or not end_x > GL_X_GO_M or lead_blocks or not v_ego <= GL_MOVING_V:   # the detector's own conditions, in every tick
       self.pending = None
     fired = self.detector.state == GL_FIRED
-    ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, lead.dRel if has else 0., lead.vLead if has else 0.)
+    ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, d, v)
     if ev is None and not fired and self.detector.state == GL_FIRED:   # a "lead" whose ding is held back by the cooldown
       ev = GL_EV_LEAD
     self.path_x = x = end_x if end_x > 0. else math.nan   # 0.0 = no data
@@ -153,9 +176,9 @@ class AutoStart:
     settled = self.detector._stopped_s >= GL_MIN_STOP_S and self.detector._lead_absent_s >= GL_NO_LEAD_S
     return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled else None
 
-  def step(self, active, stale, v_ego, event, ford_msg, ford, obstacle, cam, cam_v, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
+  def step(self, active, stale, v_ego, event, ford_msg, ford, obstacle, cam, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
     """ford_msg: carStatePnw is alive and valid. ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
-    cam, cam_v: m, m/s, the camera's lead, NaN = none.
+    cam: the camera's lead: dRel, vLead, yRel (NaN = none), and if its message is new.
     -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not math.isfinite(v_ego):
       stale, v_ego = True, 0.0
@@ -172,11 +195,11 @@ class AutoStart:
       self._new()
     if stale or obstacle:
       self.open_s = 0.0   # held_s stays: who crosses while it turns green only delays the start
-    for who, d in ((self.ford, ford), (self.cam, cam)):
+    for who, d in ((self.ford, ford), (self.cam, cam[0])):
       if obstacle or self.path is None and (v_ego >= START_V or d > FORD_FAR_M):
         who._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
-    cam_leaves = self.cam.update(cam, v_ego, dt, cam_v)
+    cam_leaves = self.cam.update(cam[0], v_ego, dt, *cam[1:])
     self.near = self.ford.last <= (FORD_FAR_M if self.near else FORD_NEAR_M)   # maybe the comma's camera does not see it: not a free path
     self.no_car_s = 0.0 if self.near else self.no_car_s + dt
     if self.near:
@@ -190,8 +213,8 @@ class AutoStart:
     block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
       self.t += dt
-      end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._lead_n) if self.path == "ford" else
-                      self.cam.ended(self._lead_n).replace("ford", "cam") if self.path == "cam" else
+      end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
+                      self.ford.ended(self._ford_n) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
                       "" if self.path == GL_EV_LEAD else "fordCar" if self.near else
                       "pathShut" if self.shut_s >= PATH_SHUT_S - 1e-6 else "")
       if end:
@@ -201,14 +224,17 @@ class AutoStart:
       no_way = "pathShut" if event and self.shut_s > 0. else "fordCar" if self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath") else ""
       if no_way:
         self.pending = None
-      ford_stands = self.near and self.ford.stands
-      path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and not ford_stands else None
+      ford_has = self.ford.last <= FORD_FAR_M   # it says 1 to 2 m more than the camera
+      path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and (not ford_has or self.ford.grows()) else None
+      who = self.cam if self.ford.dist is None else self.ford
       self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
-                           "" if path else no_way if no_way else "fordStands" if cam_leaves else "noFordObject" if self.ford.dist is None else
-                           "fordNotStood" if self.ford.stood_s < FORD_STOOD_S else "")
+                           "" if path else no_way if no_way else "fordStands" if cam_leaves else "noLead" if who.dist is None else
+                           ("cam" if who is self.cam else "ford") + ("NotStood" if who.stood_s < FORD_STOOD_S else "NotLeft"))
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
-        self._lead_n, self.pending = (self.cam if path == "cam" else self.ford).n, None
+        self._cam_n, self._ford_n, self.pending = self.cam.n, self.ford.n if self.ford.places else -1, None
+        if path == "cam":
+          self.ford.prev = self.cam.last - FORD_BACK   # the first object of Ford after this: nearer is not the car that left
         cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, cam=self.cam.dist, x=round(self.path_x, 1),
                        a_mpc=round(float(a_mpc), 2), a_model=round(float(a_model), 2))
     return None if self.path is None else GO_ACCEL

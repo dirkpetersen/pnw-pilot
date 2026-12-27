@@ -17,14 +17,16 @@ Owner decision 2026-12-26: start by itself, on by default, tune on the road.
 - `ford`: Ford's own lead object (0x3D7) stood at most 14 m ahead for 1 s and drives off: 1 m further than its nearest place of the last 3 s, and still
   going. The comma's camera is no condition (owner 2026-12-26: behind a car the radar is enough). At least 0.6 m/s².
   Only a vehicle (class 1, 2, 3, 6) at most 1.5 m to the side counts. No Ford object = no start by this way.
-- `cam`: the comma's camera lead (`radarState.leadOne`, vision only) stood at most 14 m ahead for 1 s and drives off: 1 m further, and faster than 0.5 m/s
-  for 0.3 s. Whichever sees it first starts the truck, but not while Ford has a car within 14 m that did not leave its place (`fordStands`). At least 0.6 m/s².
+- `cam`: the comma's camera lead (`radarState.leadOne`, vision only) stood at most 14 m ahead for 1 s and drives off: 1 m further, still going,
+  and faster than 0.5 m/s for 0.3 s of new messages. Only a lead at most 1.5 m to the side counts. A step of 1 m to the side, or a place that its speed
+  does not explain (2 m), is another car. Whichever sees it first starts the truck, but when Ford has a car within 17 m, that one must move away too (else `fordStands`). At least 0.6 m/s².
 
 The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, speed caps) and the gentle launch limit are always the ceiling. A GO ends at
 1.3 m/s or after 4 s, and at once by: brake, gas, openpilot off, forceDecel, the MPC wants to stop or brake, model accel below -0.3, a stale or invalid
 modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
 again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.
-`cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`).
+`cam` ends in the same way by the camera's lead (`camStopped`, `camBack`, `camOther`), and also when Ford has a car that stands, comes back, or is more
+than 1 m nearer than the camera's lead was at the start (`fordOther`).
 `green` and `greenPath` do not start, and end, with a vehicle of Ford within 14 m (`fordCar`, then up to 17 m and for 0.5 s after it is gone). No start in the
 first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that the MPC
 or these 0.5 s hold back waits for at most 1 s. One tick without the conditions of the alert, or any other reason, drops it. One GO per stop: the next one
@@ -48,7 +50,8 @@ was at most 0.27 m/s, but dRel jumped by up to 1 m for a moment. A start is fals
 | 1 m further, vLead over 0.5, at once or for 0.3 s | 7 | 0 |
 | built: 1 m further, vLead over 0.5 for 0.3 s | 9 | 0 |
 
-The table is from a script with a slightly stricter "stood"; the last row is the built class, so it sees 2 more. It has few departures: count false starts on
+All rows with the 1.5 m limit to the side; without it they are the same, so these recordings do not test it. The table is from a script with a slightly
+stricter "stood"; the last row is the built class, so it sees 2 more. It has few departures: count false starts on
 the road.
 
 **Ford's obstacle.** A pedestrian, bicycle or unknown object of Ford at most 14 m ahead and 1.5 m to the side (`carStatePnw.fordObstacle`) blocks every start
@@ -72,7 +75,7 @@ planner only, not to `radard`. Nothing is sent on CAN, the panda is unchanged.
 | 15:41:22 | 22.12 `greenPath` | near, 62 m | 24.17 | 23.52 |
 | 16:10:55 | 55.99 `greenPath`, ended by time 11:00.04 | near, 56 m | 11:05.34 | 11:04.84 |
 | 16:12:13 | 13.44 `greenPath` | near, 57 m | 17.14 | 16.49 |
-| 13:29:59 | 59.01 `cam` | | after the gas | 59.41 |
+| 13:29:59 | 59.06 `cam` | | after the gas | 59.41 |
 | 13:32:54 | 54.15 `cam` | | 54.40 | the log ends |
 | 15:43:55 | 54.86 `cam` (55.67 `lead` without `cam`) | | 55.41 | 56.16 |
 | 16:08:49 | 49.55 `ford` | | 54.05 | 53.65 |

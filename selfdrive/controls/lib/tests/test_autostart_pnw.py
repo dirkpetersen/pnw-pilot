@@ -19,7 +19,7 @@ def new():
 
 
 def step(a, event=None, **o):
-  k = dict(active=True, stale=False, v_ego=0., event=event, ford_msg=True, ford=math.nan, obstacle=False, cam=math.nan, cam_v=math.nan,
+  k = dict(active=True, stale=False, v_ego=0., event=event, ford_msg=True, ford=math.nan, obstacle=False, cam=(math.nan, math.nan, math.nan, True),
            brake=False, gas=False, force_decel=False,
            a_model=0., a_mpc=1., stop_mpc=False, dt=DT) | o
   return a.step(**k)
@@ -304,11 +304,11 @@ def test_no_start_on_a_path_that_is_shut(path):
   assert step(a, path) is None and a.why == "pathShut" and a.n == 0
 
 
-def cam(seq, a=None, **o):
-  """seq: (dRel, vLead) of the camera, one a tick. -> (ticks until the first GO, the AutoStart)."""
+def cam(seq, a=None, new_msg=True, **o):
+  """seq: (dRel, vLead, yRel or none) of the camera, one a tick. -> (ticks until the first GO, the AutoStart)."""
   a, first = a or new(), None
-  for i, (d, v) in enumerate(seq):
-    if step(a, cam=d, cam_v=v, **o) is not None and first is None:
+  for i, c in enumerate(seq):
+    if step(a, cam=(*(*c, 0.)[:3], new_msg), **o) is not None and first is None:
       first = i + 1
   return first, a
 
@@ -329,26 +329,91 @@ def test_the_camera_lead_starts():
   ("0.25 s of speed", CAM_STOOD + [(9.5, 1.)] * 5 + [(9.5, .3)] * 40), ("it stood too far away", [(14.1, 0.)] * 60 + [(14.1 + .1 * i, 2.) for i in range(40)]),
   ("it only drove by", [(8. + .1 * i, 2.) for i in range(60)]), ("another car", CAM_STOOD + [(12., 2.)] * 20),
   ("no number", CAM_STOOD + [(9.5, math.nan)] * 40),
-  ("lost", CAM_STOOD + [(math.nan, math.nan)] * 60)])
+  ("lost", CAM_STOOD + [(math.nan, math.nan)] * 60), ("infinite speed", CAM_STOOD + [(9.5, math.inf)] * 40),
+  ("beside our lane", [(*c, 1.6) for c in CAM_STOOD + CAM_OFF]), ("no side", [(*c, math.nan) for c in CAM_STOOD + CAM_OFF]),
+  ("a step to the side", CAM_STOOD + [(*c, 1.1) for c in CAM_OFF[:18]]),
+  ("it glides to another car", CAM_STOOD + [(8.5, 1.), (10., 2.), (11.5, 2.), (13., 2.)] + [(13. + .1 * i, 2.) for i in range(15)]),
+  ("speed before and after a hole", CAM_STOOD + [(8. + .1 * i, .6) for i in range(1, 6)] + [(math.nan, math.nan)] * 4 + [(9.3, .6), (9.3, .4)]),
+  ("one step, then frozen", CAM_STOOD + [(9.6, .8)] * 40),
+  ("it came back by 1.5 m", [(11.5, 0.)] * 5 + [(9.7 - .01 * i, 0.) for i in range(170)] + CAM_OFF[:18]),
+  ("it comes back", CAM_STOOD + [(9.8, .8)] * 5 + [(9.8 - .1 * i, .8) for i in range(1, 9)])])
 def test_the_camera_lead_no_start(name, seq):
   t, a = cam(seq)
   assert t is None and a.n == 0, name
+
+
+def test_a_repeated_message_adds_no_time_of_speed():
+  _, a = cam(CAM_STOOD)
+  assert cam(CAM_OFF[:12], a, new_msg=False)[0] is None
+  assert cam(CAM_OFF[12:], a)[0] == 6
+
+
+def test_a_hole_of_0_2_s_keeps_the_camera_lead():
+  assert cam(CAM_STOOD + [(math.nan, math.nan)] * 4 + CAM_OFF)[0] is not None
+  assert step(a := new(), cam=(8., math.inf, 0., True)) is None and a.cam.dist is None, "no speed = no lead"
+  assert cam(CAM_STOOD + CAM_OFF[:4] + [(math.nan, math.nan)] * 4 + CAM_OFF[8:])[0] is not None, "it drove on in the hole"
+
+
+def test_why_names_the_state_of_the_lead_that_decides():
+  a = new()
+  for o, why in ((dict(cam=(8., 0., 0., True)), "camNotStood"), (dict(ford=9.), "fordNotStood"), ({}, "noLead")):
+    step(a, **o)
+    assert a.why == why
+  assert cam(CAM_STOOD)[1].why == "camNotLeft" and ford(STOOD)[1].why == "fordNotLeft"
+
+
+@pytest.mark.parametrize("d,v", [(math.nan, 2.), (math.inf, 2.), (-.1, 2.), (8., math.inf), (8., math.nan)])
+def test_a_lead_without_a_number_is_no_departure_for_the_alert(d, v):
+  a = new()
+  assert events(a, [(3., True, 5., lead(d=6., vl=0.)), (2., False, 60., lead(d=d, vl=v))]) == []
+  assert events(a, [(1., False, 60., lead(d=16., vl=3.))]) == ["lead"], "the alert is not used up"
 
 
 def test_the_camera_does_not_start_while_fords_car_stands():
   _, a = cam(CAM_STOOD, ford=9.)
   t, a = cam(CAM_OFF, a, ford=9.)
   assert t is None and a.why == "fordStands"
-  assert cam([(10., 2.)], a, ford=18.)[0] == 1, "Ford's car is far away: the camera decides"
-  _, a = cam(CAM_STOOD, ford=9.)
-  t, a = cam(CAM_OFF, a, ford=9.6)
-  assert t is not None and a.path == "cam", "Ford's car left its place too"
+  assert cam([(11., 2.)], a, ford=18.)[0] == 1, "Ford's car is far away: the camera decides"
+  for before, after in ((9., 9.6), (16.5, 16.5), (math.nan, 12.)):   # it crept and stands, it is 14 to 17 m away, it is new
+    _, a = cam(CAM_STOOD, ford=before)
+    assert cam(CAM_OFF[:3], a, ford=after)[0] is None and cam(CAM_OFF[3:], a, ford=after)[0] is None and a.why == "fordStands"
+
+
+def both(cams, fords, a):
+  return [step(a, cam=(*c, 0., True), ford=f) for c, f in zip(cams, fords, strict=True)]
+
+
+def test_the_camera_starts_when_fords_car_moves_too():
+  _, a = cam(CAM_STOOD, ford=14.5)   # never near: `ford` itself cannot start
+  assert both(CAM_OFF, off(14.5, 2., 1.45), a).index(au.GO_ACCEL) == 9 and a.path == "cam"
+  _, a = cam(CAM_STOOD)
+  assert cam([(8. + .25 * i, 5.) for i in range(1, 16)], a, stop_mpc=True)[0] is None
+  assert cam([(8. + .25 * i, 5.) for i in range(16, 30)], a)[0] == 10, "a fast lead that the MPC held back is the same lead"
+
+
+def test_fords_car_ends_a_camera_start():
+  go = CAM_STOOD + CAM_OFF
+  driving = [(11. + .1 * i, 2.) for i in range(60)]
+  for fords, end, tick in (([12.] * 60, "fordOther", 6), ([6.] * 60, "fordOther", 0), (off(12., 2., 3.), "", None),
+                           ([d if i % 7 == 0 else FAR for i, d in enumerate(off(12., 2., 2.4))] + [FAR] * 12, "", None),   # 09:35:42: it flickers
+                           (off(12., 2., 1.) + [14.1 - .3 * i for i in range(40)], "fordOther", None)):
+    _, a = cam(go)
+    a.t = 0.
+    got = both(driving, fords, a)
+    assert a.end == end and (None in got) is bool(end) and (tick is None or got.index(None) == tick), (fords[:3], a.end)
+  _, a = cam(CAM_STOOD + CAM_OFF[:10])
+  assert a.path == "cam" and both(driving, [12.] * 60, a).index(None) == 6, "Ford's first object comes in the next tick"
+  _, a = cam(CAM_STOOD, ford=16.)
+  both(CAM_OFF, off(16., 2., 1.45), a)
+  assert a.path == "cam"
+  got = both(driving, [18.9] * 60, a)
+  assert a.end == "fordStopped" and got.index(None) * DT == pytest.approx(au.FORD_STOP_S, abs=.11), "the car that left has a second, as after `ford`"
 
 
 @pytest.mark.parametrize("o", [dict(active=False), dict(gas=True), dict(obstacle=True)])
 def test_the_camera_lead_must_stand_anew(o):
   _, a = cam(CAM_STOOD)
-  step(a, cam=8., cam_v=0., **o)
+  step(a, cam=(8., 0., 0., True), **o)
   assert cam(CAM_OFF, a)[0] is None
 
 
@@ -430,6 +495,7 @@ def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obst
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
     s.valid |= dict.fromkeys(LIVE, True)
+    s.updated = dict.fromkeys(LIVE, True)
     if dead:
       getattr(s, dead[0])[dead[1]] = False
     assert p._stopgo_step(s, 0., False, False) is False
