@@ -39,6 +39,7 @@ def run_updater(mocker, tmp_path):
     mocker.patch.object(updated.psutil, "Process")
     mocker.patch.object(updated, "init_overlay")
     mocker.patch.object(updated, "set_consistent_flag")
+    mocker.patch.object(updated, "rebuild_overlay_keep_staged")
     mocker.patch.object(updated, "system_time_valid", return_value=True)
     # A plain time.sleep could not be woken by SIGHUP; the loop must only ever block in WaitTimeHelper.sleep.
     mocker.patch.object(updated, "time", mocker.Mock(wraps=time, sleep=mocker.Mock(
