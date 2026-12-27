@@ -39,6 +39,7 @@ FORD_BACK = 1.0        # m: after the start: it came back by this much
 CAM_V, CAM_V_S = 0.5, 0.3   # m/s, s: cam: its speed too, for this long. Standing it was at most 0.27 in 4 minutes, but the place jumps by 1 m
 PATH_HOLD_M, PATH_HOLD_S = 20.0, 1.0   # m, s: greenPath: the path ended nearer than this for this long (added up) in this stop ...
 PATH_GO_M, PATH_GO_S = 30.0, 0.5       # m, s: ... and now ends at least this far away without a break
+PATH_ROLL_S = 0.3      # s: fordRoll / camRoll: ... for this long. They end when it ends nearer than PATH_HOLD_M: a red light held it at 12 to 19 m
 PATH_SHUT_M, PATH_SHUT_S = 10.0, 0.3   # m, s: after a green / greenPath start: it ends nearer than this: the way is closed again
 
 
@@ -150,6 +151,7 @@ class AutoStart:
     self._ford_n = self._cam_n = 0  # the objects that a `ford` or `cam` GO started behind
     self.path_x = math.nan          # m, the end of the model's path
     self.held_s = self.open_s = self.shut_s = 0.0
+    self.far_s = self.short_s = 0.0   # for a car that never stood: the path ends far away, or nearer than PATH_HOLD_M, without a break
     self.clear_s = 0.0              # since the last reason against a GO
     self.no_car_s = 0.0             # since Ford's last vehicle near us
     self.near = False               # Ford has a vehicle near us
@@ -162,7 +164,7 @@ class AutoStart:
     self.detector = GreenLightDetector()
     self.ford._new()
     self.cam._new()
-    self.held_s = self.open_s = self.no_car_s = 0.0
+    self.held_s = self.open_s = self.far_s = self.no_car_s = 0.0
     self.pending = None
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
@@ -178,6 +180,7 @@ class AutoStart:
       ev = GL_EV_LEAD
     self.path_x = x = end_x if end_x > 0. else math.nan   # 0.0 = no data
     self.shut_s = 0.0 if x >= PATH_SHUT_M else self.shut_s + dt   # also while the truck rolls. No data = shut
+    self.short_s = 0.0 if x >= PATH_HOLD_M else self.short_s + dt
     if self.detector._stopped_s == 0.:   # it moves
       self.held_s = self.open_s = 0.0
     self.held_s += dt if x < PATH_HOLD_M else 0.0
@@ -209,14 +212,17 @@ class AutoStart:
     for who, d in ((self.ford, ford), (self.cam, cam[0])):
       if obstacle or self.path is None and (v_ego >= START_V or d > FORD_FAR_M):
         who._new()   # driving: the next stop needs its own object
-        who.met = v_ego >= START_V
     far_prev = self.ford.prev if self.path == "cam" and self.ford.last > FORD_FAR_M else None
     # a car that never stood may pass a light that is red for us, or creep on in a queue: then the path ends near
-    far = self.path_x >= PATH_GO_M
+    self.far_s = self.far_s + dt if self.path_x >= PATH_GO_M and not (stale or obstacle) else 0.0
+    far = self.far_s >= PATH_ROLL_S - 1e-6
     leaves = self.ford.update(ford, v_ego, dt) and (far or self.ford.stood())
     if far_prev is not None:
       self.ford.prev = far_prev   # a far car is nothing to compare the next one with
     cam_leaves = self.cam.update(cam[0], v_ego, dt, *cam[1:]) and (far or self.cam.stood())
+    if v_ego >= START_V and active and not (gas or stale or obstacle):
+      for who in (self.ford, self.cam):
+        who.met = who.last <= FORD_FAR_M   # nan = there is none
     ford_has = self.ford.last <= FORD_FAR_M   # further away it does not judge a `cam` start
     # Another car: for the same one Ford said -0.6 to +3.3 m more. In a hole Ford's last value is old: the answer stays
     self.ford_nearer = ford_has and (self.ford.last < self.cam.last - FORD_BACK if self.ford.gap_s == 0. else self.ford_nearer)
@@ -234,7 +240,7 @@ class AutoStart:
     block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
       self.t += dt
-      end = block or ("time" if self.t >= GO_MAX_S else "pathShut" if self.roll and self.shut_s >= PATH_SHUT_S - 1e-6 else
+      end = block or ("time" if self.t >= GO_MAX_S else "pathShut" if self.roll and self.short_s >= PATH_SHUT_S - 1e-6 else
                       self.ford.ended(self._ford_n) if self.path == "ford" else
                       "fordOther" if (self.ford_nearer or ford_unknown) and self.path == "cam" else
                       ford_has and self.ford.ended(self._ford_n) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
