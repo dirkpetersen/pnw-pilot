@@ -591,6 +591,70 @@ def test_a_slow_drift_with_holes_is_no_departure():
   assert ford(STOOD + [10. + .11 * i * DT if i % 6 == 0 else FAR for i in range(1200)])[0] is None
 
 
+def rolling(kind, seq, d0=9., x=56., **o):
+  """The truck stops behind a car that rolls: some ticks of driving, then seq, one distance a tick while the truck stands."""
+  a, first = new(), None
+  a.path_x = x
+  last = d0
+  for i, d in enumerate([d0] * 20 + seq):
+    v = max((d - last) / DT, 0.) if math.isfinite(d) and math.isfinite(last) else 1.
+    k = dict(v_ego=2. if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(d, 1. if i < 20 else v, 0., True)))
+    if i == 20:
+      k |= o
+    if step(a, **k) is not None and first is None:
+      first = i - 19
+    last = d
+  return first, a
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+def test_a_car_that_never_stood_starts_us(logs, kind):  # noqa: F811
+  t, a = rolling(kind, off(9., 2.))
+  assert t * DT == pytest.approx(au.ROLL_GAIN / 2., abs=.06) and a.path == kind
+  assert a.status()["go"] == a.status()["last"] == kind + "Roll"
+  assert any(kind + "Roll" in str(r.msg) for r in logs.records), "the log names it"
+
+
+R = off(9., 2.)
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("name,seq,o,why", [
+  ("the path ends near", R, dict(x=29.), "RollsPathNear"), ("no path", R, dict(x=math.nan), "RollsPathNear"),
+  ("it came while we stood", [FAR] * 8 + R, {}, "NotStood"), ("openpilot was off", R, dict(active=False), "NotStood"), ("gas", R, dict(gas=True), "NotStood"),
+  ("an obstacle", R, dict(obstacle=True), "NotStood"), ("another car", [d + 2.5 for d in R], {}, "NotStood"),
+  ("it was never near", off(14.1, 2., 1.4), dict(d0=14.1), "Rolls"), ("it creeps 1.4 m and stops", off(9., 2., .7) + [10.4] * 60, {}, None),
+  ("too slow", off(9., .9, 5.), {}, None), ("lost for 0.35 s", R[:5] + [FAR] * 7 + R[12:], {}, "NotStood")])
+def test_a_rolling_car_no_start(kind, name, seq, o, why):
+  t, a = rolling(kind, seq, **o)
+  assert t is None and a.n == 0, name
+  assert why is None or a.why == kind + why
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+def test_a_start_behind_a_rolling_car_ends(kind):
+  def then(a, d, v=1., n=30):
+    return [step(a, **(dict(ford=d + v * i * DT) if kind == "ford" else dict(cam=(d + v * i * DT, v, 0., True)))) for i in range(n)]
+  a = rolling(kind, R[:20])[1]
+  assert a.path == kind and None not in then(a, 11.1)
+  a = rolling(kind, R[:20])[1]
+  a.shut_s = au.PATH_SHUT_S   # it turned off on red, or it closes up in a queue
+  assert then(a, 11.1)[0] is None and a.end == "pathShut"
+  a = rolling(kind, R[:20])[1]
+  assert then(a, 11., 0.).index(None) * DT <= au.FORD_STOP_S and a.end == kind + "Stopped"
+  a = (ford(STOOD + off()) if kind == "ford" else cam(CAM_STOOD + CAM_OFF))[1]
+  a.shut_s = au.PATH_SHUT_S
+  assert then(a, a.status()[kind] + .1)[0] == au.GO_ACCEL and a.last == kind, "behind a car that stood the path is no condition"
+
+
+def test_ford_holds_a_camera_start_behind_a_rolling_car():
+  a = new()
+  a.path_x = 56.
+  for i, d in enumerate([9.] * 20 + R):
+    step(a, v_ego=2. if i < 20 else 0., cam=(d, 1. if i < 20 else 2., 0., True), ford=10.)
+  assert a.n == 0 and a.why == "fordStands"
+
+
 # ---------------------------------------------------------------- planner wiring
 
 def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"0"):  # noqa: F811
