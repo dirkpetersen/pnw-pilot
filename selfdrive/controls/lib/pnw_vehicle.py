@@ -374,13 +374,14 @@ def _load_curve_config() -> dict:
 
   curveshape2pnw: the string knob icbm_shape is parsed OUTSIDE the numeric loop (which float()s every key it
   visits -- a string there would throw the whole file back to defaults) and carries its own icbm_shape_why."""
-  cfg = dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default")
+  cfg = dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT)
   path = CURVE_CONFIG_PATH
   try:
     st = os.stat(path)
     if not stat.S_ISREG(st.st_mode) or st.st_size > _CURVE_CONFIG_MAX_BYTES:
       cloudlog.error(f"pnw_vehicle: {path} IGNORED (not a regular file, or {st.st_size} B > " +
                      f"{_CURVE_CONFIG_MAX_BYTES} B) -- using the default curve ramp")
+      cfg["stop_go"] = False   # stopgotruck2pnw: as for the Tesla, a file that cannot be read may hold the switch
       return cfg
     with open(path) as f:
       data = json.load(f)
@@ -389,6 +390,7 @@ def _load_curve_config() -> dict:
       cloudlog.error(f"pnw_vehicle: {path} IGNORED (expected {{\"lightning\": {{...}}}}, got {type(data).__name__}" +
                      (f" with lightning={type(light).__name__}" if isinstance(data, dict) else "") +
                      ") -- using the default curve ramp")
+      cfg["stop_go"] = False
     nan_keys = []
     if isinstance(light, dict):
       for k in _CURVE_DEFAULTS:           # the numeric keys only (curveshape2pnw: icbm_shape is a string)
@@ -400,15 +402,20 @@ def _load_curve_config() -> dict:
             nan_keys.append(k)
       if "icbm_shape" in light:
         cfg["icbm_shape"], cfg["icbm_shape_why"] = _parse_shape_mode(light["icbm_shape"])
+      if "stop_go_handoff" in light:   # stopgotruck2pnw: the same contract as tesla.stop_go_handoff
+        raw = light["stop_go_handoff"]
+        cfg["stop_go"] = isinstance(raw, (int, float)) and raw == 1
+        if not (isinstance(raw, (int, float)) and raw in (0, 1)):
+          cloudlog.error(f"pnw_vehicle: {path}: lightning.stop_go_handoff {raw!r:.24} is not true/false -> OFF")
     if nan_keys:
       cloudlog.warning(f"pnw_vehicle: {path}: NaN ignored for {nan_keys} -- those keys keep their defaults")
   except FileNotFoundError:
-    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default")   # no curve.json: normal
+    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT)   # no curve.json: normal
   except Exception as e:
     cloudlog.error(f"pnw_vehicle: {path} unreadable/malformed ({type(e).__name__}: {e}) -- the WHOLE file is " +
                    "ignored, using the default curve ramp")
     # any failure -> defaults, never raise. curveshape2pnw: the stage mode says it came from a failed read.
-    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT,
+    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, stop_go=False,
                 icbm_shape_why=f"default (curve.json unreadable: {type(e).__name__})")
   clamped = []
   for k, (lo, hi) in _CURVE_BOUNDS.items():
@@ -497,10 +504,12 @@ VTSC_HOLD_ENVELOPE_DEFAULT = True
 # {"tesla": {"vtsc_db_first": false}} in curve.json (hot-reloaded with the rest of the tesla section); same fail-safe as the other switches: a
 # present-but-unreadable file / bad value turns it OFF = today's flat notch.
 VTSC_DB_FIRST_DEFAULT = True
-# stopgo2pnw (owner 2026-10-03): on the Raven with op-long, while stopped behind a lead that is demonstrably pulling away, the planner lets the
-# lead-aware MPC decide the stop instead of the e2e model's (often stuck) shouldStop -- see stopgo_pnw.py. DEFAULT ON. Kill switch:
+# stopgo2pnw (owner 2026-10-03): on the Raven, and since stopgotruck2pnw (2026-12-26) on the Lightning, with op-long: while stopped behind a
+# lead that is demonstrably pulling away, the planner lets the lead-aware MPC decide the stop instead of the
+# e2e model's (often stuck) shouldStop -- see stopgo_pnw.py. DEFAULT ON. Kill switch:
 # {"tesla": {"stop_go_handoff": false}} in curve.json (hot-reloaded with the rest of the tesla section); same fail-safe as the other switches: a
 # present-but-unreadable file / bad value turns it OFF = today's behaviour (byte-identical planner path).
+# Lightning: {"lightning": {"stop_go_handoff": false}}, same rules, but read only when openpilot starts, like the rest of that section.
 STOP_GO_DEFAULT = True
 # noaccelcurve2pnw (owner-approved 2026-10-26, drive 2026-10-26 20:09 PT): on the Raven, VTSC does not let the car ACCELERATE toward the set
 # speed while a curve within vtsc_constants.NO_ACCEL_CURVE_AHEAD_M would be uncomfortable at the set speed (set^2 x k > A_LAT_TARGET); the cap
@@ -1102,6 +1111,8 @@ class PnwVehicle:
     self._tight_t_follow: float | None = None
     # read the tunable ramp ONCE at construction (defensive; defaults when absent = the intended ramp)
     self._curve_cfg = _load_curve_config()
+    # stopgotruck2pnw: the model held the truck while the lead drove off (2026-12-26). See stop_go_handoff.
+    self._truck_stop_go: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long and self._curve_cfg["stop_go"]
 
     # curvebrain2pnw 1/8: VTSC on this car may consume the shared curve brain (design s5; nothing does yet). The Raven
     # HW3 only: its lateral target was measured on this car (design s5.4), and curve.json's "tesla" section is read
@@ -1456,9 +1467,9 @@ class PnwVehicle:
   @property
   def stop_go_handoff(self) -> bool:
     """stopgo2pnw: may the planner hand the stop decision to the lead-aware MPC while a lead pulls away from a standstill (stopgo_pnw)? The
-    Raven (curve_brain_vtsc) only -- the Lightning has no op-long path through this and is never affected -- and only while curve.json's
-    tesla.stop_go_handoff is not switched off. False on every other car."""
-    return bool(self.curve_brain_vtsc and self._tesla_curve_cfg["stop_go"])
+    Raven (curve_brain_vtsc), and the Lightning with openpilot longitudinal, while stop_go_handoff in the car's own section of curve.json is
+    not switched off. False on every other car."""
+    return self._truck_stop_go or bool(self.curve_brain_vtsc and self._tesla_curve_cfg["stop_go"])
 
   @property
   def vtsc_no_accel_curve(self) -> bool:

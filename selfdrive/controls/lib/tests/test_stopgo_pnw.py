@@ -365,6 +365,19 @@ def test_planner_radarless_car_uses_vision_only_lead(lp):
   assert not any(p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0.0, False, False) for d, v in opening(secs=3.0))
 
 
+def test_the_lightning_hands_off_behind_the_lead_of_2026_12_26(lp, monkeypatch, tmp_path):
+  """16:08:48 to 16:08:54 PT, the values of each second: the lead, seen by the camera only, drove off, the MPC wanted to go and the model said "stop"."""
+  monkeypatch.setattr("openpilot.selfdrive.controls.lib.pnw_vehicle.CURVE_CONFIG_PATH", str(tmp_path / "absent.json"))
+  drive = [(10., .1), (10., .4), (12., 1.2), (14., 2.2), (18., 2.7), (22., 2.9)]
+  for op_long in (True, False):
+    p = lp.LongitudinalPlanner(car.CarParams.new_message(carFingerprint="FORD_F_150_LIGHTNING_MK1", brand="ford",
+                                                         openpilotLongitudinalControl=op_long, radarUnavailable=True))
+    on = [p._stopgo_step(_sm(lead(d=d, vl=v, radar=False)), 0., False, False, e2e_accel=-.1) for d, v in drive for _ in range(20)]
+    assert any(on) is op_long and p.stopgo.why == ("handoff" if op_long else "off")
+    if op_long:
+      assert on.index(True) <= 3 * 20 and all(on[on.index(True):]), "2 s or more before the driver's gas"
+
+
 def test_a_raising_gate_fails_closed_and_says_so_once(lp, logs, monkeypatch):
   p = _planner(lp)
 
