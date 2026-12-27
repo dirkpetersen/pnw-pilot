@@ -228,10 +228,24 @@ def test_a_bad_model_speed_falls_back_to_the_speed_of_the_car(rd, said, bad):
 def test_a_bad_speed_of_the_car_does_not_stay_in_the_leads(rd, said, radar, bad):
   feed, kw = Feed(), {} if radar else {"radarFault": True}
   before = run(rd, feed, 40, **kw)
-  for v_ego in (bad, 20.0, 20.0):
+  for v_ego in (bad, bad, 20.0, bad, 20.0):
     lead = feed.tick(rd, v_ego=v_ego, **kw)
     assert lead.status and finite(lead) and lead.vLeadK == pytest.approx(before.vLeadK, abs=1e-3)
-  assert len(said) == 1
+    assert rd.radar_state_valid == (v_ego == 20.0), "selfdrived must see the fault"
+  assert len(said) == 2, "once for each bad period"
+
+
+@pytest.mark.parametrize("bad", BAD)
+@pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
+def test_a_bad_speed_of_the_car_at_the_start_gives_no_lead(rd, said, radar, bad):
+  feed, kw = Feed(), {} if radar else {"radarFault": True}
+  for _ in range(2):
+    lead = feed.tick(rd, v_ego=bad, near=True, **kw)   # near: at 0 m/s the low speed rule would take this point
+    assert not lead.status and rd.tracks == {} and not rd.radar_state_valid
+  for _ in range(5):
+    lead = feed.tick(rd, **kw)
+    assert lead.status and rd.radar_state_valid
+    assert lead.vLeadK == pytest.approx(20.0, abs=1e-3) and lead.aLeadK == pytest.approx(0.0, abs=1e-3)
 
 
 @pytest.mark.parametrize("streaks,comes_back", [([1], True), ([radard.BAD_LEAD_RESET_N - 1] * 2, True), ([radard.BAD_LEAD_RESET_N], False)])

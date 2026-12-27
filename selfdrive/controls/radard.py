@@ -295,6 +295,7 @@ class RadarD:
     self.bad_lead_n = [0, 0]   # bad model leads in a row
 
     self.v_ego = 0.0
+    self.v_ego_ok, self.v_ego_seen = True, False   # the newest carState.vEgo is finite; there was a finite one
     self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
     self.last_v_ego_frame = -1
 
@@ -332,21 +333,22 @@ class RadarD:
     return reasons
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
-    self.ready = sm.seen['modelV2']
     self.current_time = 1e-9*max(sm.logMonoTime.values())
 
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
-      if math.isfinite(sm['carState'].vEgo):
-        self.v_ego = sm['carState'].vEgo
-      else:   # keep the last speed: a NaN would stay in the lead filters
-        log_bad_lead("speed of the car: the last one is kept")
+      v_ego_was_ok, self.v_ego_ok = self.v_ego_ok, math.isfinite(sm['carState'].vEgo)
+      if self.v_ego_ok:
+        self.v_ego, self.v_ego_seen = sm['carState'].vEgo, True
+      elif v_ego_was_ok:
+        cloudlog.error("radard: carState.vEgo is NaN or inf: radarState is invalid, the lead filters keep the last speed")
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
+    self.ready = sm.seen['modelV2'] and self.v_ego_seen   # without a speed there is no lead: 0.0 would make every car ahead a stopped one
 
     # radarvision2pnw: a faulted radar's points never enter the Track filters (they would carry bogus vLead/aLead into
     # the recovery); the tracks start fresh from the first healthy report and warm up during the recovery hold.
     reasons = self._update_vision_only(rr.errors)
-    if reasons or (self.vision_only and rr.errors.canError):
+    if reasons or (self.vision_only and rr.errors.canError) or not self.v_ego_seen:
       ar_pts = {}
     else:
       ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel, pt.measured] for pt in rr.points}
@@ -373,7 +375,7 @@ class RadarD:
     # tracks, so that invalid flag must not invalidate radarState (it would be commIssue + no lead chevron).
     # canError (reasons == []) still invalidates exactly as before.
     others = [s for s in sm.services if s != 'liveTracks']
-    self.radar_state_valid = sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
+    self.radar_state_valid = self.v_ego_ok and sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
                              (sm.valid['liveTracks'] or bool(reasons))
     self.radar_state = log.RadarState.new_message()
     self.radar_state.mdMonoTime = sm.logMonoTime['modelV2']
