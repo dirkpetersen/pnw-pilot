@@ -25,6 +25,7 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CENTER = 2.7   # (deprecated) RADAR is ~ 2.7m ahead from center of car
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
+BAD_LEAD_RESET_N = round(0.5 / DT_MDL)   # frames
 
 # radarvision2pnw: a radar that says it is faulted (blocked by snow, temporarily unavailable, wrong config) makes radard
 # drop its tracks for lead selection and use the vision-only path, until the radar is healthy this long (no flapping).
@@ -149,13 +150,13 @@ class Track:
 
 @cache   # one line for each `what`, not one per frame
 def log_bad_lead(what: str) -> None:
-  cloudlog.error(f"radard: NaN or inf from the model in the {what} (logged once)")
+  cloudlog.error(f"radard: NaN, inf or no value in the {what} (logged once)")
 
 
 def model_lead_ok(lead: capnp._DynamicStructReader) -> bool:
-  """Every number that is used of this model lead is finite. A NaN would match the first radar track, whatever its lane, and stay in the filters."""
-  first = (v for k in ("x", "y", "v", "a", "xStd", "yStd", "vStd") for v in list(getattr(lead, k))[:1])
-  return math.isfinite(lead.prob) and all(math.isfinite(v) for v in first)
+  """Every number that is used of this model lead is there and finite. A NaN would match the first radar track, whatever its lane, and stay in the filters."""
+  lists = (getattr(lead, k) for k in ("x", "y", "v", "a", "xStd", "yStd", "vStd"))
+  return math.isfinite(lead.prob) and all(len(v) > 0 and math.isfinite(v[0]) for v in lists)
 
 
 class VisionLeadFilter:
@@ -291,6 +292,7 @@ class RadarD:
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
     # radarless2pnw: one persistent vision-lead filter per lead slot (one/two)
     self.vision_lead_filters = [VisionLeadFilter(self.kalman_params) for _ in range(2)]
+    self.bad_lead_n = [0, 0]   # bad model leads in a row
 
     self.v_ego = 0.0
     self.v_ego_hist = deque([0.0], maxlen=int(round(delay / DT_MDL))+1)
@@ -334,7 +336,10 @@ class RadarD:
     self.current_time = 1e-9*max(sm.logMonoTime.values())
 
     if sm.recv_frame['carState'] != self.last_v_ego_frame:
-      self.v_ego = sm['carState'].vEgo
+      if math.isfinite(sm['carState'].vEgo):
+        self.v_ego = sm['carState'].vEgo
+      else:   # keep the last speed: a NaN would stay in the lead filters
+        log_bad_lead("speed of the car: the last one is kept")
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
@@ -382,7 +387,7 @@ class RadarD:
     else:
       model_v_ego = self.v_ego
     if not math.isfinite(model_v_ego):
-      log_bad_lead("speed: the car's own speed is used")
+      log_bad_lead("speed of the model: the speed of the car is used")
       model_v_ego = self.v_ego
     leads_v3 = sm['modelV2'].leadsV3
     if len(leads_v3) > 1:
@@ -390,6 +395,7 @@ class RadarD:
       for i in range(2):
         prob_filter, vision_filter = self.lead_prob_filters[i], self.vision_lead_filters[i]
         if model_lead_ok(leads_v3[i]):
+          self.bad_lead_n[i] = 0
           # Asymmetric filter on lead prob to keep lead when uncertain
           lead_prob = leads_v3[i].prob
           if lead_prob > prob_filter.x:
@@ -401,6 +407,10 @@ class RadarD:
           # No model lead in this frame, also no radar track matched to it. The filters keep their state, so it is back with the next good
           # frame. One frame without a lead eases the braking by 0.2 m/s^2 at most; a held lead could be a car that is gone.
           log_bad_lead(f"lead {i}: no model lead in such a frame")
+          self.bad_lead_n[i] += 1
+          if self.bad_lead_n[i] >= BAD_LEAD_RESET_N:   # too long: a lead that is gone by now must not come back from the filters
+            prob_filter.x = 0.0
+            vision_filter.reset()
           lead_prob, vision_filter = 0.0, None
         leads.append(get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[i], model_v_ego, lead_prob, low_speed_override=i == 0,
                               vision_filter=vision_filter))
