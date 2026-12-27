@@ -17,6 +17,7 @@ from openpilot.selfdrive.controls.lib.stopgo_pnw import REARM_V, RELEASE_V, STAR
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
 GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
 MODEL_BRAKE_A = -0.3   # m/s^2: a model accel below this ends a GO
+CLEAR_S = 0.5          # s: no start before every reason against it is gone for this long, so a flicker or the first tick after it starts nothing
 FORD_NEAR_M = 14.0     # m: Ford's object stood at most this far ahead (it says 1 to 2 m more than the camera) ...
 FORD_FAR_M = 17.0      # m: before a start: further away than this it is no longer the car that stood near us
 FORD_STOOD_S = 1.0     # s: ... for this long, within FORD_STILL
@@ -100,6 +101,7 @@ class AutoStart:
     self._ford_n = 0                # the object that a `ford` GO started behind
     self.path_x = math.nan          # m, the end of the model's path
     self.held_s = self.open_s = self.shut_s = 0.0
+    self.clear_s = 0.0              # since the last reason against a GO
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
     end_x = end_x if math.isfinite(end_x) else 0.0
@@ -117,34 +119,39 @@ class AutoStart:
     if ev in (GL_EV_GREEN, GL_EV_LEAD):
       return ev
     settled = self.detector._stopped_s >= GL_MIN_STOP_S and self.detector._lead_absent_s >= GL_NO_LEAD_S
-    behind_ford = self.ford.last <= FORD_NEAR_M   # Ford sees a car that the comma's camera does not: not a free path
-    return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled and not behind_ford else None
+    return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled else None
 
   def step(self, active, stale, v_ego, event, ford, obstacle, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
     """ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
     -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not active or gas or v_ego > REARM_V:
       self.used = False
-      self.held_s = self.open_s = 0.0   # a path that opened before openpilot was on starts nothing ...
-      self.ford._new()                  # ... nor does a car that stood there before
+      self.held_s = self.open_s = 0.0   # what happened before openpilot was on starts nothing
+      self.detector = GreenLightDetector()
+      self.ford._new()
     if stale or obstacle:
-      self.open_s = 0.0
-    if self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
+      self.open_s = 0.0   # held_s stays: who crosses while it turns green only delays the start
+    if obstacle or self.path is None and (v_ego >= START_V or ford > FORD_FAR_M):
       self.ford._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
+    ford_car = self.ford.last <= FORD_NEAR_M   # maybe the comma's camera does not see it: not a free path
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
-             "fordObstacle" if obstacle else "released" if not v_ego < RELEASE_V else "mpc" if stop_mpc or not a_mpc >= 0. else
-             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
+             "fordObstacle" if obstacle else "mpc" if stop_mpc or not a_mpc >= 0. else "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
+    self.clear_s = 0.0 if block else self.clear_s + dt
+    block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
       self.t += dt
       end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
-                      "pathShut" if self.path in (GL_EV_GREEN, "greenPath") and self.shut_s >= PATH_SHUT_S - 1e-6 else "")
+                      "" if self.path == GL_EV_LEAD else "fordCar" if ford_car else
+                      "pathShut" if self.shut_s >= PATH_SHUT_S - 1e-6 else "")
       if end:
         self.stop(end, v_ego)
     else:
-      path = event or ("ford" if leaves else None)
-      self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "" if path else
-                           "noFordObject" if self.ford.dist is None else "fordNotStood" if self.ford.stood_s < FORD_STOOD_S else "")
+      no_way = ford_car and event in (GL_EV_GREEN, "greenPath")
+      path = event if event and not no_way else "ford" if leaves else None
+      self.why = block or ("used" if self.used else "moving" if v_ego >= START_V else "justCleared" if self.clear_s < CLEAR_S - 1e-6 else
+                           "" if path else "fordCar" if no_way else "noFordObject" if self.ford.dist is None else
+                           "fordNotStood" if self.ford.stood_s < FORD_STOOD_S else "")
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
         self._ford_n = self.ford.n

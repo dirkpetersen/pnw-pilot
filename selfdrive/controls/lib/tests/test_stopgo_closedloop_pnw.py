@@ -152,7 +152,7 @@ def test_a_go_reaches_the_plan_of_the_truck(monkeypatch):
     p._stopgo_mem = None
     p._auto_start_on = lambda: True
     for i in range(20):
-      p.autostart.event = lambda *a, i=i, event=event: event if i == 5 else None
+      p.autostart.event = lambda *a, i=i, event=event: event if i == 15 else None
       p.update(build_sm(v_ego=0., a_model=-0.1, should_stop=True, plan_v=0.))
     assert p.output_should_stop is (event is None)
     assert p.output_a_target == pytest.approx(0.6 if event else -0.1, abs=.01)

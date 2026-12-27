@@ -12,6 +12,12 @@ from openpilot.selfdrive.controls.lib.tests.test_stopgo_pnw import DT, STANDS, _
 NO = SimpleNamespace(status=False)
 
 
+def new():
+  a = au.AutoStart()
+  a.clear_s = au.CLEAR_S   # nothing spoke against a start for long enough
+  return a
+
+
 def step(a, event=None, **o):
   k = dict(active=True, stale=False, v_ego=0., event=event, ford=math.nan, obstacle=False, brake=False, gas=False, force_decel=False,
            a_model=0., a_mpc=1., stop_mpc=False, dt=DT) | o
@@ -24,7 +30,7 @@ def events(a, seq):
 
 
 def test_the_events_are_those_of_the_alert_and_a_held_back_ding_counts():
-  a = au.AutoStart()
+  a = new()
   behind, gone = lead(d=6., vl=0.), lead(d=16., vl=3.)
   assert events(a, [(3., True, 5., NO), (1., False, 60., NO)]) == ["green"]
   for _ in range(2):   # the second one is within the 20 s of the ding's cooldown
@@ -35,7 +41,7 @@ def test_the_events_are_those_of_the_alert_and_a_held_back_ding_counts():
 
 
 def test_a_start_holds_through_a_flicker_up_to_the_time_limit_once_per_stop():
-  a = au.AutoStart()
+  a = new()
   assert step(a) is None
   assert step(a, "green") == au.GO_ACCEL == 0.6
   on = [step(a) for _ in range(200)]   # the model's shouldStop is no input at all
@@ -56,12 +62,12 @@ def test_every_abort_ends_the_go_at_once_and_blocks_a_start(why, o):
   for path in ("green", "lead", "greenPath", "ford"):
     a, go = ford(STOOD + off(secs=.65))[1], dict(ford=11.05)
     if path != "ford":
-      a, go = au.AutoStart(), dict(event=path)
+      a, go = new(), dict(event=path)
     assert a.n == 0
     assert step(a, **go) is not None and step(a, v_ego=1.2, a_model=-.29, a_mpc=0.) is not None and a.path == path
     assert step(a, **o) is None and a.end == why
     assert step(a) is None, "it stays ended"
-    a = ford(STOOD + off(secs=.65))[1] if path == "ford" else au.AutoStart()
+    a = ford(STOOD + off(secs=.65))[1] if path == "ford" else new()
     assert step(a, **go | o) is None and a.why == why and a.n == 0
 
 
@@ -78,7 +84,7 @@ STOOD = [10.] * 40
 
 def ford(seq, a=None, n0=0, **o):
   """seq: Ford's distances, one a tick. -> (ticks until the first GO, the AutoStart)."""
-  a, first = a or au.AutoStart(), None
+  a, first = a or new(), None
   for i, d in enumerate(seq):
     if step(a, ford=d, **o) is not None and first is None:
       first = i + 1
@@ -132,7 +138,7 @@ def test_a_ford_start_ends_when_the_object_stops_or_comes_back_and_not_when_it_i
 
 def paths(seq, a=None, **o):
   """seq: (seconds, end of the path). -> (s of the first greenPath, the AutoStart). The model says "stop" all the time."""
-  a, first, n = a or au.AutoStart(), None, 0
+  a, first, n = a or new(), None, 0
   k = dict(v_ego=0., gas=False, lead=NO) | o
   for secs, x in seq:
     for _ in range(round(secs / DT)):
@@ -183,10 +189,53 @@ def test_the_path_must_be_open_for_half_a_second_after_an_obstacle():
   assert paths([(3., 56.)], a)[0] == pytest.approx(au.PATH_GO_S, abs=.06)
 
 
-def test_a_car_that_only_ford_sees_stops_the_path_start():
-  _, a = paths([(3., 5.)])
-  step(a, ford=au.FORD_NEAR_M)
-  assert paths([(3., 56.)], a)[0] is None
+@pytest.mark.parametrize("path,no", [("green", True), ("greenPath", True), ("lead", False)])
+def test_a_car_that_only_ford_sees_blocks_and_ends_a_start_on_a_free_path_in_the_same_tick(path, no):
+  a = new()
+  assert (step(a, path, ford=5.) is None) is no and a.why == ("fordCar" if no else "")
+  a = new()
+  assert step(a, path) == au.GO_ACCEL
+  assert (step(a, ford=5.) is None) is no and a.end == ("fordCar" if no else "")
+
+
+@pytest.mark.parametrize("o", [dict(obstacle=True), dict(stale=True), dict(force_decel=True), dict(brake=True), dict(active=False), dict(gas=True)])
+def test_a_flicker_or_the_first_ticks_after_a_reason_start_nothing(o):
+  for path in ("green", "lead", "greenPath"):
+    a = new()
+    step(a, **o)
+    got = [step(a, path) for _ in range(12)]
+    assert got.index(au.GO_ACCEL) == 9 and got[:9] == [None] * 9, "the tenth tick is 0.5 s"
+  _, a = ford(STOOD + off(secs=.6))
+  step(a, **o)
+  assert a.n == 0 and step(a, ford=11.05) is None and a.why == "justCleared"
+
+
+def test_the_alert_that_filled_up_while_openpilot_was_off_starts_nothing():
+  a = new()
+  for t in range(200):   # the path opens at 5 s, openpilot comes on 0.25 s later
+    e = a.event(DT, 0., False, t < 100, 5. if t < 100 else 56., NO)
+    assert step(a, e, active=t >= 105) is None
+
+
+def test_a_stop_from_before_openpilot_was_on_does_not_count_for_the_alert():
+  a = new()
+  for t in range(120):   # behind a car, openpilot comes on at 3 s, the car leaves at 4 s
+    ld = lead(d=6., vl=0.) if t < 80 else lead(d=16., vl=3.)
+    assert step(a, a.event(DT, 0., False, t < 80, 5. if t < 80 else 60., ld), active=t >= 60) is None
+
+
+def test_an_obstacle_makes_fords_car_stand_anew():
+  _, a = ford(STOOD)
+  step(a, obstacle=True)
+  assert ford(off(), a)[0] is None
+
+
+def test_a_pedestrian_while_it_turns_green_only_delays_the_start():
+  a, first = new(), None
+  for t in range(200):   # green at 3 s, somebody crosses from 3.2 to 6 s and Ford misses him once
+    if step(a, a.event(DT, 0., False, True, 5. if t < 60 else 56., NO), obstacle=64 <= t < 120 and t != 90) and first is None:
+      first = t
+  assert first == pytest.approx(130, abs=1) and a.last == "greenPath"
 
 
 @pytest.mark.parametrize("path,ends", [("green", True), ("greenPath", True), ("lead", False)])

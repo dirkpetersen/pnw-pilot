@@ -525,7 +525,10 @@ def test_auto_start_status(monkeypatch, tmp_path):
     return T.auto_start_status_text(disabled, started, {"auto": {"on": on, "mono": 100.}}, now)
   assert (text(False, True), text(True, False), text(True, True), text(False, False)) == ("on", "off", "on, changing", "off, changing")
   assert (text(False, True, False), text(True, True, False)) == ("on at the next drive", "off")
-  assert {text(False, None), text(False, True, now=104.), T.auto_start_status_text(False, True, None, 0.),
+  unread = {"auto": {"on": None, "mono": 100.}}
+  assert T.auto_start_status_text(False, True, unread, 101., True) == "off, changing", "a repaired file, the planner reads it within 1 s"
+  assert text(False, None) == "error the planner cannot read the toggle, auto start is off"
+  assert {text(False, None, now=104.), text(False, True, now=104.), T.auto_start_status_text(False, True, None, 0.),
           *(T.auto_start_status_text(False, True, {"auto": a}, 1.) for a in (None, {}, {"on": True}, {"on": True, "mono": None}))} == {
             "error no live state from the planner"}
   monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
@@ -535,6 +538,12 @@ def test_auto_start_status(monkeypatch, tmp_path):
   assert "auto start is off" in T.TogglesLayout._auto_start_suffix(me) and "error" in me._auto_start_text_v, "no file"
   T.TogglesLayout._toggle_callback(me, True, "DisableAutoStart")
   assert T.TogglesLayout._auto_start_suffix(me) == "\n\nStatus: off", "the tap shows at once"
+  monkeypatch.setattr(ui_state, "started", True, raising=False)
+  monkeypatch.setattr(T, "Params", lambda *a: SimpleNamespace(get=lambda k: {"auto": {"on": None, "mono": T.time.monotonic()}}))
+  T.TogglesLayout._toggle_callback(me, False, "DisableAutoStart")
+  assert T.TogglesLayout._auto_start_suffix(me) == "\n\nStatus: off, changing"
+  me._auto_start_read_at = T.time.monotonic() - 2.1
+  assert "cannot read the toggle" in T.TogglesLayout._auto_start_suffix(me)
 
 
 def test_gas_hold_row_exists_defaults_off_and_is_registered():

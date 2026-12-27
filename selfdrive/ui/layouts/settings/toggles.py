@@ -431,14 +431,16 @@ def strict_param_bool(params, key: str, effect: str = "stock brakes") -> bool:
     raise ValueError(f"toggle file missing or damaged, {effect}: switch the toggle ON and OFF") from e
 
 
-def auto_start_status_text(disabled: bool, started: bool, live, now: float) -> str:
-  """autostart2pnw: the live line under Disable Auto Start. live = plannerd's StopGoStatus, now = time.monotonic()."""
+def auto_start_status_text(disabled: bool, started: bool, live, now: float, tapped: bool = False) -> str:
+  """autostart2pnw: the live line under Disable Auto Start. live = plannerd's StopGoStatus, now = time.monotonic(), tapped = the first read after a tap."""
   if not started:
     return "off" if disabled else "on at the next drive"
   auto = live.get("auto") if isinstance(live, dict) else None
-  on = auto.get("on") if isinstance(auto, dict) else None
-  if on is None or not 0. <= now - (auto.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
+  if not isinstance(auto, dict) or not 0. <= now - (auto.get("mono") or -1e9) < SMOOTH_P_LIVE_S:
     return "error no live state from the planner"
+  on = auto.get("on")
+  if on is None:   # plannerd reads the toggle within 1 s, this line within 2 s
+    return "off, changing" if tapped else "error the planner cannot read the toggle, auto start is off"
   return ("on" if on else "off") + (", changing" if on == disabled else "")
 
 
@@ -1128,10 +1130,12 @@ class TogglesLayout(Widget):
       return ""
     now = time.monotonic()
     if now - self._auto_start_read_at > 2.0:
+      tapped = self._auto_start_read_at < 0.
       self._auto_start_read_at = now
       try:
         disabled = strict_param_bool(self._params, "DisableAutoStart", "auto start is off")
-        self._auto_start_text_v = auto_start_status_text(disabled, ui_state.started, Params("/dev/shm/params").get("StopGoStatus"), time.monotonic())
+        self._auto_start_text_v = auto_start_status_text(disabled, ui_state.started, Params("/dev/shm/params").get("StopGoStatus"),
+                                                         time.monotonic(), tapped)
       except Exception as e:  # the status line must not take the UI down
         text = f"error {e}"
         if text != self._auto_start_text_v:
