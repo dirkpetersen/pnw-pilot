@@ -386,7 +386,9 @@ MADS safety build `controls_allowed_lateral` is permanently false and the field 
       set of pandas it can refuse is exactly the set already refusable today. This matters because
       **the Raven runs a SECOND panda** that `pandad.py` flashes from a checked-in prebuilt
       (`selfdrive/pandad/fw/panda_f4.bin.signed`, *not* rebuilt from `panda/`) or skips outright,
-      and can therefore legitimately run an older `health_t` forever. `get_state()` correspondingly
+      and can therefore legitimately run an older `health_t` forever. **0.11.3 port: no longer so.** That
+      file is gone, the F4 firmware is built from `panda/` (`panda/board/obj/panda_f4.bin.signed`), the F4
+      is a supported panda, and `pandad` refuses EVERY panda with another `health_t` size. On 3devpnw: `get_state()` correspondingly
       does **not** return `nullopt` on a short read — doing so would stop `pandaStates` and the
       heartbeat for the *whole car* and crash-loop `pandad`, taking the Raven off the road over a
       Ford-only feature. It logs once and returns the packet with its zeroed tail, which is the
@@ -457,6 +459,9 @@ Then verify, in order:
 
 0. **BEFORE flashing, on the RAVEN with the car on, identify the AUX panda's hw type**
    (`python -c "from panda import Panda; [print(s, Panda(s).get_type()) for s in Panda.list()]"`).
+   **0.11.3 port:** both types are covered by the normal flash. The F4 file is
+   `panda/board/obj/panda_f4.bin.signed`, built from `panda/` with the same `health_t`, and there must be
+   NO size-mismatch line: `pandad` refuses a panda that causes one. The rest of this step is for 3devpnw.
    If it is an H7 device the normal flash covers it. If it is an F4/deprecated device,
    `pandad.py` flashes it from the checked-in `selfdrive/pandad/fw/panda_f4.bin.signed`, which is
    **not** rebuilt from `panda/` — that panda keeps the 59-byte `health_t`, `get_state()` logs one
@@ -479,7 +484,7 @@ Then verify, in order:
 1. Re-pin **both** submodules to the SHAs the channel previously carried (`e18d40cf` opendbc /
    `56920ec6` panda as of this writing) in one commit, rebuild, reflash.
 2. Set `PandaMadsSafety=0`.
-3. Keep a known-good `panda.bin.signed` on the device **before** flashing — `pandad` reflashes to
+3. Keep a known-good `panda_h7.bin.signed` (0.11.3 port: also `panda_f4.bin.signed` for the Raven's aux panda) on the device **before** flashing — `pandad` reflashes to
    whatever `FW_PATH` holds, so a half-flashed panda recovers by putting the old signed binary
    back and rebooting.
 4. The dual-panda flash blocker in `XNOR2BP.md` is why this is the owner's call.
