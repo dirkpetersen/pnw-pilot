@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.hardware import HARDWARE
 from openpilot.system.ui.lib.application import gui_app, FontWeight, FONT_SCALE
 from openpilot.system.ui.lib.multilang import tr
@@ -72,7 +73,7 @@ class ActionButton(Widget):
 
     roundness = AlertConstants.BORDER_RADIUS / self._rect.height
     bg_color = AlertColors.BUTTON if self._style == ButtonStyle.LIGHT else AlertColors.SNOOZE_BG
-    if self.is_pressed:
+    if self.is_pressed or not self.enabled:
       bg_color = AlertColors.BUTTON_PRESSED if self._style == ButtonStyle.LIGHT else AlertColors.SNOOZE_BG_PRESSED
 
     rl.draw_rectangle_rounded(self._rect, roundness, 10, bg_color)
@@ -110,7 +111,8 @@ class AbstractAlert(Widget, ABC):
     self.excessive_actuation_btn.set_click_callback(excessive_actuation_callback)
 
     self.reboot_btn = ActionButton(lambda: tr("Reboot and Update"), min_width=600)
-    self.reboot_btn.set_click_callback(lambda: HARDWARE.reboot())
+    self.reboot_btn.set_enabled(lambda: not ui_state.in_control)
+    self.reboot_btn.set_click_callback(lambda: HARDWARE.reboot() if ui_state.may_restart("reboot and update") else None)
 
     # TODO: just use a Scroller?
     self.content_rect = rl.Rectangle(0, 0, 0, 0)

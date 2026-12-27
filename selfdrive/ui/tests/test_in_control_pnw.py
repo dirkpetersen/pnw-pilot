@@ -8,9 +8,13 @@ import pytest
 
 from cereal import messaging
 from openpilot.selfdrive.ui import soundd, ui_state as U
-from openpilot.selfdrive.ui.layouts.settings import developer as D, software as S, toggles as T
+from openpilot.selfdrive.ui.layouts.settings import developer as D, device as V, software as S, toggles as T
 from openpilot.selfdrive.ui.lib.in_control import in_control
+from openpilot.selfdrive.ui.mici.layouts import offroad_alerts as MO
+from openpilot.selfdrive.ui.mici.layouts.settings import device as MD
+from openpilot.selfdrive.ui.mici.onroad import alert_renderer as MA
 from openpilot.selfdrive.ui.onroad import alert_renderer as A
+from openpilot.selfdrive.ui.widgets import offroad_alerts as O
 
 RESTARTS = ("OpenpilotEnabledToggle", "DisengageOnBrake", "NoFordAngleSteering", "RecordFront", "RecordAudio")
 
@@ -48,6 +52,9 @@ def test_a_dead_selfdrived_is_loud_and_red_when_it_was_steering(monkeypatch, sta
   monkeypatch.setattr(A, "ui_state", SimpleNamespace(started_time=0., started_frame=0))
   assert soundd.check_selfdrive_timeout_alert(sm) is steers
   assert A.AlertRenderer.get_alert(None, sm) is (A.ALERT_CRITICAL_TIMEOUT if steers else A.ALERT_CRITICAL_REBOOT)
+  monkeypatch.setattr(MA, "TICI", True)
+  monkeypatch.setattr(MA, "ui_state", A.ui_state)
+  assert MA.AlertRenderer.get_alert(None, sm) is (MA.ALERT_CRITICAL_TIMEOUT if steers else MA.ALERT_CRITICAL_REBOOT)
 
 
 def test_soundd_gets_the_message():
@@ -151,3 +158,83 @@ def test_install_and_uninstall_are_locked(monkeypatch, state, steers):
   layout._on_uninstall()
   dialogs[0](DialogResult.CONFIRM)
   assert params.get_bool("DoUninstall") is not steers
+
+
+@pytest.fixture
+def screen(monkeypatch):
+  """`tap(confirm)` accepts the last dialog, `done` is what then restarts something, `logged` the refusals"""
+  import pyray as rl
+  from openpilot.common.params import Params
+  from openpilot.system.ui.lib.application import gui_app
+  from openpilot.system.ui.widgets import DialogResult
+  s = SimpleNamespace(sm=ui_sm(), params=Params(), dialogs=[], done=[], logged=[])
+  monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
+  monkeypatch.setattr(type(gui_app), "texture", lambda self, *args, **kw: rl.Texture())
+  monkeypatch.setattr(gui_app, "push_widget", s.dialogs.append)
+  monkeypatch.setattr(U.ui_state, "sm", s.sm)
+  monkeypatch.setattr(U.ui_state, "started", False)
+  monkeypatch.setattr(U.ui_state, "params", s.params)
+  monkeypatch.setattr(U.cloudlog, "warning", lambda text: s.logged.append(text) if "refused" in text else None)
+  for m in (S, V):
+    monkeypatch.setattr(m, "ConfirmDialog", lambda *a, callback, **kw: lambda: callback(DialogResult.CONFIRM))
+  monkeypatch.setattr(MD, "BigConfirmationDialog", lambda title, icon, callback, **kw: callback)
+  for m in (O, MO):
+    monkeypatch.setattr(m, "HARDWARE", SimpleNamespace(reboot=lambda: s.done.append("reboot")))
+  return s
+
+
+def confirmed(s, open_dialog):
+  open_dialog()
+  return s.dialogs.pop()
+
+
+RESTART_TAPS = {
+  "home screen": lambda s: O.UpdateAlert().reboot_btn._click_callback,
+  "home screen, comma 4": lambda s: MO.MiciOffroadAlerts().alert_items[0]._click_callback,
+  "install update": lambda s: S.SoftwareLayout()._on_install_update,
+  "uninstall": lambda s: confirmed(s, S.SoftwareLayout()._on_uninstall),
+  "reboot": lambda s: confirmed(s, V.DeviceLayout()._reboot_prompt),
+  "power off": lambda s: confirmed(s, V.DeviceLayout()._power_off_prompt),
+  "reset calibration": lambda s: confirmed(s, V.DeviceLayout()._reset_calibration_prompt),
+  "comma 4 settings": lambda s: confirmed(s, lambda: MD._engaged_confirmation_click(lambda: s.done.append("reboot"), "reboot", None)),
+}
+
+
+@pytest.mark.parametrize("state, steers", STATES[:3])
+@pytest.mark.parametrize("tap", RESTART_TAPS.values(), ids=RESTART_TAPS)
+def test_a_tap_that_comes_after_openpilot_took_control_is_refused_and_logged(screen, tap, state, steers):
+  s = screen
+  tapped = tap(s)   # the button or the dialog is on the screen already
+  s.sm["selfdriveState"].enabled, s.sm["madsState"].enabled = state.get("engaged", False), state.get("mads", False)
+  tapped()
+  time.sleep(0.2)   # put_bool_nonblocking
+  did = s.done or [p for p in ("DoReboot", "DoShutdown", "DoUninstall", "OnroadCycleRequested") if s.params.get_bool(p)]
+  assert bool(did) is not steers and len(s.logged) == steers
+
+
+def test_the_home_screen_button_is_grey_while_openpilot_steers(screen):
+  button = O.UpdateAlert().reboot_btn
+  assert button.enabled
+  screen.sm["madsState"].enabled = True
+  assert not button.enabled
+
+
+def test_the_update_button_of_the_comma_4_comes_back_after_the_lock(screen):
+  button = MD.UpdateOpenpilotBigButton()
+  screen.sm["madsState"].enabled = True
+  button._update_state()
+  assert not button.enabled
+  screen.sm["madsState"].enabled = False
+  button._update_state()
+  assert button.enabled
+
+
+def test_update_now_of_the_comma_4_is_refused_too(screen, monkeypatch):
+  monkeypatch.setattr(MD, "system_time_valid", lambda: True)
+  button = MD.UpdateOpenpilotBigButton()
+  button.set_value("update now")
+  for steers in (True, False):   # no frame between the engagement and the tap
+    screen.sm["selfdriveState"].enabled = steers
+    button._handle_mouse_release(None)
+    time.sleep(0.2)
+    assert screen.params.get_bool("DoReboot") is not steers and len(screen.logged) == 1

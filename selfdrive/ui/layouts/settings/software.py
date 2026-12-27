@@ -188,13 +188,15 @@ class SoftwareLayout(Widget):
 
   def _on_uninstall(self):
     def handle_uninstall_confirmation(result: DialogResult):
-      if result == DialogResult.CONFIRM and not ui_state.in_control:
+      if result == DialogResult.CONFIRM and ui_state.may_restart("uninstall"):
         ui_state.params.put_bool("DoUninstall", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)
     gui_app.push_widget(dialog)
 
   def _on_install_update(self):
+    if not ui_state.may_restart("install update"):
+      return
     # Trigger reboot to install update
     self._install_btn.action_item.set_enabled(False)
     ui_state.params.put_bool("DoReboot", True)

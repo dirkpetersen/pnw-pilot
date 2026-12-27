@@ -69,7 +69,7 @@ def _engaged_confirmation_click(callback: Callable, action_text: str, icon: rl.T
     def confirm_callback():
       # Check engaged again in case it changed while the dialog was open
       # TODO: if true, we stay on the dialog if not exit_on_confirm until normal onroad timeout
-      if not ui_state.in_control:
+      if ui_state.may_restart(action_text):
         callback()
 
     gui_app.push_widget(BigConfirmationDialog(f"slide to\n{action_text.lower()}", icon, confirm_callback, exit_on_confirm=exit_on_confirm, red=red))
@@ -187,6 +187,9 @@ class UpdateOpenpilotBigButton(BigButton):
   def _handle_mouse_release(self, mouse_pos: MousePos):
     super()._handle_mouse_release(mouse_pos)
 
+    if self.get_value() == "update now" and not ui_state.may_restart("update now"):
+      return
+
     if not system_time_valid():
       dlg = BigDialog("", tr("Please connect to Wi-Fi to update."))
       gui_app.push_widget(dlg)
@@ -257,6 +260,7 @@ class UpdateOpenpilotBigButton(BigButton):
 
     elif self._state == UpdaterState.IDLE:
       self.set_rotate_icon(False)
+      self.set_enabled(True)   # the lock above can end without an offroad transition
       if failed:
         if self.get_value() != "failed to update":
           self.set_value("failed to update")
