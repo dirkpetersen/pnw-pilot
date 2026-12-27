@@ -10,7 +10,7 @@ AudibleAlert = car.CarControl.HUDControl.AudibleAlert
 
 class TestSoundd:
   def test_check_selfdrive_timeout_alert(self):
-    sm = SubMaster(['selfdriveState'])
+    sm = SubMaster(['selfdriveState', 'madsState'])
     pm = PubMaster(['selfdriveState'])
 
     for _ in range(100):

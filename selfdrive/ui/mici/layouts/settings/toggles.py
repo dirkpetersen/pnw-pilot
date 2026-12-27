@@ -44,9 +44,9 @@ class TogglesLayoutMici(NavScroller):
       ("OpenpilotEnabledToggle", enable_openpilot),
     )
 
-    enable_openpilot.set_enabled(lambda: not ui_state.engaged)
-    record_front.set_enabled(False if ui_state.params.get_bool("RecordFrontLock") else (lambda: not ui_state.engaged))
-    record_mic.set_enabled(lambda: not ui_state.engaged)
+    enable_openpilot.set_enabled(lambda: not ui_state.in_control)
+    record_front.set_enabled(False if ui_state.params.get_bool("RecordFrontLock") else (lambda: not ui_state.in_control))
+    record_mic.set_enabled(lambda: not ui_state.in_control)
 
     if ui_state.params.get_bool("ShowDebugInfo"):
       gui_app.set_show_touches(True)

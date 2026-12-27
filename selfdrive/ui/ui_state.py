@@ -9,6 +9,7 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+from openpilot.selfdrive.ui.lib.in_control import LAST_STATE_COUNTS, in_control
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.helper_cores import use_helper_cores
@@ -112,6 +113,12 @@ class UIState:
   @property
   def engaged(self) -> bool:
     return self.started and self.sm["selfdriveState"].enabled
+
+  @property
+  def in_control(self) -> bool:
+    """engaged, or steering only (MADS): nothing may restart openpilot or the comma now. Not `started`: that needs the ignition line, which
+    can flicker while openpilot steers. A selfdrived that is silent (ended, crashed) holds the lock for LAST_STATE_COUNTS, not forever."""
+    return in_control(self.sm) and time.monotonic() - self.sm.recv_time["selfdriveState"] < LAST_STATE_COUNTS
 
   def is_onroad(self) -> bool:
     return self.started

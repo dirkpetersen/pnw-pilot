@@ -90,7 +90,7 @@ class SoftwareLayout(Widget):
       self._download_btn,
       self._install_btn,
       self._branch_btn,
-      button_item(lambda: tr("Uninstall"), lambda: tr("UNINSTALL"), callback=self._on_uninstall),
+      button_item(lambda: tr("Uninstall"), lambda: tr("UNINSTALL"), callback=self._on_uninstall, enabled=lambda: not ui_state.in_control),
     ], line_separator=True, spacing=0)
 
   def show_event(self):
@@ -156,7 +156,7 @@ class SoftwareLayout(Widget):
     self._branch_btn.action_item.set_value(current_branch)
 
     # Update install button
-    self._install_btn.set_visible(ui_state.is_offroad() and update_available)
+    self._install_btn.set_visible(ui_state.is_offroad() and not ui_state.in_control and update_available)
     if update_available:
       new_desc = ui_state.params.get("UpdaterNewDescription") or ""
       new_release_notes = (ui_state.params.get("UpdaterNewReleaseNotes") or b"").decode("utf-8", "replace")
@@ -188,7 +188,7 @@ class SoftwareLayout(Widget):
 
   def _on_uninstall(self):
     def handle_uninstall_confirmation(result: DialogResult):
-      if result == DialogResult.CONFIRM:
+      if result == DialogResult.CONFIRM and not ui_state.in_control:
         ui_state.params.put_bool("DoUninstall", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)

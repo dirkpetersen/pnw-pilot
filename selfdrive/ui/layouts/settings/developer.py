@@ -206,7 +206,7 @@ class DeveloperLayout(Widget):
       description=lambda: tr(DESCRIPTIONS["alpha_longitudinal_native"] if self._alpha_long_native else DESCRIPTIONS["alpha_longitudinal"]),
       initial_state=self._params.get_bool("AlphaLongitudinalEnabled"),
       callback=self._on_alpha_long_enabled,
-      enabled=lambda: not ui_state.engaged,
+      enabled=lambda: not ui_state.in_control,
     )
 
     self._ui_debug_toggle = toggle_item(
@@ -262,7 +262,7 @@ class DeveloperLayout(Widget):
         alpha_long_available=ui_state.CP.alphaLongitudinalAvailable,
         openpilot_long_control=ui_state.CP.openpilotLongitudinalControl,
         is_release=self._is_release,
-        engaged=ui_state.engaged,
+        engaged=ui_state.in_control,
       )
       self._alpha_long_native = alpha_state.checked is True
       self._alpha_long_toggle.set_visible(alpha_state.visible)
@@ -274,7 +274,7 @@ class DeveloperLayout(Widget):
         # Alpha op-long (and hidden/unavailable, harmlessly): keep engaged live-tracked (matches the
         # pre-oplongfix2pnw behavior). No CES-master snapshot any more (req 2 dropped that gate
         # entirely) -- a plain lambda suffices, no closure-binding trick needed.
-        self._alpha_long_toggle.action_item.set_enabled(lambda: not ui_state.engaged)
+        self._alpha_long_toggle.action_item.set_enabled(lambda: not ui_state.in_control)
 
       if not alpha_state.visible and not self._alpha_long_native:
         # fpcache2pnw: only a REAL fingerprint that lacks alpha-long support may clear the driver's
@@ -345,6 +345,12 @@ class DeveloperLayout(Widget):
     self._params.put_bool("JoystickDebugMode", False)
     self._joystick_toggle.action_item.set_state(False)
 
+  @staticmethod
+  def _car_state_now() -> tuple[float, bool, bool, bool]:
+    """speed, in control, carState alive, onroad. Without a deviceState `started` reads False, so an unknown state counts as onroad."""
+    sm = ui_state.sm
+    return sm["carState"].vEgo, ui_state.in_control, sm.alive["carState"], sm["deviceState"].started or not sm.alive["deviceState"]
+
   def _on_alpha_long_enabled(self, state: bool):
     if state:
       def confirm_callback(result: DialogResult):
@@ -354,9 +360,7 @@ class DeveloperLayout(Widget):
           # driver engages via the stalk and drives off (nothing here auto-dismisses it), so a stale
           # "was safe when opened" check is not enough. See alpha_long_confirm_should_enable's
           # docstring for the standstill-vs-engaged rationale.
-          if alpha_long_confirm_should_enable(ui_state.sm["carState"].vEgo, ui_state.engaged,
-                                              ui_state.sm.alive["carState"],
-                                              ui_state.sm["deviceState"].started):
+          if alpha_long_confirm_should_enable(*self._car_state_now()):
             self._params.put_bool("AlphaLongitudinalEnabled", True)
             self._params.put_bool("OnroadCycleRequested", True)
             self._update_toggles()
@@ -383,9 +387,9 @@ class DeveloperLayout(Widget):
       # disable path; on refusal, snap the toggle visual back to the real param (the enable
       # direction's dialog-cancel branch does the same) so the UI never shows a state that wasn't
       # applied.
-      if alpha_long_toggle_should_disable(ui_state.sm["carState"].vEgo, ui_state.engaged,
-                                          ui_state.sm.alive["carState"],
-                                          ui_state.sm["deviceState"].started):
+      if alpha_long_toggle_should_disable(*self._car_state_now()):
         self._params.put_bool("AlphaLongitudinalEnabled", False)
         self._params.put_bool("OnroadCycleRequested", True)
+      else:
+        cloudlog.warning("developer: op-long disable refused -- not at a safe standstill")
       self._update_toggles()

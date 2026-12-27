@@ -95,7 +95,7 @@ class DeveloperLayoutMici(NavScroller):
 
     # Disable toggles that require not engaged
     for item in engaged_blocked_toggles:
-      item.set_enabled(lambda: not ui_state.engaged)
+      item.set_enabled(lambda: not ui_state.in_control)
 
     # Set initial state
     if ui_state.params.get_bool("ShowDebugInfo"):

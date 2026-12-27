@@ -348,7 +348,7 @@ class ExpButton(Widget):
           self._hint_until = now + _HINT_S
           return
         self._confirm_armed_until = 0.0
-        outcome = decide_confirm_outcome(ui_state.sm["carState"].vEgo, ui_state.engaged,
+        outcome = decide_confirm_outcome(ui_state.sm["carState"].vEgo, ui_state.in_control,
                                          ui_state.sm.alive["carState"])
         if outcome is ConfirmOutcome.ENABLE:
           # Same param pair developer.py::_on_alpha_long_enabled writes on confirm (minus the dialog
@@ -395,7 +395,7 @@ class ExpButton(Widget):
           # carry over BOTH the standstill AND the engaged gate (Fable F2/MEDIUM): OnroadCycleRequested
           # restarts the whole onroad stack regardless of direction, and doing that while stopped-but-
           # engaged would release op-long's brake hold out from under a driver at a light -> EV creep.
-          outcome = decide_disable_outcome(ui_state.sm["carState"].vEgo, ui_state.engaged,
+          outcome = decide_disable_outcome(ui_state.sm["carState"].vEgo, ui_state.in_control,
                                            ui_state.sm.alive["carState"])
           if outcome is DisableOutcome.DISABLE:
             # Mirror of developer.py::_on_alpha_long_enabled's else-branch (the Settings-toggle
