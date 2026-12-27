@@ -152,6 +152,12 @@ def log_bad_lead(what: str) -> None:
   cloudlog.error(f"radard: NaN or inf from the model in the {what} (logged once)")
 
 
+def model_lead_ok(lead: capnp._DynamicStructReader) -> bool:
+  """Every number that is used of this model lead is finite. A NaN would match the first radar track, whatever its lane, and stay in the filters."""
+  first = (v for k in ("x", "y", "v", "a", "xStd", "yStd", "vStd") for v in list(getattr(lead, k))[:1])
+  return math.isfinite(lead.prob) and all(math.isfinite(v) for v in first)
+
+
 class VisionLeadFilter:
   """radarless2pnw: Kalman-filters the vision-only lead's vLead/aLeadK, mirroring Track's own
   radar-track filtering, so a radarless car (CarParams.radarUnavailable -- e.g. the Ford Lightning)
@@ -177,11 +183,7 @@ class VisionLeadFilter:
 
   def update(self, v_lead: float) -> tuple[float, float, float]:
     kp = self._kalman_params
-    if not math.isfinite(v_lead):   # hold the last estimate: a NaN in the filter would stay there as long as the lead does
-      log_bad_lead("lead speed: the last estimate is held")
-      if self.kf is None:   # no estimate: get_RadarState_from_vision publishes no lead
-        return v_lead, 0.0, float(self.aLeadTau.x)
-    elif self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
+    if self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
       self.kf = KF1D([[v_lead], [0.0]], kp.A, kp.C, kp.K)
     else:
       self.kf.update(v_lead)
@@ -231,9 +233,7 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
     v_lead_out, a_lead_out, a_lead_tau_out = vision_filter.update(v_lead_raw)
   else:
     v_lead_out, a_lead_out, a_lead_tau_out = v_lead_raw, float(lead_msg.a[0]), 0.3
-  if not math.isfinite(lead_v_rel_pred):
-    lead_v_rel_pred = v_lead_out - v_ego   # agrees with the held speed
-  ret = {
+  return {
     "dRel": float(lead_msg.x[0] - RADAR_TO_CAMERA),
     "yRel": float(-lead_msg.y[0]),
     "vRel": float(lead_v_rel_pred),
@@ -247,12 +247,6 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
     "radar": False,
     "radarTrackId": -1,
   }
-  # No lead for this frame only: a made-up distance or speed could brake or speed up the car, and one NaN makes the MPC fail. The filters
-  # keep their state, so the lead is back with the first good frame.
-  if not all(math.isfinite(v) for v in ret.values()):
-    log_bad_lead("lead: no lead in such a frame")
-    return {"status": False}
-  return ret
 
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
@@ -387,25 +381,30 @@ class RadarD:
       model_v_ego = sm['modelV2'].velocity.x[0]
     else:
       model_v_ego = self.v_ego
+    if not math.isfinite(model_v_ego):
+      log_bad_lead("speed: the car's own speed is used")
+      model_v_ego = self.v_ego
     leads_v3 = sm['modelV2'].leadsV3
     if len(leads_v3) > 1:
+      leads = []
       for i in range(2):
-        # Asymmetric filter on lead prob to keep lead when uncertain
-        lead_prob = leads_v3[i].prob
-        if not math.isfinite(lead_prob):   # a NaN would stay in this filter: no lead for the rest of the drive, with a radar too
-          log_bad_lead("lead probability: the last one is held")
-          lead_prob = self.lead_prob_filters[i].x
-        if lead_prob > self.lead_prob_filters[i].x:
-          self.lead_prob_filters[i].x = lead_prob
+        prob_filter, vision_filter = self.lead_prob_filters[i], self.vision_lead_filters[i]
+        if model_lead_ok(leads_v3[i]):
+          # Asymmetric filter on lead prob to keep lead when uncertain
+          lead_prob = leads_v3[i].prob
+          if lead_prob > prob_filter.x:
+            prob_filter.x = lead_prob
+          else:
+            prob_filter.update(lead_prob)
+          lead_prob = prob_filter.x
         else:
-          self.lead_prob_filters[i].update(lead_prob)
-
-      self.radar_state.leadOne = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[0], model_v_ego,
-                                           self.lead_prob_filters[0].x, low_speed_override=True,
-                                           vision_filter=self.vision_lead_filters[0])
-      self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[1], model_v_ego,
-                                           self.lead_prob_filters[1].x, low_speed_override=False,
-                                           vision_filter=self.vision_lead_filters[1])
+          # No model lead in this frame, also no radar track matched to it. The filters keep their state, so it is back with the next good
+          # frame. One frame without a lead eases the braking by 0.2 m/s^2 at most; a held lead could be a car that is gone.
+          log_bad_lead(f"lead {i}: no model lead in such a frame")
+          lead_prob, vision_filter = 0.0, None
+        leads.append(get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[i], model_v_ego, lead_prob, low_speed_override=i == 0,
+                              vision_filter=vision_filter))
+      self.radar_state.leadOne, self.radar_state.leadTwo = leads
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
