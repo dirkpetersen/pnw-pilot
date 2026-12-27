@@ -2,6 +2,7 @@
 import math
 import numpy as np
 from collections import deque
+from functools import cache
 from typing import Any
 
 import capnp
@@ -141,6 +142,11 @@ class Track:
     return ret
 
 
+@cache   # one line for each `what`, not one per frame
+def log_bad_lead(what: str) -> None:
+  cloudlog.error(f"radard: NaN or inf from the model in the {what} (logged once)")
+
+
 class VisionLeadFilter:
   """radarless2pnw: Kalman-filters the vision-only lead's vLead/aLeadK, mirroring Track's own
   radar-track filtering, so a radarless car (CarParams.radarUnavailable -- e.g. the Ford Lightning)
@@ -160,7 +166,6 @@ class VisionLeadFilter:
     self._kalman_params = kalman_params
     self.kf: KF1D | None = None
     self.aLeadTau = FirstOrderFilter(_LEAD_ACCEL_TAU, 0.45, DT_MDL)
-    self._bad_logged = False
 
   def reset(self) -> None:
     self.kf = None
@@ -168,10 +173,8 @@ class VisionLeadFilter:
   def update(self, v_lead: float) -> tuple[float, float, float]:
     kp = self._kalman_params
     if not math.isfinite(v_lead):   # hold the last estimate: a NaN in the filter would stay there as long as the lead does
-      if not self._bad_logged:
-        self._bad_logged = True
-        cloudlog.error(f"radarless2pnw: the model's lead speed is {v_lead}, the last estimate is held (logged once)")
-      if self.kf is None:
+      log_bad_lead("lead speed: the last estimate is held")
+      if self.kf is None:   # no estimate: get_RadarState_from_vision publishes no lead
         return v_lead, 0.0, float(self.aLeadTau.x)
     elif self.kf is None or abs(v_lead - self.kf.x[SPEED][0]) > self._SWAP_JUMP_MS:
       self.kf = KF1D([[v_lead], [0.0]], kp.A, kp.C, kp.K)
@@ -223,7 +226,9 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
     v_lead_out, a_lead_out, a_lead_tau_out = vision_filter.update(v_lead_raw)
   else:
     v_lead_out, a_lead_out, a_lead_tau_out = v_lead_raw, float(lead_msg.a[0]), 0.3
-  return {
+  if not math.isfinite(lead_v_rel_pred):
+    lead_v_rel_pred = v_lead_out - v_ego   # agrees with the held speed
+  ret = {
     "dRel": float(lead_msg.x[0] - RADAR_TO_CAMERA),
     "yRel": float(-lead_msg.y[0]),
     "vRel": float(lead_v_rel_pred),
@@ -236,6 +241,12 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
     "radar": False,
     "radarTrackId": -1,
   }
+  # No lead for this frame only: a made-up distance or speed could brake or speed up the car, and one NaN makes the MPC fail. The filters
+  # keep their state, so the lead is back with the first good frame.
+  if not all(math.isfinite(v) for v in ret.values()):
+    log_bad_lead("lead: no lead in such a frame")
+    return {"present": False}
+  return ret
 
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
@@ -371,6 +382,9 @@ class RadarD:
       for i in range(2):
         # Asymmetric filter on lead prob to keep lead when uncertain
         lead_prob = leads_v3[i].prob
+        if not math.isfinite(lead_prob):   # a NaN would stay in this filter: no lead for the rest of the drive, with a radar too
+          log_bad_lead("lead probability: the last one is held")
+          lead_prob = self.lead_prob_filters[i].x
         if lead_prob > self.lead_prob_filters[i].x:
           self.lead_prob_filters[i].x = lead_prob
         else:
