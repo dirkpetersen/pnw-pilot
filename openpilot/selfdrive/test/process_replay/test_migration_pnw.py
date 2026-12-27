@@ -3,6 +3,8 @@
 The messages below are the bytes that the schema of 3devpnw f9568c81b (opendbc 87cd781b) writes, packed; the values are made up.
 Checked by hand on a real drive too: every message of an rlog reads, and the moved fields are equal to the old schema's.
 """
+import pytest
+
 from openpilot.cereal import log, messaging
 from openpilot.selfdrive.test.process_replay import migration as M
 
@@ -84,10 +86,11 @@ def test_an_unknown_writer_is_not_guessed(capsys):
     assert "NOT migrated" in capsys.readouterr().err
 
 
-def test_old_safety_models():
+@pytest.mark.parametrize("panda_states", [False, True])   # True: migrate_pandaStates replaces the same messages
+def test_old_safety_models(panda_states):
   lr = [_msg(OLD_CAR_PARAMS), _msg(OLD_PANDA_STATES)]
   assert str(lr[0].carParams.safetyConfigs[0].safetyModel) == "volvo", "upstream has another model at our old ordinal now"
-  out = {m.which(): m for m in M.migrate_all(lr)}
+  out = {m.which(): m for m in M.migrate_all(lr, panda_states=panda_states)}
   assert [str(s.safetyModel) for s in out["carParams"].carParams.safetyConfigs] == ["teslaLegacy", "noOutput"]
   assert [str(p.safetyModel) for p in out["pandaStates"].pandaStates] == ["teslaLegacy", "elm327"]
 

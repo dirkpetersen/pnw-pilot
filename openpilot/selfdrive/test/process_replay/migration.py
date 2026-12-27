@@ -55,7 +55,6 @@ def migrate_all(lr: LogIterable, manager_states: bool = False, panda_states: boo
     migrate_pnwOnroadEvents,  # capnpfork2pnw: always on -- an unmigrated old log names the wrong events
     migrate_pnwCarState,  # port0113
     migrate_pnwSelfdriveState,  # port0113
-    migrate_pnwPandaSafetyModel,  # port0113
     migrate_driverMonitoringState,
     migrate_longitudinalPlan,
   ]
@@ -66,7 +65,8 @@ def migrate_all(lr: LogIterable, manager_states: bool = False, panda_states: boo
   if camera_states:
     migrations.append(migrate_cameraStates)
 
-  return migrate(lr, migrations)
+  # port0113: a pass of its own, because migrate_pandaStates replaces the same messages and the last replacement wins
+  return migrate(migrate(lr, [migrate_pnwPandaSafetyModel]), migrations)
 
 
 def migrate(lr: LogIterable, migration_funcs: list[MigrationFunc]):
