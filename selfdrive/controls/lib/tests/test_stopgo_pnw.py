@@ -332,7 +332,6 @@ class _SM(dict):
   def __init__(self, *a, alive=True, valid=True, **k):
     super().__init__(*a, **k)
     self.alive = {"radarState": alive, "carStatePnw": False}   # autostart2pnw: no Ford object here
-    self.seen = {"customReserved6": False}
     self.valid = {"radarState": valid, "modelV2": valid}
 
 

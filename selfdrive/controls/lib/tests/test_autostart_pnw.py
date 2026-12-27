@@ -101,7 +101,8 @@ def test_fords_object_alone_starts():
   ("it only came by", off(secs=3.)), ("it stood too short", [10.] * 10 + off()), ("it stood too far away", [au.FORD_NEAR_M + .1] * 60 + off(14.1)),
   ("another object", STOOD + [12.2] * 15),
   ("one step of the value", STOOD + [11.5] * 60), ("0.9 m", STOOD + off(secs=.6) + [10.9] * 60), ("it was lost", STOOD + [FAR] * 8 + off()),
-  ("a slow way to a new place is no departure", STOOD + [10. + .25 * i * DT for i in range(80)]), ("none", [FAR] * 100)])
+  ("a slow way to a new place is no departure", STOOD + [10. + .25 * i * DT for i in range(80)]), ("none", [FAR] * 100),
+  ("it is lost while it stands: no value is not 'the car left'", STOOD + [FAR] * 100), ("and back after a hole", STOOD + [FAR] * 4 + [11.5] * 60)])
 def test_ford_no_start(name, seq):
   t, a = ford(seq)
   assert t is None and a.n == 0, name
@@ -125,70 +126,66 @@ def test_a_ford_start_ends_when_the_object_stops_or_comes_back_and_not_when_it_i
     assert step(a, ford=12.25, v_ego=1.2) == sg.ACCEL_CAP
 
 
-def test_a_car_that_only_ford_sees_stops_the_path_start():
-  a = au.AutoStart()
-  for i in range(200):
-    step(a, ford=8., active=True) if i == 0 else a.ford.update(8., 0., DT)
-    assert a.event(DT, 0., False, True, RED if i < 60 else GREEN, NO, None) is None
-
-
-RED, GREEN = 6., 50.
-
-
 def paths(seq, a=None, **o):
-  """seq: (seconds, small end, Impala's end or None). -> (s of the first greenPath, the AutoStart). The models say "stop" all the time."""
+  """seq: (seconds, end of the path). -> (s of the first greenPath, the AutoStart). The model says "stop" all the time."""
   a, first, n = a or au.AutoStart(), None, 0
   k = dict(v_ego=0., gas=False, lead=NO) | o
-  for secs, x, big in seq:
+  for secs, x in seq:
     for _ in range(round(secs / DT)):
       n += 1
-      if a.event(DT, k["v_ego"], k["gas"], True, x, k["lead"], big) == "greenPath" and first is None:
+      if a.event(DT, k["v_ego"], k["gas"], True, x, k["lead"]) == "greenPath" and first is None:
         first = n * DT
   return first, a
 
 
-def test_green_path_starts_half_a_second_after_the_path_opens():
-  t, a = paths([(3., RED, RED), (3., GREEN, GREEN)])
+@pytest.mark.parametrize("red", [2., 19.])   # 08:01: 12 to 19 m before the green
+def test_green_path_starts_half_a_second_after_the_path_opens(red):
+  t, a = paths([(3., red), (3., 56.)])
   assert t == pytest.approx(3. + au.PATH_GO_S, abs=.06)
   assert step(a, "greenPath") == au.GO_ACCEL and step(a) == au.GO_ACCEL and step(a, brake=True) is None and a.end == "brake"
   assert step(a, "greenPath") is None and a.why == "used"
-  assert step(au.AutoStart(), "greenPath", gas=True) is None
 
 
 @pytest.mark.parametrize("name,seq,o", [
-  ("it never ended near", [(9., GREEN, GREEN)], {}), ("20 m is no hold", [(3., 20., 20.), (9., GREEN, GREEN)], {}),
-  ("0.0 is no data", [(3., 0., None), (9., GREEN, None)], {}), ("29 m is not open", [(3., RED, RED), (9., 29., 29.)], {}),
-  ("flicker", [(3., RED, RED)] + [(.4, GREEN, GREEN), (.05, RED, RED)] * 20, {}), ("no number", [(3., RED, None), (9., math.nan, None)], {}),
-  ("a lead", [(3., RED, RED), (9., GREEN, GREEN)], dict(lead=lead(d=6., vl=0.))), ("it moves", [(3., RED, RED), (9., GREEN, GREEN)], dict(v_ego=.2))])
+  ("it never ended near", [(9., 56.)], {}), ("21 m is no hold", [(3., 21.), (9., 56.)], {}), ("near for 0.9 s only", [(3., 25.), (.9, 5.), (9., 56.)], {}),
+  ("0.0 is no data", [(3., 0.), (9., 56.)], {}), ("29 m is not open", [(3., 5.), (9., 29.)], {}),
+  ("flicker", [(3., 5.)] + [(.4, 56.), (.05, 5.)] * 20, {}), ("no number", [(3., 5.), (9., math.nan)], {}),
+  ("a lead", [(3., 5.), (9., 56.)], dict(lead=lead(d=6., vl=0.))), ("it moves", [(3., 5.), (9., 56.)], dict(v_ego=.2))])
 def test_green_path_no_start(name, seq, o):
   assert paths(seq, **o)[0] is None, name
 
 
 def test_green_path_after_a_lead_was_gone_for_a_second_and_after_two_seconds_of_standing():
-  _, a = paths([(3., RED, RED)], lead=lead(d=6., vl=0.))
-  assert paths([(3., GREEN, GREEN)], a)[0] == pytest.approx(1., abs=.06)
-  assert paths([(.2, RED, RED), (3., GREEN, GREEN)])[0] == pytest.approx(2., abs=.06)
+  _, a = paths([(3., 5.)], lead=lead(d=6., vl=0.))
+  assert paths([(3., 56.)], a)[0] == pytest.approx(1., abs=.06)
+  assert paths([(1., 5.), (3., 56.)])[0] == pytest.approx(2., abs=.06)
 
 
 def test_a_path_that_opened_while_openpilot_was_off_starts_nothing():
-  _, a = paths([(3., RED, RED), (1., GREEN, GREEN)])
+  _, a = paths([(3., 5.), (1., 56.)])
   step(a, active=False)
-  assert paths([(3., GREEN, GREEN)], a)[0] is None
+  assert paths([(3., 56.)], a)[0] is None
 
 
-def test_green_path_without_impala_and_with_a_short_loss(monkeypatch):
-  assert paths([(3., RED, None), (3., GREEN, None)])[0] == pytest.approx(3.5, abs=.06), "the small model alone"
-  monkeypatch.setattr(au, "PATH_RULE", "big")
-  assert paths([(3., RED, RED), (9., GREEN, RED)])[0] is None, "16:11:05: only the small one opens"
-  assert paths([(3., RED, RED), (1., GREEN, RED), (au.BIG_GONE_S - .1, GREEN, None), (3., GREEN, RED)])[0] is None, "a loss is not a yes"
-  assert paths([(3., RED, RED), (9., GREEN, None)])[0] == pytest.approx(3. + au.BIG_GONE_S, abs=.06)
+def test_each_stop_needs_its_own_near_path():
+  _, a = paths([(3., 5.)])
+  paths([(1., 25.)], a, v_ego=2.)
+  assert paths([(9., 56.)], a)[0] is None
 
 
-@pytest.mark.parametrize("small,big,either,both,big_rule", [
-  (True, False, True, False, False), (False, True, True, False, True), (True, True, True, True, True), (False, False, False, False, False),
-  (True, None, True, True, True), (False, None, False, False, False)])
-def test_which_model_decides(small, big, either, both, big_rule):
-  assert tuple(au.path_go(small, big, r) for r in ("either", "both", "big")) == (either, both, big_rule)
+def test_a_car_that_only_ford_sees_stops_the_path_start():
+  _, a = paths([(3., 5.)])
+  step(a, ford=au.FORD_NEAR_M)
+  assert paths([(3., 56.)], a)[0] is None
+
+
+@pytest.mark.parametrize("path,ends", [("green", True), ("greenPath", True), ("lead", False)])
+def test_the_start_ends_when_the_path_is_shut_again_also_while_it_rolls(path, ends):
+  for x, secs, end in ((9., .3, True), (0., .3, True), (9., .25, False), (11., 1., False)):
+    _, a = paths([(3., 5.), (1., 56.)])
+    assert step(a, path) == au.GO_ACCEL
+    paths([(secs, x)], a, v_ego=.8)
+    assert (step(a, v_ego=.8) is None) is (end and ends) and a.end == ("pathShut" if end and ends else "")
 
 
 # ---------------------------------------------------------------- planner wiring
@@ -225,18 +222,11 @@ def test_the_planner_starts_behind_fords_object(lp, monkeypatch, tmp_path):  # n
   assert any(_run(p, leaves(16.), stop=False, x=60.)) and p.autostart.last == "lead", "the alert's path needs no Ford object"
 
 
-def test_the_planner_takes_only_a_fresh_answer_of_impala(lp, monkeypatch, tmp_path):  # noqa: F811
-  p, got = _planner(lp, monkeypatch, tmp_path), []
-  p.autostart.event = lambda *a: got.append(a[-1])
-  for number, end, seen, valid in ((100, 50., True, True), (100 - au.BIG_MAX_AGE, 50., True, True), (99 - au.BIG_MAX_AGE, 50., True, True),
-                                   (101, 50., True, True),
-                                   (100, math.nan, True, True), (100, 50., False, True), (100, 50., True, False)):
-    s = _sm(NO)
-    s["modelV2"] = SimpleNamespace(frameId=100, action=SimpleNamespace(shouldStop=True), position=SimpleNamespace(x=[0., 5.]))
-    s["customReserved6"] = SimpleNamespace(pathFrameId=number, pathEnd=end)
-    s.alive["modelV2"], s.seen["customReserved6"], s.valid["customReserved6"] = True, seen, valid
-    p._autostart_step(s, 0., True, False, 0., 1., False)
-  assert got == [50., 50., None, None, None, None, None]
+def test_the_planner_starts_on_the_path_while_the_model_says_stop(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  assert not any(_run(p, STANDS, ford=lambda d: math.nan))
+  assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56.)) and p.autostart.last == "greenPath"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"1", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])

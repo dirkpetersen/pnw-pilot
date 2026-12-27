@@ -20,7 +20,7 @@ from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller imp
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
-from openpilot.selfdrive.controls.lib.autostart_pnw import BIG_MAX_AGE, AutoStart, go_plan  # autostart2pnw
+from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -248,12 +248,7 @@ class LongitudinalPlanner:
       event = None
       if not stale:
         end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
-        big_x = None
-        if sm.seen['customReserved6'] and sm.valid['customReserved6']:   # else JetlinkDrive is off
-          big = sm['customReserved6']
-          if 0 <= model.frameId - big.pathFrameId <= BIG_MAX_AGE and math.isfinite(big.pathEnd):   # an old message has an old number too
-            big_x = big.pathEnd
-        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead, big_x)
+        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
       ford = sm['carStatePnw'].fordLeadDist if sm.alive['carStatePnw'] and sm.valid['carStatePnw'] else math.nan
       return self.autostart.step(active and self._auto_start_on(), stale, v_ego, event, ford, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)

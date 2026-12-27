@@ -1243,9 +1243,6 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   conf = {plan: (1 - 1 / (1 + math.exp(-plan))) ** 2 for plan in (SMALL, BIG)}
   assert any(s.big for _, s in said) and {round(s.confidence, 5) for _, s in said if s.big} == {round(conf[BIG], 5)}
   waits = [s.confidence for _, s in said if not s.big]   # its own value also then, or not known
-  # autostart2pnw: the end of the big model's path, with its frame. Never of another frame: the planner checks the age
-  ends = [(s.pathEnd, s.frameId - s.pathFrameId) for _, s in said]
-  assert math.isnan(ends[0][0]) and {round(x, 3) for x, _ in ends if not math.isnan(x)} == {BIG} and min(a for x, a in ends if not math.isnan(x)) >= 0
   assert math.isnan(waits[0]) and {round(x, 5) for x in waits if not math.isnan(x)} == {round(conf[BIG], 5)}
   assert {round(model_confidence(m.meta.disengagePredictions), 5) for _, m, _ in models} == {round(conf[SMALL], 5)}
 
@@ -3980,18 +3977,15 @@ def test_jetlink_shadowd_sends_each_answer_only_for_the_choice(monkeypatch, tmp_
     shadowd.serve(shadowd.Shadow(Client(), SPEC, J.adapter().model_face()), bus, bus)
   assert [m.frameId for m in bus.sent] == list(range(1, 41, 1 if on else 4))
   assert [m.frameId for m in bus.sent if len(m.bigX)] == list(range(1, 41, 4)) and all(m.bigAcceleration > 0 for m in bus.sent)
-  assert {round(m.bigPathEnd, 3) for m in bus.sent} == {BIG}, "autostart2pnw: in every answer"
   assert "the big model runs" in J.READY.read_text()
 
 
 def test_who_reads_the_source():
-  """jlball2pnw: the ball, and plannerd for Set Speed Assist; autostart2pnw: the planner reads only the end
-  of the path, at a stop. A new reader in a control process needs its own thought."""
+  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought."""
   found = subprocess.run(["git", "grep", "-lE", r"customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR, capture_output=True, text=True, check=True)
   assert {f for f in found.stdout.split() if "/tests/" not in f} == {
     "cereal/services.py", "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
-    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
-    "selfdrive/controls/lib/longitudinal_planner.py"}
+    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py"}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():

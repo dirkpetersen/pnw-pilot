@@ -34,9 +34,6 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
   frameId @0 :UInt32;               # modelV2.frameId of that frame
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
   confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
-  # autostart2pnw: for a start at a green light, also when big is false. Only good if pathFrameId is close to modelV2.frameId
-  pathEnd @3 :Float32 = nan;        # m, the end of the big model's path in the newest answer. NaN: no answer, or a bad one
-  pathFrameId @4 :UInt32;           # the frame of that answer
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
@@ -254,7 +251,6 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame (customReserved16), modeld counts the answer's age from it
   bigConfidence @20 :Float32 = nan;  # jlball2pnw: the confidence ball's value from the big model's own meta, 0 to 1. NaN: not known
   bigAccelerationRaw @21 :Float32 = nan;  # jlswitch2pnw: bigAcceleration before the smoothing over 0.3 s, what bigShouldStop is made from. NaN: not known
-  bigPathEnd @22 :Float32 = nan;    # autostart2pnw: m, the last bigX, in every answer. NaN: no answer
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on

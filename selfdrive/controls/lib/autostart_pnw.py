@@ -2,7 +2,7 @@
 
 A GO replaces the model's stop for some seconds, so that a flicker of the model does not keep the truck standing. The MPC stays the ceiling. It starts by
   green / lead: the detector of the green light alert (GreenLightDetector) fires, also when the ding itself is held back by its cooldown;
-  greenPath:    no lead, and the end of the model's path jumps from near to far. The models say "stop" for seconds longer, so the alert comes too late;
+  greenPath:    the end of the model's path (modelV2, always the small model) opens from near to far, no lead: the model's stop may stay on for seconds;
   ford:         Ford's own lead object (0x3D7) stood near us and drives off. The comma's camera is no condition here, only the ceiling through the MPC.
 Pure logic, no I/O except cloudlog.event at the start and end of a GO.
 """
@@ -27,31 +27,9 @@ FORD_JUMP = 2.0        # m from one value to the next: another object
 FORD_GAP_S = 0.3       # s: a shorter hole in the messages is the same object
 FORD_STOP_S = 1.0      # s: after the start: it moved less than FORD_GROW in this time, so it stopped
 FORD_BACK = 1.0        # m: after the start: it came back by this much
-PATH_HOLD_M = 12.0     # m: greenPath: the path ended nearer than this in this stop ...
-PATH_GO_M = 30.0       # m: ... and now ends further away than this ...
-PATH_GO_S = 0.5        # s: ... for this long without a break
-PATH_RULE = "big"      # which model must see it: "either", "both", or "big": Impala alone when it is there, else the small one
-BIG_MAX_AGE = 3        # frames: an older answer of Impala is none
-BIG_GONE_S = 2.0       # s: Impala counts as not there only after this, so a short loss does not hand the choice to the small model
-
-
-def path_go(small: bool, big: bool | None, rule: str) -> bool:
-  """small, big: this model's path has opened. big None = Impala is not there: the small model decides."""
-  return small if big is None else small or big if rule == "either" else small and big if rule == "both" else big
-
-
-class PathEnd:
-  """The end of one model's path in this stop."""
-  def __init__(self):
-    self.x: float | None = None
-    self.held = False
-    self.go_s = 0.0
-
-  def update(self, x: float | None, dt: float) -> bool:
-    self.x = x if x is not None and math.isfinite(x) else None
-    self.held |= self.x is not None and 0. < self.x < PATH_HOLD_M   # 0.0 = no data
-    self.go_s = self.go_s + dt if self.held and self.x is not None and self.x > PATH_GO_M else 0.0
-    return self.go_s >= PATH_GO_S - 1e-6
+PATH_HOLD_M, PATH_HOLD_S = 20.0, 1.0   # m, s: greenPath: the path ended nearer than this for this long (added up) in this stop ...
+PATH_GO_M, PATH_GO_S = 30.0, 0.5       # m, s: ... and now ends at least this far away without a break
+PATH_SHUT_M, PATH_SHUT_S = 10.0, 0.3   # m, s: after a green / greenPath start: it ends nearer than this: the way is closed again
 
 
 class FordLead:
@@ -113,37 +91,34 @@ class AutoStart:
     self.why = ""                   # why there is no GO now
     self.ford = FordLead()
     self._ford_n = 0                # the object that a `ford` GO started behind
-    self._big_gone_s = math.inf
-    self._new_paths()
+    self.path_x = math.nan          # m, the end of the model's path
+    self.held_s = self.open_s = self.shut_s = 0.0
 
-  def _new_paths(self):
-    self.small, self.big = PathEnd(), PathEnd()
-
-  def event(self, dt, v_ego, gas, model_stop, end_x, lead, big_x: float | None = None) -> str | None:
-    """end_x, big_x: m, the end of the path of the small model and of Impala. big_x None = no fresh answer."""
+  def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
     has = bool(lead.status)
     fired = self.detector.state == GL_FIRED
     ev = self.detector.update(dt, v_ego, gas, model_stop, end_x, has, lead.dRel if has else 0., lead.vLead if has else 0.)
     if ev is None and not fired and self.detector.state == GL_FIRED:   # a "lead" whose ding is held back by the cooldown
       ev = GL_EV_LEAD
+    self.path_x = x = end_x if end_x > 0. else math.nan   # 0.0 = no data
+    self.shut_s = 0.0 if x >= PATH_SHUT_M else self.shut_s + dt   # also while the truck rolls. No data = shut
     if self.detector._stopped_s == 0.:   # it moves
-      self._new_paths()
-    self._big_gone_s = 0. if big_x is not None else self._big_gone_s + dt
-    small, big = self.small.update(end_x, dt), self.big.update(big_x, dt)
-    opened = path_go(small, None if self._big_gone_s >= BIG_GONE_S else big, PATH_RULE)
+      self.held_s = self.open_s = 0.0
+    self.held_s += dt if x < PATH_HOLD_M else 0.0
+    self.open_s = self.open_s + dt if x >= PATH_GO_M and self.held_s >= PATH_HOLD_S - 1e-6 else 0.0
     if ev in (GL_EV_GREEN, GL_EV_LEAD):
       return ev
     settled = self.detector._stopped_s >= GL_MIN_STOP_S and self.detector._lead_absent_s >= GL_NO_LEAD_S
     behind_ford = self.ford.last <= FORD_NEAR_M   # Ford sees a car that the comma's camera does not: not a free path
-    return "greenPath" if opened and settled and not behind_ford else None
+    return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled and not behind_ford else None
 
   def step(self, active, stale, v_ego, event, ford, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
     """ford: m, Ford's object, NaN = none. -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not active or gas or v_ego > REARM_V:
       self.used = False
-      self._new_paths()   # a path that opened before openpilot was on starts nothing
+      self.held_s = self.open_s = 0.0   # a path that opened before openpilot was on starts nothing
     if stale:
-      self.small.go_s = self.big.go_s = 0.0
+      self.open_s = 0.0
     if self.path is None and v_ego >= START_V:
       self.ford._new()   # driving: the next stop needs its own standing object
     leaves = self.ford.update(ford, v_ego, dt)
@@ -151,7 +126,8 @@ class AutoStart:
              "released" if not v_ego < RELEASE_V else "mpc" if stop_mpc or not a_mpc >= 0. else "modelBrakes" if not a_model >= MODEL_BRAKE_A else "")
     if self.path is not None:
       self.t += dt
-      end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else "")
+      end = block or ("time" if self.t >= GO_MAX_S else self.ford.ended(self._ford_n) if self.path == "ford" else
+                      "pathShut" if self.path in (GL_EV_GREEN, "greenPath") and self.shut_s >= PATH_SHUT_S - 1e-6 else "")
       if end:
         self.stop(end, v_ego)
     else:
@@ -161,7 +137,7 @@ class AutoStart:
       if path and not self.why:
         self.path, self.last, self.t, self.used, self.n, self.end = path, path, 0., True, self.n + 1, ""
         self._ford_n = self.ford.n
-        cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, small=self.small.x, big=self.big.x,
+        cloudlog.event("auto_start", on=True, path=path, ford=self.ford.dist, x=round(self.path_x, 1),
                        a_mpc=round(float(a_mpc), 2), a_model=round(float(a_model), 2))
     if self.path is None:
       return None
@@ -175,7 +151,7 @@ class AutoStart:
   def status(self) -> dict:
     return {"go": self.path, "last": self.last, "n": self.n, "end": self.end, "why": self.why,
             "ford": None if self.ford.dist is None else round(self.ford.dist, 1),
-            "small": None if self.small.x is None else round(self.small.x, 1), "big": None if self.big.x is None else round(self.big.x, 1)}
+            "pathX": None if math.isnan(self.path_x) else round(self.path_x, 1)}
 
 
 def go_plan(floor: float, a_e2e: float, a_mpc: float, stop_mpc: bool):
