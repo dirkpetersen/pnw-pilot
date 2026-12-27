@@ -20,16 +20,17 @@ class Feed:
     self.sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
     self.t = 1.0
 
-  def tick(self, rd, v_rel=0.0, bad=None, next_lane=False, v_ego=20.0, model_v=20.0, near=False, **errors):
+  def tick(self, rd, v_rel=0.0, bad=None, next_lane=False, v_ego=20.0, model_v=20.0, near=False,
+           missing=(), cs_valid=True, n_leads=2, bad_slots=(0, 1), **errors):
     model = messaging.new_message('modelV2', valid=True)
     model.modelV2.velocity.x = [model_v] * 33
-    for ld in model.modelV2.init('leadsV3', 2):
+    for i, ld in enumerate(model.modelV2.init('leadsV3', n_leads)):
       ld.prob = 0.9
       ld.x, ld.y, ld.v, ld.a = [30.0] * 6, [0.0] * 6, [20.0] * 6, [0.0] * 6
       ld.xStd, ld.yStd, ld.vStd = [1.0] * 6, [1.0] * 6, [1.0] * 6
-      for k, v in (bad or {}).items():
+      for k, v in (bad or {}).items() if i in bad_slots else ():
         setattr(ld, k, v if k == "prob" else [] if v is None else [v] * 6)
-    cs = messaging.new_message('carState', valid=True)
+    cs = messaging.new_message('carState', valid=cs_valid)
     cs.carState.vEgo = v_ego
     lt = messaging.new_message('radarTracks')
     pts = lt.radarTracks.init('points', 1 + next_lane)
@@ -42,7 +43,8 @@ class Feed:
     for k, v in errors.items():
       setattr(lt.radarTracks.errors, k, v)
     lt.valid = not any(lt.radarTracks.errors.to_dict().values())   # card.py, verbatim
-    self.sm.update_msgs(self.t, [model.as_reader(), cs.as_reader(), lt.as_reader()])
+    msgs = {'modelV2': model, 'carState': cs, 'radarTracks': lt}
+    self.sm.update_msgs(self.t, [m.as_reader() for s, m in msgs.items() if s not in missing])
     self.t += DT_MDL
     rd.update(self.sm, self.sm['radarTracks'])
     return rd.radar_state.leadOne
@@ -238,8 +240,9 @@ def test_a_bad_speed_of_the_car_does_not_stay_in_the_leads(rd, said, radar, bad)
 
 @pytest.mark.parametrize("bad", BAD)
 @pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
-def test_a_bad_speed_of_the_car_at_the_start_gives_no_lead(rd, said, radar, bad):
-  feed, kw = Feed(), {} if radar else {"radarFault": True}
+@pytest.mark.parametrize("delay", [0.0, 0.1])   # 0.1: radard uses the speed of 2 frames ago
+def test_a_bad_speed_of_the_car_at_the_start_gives_no_lead(said, delay, radar, bad):
+  rd, feed, kw = RadarD(delay), Feed(), {} if radar else {"radarFault": True}
   for _ in range(2):
     lead = feed.tick(rd, v_ego=bad, near=True, **kw)   # near: at 0 m/s the low speed rule would take this point
     assert not lead.present and rd.tracks == {} and not rd.radar_state_valid
@@ -258,3 +261,45 @@ def test_a_lead_that_went_away_during_a_long_bad_streak_does_not_come_back(rd, s
   assert (rd.vision_lead_filters[0].kf is not None) == comes_back
   assert feed.tick(rd, bad={"prob": 0.0}, radarFault=True).present == comes_back   # the filter lets a good lead fade, as before
   assert feed.tick(rd, radarFault=True).present
+
+
+@pytest.mark.parametrize("first", [{}, {"v_ego": float("nan")}, {"v_ego": 0.0, "cs_valid": False}], ids=["good", "nan", "zero, not valid"])
+@pytest.mark.parametrize("missing", [(), ("carState",), ("modelV2",), ("radarTracks",), ("carState", "modelV2"), ("carState", "radarTracks"),
+                                     ("modelV2", "radarTracks")], ids=lambda m: "+".join(m) + " late")
+@pytest.mark.parametrize("radar", [True, False], ids=["radar", "vision"])
+@pytest.mark.parametrize("delay", [0.0, 0.1])
+def test_no_start_order_makes_a_stopped_car(said, delay, radar, missing, first):
+  """The car and the lead drive 7 m/s, so the 8 m/s jump rule of the vision filter does not repair a start from 0. All that comes first is
+  without a lead or with the right one, and radarState is not valid before all three services are there."""
+  rd, feed = RadarD(delay), Feed()
+  v = {"v_ego": 7.0} | ({} if radar else {"radarFault": True})
+  for kw, n in ((v | first | {"missing": missing}, 3 if missing else 0), (v | first, 3), (v, 20)):
+    for _ in range(n):
+      lead = feed.tick(rd, **kw)
+      assert finite(lead) and all(t.vLead == pytest.approx(7.0) for t in rd.tracks.values())
+      assert not lead.present or (lead.vLeadK == pytest.approx(7.0, abs=1e-3) and lead.aLeadK == pytest.approx(0.0, abs=1e-3))
+      assert kw == v or not rd.radar_state_valid
+  assert lead.present and lead.radar == radar and rd.radar_state_valid
+
+
+@pytest.mark.parametrize("bad", [{"x": None}, {"v": float("nan")}, {"prob": float("inf")}], ids=["empty", "nan", "prob"])
+@pytest.mark.parametrize("slots", [(0,), (1,), (0, 1)])
+@pytest.mark.parametrize("kw", [{}, {"radarFault": True}], ids=["radar", "vision"])
+def test_a_long_bad_streak_makes_radarstate_invalid(rd, said, kw, slots, bad):
+  feed = Feed()
+  run(rd, feed, 5, **kw)
+  for _ in range(2):   # the second time is logged too
+    said.clear()
+    for n in range(1, 2 * radard.BAD_LEAD_RESET_N):
+      feed.tick(rd, bad=bad, bad_slots=slots, **kw)
+      assert rd.radar_state_valid == (n < radard.BAD_LEAD_RESET_N), "a short glitch does not disturb the driver"
+    assert len([m for m in said if "radarState is invalid" in m]) == len(slots)
+    assert feed.tick(rd, **kw).present and rd.radar_state_valid
+
+
+@pytest.mark.parametrize("n_leads", [0, 1])
+def test_a_short_lead_list_is_no_bad_lead(rd, said, n_leads):
+  feed = Feed()
+  run(rd, feed, 5)
+  run(rd, feed, 2 * radard.BAD_LEAD_RESET_N, n_leads=n_leads)
+  assert rd.radar_state_valid and said == []
