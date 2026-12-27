@@ -68,7 +68,7 @@ def _engaged_confirmation_click(callback: Callable, action_text: str, icon: rl.T
     def confirm_callback():
       # Check engaged again in case it changed while the dialog was open
       # TODO: if true, we stay on the dialog if not exit_on_confirm until normal onroad timeout
-      if not ui_state.in_control:
+      if ui_state.may_restart(action_text):
         callback()
 
     gui_app.push_widget(BigConfirmationDialog(f"slide to\n{action_text.lower()}", icon, confirm_callback, exit_on_confirm=exit_on_confirm, red=red))

@@ -188,3 +188,94 @@ def test_the_lock_needs_no_ignition_and_ends_after_a_dead_selfdrived(monkeypatch
 
 def test_the_lock_lasts_as_long_as_the_red_alert():
   assert U.LAST_STATE_COUNTS == A.SELFDRIVE_STATE_TIMEOUT + A.SELFDRIVE_UNRESPONSIVE_TIMEOUT
+
+
+@pytest.fixture(params=[False, True], ids=["free", "steers"])
+def steers(request, monkeypatch):
+  """the real lock and the real log line; the params, dialogs and reboots of every page in `done`"""
+  import openpilot.common.hardware as H
+  done, logged, dialogs = [], [], []
+  sm = ui_sm()
+  sm.recv_time["selfdriveState"] = time.monotonic()
+  monkeypatch.setattr(U.ui_state, "sm", sm)
+  monkeypatch.setattr(U.ui_state, "params", SimpleNamespace(put_bool=lambda k, v, **kw: done.append(k), remove=lambda k: None, get=lambda k: None))
+  monkeypatch.setattr(U.cloudlog, "warning", logged.append)
+  monkeypatch.setattr(type(H.HARDWARE), "reboot", lambda *a, **kw: done.append("reboot"))
+  monkeypatch.setattr(U.gui_app, "push_widget", dialogs.append)
+  monkeypatch.setattr(U.gui_app, "texture", lambda *a, **kw: None)
+
+  def check(what):
+    assert (done, len(logged)) == (([], 1) if request.param else ([what], 0))
+  # openpilot begins to steer after the page or its dialog opened
+  return SimpleNamespace(begin=lambda: setattr(sm["selfdriveState"], "enabled", request.param), check=check, dialogs=dialogs, params=U.ui_state.params)
+
+
+@pytest.mark.parametrize("page, prompt, key", [("device", "_reboot_prompt", "DoReboot"), ("device", "_power_off_prompt", "DoShutdown"),
+                                               ("device", "_reset_calibration_prompt", "OnroadCycleRequested"), ("software", "_on_uninstall", "DoUninstall")])
+def test_a_confirm_is_refused_with_a_log_line(steers, monkeypatch, page, prompt, key):
+  from openpilot.selfdrive.ui.layouts.settings import device, software
+  from openpilot.system.ui.widgets import DialogResult
+  module = {"device": device, "software": software}[page]
+  monkeypatch.setattr(module, "ConfirmDialog", lambda *a, callback: callback)
+  monkeypatch.setattr(module, "alert_dialog", lambda text: text)
+  layout = getattr(module, {"device": "DeviceLayout", "software": "SoftwareLayout"}[page])
+  me = SimpleNamespace(_params=steers.params, _update_calib_description=lambda: None)
+  getattr(layout, prompt)(me)
+  steers.begin()
+  steers.dialogs[0](DialogResult.CONFIRM)
+  steers.check(key)
+  getattr(layout, prompt)(me)
+  assert isinstance(steers.dialogs[1], str) is U.ui_state.in_control, "the prompt itself says Disengage"
+
+
+def test_install_update_asks_at_the_tap(steers):
+  from openpilot.selfdrive.ui.layouts.settings.software import SoftwareLayout
+  steers.begin()
+  SoftwareLayout._on_install_update(SimpleNamespace(_install_btn=SimpleNamespace(action_item=SimpleNamespace(set_enabled=lambda on: None))))
+  steers.check("DoReboot")
+
+
+def test_reboot_and_update_on_the_home_page(steers, monkeypatch):
+  """an ignition flicker in a drive opens the home page with this button"""
+  from openpilot.selfdrive.ui.widgets import offroad_alerts as W
+  monkeypatch.setattr(W.gui_app, "font", lambda *a: None)
+  for name in ("HtmlRenderer", "GuiScrollPanel"):
+    monkeypatch.setattr(W, name, lambda *a, **kw: None)
+  alert = W.UpdateAlert()
+  steers.begin()
+  alert.reboot_btn._click_callback()
+  steers.check("reboot")
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_mici_confirms(steers, monkeypatch, which):
+  from openpilot.selfdrive.ui.mici.layouts import offroad_alerts as W
+  from openpilot.selfdrive.ui.mici.layouts.settings.device import device_layout as M
+  monkeypatch.setattr(W, "BigConfirmationDialog", lambda text, icon, confirm, **kw: confirm)
+  monkeypatch.setattr(M, "BigConfirmationDialog", lambda text, icon, confirm, **kw: confirm)
+  W.MiciOffroadAlerts._confirm_uninstall(SimpleNamespace(params=steers.params))
+  M._engaged_confirmation_click(lambda: steers.params.put_bool("DoUninstall", True), "uninstall", None)
+  steers.begin()
+  steers.dialogs[which]()
+  steers.check("DoUninstall")
+
+
+def test_no_page_reboots_without_the_question():
+  lines = [line for f in Path(U.__file__).parent.rglob("*.py") if "tests" not in f.parts for line in f.read_text().splitlines() if "HARDWARE.reboot" in line]
+  assert len(lines) == 2 and all("may_restart" in line for line in lines), "Reboot and Update, big and mici"
+
+
+def test_mici_update_button_comes_back_when_idle(monkeypatch):
+  from openpilot.selfdrive.ui.mici.layouts.settings import software as M
+  monkeypatch.setattr(M.BigButton, "_update_state", lambda self: None)
+  monkeypatch.setattr(M, "ui_state", SimpleNamespace(started=False, params=SimpleNamespace(get=lambda k: None, get_bool=lambda k: False)))
+  button = object.__new__(M.CheckUpdateButton)
+  enabled = []
+  button.__dict__.update(_state=M.UpdaterState.IDLE, _hide_value_t=None, set_enabled=enabled.append, set_rotate_icon=lambda on: None, get_value=lambda: "")
+  button._update_state()
+  assert enabled == [True]
+
+
+def test_both_uis_take_the_same_alert():
+  from openpilot.selfdrive.ui.mici.onroad import alert_renderer as M
+  assert M.get_alert is A.get_alert

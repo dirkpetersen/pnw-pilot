@@ -6,7 +6,7 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
-from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog, alert_dialog
 from openpilot.system.ui.widgets.list_view import button_item, text_item, toggle_item, ListItem
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
@@ -186,14 +186,20 @@ class SoftwareLayout(Widget):
     ui_state.params.put_bool("DisableUpdates", state, block=True)
 
   def _on_uninstall(self):
+    if ui_state.in_control:
+      gui_app.push_widget(alert_dialog(tr("Disengage to Uninstall")))
+      return
+
     def handle_uninstall_confirmation(result: DialogResult):
-      if result == DialogResult.CONFIRM:
+      if result == DialogResult.CONFIRM and ui_state.may_restart("uninstall"):
         ui_state.params.put_bool("DoUninstall", True, block=True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to uninstall?"), tr("Uninstall"), callback=handle_uninstall_confirmation)
     gui_app.push_widget(dialog)
 
   def _on_install_update(self):
+    if not ui_state.may_restart("install update"):
+      return
     # Trigger reboot to install update
     self._install_btn.action_item.set_enabled(False)
     ui_state.params.put_bool("DoReboot", True, block=True)

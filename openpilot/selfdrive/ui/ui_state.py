@@ -160,6 +160,12 @@ class UIState:
     can flicker while openpilot steers. A selfdrived that is silent (ended, crashed) holds the lock for LAST_STATE_COUNTS, not forever."""
     return in_control(self.sm) and time.monotonic() - self.sm.recv_time["selfdriveState"] < LAST_STATE_COUNTS
 
+  def may_restart(self, what: str) -> bool:
+    """asked at the tap or the confirm of a button that restarts, reboots or removes openpilot"""
+    if self.in_control:
+      cloudlog.warning(f"ui: {what} refused: openpilot or MADS is in control")
+    return not self.in_control
+
   def is_onroad(self) -> bool:
     return self.started
 

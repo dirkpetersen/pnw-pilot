@@ -13,6 +13,7 @@ from openpilot.system.ui.lib.wrap_text import wrap_text
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.html_render import HtmlRenderer
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
+from openpilot.selfdrive.ui.ui_state import ui_state
 
 
 class AlertColors:
@@ -109,7 +110,7 @@ class AbstractAlert(Widget, ABC):
     self.excessive_actuation_btn.set_click_callback(excessive_actuation_callback)
 
     self.reboot_btn = ActionButton(lambda: tr("Reboot and Update"), min_width=600)
-    self.reboot_btn.set_click_callback(lambda: HARDWARE.reboot())
+    self.reboot_btn.set_click_callback(lambda: HARDWARE.reboot() if ui_state.may_restart("reboot and update") else None)
 
     # TODO: just use a Scroller?
     self.content_rect = rl.Rectangle(0, 0, 0, 0)
@@ -184,7 +185,7 @@ class AbstractAlert(Widget, ABC):
     self.dismiss_btn.set_position(dismiss_x, footer_y)
     self.dismiss_btn.render()
 
-    if self.has_reboot_btn:
+    if self.has_reboot_btn and not ui_state.in_control:   # an ignition flicker in a drive shows this page
       reboot_x = rect.x + rect.width - AlertConstants.MARGIN - self.reboot_btn.rect.width
       self.reboot_btn.set_position(reboot_x, footer_y)
       self.reboot_btn.render()

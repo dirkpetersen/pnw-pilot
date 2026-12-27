@@ -97,7 +97,7 @@ class DeviceLayout(Widget):
 
     def reset_calibration(result: DialogResult):
       # Check engaged again in case it changed while the dialog was open
-      if ui_state.in_control or result != DialogResult.CONFIRM:
+      if result != DialogResult.CONFIRM or not ui_state.may_restart("reset calibration"):
         return
 
       self._params.remove("CalibrationParams")
@@ -164,7 +164,7 @@ class DeviceLayout(Widget):
       return
 
     def perform_reboot(result: DialogResult):
-      if not ui_state.in_control and result == DialogResult.CONFIRM:
+      if result == DialogResult.CONFIRM and ui_state.may_restart("reboot"):
         self._params.put_bool("DoReboot", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to reboot?"), tr("Reboot"), callback=perform_reboot)
@@ -176,7 +176,7 @@ class DeviceLayout(Widget):
       return
 
     def perform_power_off(result: DialogResult):
-      if not ui_state.in_control and result == DialogResult.CONFIRM:
+      if result == DialogResult.CONFIRM and ui_state.may_restart("power off"):
         self._params.put_bool("DoShutdown", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to power off?"), tr("Power Off"), callback=perform_power_off)

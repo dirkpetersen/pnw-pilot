@@ -160,6 +160,7 @@ class CheckUpdateButton(BigButton):
           self.set_value("")
           self.set_icon(self._txt_update_icon)
       else:
+        self.set_enabled(True)   # not only at the offroad transition: something may switch it off after that
         if self.get_value() != "":
           self.set_value("")
 
@@ -183,6 +184,8 @@ class InstallUpdateButton(BigButton):
   def _handle_mouse_release(self, mouse_pos: MousePos):
     super()._handle_mouse_release(mouse_pos)
 
+    if not ui_state.may_restart("install update"):
+      return
     self.set_enabled(False)
 
     def run():
