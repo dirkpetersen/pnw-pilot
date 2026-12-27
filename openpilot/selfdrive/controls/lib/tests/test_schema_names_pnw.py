@@ -195,7 +195,9 @@ def test_a_model_without_a_path_says_that_the_curve_slowdown_is_off(monkeypatch)
   monkeypatch.setattr(pnw_vehicle.cloudlog, "exception", logged.append)
   for _ in range(2):
     assert vtsc_pnw.curvatures_from_model(object()) == ([], []) and vtsc_pnw.apex_turn_direction(object()) == 0
-  assert len(logged) == 2, logged
+    vtsc_pnw.polyline_curvature(object(), 47., -122., 100.)
+    vtsc_pnw.polyline_curvature_at(object(), 47., -122., 100., 50.)
+  assert len(logged) == 4, logged
 
 
 def test_ces_reads_the_real_messages_without_a_fallback(monkeypatch):

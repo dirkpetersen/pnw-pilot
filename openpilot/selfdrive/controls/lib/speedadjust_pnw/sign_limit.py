@@ -123,7 +123,7 @@ class SignLimitSelector:
     lot = cam > 0.0 and float(cam_num) < SIGN_MIN_MPH
     if lot:
       cam = 0.0
-    self.cam_st = cam_status
+    prev_st, self.cam_st = self.cam_st, cam_status
     self.map_sl = map_sl
     if cam <= 0.0:
       self._cam_v, self._cam_t = 0.0, None
@@ -198,7 +198,7 @@ class SignLimitSelector:
       self._raise_t = None                   # a no-map raise must be continuous
     if why == "agree":
       self._agreed = map_sl
-    if (src, why) != (prev_src, self.why):
+    if (src, why) != (prev_src, self.why) or (why == "stale" and cam_status != prev_st):   # stale -> notAlive is news too
       self._log(why, out, cam, map_sl, map_fresh, held)
     self._out, self.src, self.why = out, src, why
     return out

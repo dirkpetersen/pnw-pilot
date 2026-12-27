@@ -666,6 +666,12 @@ def test_a_frozen_sign_value_is_not_used(monkeypatch, flag, status):
   getattr(r.sm, flag)["carStatePnw"] = False     # city street: the last message says 25 and stays in the SubMaster
   r.run(20.0, map_mph=65)
   assert r.limit == 65 and r.c._sign.src == "map" and r.c._sign.cam is None
+  r.run(1.0, cam_status="stale")
+  getattr(r.sm, flag)["carStatePnw"] = True
+  r.run(1.0, cam_status="stale")
+  r.warnings.clear()
+  getattr(r.sm, flag)["carStatePnw"] = False     # from stale to dead: still "map only", but it is logged
+  r.run(1.0, cam_status="stale")
   assert len([w for w in r.warnings if status in w]) == 1 and r.errors == []
   getattr(r.sm, flag)["carStatePnw"] = True      # back: the camera counts again
   r.run(SIGN_CONFIRM_S + 5.0, cam=55)

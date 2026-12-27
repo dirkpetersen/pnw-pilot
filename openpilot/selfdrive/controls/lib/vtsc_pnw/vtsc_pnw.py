@@ -283,6 +283,7 @@ def polyline_curvature(points, cur_lat, cur_lon, horizon_m, a_lat=C.A_LAT_TARGET
     if best_k > 1e-9 and math.isfinite(a_lat) and a_lat > 0.0:
       vs = math.sqrt(a_lat / best_k)
   except Exception:
+    note_fail("vtsc", "the curvature of the map polyline")
     return 0.0, 0.0, float('inf'), 0, True             # telemetry must never break the control loop
   if not (math.isfinite(best_k) and math.isfinite(best_d)):
     return 0.0, 0.0, float('inf'), 0, True
@@ -365,6 +366,7 @@ def polyline_curvature_at(points, cur_lat, cur_lon, horizon_m, at_dist_m, cur_be
       return 0.0, 0.0, n_ok, 0.0, True
     return best_k, best_d, n_ok, best_gap, best_ahead
   except Exception:
+    note_fail("vtsc", "the curvature of the map polyline at mapd's point")
     return 0.0, 0.0, 0, 0.0, True
 
 
