@@ -15,7 +15,7 @@ Lightning (`FORDGAP2PNW.md`). The planner keeps `T x speed + 6 m`. It works in E
 Position 1 with Aggressive is number for number the plan of before. In Experimental the driving model can still hold the car farther back.
 
 **Live values.** `/data/pnw/tesladial.json`, for example `{"1": 1.2, "7": 2.2}`: position to seconds, 1.0 to 2.5, read once a second, no restart. A position that is
-not in the file has the value of the table. No file: the table. A file that cannot be read keeps the last good values; a wrong value keeps the last good one of that
+not in the file has the value of the table. No file: the table. A file that cannot be read, or is larger than 64 KiB, keeps the last good values; a wrong value keeps the last good one of that
 position. Both are logged.
 
 **Driving Personality.** The dial wins with every personality. The personality then only changes how smoothly openpilot uses gas and brake, and only when T is
@@ -23,9 +23,13 @@ position. Both are logged.
 
 **A new position** comes in at 0.2 s per second while openpilot is engaged, else at once. SET starts with the position of that moment.
 
-**No setting.** No frame yet, a frame older than 1 s, 255 or a number that is not in the list: the personality sets the T, exactly as before this change. That can be
-a shorter gap than the dial (Aggressive, 1.25 s); it comes in slowly. The truck does it differently: it takes setting 3 or longer. The log has one line for the reason
-(opendbc, at most one per 10 s) and one error line from the planner while engaged.
+**No valid value** = no frame yet, a frame older than 1 s, 255 or a number that is not in the list.
+
+- Never a valid value since openpilot started: the personality sets the T, exactly as before this change.
+- Lost later: the last position stays until a new value comes, also over a new SET. When the personality's T is longer, that one counts. So a loss never makes the
+  gap shorter. There is no text on the screen.
+- The log has the reason (opendbc) and what is in force (planner, while engaged), each at most once per 10 s, and a line when the value is back for 10 s.
+- When the code fails, the log has an exception and the personality sets the T for the rest of the drive.
 
 ## How it works
 
@@ -37,7 +41,7 @@ a shorter gap than the dial (Aggressive, 1.25 s); it comes in slowly. The truck 
 **canValid.** This change adds no message to the parser and changes no timeout. But 0x45 is watched since `teslastalk2pnw` (the stalk buttons): when it stops for about 1 s,
 or never comes, `canValid` is false, before and after this change. A replay with 0x45 cut out gives the same `canValid` for every CAN batch with and without the dial.
 
-**Log.** `ces_events`: `gapSet` = position (null = none), `gapOk` = false when there is none, `gapT` = T in force.
+**Log.** `ces_events`: `gapSet` = last valid position, `gapOk` = false when it is lost, null when there was none yet (as on the truck), `gapT` = T in force.
 
 ## Evidence
 

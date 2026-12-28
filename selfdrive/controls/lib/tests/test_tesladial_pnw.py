@@ -52,25 +52,61 @@ def test_each_position_with_every_personality(personality):
 
 
 @pytest.mark.parametrize("pos", [0, 8, 255])
-def test_no_setting_is_the_personality(pos, logs):
+def test_never_a_setting_is_the_personality(pos, logs):
   dial = td.DialGap()
   assert set(steps(dial, pos, 10, 1.75, active=False)) == {None} and logs == []
-  assert set(steps(dial, pos, 10, 1.75)) == {None} and dial.pos is None
+  assert set(steps(dial, pos, 10, 1.75)) == {None} and (dial.last, dial.ok) == (None, None)
   assert [lv for lv, _ in logs] == ["error"]
   assert dial.step(pos, 1.45, DT, True) is None      # a new personality counts at once, as before
 
 
-def test_a_new_setting_and_a_loss_come_in_slowly_and_set_starts_at_the_new_one():
+def test_a_new_setting_comes_in_slowly_and_set_starts_at_the_new_one():
   dial = td.DialGap()
-  t = [1.25] + steps(dial, 7, 5) + [x or 1.25 for x in steps(dial, 0, 5)]
-  assert max(t) == 1.85 and np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9
-  assert dial.step(0, 1.25, DT, True) is None
+  t = [1.25] + steps(dial, 7, 5) + steps(dial, 1, 5)
+  assert max(t) == 1.85 and t[-1] == 1.25 and np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9
   assert steps(dial, 5, 0.05, active=False) == [1.65] and steps(dial, 5, 0.05) == [1.65]
+
+
+@pytest.mark.parametrize("personality", [P.aggressive, P.standard, P.relaxed])
+@pytest.mark.parametrize("pos", list(T))
+def test_a_loss_never_makes_the_gap_shorter(pos, personality):
+  dial, base = td.DialGap(), get_T_FOLLOW(personality)
+  steps(dial, pos, 10, base)
+  t = [T[pos]] + steps(dial, 0, 10, base)
+  assert t == sorted(t) and t[-1] == max(T[pos], base) and max(np.diff(t)) <= 0.2 * DT + 1e-9
+  assert (dial.last, dial.ok) == (pos, False)
+  assert steps(dial, 0, 1, base, active=False)[-1] == steps(dial, 0, 1, base)[0] == max(T[pos], base)   # also after a new SET
+  assert steps(dial, 2, 10, base)[-1] == T[2] and dial.ok is True
+
+
+def test_a_flapping_value_is_logged_at_most_once_per_10_s(clock, logs):  # noqa: F811
+  dial = td.DialGap()
+
+  def run(pos, seconds):
+    for _ in range(round(seconds * 20)):
+      dial.step(pos, 1.25, DT, True)
+      clock.t += DT
+  dial.step(7, 1.25, DT, False)
+  assert logs == []                                      # only while engaged
+  run(7, 1)
+  assert [lv for lv, _ in logs] == ["warning"]
+  for _ in range(300):
+    run(0, 0.1)
+    run(7, 0.1)
+  assert [lv for lv, _ in logs] == ["warning", "error"] and "position 7 stays" in logs[1][1]
+  run(7, 10.1)
+  assert len(logs) == 3 and logs[2][0] == "warning"      # it is over
+  for _ in range(6):                                     # each time long enough to be a new loss, or with a new position
+    run(0, 1)
+    run(3, 1)
+    run(0, 1)
+    run(4, 1)
+  assert sum(lv == "error" for lv, _ in logs) <= 1 + 3
 
 
 # ---------------------------------------------------------------- the live file
 
-def test_the_file_is_live_and_a_broken_one_keeps_the_last_good_values(tuning, clock, logs):  # noqa: F811
+def test_the_file_is_live_and_a_broken_one_keeps_the_last_good_values(tuning, clock, logs, monkeypatch):  # noqa: F811
   dial = td.DialGap()
 
   def read(text):
@@ -81,7 +117,7 @@ def test_the_file_is_live_and_a_broken_one_keeps_the_last_good_values(tuning, cl
   good = T | {1: 1.2, 7: 2.5}
   assert read('{"1": 1.2, "7": 2.5}') == good
   for broken in ('{"1": 1.2, "7"', "", "[]", '{"1": 1.2, "7": 2.51}', '{"1": 0.99, "7": 2.5}', '{"1": 1.2, "7": NaN}', '{"1": 1.2, "7": true}',
-                 '{"1": 1.2, "7": "2"}', '{"1": 1.2, "7": null}', '{"1": 1.2, "7": 2.5, "8": 2, "x": 1}', "[" * 100000):
+                 '{"1": 1.2, "7": "2"}', '{"1": 1.2, "7": null}', '{"1": 1.2, "7": 2.5, "8": 2, "x": 1}', "[" * 50000, '{"1": 1.1}' + " " * 65536):
     logs.clear()
     assert read(broken) == good, broken
     assert [lv for lv, _ in logs] == ["error"], broken
@@ -91,6 +127,11 @@ def test_the_file_is_live_and_a_broken_one_keeps_the_last_good_values(tuning, cl
   clock.t += 1.1
   dial.step(0, 1.25, DT, False)
   assert dial.t == good
+  monkeypatch.setattr(td, "TUNING_PATH", str(tuning.parent))       # a directory
+  clock.t += 1.1
+  dial.step(0, 1.25, DT, False)
+  assert dial.t == good and "not a regular file" in logs[-1][1]
+  monkeypatch.setattr(td, "TUNING_PATH", str(tuning))
   assert read(json.dumps({"3": 1.5})) == T | {3: 1.5}
   assert read(None) == T
 
@@ -124,7 +165,7 @@ def test_the_recorded_dial_moves_reach_the_planner():
     car.run(end - t, bytes.fromhex(dat))
     card._send_car_state_pnw(structs.CarState(canValid=True), False)
     dial.step(card.sent[-1].gapSetting, 1.25, DT, True)
-    seen.append(dial.pos)
+    seen.append(dial.last)
   assert seen == [2, 1, 2, 3, 4, 3, 2, 1, 2, 1] and card._cspnw_err == 0
   assert card.sent[-1].pscmLatCtlLimSeen is False and np.isnan(card.sent[-1].fordLeadDist)
   car.run(2.0)
@@ -178,6 +219,14 @@ def test_no_setting_is_number_for_number_the_plan_of_before(personality, dial):
   assert drive(tesla_cp(), dial, personality)[0] == drive(tesla_cp(), dial, personality, before=True)[0]
 
 
+def test_a_failure_in_the_dial_is_logged_once_and_the_personality_sets_the_gap(logs, monkeypatch):
+  def broken(self):
+    raise MemoryError
+  monkeypatch.setattr(td.DialGap, "_read_tuning", broken)
+  assert drive(tesla_cp(), 7, steps=100)[0] == drive(tesla_cp(), 0, before=True, steps=100)[0]
+  assert [lv for lv, _ in logs] == ["exception"]
+
+
 def test_the_lightning_does_not_see_the_dial():
   assert drive(lightning_cp(), 7)[0] == drive(lightning_cp(), 0)[0]
 
@@ -207,7 +256,7 @@ def test_the_real_distance_grows_with_the_position():
   assert gaps == sorted(gaps)
 
 
-@pytest.mark.parametrize("dial,expected", [(5, (5, True, 1.65)), (0, (None, False, 1.25)), (None, (None, False, 1.25))])
+@pytest.mark.parametrize("dial,expected", [(5, (5, True, 1.65)), (0, (None, None, 1.25)), (None, (None, None, 1.25))])
 def test_ces_events_has_the_position_and_the_time_gap(dial, expected):
   _, planner, mem = drive(tesla_cp(), dial, steps=60)
   planner._stopgo_pub_t = -1e9
