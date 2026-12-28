@@ -44,9 +44,18 @@ Simulation with the real `CarController`, camera noise as recorded, 4.5 to 0 m/s
 **The distance is only as good as the camera offset.** `dRel` counts from a point 1.52 m in front of the camera, and the code takes the front bumper 0.9 m (`camera_offset`) before that point: 2.42 m from the camera to
 the bumper. At gap 1 the car is then 3.94 m from the camera at rest = 1.52 m (5 ft) between the bumpers. If the real camera to bumper distance is 2.4 m: 1.54 m (5.1 ft); if it is 1.9 m: 2.04 m (6.7 ft). Not measured.
 
-**When.** From 4.5 down to 0.3 m/s, for 0.5 s: a standing camera lead at most 20 m ahead, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
-model's path ends 1 to 8 m before the car (10 m while it runs; with the big model driving, both paths); openpilot fully on, no pedal, no blinker, wheel under 45 deg. It ends at once when one of these is not true. **The
+**When.** From 4.5 down to 0.3 m/s, for 0.5 s: a camera lead at most 20 m ahead that stands, or rolls at most 0.3 m/s faster than the truck, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
+model's path ends 1 to 8 m before the car (10 m while it runs; with the big model driving, both paths; a wrong path end for up to 0.25 s ends nothing); openpilot fully on, no pedal, no blinker, wheel under 45 deg. It ends at once when one of these is not true. **The
 model gets the brake back for the whole stop** when it wants more than -2.0 m/s2 or its wish falls by 0.6 in 1 s, and with a pedestrian or unknown object from Ford, or a collision warning.
+
+**A car that still rolls (since 2026-12-28, not driven yet).** The stop goes on and ends at the setting. The room is then the distance plus the way the car needs to stop with 1 m/s2. Before, the near stop ended at 0.5 m/s of the
+car ahead, and the model stopped far behind it. **It can roll on over the line of a red light.** So when it went on by more than 1 m and the model still brakes (wish under -0.3), the truck also brakes for the end of the
+model's path + 1 m, as that was when the near stop began. At a recorded light or sign where the car ahead drove off, the path ends beyond the car, and the model has the brake all the time. In 135 simulated
+light stops with a car that rolls or drives over the line, the truck stopped at most 1.4 m after the model's place (1.3 m without this rule, 1.0 m before 2026-12-28), but it is more often about 1 m beyond, and then the
+model brakes late and hard (up to -3.2 m/s2). A car that drives off faster than the truck: the model has the brake. The truck does not creep on when it stands.
+
+Replay of 16 recorded stops with a car ahead (12-25 to 12-27), gap 1: 10 rest at 4 to 6 ft (they rested at 17 to 33 ft). The other 6: the car drove off at a light or sign (2), the model's path ended beyond the car (2), the car
+rolled on after the truck was nearly at rest (1), the car was lost (1).
 
 **Limits.** The truck can roll over a stop line when a car stands up to about 10 m (33 ft) beyond it. A person between the cars: the model must brake harder or Ford must report him. Foot ready.
 

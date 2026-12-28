@@ -42,7 +42,8 @@ def on(**k):
 
 BAD = [
   ("noLead", dict(lead=lead(present=False))), ("notSure", dict(lead=lead(p=.89))), ("notSure", dict(lead=lead(20.1), ford=21., ends=[15.])),
-  ("notSure", dict(lead=lead(-1.), ford=1.)), ("leadMoves", dict(lead=lead(v=.51))), ("leadMoves", dict(lead=lead(v=-.31))),
+  ("notSure", dict(lead=lead(-1.), ford=1.)), ("leadMoves", dict(lead=lead(v=1.81))), ("leadMoves", dict(v_ego=.3, lead=lead(v=.61))),
+  ("leadMoves", dict(lead=lead(v=-.31))),
   ("side", dict(lead=lead(y=.75))), ("side", dict(lead=lead(y=-.75))), ("side", dict(path_y=.75)), ("side", dict(lead=lead(y=.5), path_y=.5)),
   ("nearerCar", dict(ford=7.2)), ("nearerCar", dict(lead2=lead(7.6))), ("leadMoves", dict(lead2=lead(v=-.31))),
   ("notFinite", dict(ford=math.inf)), ("notFinite", dict(ford=-math.inf)), ("notFinite", dict(lead2=lead(v=math.nan))),
@@ -64,6 +65,8 @@ def test_all_of_this_must_be_true(why, k):
     s = on()
     if why == "near":   # not at once: see test_too_near_has_no_step
       s.d, s.nearer = k["lead"].dRel, 0.   # else it is a jump
+    if why == "path":   # not at once: see test_a_short_jump_of_the_path_end_ends_nothing
+      assert all(step(s, **k) for _ in range(5))
     assert not step(s, **k) and s.why == why, "at once"
 
 
@@ -74,7 +77,96 @@ def test_the_recorded_wish_is_not_too_hard():
 def test_while_it_runs_the_path_may_be_shorter_but_not_stay_at_a_line():
   s = on()
   assert step(s, ends=[.1]) and step(s, lead=lead(8.5), ford=9.3, ends=[.1])
-  assert not step(s, lead=lead(9.), ford=9.8, ends=[.1])
+  assert [step(s, lead=lead(9.), ford=9.8, ends=[.1]) for _ in range(6)] == [True] * 5 + [False]
+
+
+def test_a_short_jump_of_the_path_end_ends_nothing():
+  s = on()
+  assert all(step(s, ends=[3. if i % 6 == 5 else 30.]) for i in range(60)) and not any(step(StopNear(DT), ends=[30.]) for _ in range(40))
+
+
+def rolling(v_lead=1., v_ego=1.5, d=8., end=3., n=10, a_model=-.9):
+  """on behind a car that rolls, n ticks of the two on the road. -> the near stop, and the plan without its limit of the change"""
+  s = StopNear(DT)
+  for i in range(9 + n):
+    x = (v_ego - v_lead) * DT * i
+    step(s, v_ego=v_ego, lead=lead(d - x, v_lead), ford=d + .8 - x, ends=[end - v_ego * DT * i if a_model < -.3 else end], a_model=a_model)
+  assert s.on
+  return s, settled(s, v_ego, lead(d - x, v_lead))
+
+
+def settled(s, v_ego, car):
+  a = -.5
+  for _ in range(40):
+    s.room, s.creep_i = math.nan, 0.
+    a = s.accel(v_ego, car, 1, a)
+  return a
+
+
+def test_a_car_that_rolls_gets_the_room_it_needs_to_stop():
+  s = on()   # 0.9 m to go, and 0.7 or 1.4 m more
+  a, b, c = (settled(s, 1.5, lead(3.3, v)) for v in (.5, 1.2, 1.7))
+  assert a < b - .3 and b < c - .1
+
+
+def test_behind_a_car_that_rolls_on_the_truck_stops_where_the_model_wants_to():
+  """it can roll over the line of a red light"""
+  s, a = rolling(1., n=10, end=2.7)
+  assert s.moved == pytest.approx(.9) and s.end == pytest.approx(2.7 - 1.5 * DT * 18)
+  t, b = rolling(1., n=26, end=2.7)
+  assert t.moved == pytest.approx(1.7) and t.end == pytest.approx(2.7 - 1.5 * DT * 34) and b < a - .5
+  # the model does not stop: the end of its path of now
+  t, b = rolling(1., n=26, end=2.7, a_model=-.2)
+  assert t.end == 2.7 and b > -.6
+  step(t, active=False)
+  assert math.isnan(t.end) and t.moved == 0.
+  # its path gets longer with the car ahead, but it still brakes: the first place counts
+  s = on()
+  end = s.end
+  assert step(s, ends=[6.]) and s.end == pytest.approx(end - 1.5 * DT)
+  s = StopNear(DT)
+  for i in range(12):   # a jump at the start does not count
+    step(s, v_ego=1., ends=[6. if i == 0 else 3. - DT * i])
+  assert s.on and s.end == pytest.approx(3. - DT * 11)
+
+
+def test_a_standing_car_that_is_read_as_rolling_is_no_light():
+  s = on()   # recorded: 0.6 m/s
+  s.end, s.moved = 0., .9
+  assert settled(s, 1.5, lead(6., .6)) > -.2
+
+
+@pytest.mark.parametrize("v, brakes, at", [(2.2, .5, 1.), (1.2, 1., 2.5), (3., 6., 1.5)])
+def test_a_car_that_rolls_and_stops(v, brakes, at):
+  """the first is the stop of 2026-12-28 11:14 PT. The path ends 5 m before the car, as recorded, and the model brakes softly"""
+  def spoil(sm, t):
+    m, l = sm['modelV2'], sm['radarState'].leadOne
+    m.position.x = np.linspace(0., max(l.dRel - 3.5, .5), 33).tolist()
+    m.action.desiredAcceleration = -.7
+    return sm
+  o = drive(4., 14., secs=22., v_lead=lambda t: max(0., v - max(0., t - at) * brakes), spoil=spoil)
+  k = int(np.argmax(o[:, 2] == 0.))
+  assert o[k, 2] == 0. and 2.3 <= o[k, 1] <= 2.6 and o[:, 1].min() >= 2.3 and not o[:, 5].any() and o[:k, 4].min() > -1.6
+  assert o[(o[:, 0] > .6) & (o[:, 2] > .35), 7].all(), "no hand-back to the model on the way"
+
+
+@pytest.mark.parametrize("v", [.8, 1.5, 2.5, 4.])
+@pytest.mark.parametrize("gap", [3., 6., 9.])
+@pytest.mark.parametrize("beyond", [2., 6.])
+def test_a_red_light_that_the_car_ahead_rolls_over(v, gap, beyond):
+  """the model stops for the light at 24 m, its path ends so much after that"""
+  c = NS(x=0., t=0., m=-.8, at=math.nan)
+
+  def spoil(sm, t):
+    u = sm['carState'].vEgo
+    c.x, c.t = c.x + u * (t - c.t), t
+    c.m += (-min(3.5, u * u / (2 * max(24. - c.x, .5))) - c.m) * .2
+    sm['modelV2'].action.desiredAcceleration, sm['modelV2'].action.shouldStop = float(c.m), bool(u < .5)
+    sm['modelV2'].position.x = np.linspace(0., max(24. - c.x + beyond, .5 * u + .5), 33).tolist()
+    return sm
+  o = drive(8., 24. + gap - 3. * v, secs=20., v_lead=lambda t: v, spoil=spoil)
+  k = int(np.argmax(o[:, 2] == 0.))
+  assert o[k, 2] == 0. and o[:k, 2].sum() * DT < 24. + 1.6
 
 
 def test_another_car_must_be_seen_for_half_a_second():
@@ -104,7 +196,7 @@ def test_too_near_has_no_step_and_lasts_until_the_car_ahead_moves_off():
   k["ford"] = k["lead"].dRel = 3.   # noise, or it rolls back a little
   assert not any(step(s, **k) for _ in range(40)) and s.why == "near"
   step(s, **(k | dict(lead=lead(3., v=.6))))
-  assert [step(s, **k) for _ in range(12)][-1], "a new stop"
+  assert s.why == "wait" and [step(s, **k) for _ in range(12)][-1], "a new stop"
 
 
 @pytest.mark.parametrize("k", [dict(lead=lead(1.5), ford=2.9), dict(lead=lead(2.9), ford=2.2, gap=2)])
