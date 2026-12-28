@@ -735,19 +735,23 @@ def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"
 LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "selfdriveState")
 
 
-def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False):
+def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False, v_ego=0., big=None):
   out = []
   for d, v in seq:
     s = _sm(lead(d=d, vl=v, radar=False))
-    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]))
+    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]), frameId=7)
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
     s.valid |= dict.fromkeys(LIVE, True)
     s.updated = dict.fromkeys(LIVE, True)
+    s.seen = {"customReserved6": big is not None}
+    if big is not None:   # Jetlink's message
+      s["customReserved6"] = SimpleNamespace(**{"frameId": 7, "big": True, "pathEnd": 56.} | big)
+      s.valid["customReserved6"] = True
     if dead:
       getattr(s, dead[0])[dead[1]] = False
     assert p._stopgo_step(s, 0., False, False) is False
-    out.append(p._autostart_step(s, 0., active, False, 0., 1., False))
+    out.append(p._autostart_step(s, v_ego, active, False, 0., 1., False))
   return out
 
 
@@ -769,6 +773,28 @@ def test_the_planner_starts_on_the_path_while_the_model_says_stop(lp, monkeypatc
   monkeypatch.setitem(globals(), "lead", lambda **k: NO)
   assert not any(_run(p, STANDS, ford=lambda d: math.nan))
   assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56.)) and p.autostart.last == "greenPath"
+
+
+@pytest.mark.parametrize("big,dead,goes", [
+  (None, None, True), ({}, None, True), ({"big": False, "pathEnd": 12.}, None, True), ({"big": False, "pathEnd": math.nan}, None, True),
+  ({"pathEnd": 12.}, None, False), ({"pathEnd": math.nan}, None, False), ({"frameId": 6}, None, False), ({}, ("valid", "customReserved6"), False),
+  ({"big": False, "frameId": 6}, None, False)])
+def test_the_model_that_drives_must_see_the_way_too(lp, monkeypatch, tmp_path, big, dead, goes):  # noqa: F811
+  """modelV2's path is the small model's, also when the big one drives and says stop: it may see the red light that the small one misses."""
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big=big, dead=dead)
+  assert any(_run(p, [(d, 2.) for d in R], x=56., big=big, dead=dead)) is goes and p.autostart.last == ("fordRoll" if goes else None)
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  _run(p, STANDS, ford=lambda d: math.nan, big=big, dead=dead)
+  assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56., big=big, dead=dead)) is goes and p.autostart.last == ("greenPath" if goes else None)
+
+
+def test_a_red_light_that_only_the_big_model_sees_ends_a_roll_start(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big={})
+  out = _run(p, [(d, 2.) for d in R[:20]], x=56., big={})
+  assert out[-1] and not _run(p, [(d, 2.) for d in R[20:]], x=56., big={"pathEnd": 15.})[-1] and p.autostart.end == "pathShut"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"1", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])

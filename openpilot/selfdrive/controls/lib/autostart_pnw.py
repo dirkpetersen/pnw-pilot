@@ -2,7 +2,8 @@
 
 A GO replaces the model's stop for some seconds, so that a flicker of the model does not keep the truck standing. The MPC stays the ceiling. It starts by
   green / lead: the detector of the green light alert (GreenLightDetector) fires, also when the ding itself is held back by its cooldown;
-  greenPath:    the end of the model's path (modelV2, always the small model) opens from near to far, no lead: the model's stop may stay on for seconds;
+  greenPath:    the end of the model's path opens from near to far, no lead: the model's stop may stay on for seconds. While Jetlink's big model drives,
+                the nearer end of both models counts;
   ford:         Ford's own lead object (0x3D7) stood near us and drives off. The comma's camera is no condition here, only the ceiling through the MPC;
   cam:          the comma's camera lead stood near us and drives off: Ford's object is often missing at a stop. Ford is the judge when it has a car.
   fordRoll / camRoll: the same, but the car never stood: we stopped behind it while it rolled. Only while the model's path ends far away.

@@ -12,7 +12,7 @@ Owner decision 2026-12-26: start by itself, on by default, tune on the road.
 
 - `green` / `lead`: the detector of the green light alert fires (same class, same thresholds), also when the ding is held back. The truck gets at least
   0.6 m/s².
-- `greenPath`: no lead for 1 s, and the end of the model's path (`modelV2.position`, always the small model, also when Impala drives) was under 20 m for
+- `greenPath`: no lead for 1 s, and the end of the model's path (see "Which path" below) was under 20 m for
   1 s in this stop and is now 30 m or more for 0.5 s. The model's own stop may stay on. At least 0.6 m/s².
 - `ford`: Ford's own lead object (0x3D7) stood at most 14 m ahead for 1 s and drives off: 1 m further than its nearest place of the last 3 s, and still
   going. The comma's camera is no condition (owner 2026-12-26: behind a car the radar is enough). At least 0.6 m/s².
@@ -34,6 +34,10 @@ start ends it too.
 first 0.5 s after such a reason (brake, gas, off, forceDecel, stale, obstacle, MPC, model braking) is gone (`justCleared`). A `green` or `lead` that the MPC
 or these 0.5 s hold back waits for at most 1 s. One tick without the conditions of the alert, or any other reason, drops it. One GO per stop: the next one
 needs a drive over 3 m/s, the gas, or openpilot off and on. So in a slow queue the second start is the model's own.
+
+**Which path.** `modelV2.position` is always the small model's. While the big model of Jetlink drives, its path end (`customReserved6.pathEnd`) counts too, and
+the nearer of the two is taken, for `green`, `greenPath` and `fordRoll` / `camRoll` and for their end. So a red light that only the big model sees holds the truck. When that
+message is lost, not valid or of another frame, nobody knows who drives: no open path, so only `ford`, `cam` and `lead` behind a car that stood can start.
 
 **Known risk.** Nothing looks at the colour of the lamp: a path that opens on red starts the truck. A person in front of the truck at green: the model's stop
 flag alone does not stop a running GO, only an accel below -0.3 or a path under 10 m does. Below 1.3 m/s the driver must watch.
