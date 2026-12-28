@@ -69,7 +69,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value
 
 # Live, hot-reloaded tuning file. Deliberately OUTSIDE the git tree (see module docstring) so an
 # auto-update's `git clean` cannot delete it out from under a driver who has tuned it.
-TUNING_PATH = "/data/pnw/lanecenter_tuning.json"
+TUNING_PATH = "/data/pnw/lanecenter_tuning.json"   # a car with its own values has its own file: PnwVehicle.lane_centering_file
 
 # How often (seconds) we're willing to even stat() the tuning file. This is a control-loop hygiene
 # limit, not a safety limit — its only job is to keep a 100 Hz loop from doing disk I/O 100x/sec.
@@ -231,11 +231,11 @@ def _clamp(value, lo: float, hi: float, default: float) -> float:
   return float(np.clip(v, lo, hi))
 
 
-def _sanitize_tuning(raw: dict) -> dict[str, float | bool]:
+def _sanitize_tuning(raw: dict, defaults: dict = DEFAULT_TUNING) -> dict[str, float | bool]:
   """
   Turn an arbitrary (untrusted) JSON object into a fully safe tuning dict.
 
-  Every key defaults to DEFAULT_TUNING's value. Any key present in `raw` is taken, coerced to the
+  Every key defaults to `defaults`: DEFAULT_TUNING, or this car's own. Any key present in `raw` is taken, coerced to the
   right type, and clamped into `_CLAMPS`. Keys absent from `raw`, or present with a value that can't
   be coerced, silently fall back to the default for that one key (a partially-filled tuning file is
   fine — you don't have to specify every tunable to override a couple of them).
@@ -246,9 +246,9 @@ def _sanitize_tuning(raw: dict) -> dict[str, float | bool]:
   state, and refusing to "creatively" repair it is safer than silently reinterpreting the driver's
   intent.
   """
-  out = dict(DEFAULT_TUNING)
+  out = dict(defaults)
 
-  for key, default in DEFAULT_TUNING.items():
+  for key, default in defaults.items():
     if key not in raw:
       continue
     value = raw[key]
@@ -263,24 +263,24 @@ def _sanitize_tuning(raw: dict) -> dict[str, float | bool]:
   # An inverted or degenerate band would also read as "full authority everywhere", which is the
   # UN-safe direction, so fall back to both defaults rather than to either supplied value.
   if out["authority_ramp_start"] >= out["authority_ramp_full"]:
-    out["authority_ramp_start"] = DEFAULT_TUNING["authority_ramp_start"]
-    out["authority_ramp_full"] = DEFAULT_TUNING["authority_ramp_full"]
+    out["authority_ramp_start"] = defaults["authority_ramp_start"]
+    out["authority_ramp_full"] = defaults["authority_ramp_full"]
 
   # Invariant: lane-width band must be non-empty, or every lane-line read gets rejected forever.
   if out["min_lane_width"] >= out["max_lane_width"]:
-    out["min_lane_width"] = DEFAULT_TUNING["min_lane_width"]
-    out["max_lane_width"] = DEFAULT_TUNING["max_lane_width"]
+    out["min_lane_width"] = defaults["min_lane_width"]
+    out["max_lane_width"] = defaults["max_lane_width"]
 
   # Invariant: lookahead band must be non-empty for the same reason.
   if out["lookahead_min"] >= out["lookahead_max"]:
-    out["lookahead_min"] = DEFAULT_TUNING["lookahead_min"]
-    out["lookahead_max"] = DEFAULT_TUNING["lookahead_max"]
+    out["lookahead_min"] = defaults["lookahead_min"]
+    out["lookahead_max"] = defaults["lookahead_max"]
 
   # Invariant: the E2E break-in ramp divides by (full - start); start must stay strictly below full
   # or that division blows up (and the ramp direction would be backwards).
   if out["e2e_break_in_start"] >= out["e2e_break_in_full"]:
-    out["e2e_break_in_start"] = DEFAULT_TUNING["e2e_break_in_start"]
-    out["e2e_break_in_full"] = DEFAULT_TUNING["e2e_break_in_full"]
+    out["e2e_break_in_start"] = defaults["e2e_break_in_start"]
+    out["e2e_break_in_full"] = defaults["e2e_break_in_full"]
 
   return out
 
@@ -309,13 +309,17 @@ class LaneCenteringController:
   any gate, by construction. Treat it as write-only from this class's own perspective.
   """
 
-  def __init__(self) -> None:
+  def __init__(self, car_tuning: dict | None = None, path: str | None = None) -> None:
+    """car_tuning: this car's own built-in values (PnwVehicle.lane_centering_tuning), over DEFAULT_TUNING. A key in the tuning file wins.
+    path: this car's own tuning file (PnwVehicle.lane_centering_file), None = TUNING_PATH."""
+    self._path = path or TUNING_PATH
+    self._defaults = _sanitize_tuning(dict(car_tuning or {}))
     self._correction = 0.0
     # Telemetry-only (see `status` below): how many ticks the correction_roc cap has actually
     # clipped since this controller was constructed. Deliberately NOT reset by reset() -- it is a
     # drive-long odometer, not per-engagement state, and nothing in the control path reads it.
     self._roc_limited_ticks = 0
-    self._tuning: dict[str, float | bool] = dict(DEFAULT_TUNING)
+    self._tuning: dict[str, float | bool] = dict(self._defaults)
     self._tuning_mtime: float | None = None
     self._last_check_mono = 0.0
     # Remembers the last error string we logged, so a persistently-broken tuning file logs once
@@ -329,12 +333,12 @@ class LaneCenteringController:
 
     # Write-path convenience only: make sure /data/pnw/ exists so a driver (or a future settings
     # UI) that wants to drop a tuning file there doesn't have to create the directory by hand first.
-    # Guarded and best-effort — the READ path (_refresh_tuning, via os.path.getmtime's OSError catch)
+    # Guarded and best-effort — the READ path (_refresh_tuning, which never raises)
     # does NOT depend on this succeeding; if /data/pnw can't be created (read-only rootfs, race with
     # another process, whatever) we simply keep running on DEFAULT_TUNING like any other
     # missing-file case.
     try:
-      os.makedirs(os.path.dirname(TUNING_PATH), exist_ok=True)
+      os.makedirs(os.path.dirname(self._path), exist_ok=True)
     except OSError:
       pass
 
@@ -417,7 +421,7 @@ class LaneCenteringController:
 
   def _refresh_tuning(self) -> None:
     """
-    Reload `self._tuning` from TUNING_PATH if (a) enough wall-clock time has passed since the last
+    Reload `self._tuning` from this car's tuning file if (a) enough wall-clock time has passed since the last
     check, and (b) the file's mtime has actually changed since the last successful load. Never
     raises: any failure leaves `self._tuning` exactly as it was (last-good, or DEFAULT_TUNING if
     nothing has ever loaded).
@@ -428,36 +432,37 @@ class LaneCenteringController:
     self._last_check_mono = now
 
     try:
-      mtime = os.path.getmtime(TUNING_PATH)
-    except OSError:
-      # File doesn't exist (yet, or ever) or /data/pnw isn't there — that's a completely normal
-      # state (nobody has tuned this feature), not an error worth logging every second.
-      return
-
-    if mtime == self._tuning_mtime:
-      return  # unchanged since our last successful parse; nothing to do
-
-    try:
-      with open(TUNING_PATH) as f:
+      mtime = os.path.getmtime(self._path)
+      if mtime == self._tuning_mtime:
+        self._last_load_error = None
+        return  # unchanged since our last successful parse; nothing to do
+      with open(self._path) as f:
         raw = json.load(f)
       if not isinstance(raw, dict):
         raise ValueError(f"tuning file root must be a JSON object, got {type(raw).__name__}")
-      self._tuning = _sanitize_tuning(raw)
+      self._tuning = _sanitize_tuning(raw, self._defaults)
       self._tuning_mtime = mtime
       self._last_load_error = None
+    except FileNotFoundError:
+      # File doesn't exist (yet, or ever) or /data/pnw isn't there — that's a completely normal
+      # state (nobody has tuned this feature), not an error worth logging every second.
+      if self._tuning_mtime is not None:
+        cloudlog.warning(f"lane_centering: {self._path} is gone, back to the built-in values")
+        self._tuning, self._tuning_mtime = dict(self._defaults), None
+      self._last_load_error = None  # a new file with the same fault is logged again
     except Exception as e:
-      # Malformed JSON, wrong shape, permission error, anything — keep the last-good tuning (or
+      # Malformed JSON, wrong shape, permission or I/O error, anything — keep the last-good tuning (or
       # DEFAULT_TUNING if we've never had a good one) and move on. Log only when the error is new,
       # so a broken file doesn't spam the log for an entire drive.
       msg = f"{type(e).__name__}: {e}"
       if msg != self._last_load_error:
-        cloudlog.error(f"lane_centering: failed to load {TUNING_PATH}, keeping last-good tuning ({msg})")
+        cloudlog.error(f"lane_centering: failed to load {self._path}, keeping last-good tuning ({msg})")
         self._last_load_error = msg
       # Deliberately do NOT update self._tuning_mtime here: if the file gets fixed (same mtime as
       # some earlier broken write is astronomically unlikely, but if it doesn't change we'd want to
       # keep retrying) we still want a real edit to be picked up.
 
-  def update(self, model_curvature, model_v2, v_ego, enabled, lat_active, model_valid, turn_signal_active) -> float:
+  def update(self, model_curvature, model_v2, v_ego, enabled, lat_active, model_valid, turn_signal_active, other_model=False) -> float:
     """
     Return `model_curvature`, optionally nudged toward lane-line center.
 
@@ -470,6 +475,9 @@ class LaneCenteringController:
       lat_active: whether lateral control is currently active (CC.latActive).
       model_valid: whether modelV2 is currently valid/fresh (caller's freshness check).
       turn_signal_active: whether either turn signal is currently on.
+      other_model: model_curvature is from another model than the path in model_v2 (the big model over Jetlink).
+        That path does not say where the truck goes, so its place and course in the lane are used instead.
+        OFF: controlsd does not pass it until findings 1, 3 and 4 of the review are fixed (LANEBIG2PNW.md, "Not in use").
 
     Every early-return path below either returns the correction smoothly decaying toward zero, or
     calls reset() and returns the correction as exactly zero — never a discontinuous jump. This
@@ -566,6 +574,7 @@ class LaneCenteringController:
       float(np.clip(offset, -t["max_offset"], t["max_offset"])),
       float(np.clip(e2e_authority, 0.0, 1.0)),
       t,
+      other_model,
     )
     if not valid:
       # Couldn't compute a trustworthy correction this tick (low confidence, bad geometry, stale
@@ -676,7 +685,7 @@ class LaneCenteringController:
     """Whether `distance` falls within the range the array `x` actually reports (no extrapolation)."""
     return bool(x[0] <= distance <= x[-1])
 
-  def _raw_correction(self, model_v2, v_ego: float, offset: float, e2e_authority: float, t: dict) -> tuple[bool, float]:
+  def _raw_correction(self, model_v2, v_ego: float, offset: float, e2e_authority: float, t: dict, other_model: bool = False) -> tuple[bool, float]:
     """
     Compute the raw (pre-clamp, pre-gain) curvature correction from the model's lane lines and path.
 
@@ -748,7 +757,15 @@ class LaneCenteringController:
       # min_center_to_line to either physical line, no matter how large `offset`/max_offset are.
       max_safe_offset = min(t["max_offset"], max(0.0, width * 0.5 - t["min_center_to_line"]))
       target_y = 0.5 * (left + right) + float(np.clip(offset, -max_safe_offset, max_safe_offset))
-      model_y = float(np.interp(lookahead, pos_x, pos_y))
+      if other_model:
+        # lanebig2pnw: the lane centre beside the car, and the angle between lane and car (three points: exact in a constant bend). On 82 min of
+        # recordings this told without bias where the car was one look-ahead later, in left and right bends (LANEBIG2PNW.md).
+        if not (self._covers(left_x, 0.0) and self._covers(right_x, 0.0) and self._covers(left_x, 20.0) and self._covers(right_x, 20.0)):
+          return False, 0.0
+        y0, y10, y20 = (0.5 * float(np.interp(x, left_x, left_y) + np.interp(x, right_x, right_y)) for x in (0.0, 10.0, 20.0))
+        model_y = 0.5 * (left + right) - (y0 + lookahead * (4.0 * y10 - 3.0 * y0 - y20) / 20.0)
+      else:
+        model_y = float(np.interp(lookahead, pos_x, pos_y))
       error = target_y - model_y
       error_abs = abs(error)
       if error_abs <= t["deadband"]:

@@ -488,7 +488,7 @@ class TestNeverSuppresses:
       fake = {"selfdriveState": NS(enabled=enabled), "madsState": NS(available=available, lateralOnly=lateral_only)}
       assert bool(dm._op_engaged(fake)) is expected
     # the process that runs in the car must use this class, not upstream's
-    assert "DM = PnwDriverMonitoring(" in inspect.getsource(dmonitoringd.dmonitoringd_thread)
+    assert " = PnwDriverMonitoring(" in inspect.getsource(dmonitoringd.dmonitoringd_thread)
     # parsed, not grepped -- the explanatory comment above the SubMaster also contains the string
     sub = _find_call(dmonitoringd.dmonitoringd_thread, "messaging", "SubMaster")
     assert sub is not None

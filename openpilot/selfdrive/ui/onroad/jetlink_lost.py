@@ -22,8 +22,7 @@ W, H, BORDER = 1440, 420, 24   # the place of the police banner
 BG = rl.Color(15, 15, 15, 240)
 ORANGE = rl.Color(255, 149, 0, 255)
 WHITE = rl.Color(255, 255, 255, 255)
-TEXTS = {True: ("BIG MODEL LOST", "Small model drives"),
-         False: ("PRACTICE: BIG MODEL LOST", "Small model drives as always")}   # by: did the big model drive
+TEXTS = ("BIG MODEL LOST", "Small model drives")
 
 
 class JetlinkLostRenderer(Widget):
@@ -34,7 +33,6 @@ class JetlinkLostRenderer(Widget):
     self._left = 0.0           # seconds still to show
     self._started = False      # it was on the screen
     self._drawn_at: float | None = None
-    self._texts = TEXTS[False]
     self._logged = ""
     self.covered = False       # set by augmented_road_view: the police banner or the speed-limit warning is up
     self._font = gui_app.font(FontWeight.BOLD)
@@ -52,17 +50,18 @@ class JetlinkLostRenderer(Widget):
       return
     self._read_at = now
     try:
-      got = jetlink.lost()
+      got = jetlink.lost() if jetlink.enabled(ui_state.params) else None
       self._logged = ""
     except Exception as e:   # it must not take the UI down
       if repr(e) != self._logged:
         self._logged = repr(e)
         cloudlog.exception("jetlink: the file for a lost big model cannot be read, no sign")
       return
-    age = time.monotonic_ns() - got[0] if got is not None else -1   # after lost(): the file can come between two reads of the clock
-    if age >= 0 and got[0] != self._id:
-      self._id, drove = got
-      self._texts = TEXTS[drove]
+    if got is None:
+      self._left = 0.0   # Jetlink was disabled since
+    age = time.monotonic_ns() - got if got is not None else -1   # after lost(): the file can come between two reads of the clock
+    if age >= 0 and got != self._id:
+      self._id = got
       self._left = SHOW_S if age <= OLD_S * 1e9 else 0.0   # else from an earlier drive
       self._started, self._drawn_at = False, None
 
@@ -81,7 +80,7 @@ class JetlinkLostRenderer(Widget):
     rl.draw_rectangle_rounded(box, 0.12, 10, BG)
     if (SHOW_S - self._left) % PERIOD_S < PERIOD_S / 2:
       rl.draw_rectangle_rounded_lines_ex(box, 0.12, 10, BORDER, ORANGE)
-    for text, size, y in ((self._texts[0], 150, 165), (self._texts[1], 80, 310)):
+    for text, size, y in ((TEXTS[0], 150, 165), (TEXTS[1], 80, 310)):
       width = measure_text_cached(self._font, text, size).x
       size = int(size * min(1.0, (W - 80) / max(1.0, width)))
       drawn = measure_text_cached(self._font, text, size)

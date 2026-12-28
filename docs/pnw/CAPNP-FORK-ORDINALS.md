@@ -107,10 +107,10 @@ disjoint key space (below), and only the wire changes.
     modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 to @19 to
     `CustomReserved15` and @9 and @10 to `CustomReserved16`. jlball2pnw added @20 `bigConfidence` to `CustomReserved15`,
     jlswitch2pnw @21 `bigAccelerationRaw`.
-  - `CustomReserved6` (service `customReserved6`, not logged, jlball2pnw) = @0 to @2: modeld says right before each `modelV2` whose
-    action is in it, and the big model's confidence. Only with `JetlinkDrive`.
+  - `CustomReserved6` (service `customReserved6`, not logged, jlball2pnw) = @0 to @3: modeld says right before each `modelV2` whose
+    action is in it, and the big model's confidence and (@3, stopnear2pnw) path end. Not with `DisableJetlink`.
   - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @41: modeld's log of the choice between the two models.
-    `CustomReserved7` (service `customReserved7`, not logged) = @0 and @1: each answer with the near path of the big model, from
+    `CustomReserved7` (service `customReserved7`, not logged) = @0 to @2: each answer with the near path and (@2, stopnear2pnw) path end of the big model, from
     `jetlink_shadowd` to modeld. See `JLSWITCH2PNW.md`.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).

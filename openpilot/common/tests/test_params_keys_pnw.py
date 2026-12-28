@@ -1,7 +1,7 @@
 """port0113: the params table keeps every key of 3devpnw, and our code uses only keys that somebody writes.
 
 clearAll() deletes the file of each key that is not in params_keys.h at the first manager start. A key of 3devpnw that is missing here
-is a setting of the driver that is lost, also for the way back. fixtures/params_keys_0111_pnw.txt is the table of 3devpnw f9568c81b:
+is a setting of the driver that is lost, also for the way back. fixtures/params_keys_0111_pnw.txt is the table of 3devpnw 0fcd8fb291:
 name, type, flags, default as it is in the C++ text ("-": none).
 """
 import re

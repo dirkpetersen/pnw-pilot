@@ -77,7 +77,7 @@ SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * max(vLead, |vRel|), 2.5 m/
 MODEL_A_TAU = 0.3          # s
 # lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in one tick in dRel,
 # yRel (> SAME_CAR_Y) or vRel. vRel, not vLead: on a vision lead vLead is radard's Kalman output, which lags a swap.
-LEAD_SWAP_D = 8.0          # m, as PnwVehicle._TIGHT_LEAD_JUMP_M
+LEAD_SWAP_D = 8.0          # m
 LEAD_SWAP_V = 8.0          # m/s, as radard VisionLeadFilter._SWAP_JUMP_MS
 
 
@@ -404,7 +404,7 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None):
+  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None, nearer=0.0):
     # tightfollow2pnw: optional per-car override of the personality's T_FOLLOW target (e.g. the
     # Lightning's Aggressive gap vs. its stock ACC). None (every other caller/car) = unchanged
     # upstream behavior; gated at the planner layer via the PnwVehicle capability, never here.
@@ -422,6 +422,8 @@ class LongitudinalMpc:
     # and then treat that as a stopped car/obstacle at this new distance.
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    if nearer:   # stopnear2pnw: m, stop this much nearer than STOP_DISTANCE. The crash count below keeps the real lead
+      lead_0_obstacle, lead_1_obstacle = lead_0_obstacle + nearer, lead_1_obstacle + nearer
 
     # Fake an obstacle for cruise, this ensures smooth acceleration to set speed
     # when the leads are no factor.

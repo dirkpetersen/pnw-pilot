@@ -271,6 +271,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DisableSmoothSpeedControl", {PERSISTENT, BOOL, "0"}},  // wheelnoise2pnw: opt-OUT, default 0 = longcontrol smooths the P term on the Lightning with openpilot longitudinal (WHEELNOISE2PNW.md). Read at ~1 Hz, no restart
     {"DisableFordSmootherBrakeLights", {PERSISTENT, BOOL, "0"}},  // brakelamp2pnw: opt-OUT, default 0 = the Lightning with openpilot longitudinal slows gently with the motor alone. 1 = stock brake bit. Read at ~1 Hz by opendbc ford carcontroller, no restart
     {"DisableAutoStart", {PERSISTENT, BOOL, "0"}},  // autostart2pnw: opt-OUT, default 0 = the Lightning with openpilot longitudinal starts by itself from a stop (AUTOSTART2PNW.md). Read at ~1 Hz by plannerd, no restart; unreadable = off
+    {"KeepSafeStopDistance", {PERSISTENT, BOOL, "0"}},  // stopnear2pnw: opt-OUT, default 0 = the Lightning with openpilot longitudinal stops nearer behind a standing car, by the gap setting (STOPNEAR2PNW.md). Read at ~1 Hz by plannerd, no restart; unreadable = no near stop
+    {"DisableSteadyFollowing", {PERSISTENT, BOOL, "0"}},  // followgap2pnw: opt-OUT, default 0 = the Lightning with openpilot longitudinal keeps a steady gap behind a moving car in Experimental (FOLLOWGAP2PNW.md). Read at ~1 Hz by plannerd, no restart; unreadable = off
     {"HideCESDebug", {PERSISTENT, BOOL, "0"}},  // ces2pnw (driver req 2026-07-10): hide the onroad CES debug overlay; default OFF = overlay shows
     {"RainMode", {PERSISTENT, INT, "0"}},  // rain2pnw (driver req 2026-07-12): 3-way wet-weather curve-slowdown selector. 0=None, 1=Light (3 mph slower in curves by default), 2=Heavy (5 mph). Applies to BOTH cars, same reduction. Magnitudes tunable in /data/pnw/rain.json. Default None.
     {"CESCurves", {PERSISTENT, BOOL, "1"}},   // ces2xnor: per-condition enable
@@ -309,13 +311,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // lanechgui2pnw: opt-OUT. Default 0 = openpilot shows its lane change on the cluster's own lane-change display (0x4D6). Becomes
     // Ford safety-param bit 0x4000 (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
     {"DisableFordLaneChangeDisplay", {PERSISTENT, BOOL, "0"}},
-    // jetlink2pnw: opt-IN. ON = log what a big driving model on a computer on the USB-C port would do; it never drives (system/jetlink_pnw). Stored
-    // across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. The other two are Jetlink's records.
-    {"Jetlink", {PERSISTENT, BOOL, "0"}},
-    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = practise the choice between the two models and log it; the small model still drives
-    {"JetlinkSwitchTest", {PERSISTENT, BOOL, "0"}},
-    // jlswitch2pnw: opt-IN, works only with Jetlink ON. ON = the big model really steers and brakes, inside the rails of system/jetlink_pnw/switch.py
-    {"JetlinkDrive", {PERSISTENT, BOOL, "0"}},
+    // jltoggle2pnw: opt-OUT, the one toggle of Jetlink. OFF = with a computer on the USB-C port the big model drives when it is ready, inside the
+    // rails of system/jetlink_pnw/switch.py. Stored across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. Read only
+    // through enabled() in system/jetlink_pnw/adapter.py. The other two are Jetlink's records.
+    {"DisableJetlink", {PERSISTENT, BOOL, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
     {"JetlinkSpec", {PERSISTENT, JSON}},
     // toggles2pnw: opt-OUT troubleshooting switch. ON = the comma transmits NOTHING on the Ford CAN bus that is not driving control

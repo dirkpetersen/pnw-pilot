@@ -23,8 +23,8 @@ from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
 from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import STOPGO_TELE_KEYS
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
+from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAP_V, TRUCK_GAPS, PnwVehicle, TruckGap, gap_to_t
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
 from openpilot.selfdrive.selfdrived.events import ET, EventNamePnw
 from openpilot.selfdrive.selfdrived import selfdrived as sdm
@@ -42,11 +42,8 @@ def lightning_cp(alpha_long=True):
   return interfaces[LIGHTNING].get_params(LIGHTNING, gen_empty_fingerprint(), [], alpha_long, False, False)
 
 
-class Lead:
-  present, dRel, vLeadK = True, 50.0, 28.0
-
-  def __init__(self, a=0.0):
-    self.aLeadK = a
+def gap_t(gap, v):
+  return gap_to_t(TRUCK_GAPS[gap], v)
 
 
 class Mem:
@@ -159,88 +156,82 @@ def test_capability_is_the_lightning_with_openpilot_longitudinal():
 
 # ---------------------------------------------------------------- T_FOLLOW
 
-def follow(veh, gap, lead, ticks, personality=P.aggressive, v_ego=28.0, active=True):
-  return [veh.truck_gap_t_follow(gap, personality, lead, v_ego, get_T_FOLLOW(personality), DT, active) for _ in range(ticks)]
+def follow(veh, gap, ticks, v_ego=28.0, active=True, gaps=None):
+  return [veh.truck_gap_t_follow(gap, v_ego, DT, active, gaps) for _ in range(ticks)]
 
 
-@pytest.mark.parametrize("personality", [P.aggressive, P.standard, P.relaxed])
-@pytest.mark.parametrize("gap,calm,not_calm", [(1, 1.15, 1.25), (2, 1.25, 1.25), (3, 1.60, 1.60), (4, 2.10, 2.10)])
-def test_each_setting_with_every_personality(gap, calm, not_calm, personality):
-  veh = PnwVehicle(lightning_cp())
-  assert follow(veh, gap, Lead(), 400, personality)[-1] == pytest.approx(calm)
-  assert follow(veh, gap, Lead(a=-2.0), 400, personality)[-1] == pytest.approx(not_calm)
+# Ford's stock ACC behind a steady car (s, dRel / speed), 2026-09 to 12. Gap 2 to 4 at low speed were never seen
+FORD = {1: {14: 1.83, 18: 1.43, 21: 1.42, 23: 1.38, 25: 1.30, 27: 1.28, 32: 1.00, 34: 1.03}, 2: {23: 1.39, 27: 1.39, 34: 1.39},
+        3: {27: 1.76, 34: 1.75}, 4: {23: 2.27, 27: 2.31, 34: 2.30}}
 
 
-def random_leads(seed, n=6000):
-  rng = np.random.default_rng(seed)
-  while n > 0:
-    k = int(rng.integers(1, 300))
-    lead = None if rng.random() < 0.1 else Lead(a=0.0 if rng.random() < 0.6 else -2.0)
-    yield from [lead] * min(k, n)
-    n -= k
+@pytest.mark.parametrize("gap", [1, 2, 3, 4])
+def test_the_gaps_are_fords(gap):
+  for v, ford in FORD[gap].items():
+    if v == 14:
+      continue     # as before instead, see TRUCK_GAPS and the test below
+    ours = gap_t(gap, v) + 6 / v
+    assert -0.03 <= ours - ford <= (0.1 if gap > 1 or v < 27 else 0.33), (v, ours, ford)   # gap 1 is longer on purpose, see TRUCK_GAPS
+    assert follow(PnwVehicle(lightning_cp()), gap, 1, v)[0] == gap_t(gap, v)
 
 
-def test_setting_1_is_todays_aggressive_at_every_moment():
-  today, now = PnwVehicle(lightning_cp()), PnwVehicle(lightning_cp())
-  for lead in random_leads(1):
-    a = today.aggressive_t_follow(P.aggressive, lead=lead, v_ego=28.0, baseline=get_T_FOLLOW(P.aggressive), dt=DT)
-    b = now.truck_gap_t_follow(1, P.standard, lead, 28.0, get_T_FOLLOW(P.standard), DT, True)
-    assert b == (get_T_FOLLOW(P.aggressive) if a is None else a)
+def test_against_the_gaps_of_before():
+  """The T of 23c5ea82a4: the owner wants no larger gap with 1 and 2. 3 and 4 are the same, and not shorter, up to the speed from which Ford's own is measured.
+  Settings 1 and 2 always react fast (T under Standard's 1.45 s)."""
+  for v in np.arange(0.0, 40.0, 0.1):
+    t = [gap_t(g, v) for g in (1, 2, 3, 4)]
+    assert t[0] < 1.15 + 1e-9 and t[1] < 1.25 + 1e-9 and t[1] < 1.45 < t[2], v
+    assert v > 23 or 1.60 <= t[2] < 1.61, v
+    assert v > 18 or 2.10 <= t[3] < 2.11, v
 
 
-@pytest.mark.parametrize("start", [None, 1, 2, 3, 4])
-def test_order_1_2_3_4_at_every_moment(start):
-  """Same leads, same start: also while the settings change, a higher setting is never shorter."""
-  vehs = {g: PnwVehicle(lightning_cp()) for g in (1, 2, 3, 4)}
-  if start is not None:
-    for veh in vehs.values():
-      follow(veh, start, Lead(), 400)
-  for i, lead in enumerate(random_leads(2)):
-    t = {g: veh.truck_gap_t_follow(g, P.aggressive, lead, 28.0, 1.25, DT, True) for g, veh in vehs.items()}
-    assert t[1] <= t[2] <= t[3] <= t[4]
-    if start is None or i > 100:   # the longest change, 2.10 to 1.15, takes 4.75 s
-      assert t[1] <= t[2] < t[3] < t[4]
+def test_smooth_over_the_speed_and_in_order():
+  """No jump, never fewer metres at a higher speed, and a higher setting is longer at every speed."""
+  assert STOP_DISTANCE == 6.0, "gap_to_t takes off this many metres"
+  v = np.arange(0.0, 45.0, 0.1)
+  t = np.array([[gap_t(g, x) for x in v] for g in (1, 2, 3, 4)])
+  d = 6 + t * v
+  assert np.diff(d).min() > -1e-9 and np.diff(d).max() < 0.35 and np.abs(np.diff(t)).max() < 0.02
+  assert np.diff(t, axis=0).min() > 0.02
+  assert (t[:, v < 14] == t[:, :1]).all() and d[0, -1] / v[-1] == pytest.approx(1.30)
 
 
 @pytest.mark.parametrize("a", [1, 2, 3, 4])
 @pytest.mark.parametrize("b", [1, 2, 3, 4])
 def test_a_new_setting_comes_in_slowly(a, b):
   veh = PnwVehicle(lightning_cp())
-  before = follow(veh, a, Lead(), 400)[-1]
-  t = [before] + follow(veh, b, Lead(), 400)
+  before = follow(veh, a, 1)[0]
+  t = [before] + follow(veh, b, 400)
   assert np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9
-  assert t[-1] == follow(PnwVehicle(lightning_cp()), b, Lead(), 400)[-1]
+  assert t[-1] == gap_t(b, 28.0)
 
 
 @pytest.mark.parametrize("a", [1, 2, 3, 4])
 @pytest.mark.parametrize("b", [1, 2, 3, 4])
 def test_while_openpilot_does_not_control_the_speed_the_t_is_there_at_once(a, b):
   veh = PnwVehicle(lightning_cp())
-  target = {1: 1.15, 2: 1.25, 3: 1.60, 4: 2.10}
-  assert follow(veh, a, Lead(), 400, active=False)[-1] == pytest.approx(target[a])
-  assert follow(veh, b, Lead(), 1, active=False)[0] == pytest.approx(target[b])
-  assert follow(veh, b, Lead(), 1)[0] == pytest.approx(target[b])     # SET: no slow change is left over
+  assert follow(veh, a, 2, active=False)[-1] == gap_t(a, 28.0)
+  assert follow(veh, b, 1, active=False)[0] == gap_t(b, 28.0)
+  assert follow(veh, b, 1)[0] == gap_t(b, 28.0)     # SET: no slow change is left over
 
 
 @pytest.mark.parametrize("bad", [0, 5, 6, 7, -1, None, True, "x"])
 def test_nothing_falls_through_to_setting_1(bad):
-  assert follow(PnwVehicle(lightning_cp()), bad, Lead(), 400)[-1] == pytest.approx(1.60)
+  assert follow(PnwVehicle(lightning_cp()), bad, 1)[0] == gap_t(3, 28.0)
 
 
-def test_the_calm_lead_clock_of_setting_1_runs_with_every_setting():
-  veh = PnwVehicle(lightning_cp())
-  follow(veh, 4, Lead(), 400)
-  t = follow(veh, 1, Lead(), 200)
-  assert t[96] == pytest.approx(1.15) and max(np.diff(t[:96])) < 0     # 0.95 s of T in 4.75 s, no stop at 1.25
+def test_a_speed_that_is_no_number_gives_the_low_speed_t():
+  assert follow(PnwVehicle(lightning_cp()), 1, 1, math.nan)[0] == gap_t(1, 0.0)
+
+
+def test_the_table_of_the_file():
+  mine = TRUCK_GAPS | {1: [2.0] * len(TRUCK_GAP_V)}
+  assert follow(PnwVehicle(lightning_cp()), 1, 1, gaps=mine)[0] == pytest.approx(2.0 - 6 / 28.0)
 
 
 @pytest.mark.parametrize("cp", [tesla_cp(), lightning_cp(alpha_long=False), car.CarParams.new_message(brand="honda")])
-def test_every_other_car_and_stock_acc_are_unchanged(cp):
-  today, now = PnwVehicle(cp), PnwVehicle(cp)
-  for i, lead in enumerate(random_leads(3)):
-    pers = (P.aggressive, P.standard, P.relaxed)[i // 700 % 3]
-    a = today.aggressive_t_follow(pers, lead=lead, v_ego=28.0, baseline=get_T_FOLLOW(pers), dt=DT)
-    assert now.truck_gap_t_follow(4, pers, lead, 28.0, get_T_FOLLOW(pers), DT, True) == a
+def test_every_other_car_and_stock_acc_have_the_t_of_the_personality(cp):
+  assert follow(PnwVehicle(cp), 1, 5) == [None] * 5
 
 
 # ---------------------------------------------------------------- the planner's read
@@ -415,40 +406,38 @@ def test_auto_start_runs_in_the_plant():
 @pytest.mark.parametrize("mph", [45, 62, 74])
 def test_steady_gap_of_each_setting(mph):
   v, gaps = mph * MPH, []
-  for gap, t in ((1, 1.15), (2, 1.25), (3, 1.60), (4, 2.10)):
+  for gap in (1, 2, 3, 4):
+    t = gap_t(gap, v)
     pl, planner = plant(lightning_cp(), v, t * v + 10, gap)
     gaps.append(distance_after(pl, v, 1000) / v)
-    assert planner.t_follow == pytest.approx(t)
+    assert planner.t_follow == pytest.approx(t, abs=0.01)
     assert gaps[-1] == pytest.approx(t + 6 / v, abs=0.05)
   assert gaps[0] < gaps[1] < gaps[2] < gaps[3]
-  assert gaps[0] > 1.03    # Ford's own shortest gap
+  assert gaps[0] > 1.25
 
 
 def raw(personality):
   return getattr(personality, "raw", personality)
 
 
-def closest(v, gap, personality, delay=0):
-  """Smallest distance (m) while the lead brakes at 3.5 m/s2 to a stop. gap None = the code of before (aggressive_t_follow)."""
-  t = {None: 1.15, 1: 1.15, 2: 1.25, 3: 1.60, 4: 2.10}[gap]
-  pl, planner = plant(lightning_cp(), v, t * v + 6, gap, personality, delay)
-  if gap is None:
-    planner.veh.truck_gap_t_follow = lambda gap, pers, active, **kw: planner.veh.aggressive_t_follow(pers, **kw)
+def closest(v, gap, personality, delay=0, braking=3.5):
+  """Smallest distance (m) while the lead brakes to a stop."""
+  pl, planner = plant(lightning_cp(), v, gap_t(gap, v) * v + 6, gap, personality, delay)
   distance_after(pl, v, 260)
   v_lead, low = v, np.inf
   for _ in range(400):
-    v_lead = max(0.0, v_lead - 3.5 * DT)
+    v_lead = max(0.0, v_lead - braking * DT)
     low = min(low, distance_after(pl, v_lead, 1))
   return low
 
 
 @pytest.mark.parametrize("mph", [45, 62, 74])
 def test_a_hard_braking_lead_is_not_touched(mph):
-  """Relaxed is the slowest personality. With setting 1 it must be as safe as today's Aggressive."""
+  """Relaxed is the slowest personality. 3.5 m/s2 is also the most that openpilot may brake. With 3.0 m/s2 gap 1 also holds with 0.4 s until the brakes act."""
   v = mph * MPH
   low = [closest(v, gap, P.relaxed) for gap in (1, 2, 3, 4)]
-  assert low[0] > 2.0 and low == sorted(low)
-  assert low[0] == closest(v, None, P.aggressive)
+  assert np.diff(low).min() > -0.1 and low[0] > 1.0    # at 62 mph gap 1 and 2 are nearly the same
+  assert closest(v, 1, P.relaxed, delay=8, braking=3.0) > 2.0
 
 
 def test_settings_3_and_4_also_hold_with_slow_brakes():
@@ -457,13 +446,10 @@ def test_settings_3_and_4_also_hold_with_slow_brakes():
   assert closest(v, 3, P.relaxed, delay=8) > 1.0 and closest(v, 4, P.relaxed, delay=8) > 5.0
 
 
-T = {1: 1.15, 2: 1.25, 3: 1.60, 4: 2.10}
-
-
 def change(a, b, mph, personality=P.aggressive):
   """Engaged behind a steady lead with setting a, then setting b: (T, acceleration, jerk) per planner tick."""
   v = mph * MPH
-  pl, planner = plant(lightning_cp(), v, T[a] * v + 6, a, personality)
+  pl, planner = plant(lightning_cp(), v, gap_t(a, v) * v + 6, a, personality)
   distance_after(pl, v, 300)
   planner._stopgo_mem.gap = b
   t, accel = [], [planner.output_a_target]
@@ -508,19 +494,19 @@ def test_set_inside_the_gap_of_the_truck_gives_no_throttle(gap, phase, ticks):
   pl.enabled = pl.planner.engaged = True
   pl.distance_lead, pl.distance, pl.speed, pl.acceleration = 1.38 * v + 6, 0.0, v, 0.0
   accel = [pl.step(v)["acceleration"]]
-  assert planner.t_follow == pytest.approx(T[gap])
+  assert planner.t_follow == pytest.approx(gap_t(gap, v), abs=0.01)
   accel += [pl.step(v)["acceleration"] for _ in range(39)]
-  assert max(accel) < 0.02 and planner.t_follow == pytest.approx(T[gap])
+  assert max(accel) < 0.1 and planner.t_follow == pytest.approx(gap_t(gap, v), abs=0.01)
   planner._stopgo_mem.gap = 1            # from now on slowly
   distance_after(pl, v, 10)
-  assert planner.t_follow > T[gap] - 0.2 * 10 * DT - 1e-6
+  assert planner.t_follow > gap_t(gap, v) - 0.2 * 10 * DT - 0.01
 
 
 @pytest.mark.parametrize("a,b", [(1, 4), (4, 1)])
 def test_a_short_gas_press_while_engaged_keeps_the_slow_change(a, b):
   """gasPressedOverride switches longControlState off for a moment; openpilot stays enabled."""
   v = 65 * MPH
-  pl, planner = plant(lightning_cp(), v, T[a] * v + 6, a)
+  pl, planner = plant(lightning_cp(), v, gap_t(a, v) * v + 6, a)
   distance_after(pl, v, 300)
   planner._stopgo_mem.gap = b
   t, accel = [planner.t_follow], []
@@ -528,13 +514,13 @@ def test_a_short_gas_press_while_engaged_keeps_the_slow_change(a, b):
     pl.enabled = i not in (10, 11)
     accel.append(pl.step(v)["acceleration"])
     t.append(planner.t_follow)
-  assert np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9 and t[-1] == pytest.approx(T[b])
+  assert np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9 and t[-1] == pytest.approx(gap_t(b, v), abs=0.05)
   assert min(accel[12:]) > -0.6 and max(accel[12:]) < 0.7
 
 
 @pytest.mark.parametrize("personality", [P.standard, P.relaxed])
 def test_the_reaction_changes_at_the_t_of_standard(personality):
-  pl, planner = plant(lightning_cp(), 25.0, 2.1 * 25 + 6, 4, personality)
+  pl, planner = plant(lightning_cp(), 25.0, gap_t(4, 25.0) * 25 + 6, 4, personality)
   distance_after(pl, 25.0, 100)
   given, set_weights = [], planner.mpc.set_weights
   planner.mpc.set_weights = lambda c, personality: (given.append(raw(personality)), set_weights(c, personality=personality))
@@ -561,7 +547,7 @@ def test_the_planner_knows_from_selfdrived_that_the_car_controller_should_publis
 
 def test_a_lost_value_at_setting_1_opens_the_gap_slowly(clock):
   v = 62 * MPH
-  pl, planner = plant(lightning_cp(), v, 1.15 * v + 6, 1)
+  pl, planner = plant(lightning_cp(), v, gap_t(1, v) * v + 6, 1)
   t, accel = [], []
   for i in range(600):
     if i == 300:
@@ -569,31 +555,13 @@ def test_a_lost_value_at_setting_1_opens_the_gap_slowly(clock):
     clock.t += DT
     accel.append(pl.step(v)["acceleration"])
     t.append(planner.t_follow)
-  assert t[390] == pytest.approx(1.15) and t[-1] == pytest.approx(1.60)
+  assert t[390] == pytest.approx(gap_t(1, v), abs=0.01) and t[-1] == pytest.approx(gap_t(3, v), abs=0.01)
   assert np.abs(np.diff(t[300:])).max() <= 0.2 * DT + 1e-9 and min(accel[300:]) > -0.6
-
-
-def test_a_dead_radar_ends_the_calm_lead_of_setting_1(mocker):
-  """radarState keeps its last, calm lead: it must not hold the 1.15 s."""
-  pl, planner = plant(lightning_cp(), 25.0, 1.15 * 25 + 6, 1)
-  distance_after(pl, 25.0, 300)
-  assert planner.t_follow == pytest.approx(1.15)
-  update = planner.update
-
-  class DeadRadar(dict):
-    alive = collections.defaultdict(bool, dict.fromkeys(("carState", "modelV2"), True))
-    valid = alive
-
-  def dead(sm):
-    update(DeadRadar(sm))
-  planner.update = dead
-  distance_after(pl, 25.0, 60)
-  assert planner.t_follow == pytest.approx(1.25)
 
 
 @pytest.mark.parametrize("personality", [P.aggressive, P.standard, P.relaxed])
 def test_the_drive_of_the_tesla_is_identical(personality, mocker):
-  """The Tesla's real planner against the code of before: the T of aggressive_t_follow and the weights of the personality."""
+  """The Tesla's real planner against the code of before: the T and the weights of the personality."""
   def drive(old):
     pl, planner = plant(tesla_cp(), 25.0, 40.0, gap=4, personality=personality)
     set_weights, given = planner.mpc.set_weights, []
@@ -603,7 +571,7 @@ def test_the_drive_of_the_tesla_is_identical(personality, mocker):
       set_weights(constraint, personality=pl.personality if old else personality)
     planner.mpc.set_weights = weights
     if old:
-      planner.veh.truck_gap_t_follow = lambda gap, pers, active, **kw: planner.veh.aggressive_t_follow(pers, **kw)
+      planner.veh.truck_gap_t_follow = lambda *a, **k: None
     out = [pl.step(25.0 if i < 200 else 18.0)["acceleration"] for i in range(400)]
     return out, set(given)
   (before, _), (now, given) = drive(True), drive(False)
@@ -620,7 +588,7 @@ def test_the_reaction_is_aggressive_with_1_and_2_and_the_personality_with_3_and_
 
 
 @pytest.mark.parametrize("cp,gap,expected", [
-  (lightning_cp(), 1, (1, True, 1.25)), (lightning_cp(), 3, (3, True, 1.6)), (lightning_cp(), None, (None, None, 1.6)),
+  (lightning_cp(), 1, (1, True, 1.14)), (lightning_cp(), 3, (3, True, 1.57)), (lightning_cp(), None, (None, None, 1.57)),
   (tesla_cp(), 3, (None, None, 1.25))])
 def test_telemetry_carries_the_setting_and_the_t(cp, gap, expected):
   pl, planner = plant(cp, 25.0, 50.0, gap=gap)

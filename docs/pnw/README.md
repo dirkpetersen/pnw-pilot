@@ -26,9 +26,9 @@ the deeper per-feature design/rationale docs.
 | [UPSTREAM2PNW.md](UPSTREAM2PNW.md) | Upstream (commaai) sync / rebase notes |
 | [CAPNP-FORK-ORDINALS.md](CAPNP-FORK-ORDINALS.md) | 🔴 **capnpfork2pnw (BUILT, not shipped)** — the fork's events/PandaState fields out of upstream's `log.capnp` (they collided with 0.11.1/0.11.2/master ordinals); the whole-schema guard; migration of old logs from the writer's own schema; on-device checks before deploy. **Read before touching `cereal/`.** |
 | [TAILSCALE.md](TAILSCALE.md) | Remote SSH over Tailscale (`tailscale2pnw`): owner setup, ACL, auth-key file, status meanings, revoke |
-| [JETLINK2PNW.md](JETLINK2PNW.md) | `jetlink2pnw` (branch, NOT shipped, never run on a comma): SHADOW ONLY, a big driving model on a computer on the USB-C port gets each frame and its answer is only logged; the start lock, the log, plug in the computer last, the eight corrected findings, what must be closed before it may drive, first parked test and shadow drive |
+| [JETLINK2PNW.md](JETLINK2PNW.md) | `jetlink2pnw`, `jltoggle2pnw`: a big driving model on a computer on the USB-C port, ON by default on the Lightning, one toggle `DisableJetlink`; what a truck without a computer pays, the start lock, the log, plug in the computer last, the eight corrected findings, what must be closed before it may drive, first parked test and drive |
 | [UPLOADPREF2PNW.md](UPLOADPREF2PNW.md) | `uploadpref2pnw`: drive files upload only over a Wi-Fi in the list of preferred networks; every other link counts as metered |
-| [JLSWITCH2PNW.md](JLSWITCH2PNW.md) | `jlswitch2pnw` (branch, NOT shipped): the choice between the big model and the small one, with fades and the early hand-over of the frame: `JetlinkSwitchTest` = dry run with practice faults, `JetlinkDrive` = the big model really drives, inside rails; the log, parked and road tests, when to stop |
+| [JLSWITCH2PNW.md](JLSWITCH2PNW.md) | `jlswitch2pnw`: the choice between the big model and the small one, with fades and the early hand-over of the frame: when the big model drives, inside rails; the log, parked and road tests, when to stop |
 | [TOGGLE-CONVENTIONS.md](TOGGLE-CONVENTIONS.md) | The toggle rule (default state = OFF; opt-out toggles named `Disable X`/`No X`; live status text; car-specific toggles greyed, never hidden; unknown car = all enabled), how to add a toggle, caveats, and the 2026-10-01 audit table |
 | [CES2PNW.md](CES2PNW.md) | Initial CES+VTSC+mapd port onto the pnw line (+ its 5 Gemini safety fixes) — port history |
 | [ICBM2PNW.md](ICBM2PNW.md) | Lightning stock-ACC curve slow-downs via SET−/SET+ taps (map-first, set-tracking, guarded restore) |
@@ -80,6 +80,10 @@ the deeper per-feature design/rationale docs.
 | [CHANGELOG-2026-09-15.md](CHANGELOG-2026-09-15.md) | PNW changelog 09-15 — the nine-install night (incl. `behindrun2pnw`, which is what preempts the 09-16 abort rule) |
 | [CHANGELOG-2026-09-14.md](CHANGELOG-2026-09-14.md) | PNW changelog 09-14 overnight (arbiter active-change logging, accdrop STALE_ROUTE_S; in progress: unreadable-read hold, behind-curve gate, police misses, Ford gear unknown, lead-loss review) — updated as items ship |
 | [CHANGELOG-2026-09-13.md](CHANGELOG-2026-09-13.md) | PNW changelog 09-13 (ICBM restore cap, speed-limit zone no-restore, curve-with-lead, MADS quiet chimes, WiFi cost ladder + manual pick, metered updates + backoff + keep-staged, no recording in Park, mapd pin 2.3.1 + logging, ACC dropout diagnostics, lat-accel cap 5.0<50mph) |
+| [TESLADIAL2PNW.md](TESLADIAL2PNW.md) | Tesla: the distance dial of the cruise stalk (1 to 7) is the time gap, 1.25 to 1.85 s, live values in a file, 2026-12-28 |
+| [LANEBIG2PNW.md](LANEBIG2PNW.md) | Lightning: lane centering values of its own, and a tuning file per car. The error from the place of the truck when the big model steers is not in use, 2026-12-28 |
+| [STOPNEAR2PNW.md](STOPNEAR2PNW.md) | Lightning: near stop behind a standing car, by the gap setting, on by default, opt-out toggle, 2026-12-27 |
+| [FOLLOWGAP2PNW.md](FOLLOWGAP2PNW.md) | Lightning: adjusts the distance to a moving car by easing off, brakes only when it is necessary, on by default, opt-out toggle, 2026-12-27 |
 | [op-long-features.md](op-long-features.md) | **Capability matrix**: every feature x Tesla / Lightning+AlphaLong-ON / Lightning+AlphaLong-OFF, per-car pros/cons, which-mode-to-drive guidance (Fable-written 2026-07-18) |
 | [PNWTEST3-OVERNIGHT-2026-06-22.md](PNWTEST3-OVERNIGHT-2026-06-22.md) | Historical: network2xnor rebuilt as 4 increments on pnwtest3 |
 

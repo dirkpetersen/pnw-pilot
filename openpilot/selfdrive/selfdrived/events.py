@@ -1331,6 +1331,10 @@ if HARDWARE.get_device_type() == 'mici':
     EventName.personalityChanged: {},
   })
 
+# pnw: the driver monitoring alerts of 3devpnw (monitoring/policy_pnw.py). Alert 1 is silent, and a lockout has no minutes: it ends with the ignition.
+EVENTS[EventName.driverDistracted1][ET.PERMANENT].audible_alert = AudibleAlert.none
+EVENTS[EventName.tooDistracted] = {ET.NO_ENTRY: NoEntryAlert("Distraction Level Too High")}
+
 
 if __name__ == '__main__':
   # print all alerts by type and priority

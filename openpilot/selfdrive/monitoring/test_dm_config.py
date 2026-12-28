@@ -217,32 +217,32 @@ class TestPolicyTierWiring:
   def test_no_tier_matches_stock_strict(self):
     # fresh Params -> DmMode 0; no /data/pnw/dm.json on the test host -> tier None
     assert self.dm._dm_tier is None
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 11.)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 11.)
-    assert self.dm.pose_counter.threshold_1 == pytest.approx(8. / 11.)
-    assert self.dm.pose_counter.threshold_2 == pytest.approx(6. / 11.)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
+    assert self.dm._pose_threshold_pre == pytest.approx(self.s._DISTRACTED_PRE_TIME_TILL_TERMINAL / self.s._DISTRACTED_TIME)
+    assert self.dm._pose_threshold_prompt == pytest.approx(self.s._DISTRACTED_PROMPT_TIME_TILL_TERMINAL / self.s._DISTRACTED_TIME)
 
   def test_dmmode_relaxed_uses_strict_defaults_without_json(self):
     self.dm._dm_tier = None
     self.dm._dm_mode = 2
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 60.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 120.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 60.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 120.0)
 
   def test_dmmode_highway_uses_strict_defaults_without_json(self):
     self.dm._dm_tier = None
     self.dm._dm_mode = 1
     self.dm._road_relaxed = True
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 30.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 60.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 30.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 60.0)
 
   def test_dmmode_highway_offroad_is_strict(self):
     self.dm._dm_tier = None
     self.dm._dm_mode = 1
     self.dm._road_relaxed = False
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 11.)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
 
   def test_dmmode_regimes_use_json_values(self):
     self.dm._dm_tier = None
@@ -251,12 +251,12 @@ class TestPolicyTierWiring:
     self.dm._dm_mode = 1
     self.dm._road_relaxed = True
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 300.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 500.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 300.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 500.0)
     self.dm._dm_mode = 2
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 4000.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 2000.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 4000.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 2000.0)
 
   def test_json_highway_tier_road_gated(self):
     self.dm._dm_tier = ("highway", 30.0, 60.0)
@@ -264,18 +264,18 @@ class TestPolicyTierWiring:
     # off-freeway -> strict stock, the tier is inert
     self.dm._road_relaxed = False
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 11.)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 11.)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
     # on-freeway -> tier values
     self.dm._road_relaxed = True
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 30.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 60.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 30.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 60.0)
     # leads capped: pose pre min(60, 15)=15 -> 0.5, prompt min(30, 7.5)=7.5 -> 0.25
-    assert self.dm.pose_counter.threshold_1 == pytest.approx(0.5)
-    assert self.dm.pose_counter.threshold_2 == pytest.approx(0.25)
-    assert self.dm.phone_counter.threshold_1 == pytest.approx(0.5)
-    assert self.dm.phone_counter.threshold_2 == pytest.approx(0.25)
+    assert self.dm._pose_threshold_pre == pytest.approx(0.5)
+    assert self.dm._pose_threshold_prompt == pytest.approx(0.25)
+    assert self.dm._phone_threshold_pre == pytest.approx(0.5)
+    assert self.dm._phone_threshold_prompt == pytest.approx(0.25)
 
   def test_json_highway_offroad_never_falls_through_to_dmmode(self):
     # JSON highway off-freeway must land on STRICT even if the Settings param says Relaxed
@@ -283,18 +283,18 @@ class TestPolicyTierWiring:
     self.dm._dm_mode = 2
     self.dm._road_relaxed = False
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 11.)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / self.s._DISTRACTED_TIME)
 
   def test_json_relaxed_tier_everywhere_beats_dmmode(self):
     self.dm._dm_tier = ("relaxed", 60.0, 120.0)
     self.dm._dm_mode = 1
     self.dm._road_relaxed = False  # road must not matter for the relaxed tier
     self.dm._apply_dm_timeouts()
-    assert self.dm.pose_counter.step == pytest.approx(DT_DMON / 60.0)
-    assert self.dm.phone_counter.step == pytest.approx(DT_DMON / 120.0)
+    assert self.dm._pose_step == pytest.approx(DT_DMON / 60.0)
+    assert self.dm._phone_step == pytest.approx(DT_DMON / 120.0)
     # pose pre min(60, 30)=30 -> 0.5, prompt min(30, 15)=15 -> 0.25
-    assert self.dm.pose_counter.threshold_1 == pytest.approx(0.5)
-    assert self.dm.pose_counter.threshold_2 == pytest.approx(0.25)
+    assert self.dm._pose_threshold_pre == pytest.approx(0.5)
+    assert self.dm._pose_threshold_prompt == pytest.approx(0.25)
 
 
 class TestDmCli:

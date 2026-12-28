@@ -16,7 +16,6 @@ import sys
 import time
 from typing import NamedTuple
 
-from openpilot.cereal import log  # tightfollow2pnw: LongitudinalPersonality enum for the aggressive-only check
 from opendbc.car.ford.values import FordFlags  # lkafwd2pnw: CAN FD Ford capability
 from openpilot.common.swaglog import cloudlog  # rule2fixes2pnw: _load_curve_config failures are logged
 from openpilot.selfdrive.controls.lib.ces_pnw.icbm_shape import MODES as SHAPE_MODES   # curveshape2pnw
@@ -40,36 +39,14 @@ def note_fail(who: str, what: str) -> None:
 # curveslow-lightning: mph<->m/s (no numpy — a plain float; numpy leaked into a capnp setter and
 # crash-looped card, 2026-07-11).
 _MPH_TO_MS = 0.44704
-# tightfollow2pnw v2: Lightning-only Aggressive T_FOLLOW override (s), vs. the shared upstream 1.25s.
-# v1 used a FLAT 1.0 and was reverted after on-road measurement made things worse (see the
-# tight_aggressive_follow comment in __init__). v2 is deliberately shallower (1.15 = 0.10s tighter
-# than baseline, not 0.25s), and is applied only through the stability gate + slew below.
-_TIGHT_AGGRESSIVE_T_FOLLOW = 1.15
-# The upstream Aggressive T_FOLLOW, used only as a fallback when the caller doesn't pass the live
-# baseline (keeps this module free of a long_mpc import -- pnw_vehicle is imported by UI code too).
-_TIGHT_AGGRESSIVE_BASELINE = 1.25
-# Stability gate. The lead must look CALM for this long before any tightening starts; ANY excursion
-# restarts the clock from zero (fail toward the looser baseline, never toward the tighter target).
-_TIGHT_STABLE_MIN_S = 5.0
-# Thresholds are applied to the KALMAN-FILTERED lead fields only. This is the whole lesson of the v1
-# revert: radard's `vRel` is RAW (get_RadarState_from_vision sets it from lead_v_rel_pred, unfiltered)
-# while `vLeadK`/`aLeadK` come out of Track's KF1D or radarless2pnw's VisionLeadFilter. Gating on raw
-# vRel would chatter on exactly the per-frame model noise v1 tripped over, so relative speed is
-# DERIVED here as (vLeadK - v_ego) rather than read from lead.vRel.
-_TIGHT_MAX_ABS_VREL = 2.0            # m/s, |vLeadK - v_ego|
-_TIGHT_MAX_ABS_ALEAD = 0.5           # m/s^2, |aLeadK| (same 0.5 rule Track uses to call accel constant)
-# A step in dRel means a DIFFERENT car (cut-in / lead swap), not a manoeuvre by the car we were
-# tracking -- restart the stability clock rather than carrying credit across two vehicles.
-_TIGHT_LEAD_JUMP_M = 8.0
-# Slew the override rather than stepping it, so the gate flipping can never hand the MPC a
-# discontinuous target (a step in T_FOLLOW is a step in desired following distance).
-_TIGHT_SLEW_S_PER_S = 0.05
-_TIGHT_DT_DEFAULT = 0.05             # planner tick (DT_MDL) when the caller doesn't pass one
-
-# fordgap2pnw: T_FOLLOW (s) of the truck's own gap setting; the MPC adds 6 m. Setting 1 is aggressive_t_follow (1.25, slowly to
-# 1.15 behind a calm lead), so setting 2 is that function's upper end: never shorter than setting 1, and of the values that hold
-# this the nearest to Ford's measured 1.39 s (docs/pnw/FORDGAP2PNW.md).
-_TRUCK_GAP_T_FOLLOW = {2: _TIGHT_AGGRESSIVE_BASELINE, 3: 1.60, 4: 2.10}
+# fordgap2pnw: the gap (s, dRel / speed) that Ford's own cruise control keeps behind a steady car, per setting at TRUCK_GAP_V. Gap 1 is
+# measured at every speed, gap 2 from 23 m/s, 3 from 27, 4 from 23; under that 3 and 4 are as before 2026-12-28 (T 1.60 and 2.10):
+# a shorter gap 3 left 0.2 m and not 1.1 m to a car that brakes with 5 m/s2 from 45 mph (docs/pnw/FORDGAP2PNW.md).
+# Gap 1 is longer than Ford's (1.38, 1.28, 1.03) from 23 m/s: with Ford's, the noise of the camera makes 1.28 brake requests per min, with this 0.92.
+# At 14 m/s (and T under it) gap 1 and 2 are as before too, not Ford's 1.83 for gap 1: the owner wants no larger gaps in slow traffic
+TRUCK_GAP_V = (14.0, 18.0, 23.0, 27.0, 34.0)   # m/s: 31, 40, 51, 60, 76 mph
+TRUCK_GAPS = {1: (1.57, 1.45, 1.40, 1.36, 1.30), 2: (1.67, 1.55, 1.44, 1.39, 1.39), 3: (2.03, 1.94, 1.87, 1.76, 1.76), 4: (2.53, 2.44, 2.30, 2.30, 2.30)}
+_MPC_STOP_M = 6.0                    # long_mpc STOP_DISTANCE: the MPC's gap is this + T x speed. A test compares them
 _TRUCK_GAP_SLEW_S_PER_S = 0.2
 _TRUCK_GAP_LOST_S = 5.0              # no valid value for this long = unknown (FordLatStatus is published at 4 Hz)
 _TRUCK_GAP_UNKNOWN = 3               # the setting in force while the truck's own is unknown, or the last one if that is 4
@@ -322,6 +299,17 @@ _RAIN_BOUNDS = {"light_mph": (0.0, 15.0), "heavy_mph": (0.0, 15.0)}
 # 2.2 with 0.2-0.3 m/s2 of margin. Sample is small (one day, 21 episodes): treat 2.2 as a conservative first value, re-tune from
 # the suppressed records.
 STEER_SAT_ANGLE_FLOOR = 2.2
+
+
+def gap_to_t(gaps, v: float) -> float:
+  """T_FOLLOW (s) that gives this gap at speed v. Between the points the DISTANCE is linear, so it never gets shorter with more speed. Under the first
+  point T stays, down to the MPC's 6 m; over the last one the gap in seconds stays."""
+  v = max(v, TRUCK_GAP_V[0])
+  d = [g * x for g, x in zip(gaps, TRUCK_GAP_V, strict=True)]
+  for x0, x1, d0, d1 in zip(TRUCK_GAP_V, TRUCK_GAP_V[1:], d, d[1:], strict=False):
+    if v <= x1:
+      return (d0 + (d1 - d0) * (v - x0) / (x1 - x0) - _MPC_STOP_M) / v
+  return gaps[-1] - _MPC_STOP_M / v
 
 
 def _clamp(x: float, lo: float, hi: float) -> float:
@@ -889,6 +877,15 @@ class PnwVehicle:
     # in the ford carcontroller; 0x083 is TX-allowlisted). Today: the 2025 F-150 Lightning.
     self.stock_acc_buttons: bool = fp == "FORD_F_150_LIGHTNING_MK1"
 
+    # lanebig2pnw: this car's own built-in values for lane centering, over DEFAULT_TUNING in lane_centering.py (the keys and limits are there).
+    # The Lightning cuts bends to the inside, up to 0.8 m with the big model. The model's veto on a large error is halved, narrow lines count too,
+    # the raw limit is lower, and below 36 mph the model alone decides, for parked cars and cyclists. Every other car: {} = as before.
+    self.lane_centering_tuning: dict[str, float] = {
+      "e2e_authority": 0.5, "min_lane_width": 2.3, "max_raw_correction": 0.0025, "authority_ramp_start": 16.0, "authority_ramp_full": 20.0,
+    } if fp == "FORD_F_150_LIGHTNING_MK1" else {}
+    # The comma moves between the cars, so a tuning file must not follow it into the other one. None = the file of all other cars.
+    self.lane_centering_file: str | None = "/data/pnw/lanecenter_tuning.lightning.json" if fp == "FORD_F_150_LIGHTNING_MK1" else None
+
     # uimax2pnw (display only): the comma screen's MAX SPEED shows the driver's own latched ICBM ceiling while a
     # slowdown lowers the truck's stock set. Exactly the cars whose set speed ICBM steers by button taps.
     self.icbm_display_ceiling: bool = self.stock_acc_buttons
@@ -1109,27 +1106,11 @@ class PnwVehicle:
     # a stop (following a lead that pulled away at a red) a hard LURCH; gentle the launch accel. The
     # Tesla launches smoothly and is NOT affected (capability, not a fingerprint check in feature code).
     self.gentle_launch: bool = fp == "FORD_F_150_LIGHTNING_MK1"
-    # tightfollow2pnw (driver req 2026-07-16): DISABLED 2026-07-16 after on-road measurement — a flat
-    # 1.0s T_FOLLOW made things measurably WORSE, not better: avg gapS actually rose to 1.92s (looser
-    # than the pre-fix 1.84s) with the gap hunting 1.20-3.80s, and aEgo stdev rose 0.221->0.347 (audibly
-    # rougher ride). Root cause (Fable design review): the Lightning has no radar (radarUnavailable=True
-    # in ford/interface.py), so radard.py's vision-only lead path is completely unfiltered (no KF1D,
-    # unlike the radar Track path) -- tightening the target just asked the MPC to chase raw per-frame
-    # model noise harder. Fix needs to filter the vision lead in radard.py FIRST (a general fix, not
-    # Lightning-specific), then reintroduce tightening as a smaller (~1.15s), lead-stability-gated,
-    # slewed target -- not a flat constant. See PENDING-WORK.md. Left as an inert capability (False) so
-    # the plumbing (aggressive_t_follow / t_follow_override) stays in place for that follow-up.
-    # tightfollow2pnw v2 (2026-08-31): RE-ENABLED for the Lightning now that the v1 root cause is
-    # actually fixed upstream of here -- radarless2pnw (a46d8749b8) added VisionLeadFilter, so the
-    # vision-only lead's vLead/aLeadK are Kalman-filtered instead of raw per-frame model output.
-    # v2 differs from the reverted v1 in three ways, all required: a shallower target (1.15 vs 1.0),
-    # a lead-stability gate, and a slew. Kept a Lightning capability rather than keying on
-    # CP.radarUnavailable: this is the DRIVER's preference for this truck, not a physics property,
-    # and radarUnavailable would silently opt in any future radarless car nobody asked for.
-    self.tight_aggressive_follow: bool = fp == "FORD_F_150_LIGHTNING_MK1"
     # fordgap2pnw: with openpilot longitudinal the truck's own gap setting (1 to 4) is the following distance, and the gap
     # button steps nothing in openpilot. Mirrors opendbc/car/pnw_vehicle.py truck_gap.
     self.truck_gap: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
+    # tesladial2pnw: the distance dial of the stalk (1 to 7) is the time gap. Not truck_gap, which turns on more. Mirrors opendbc/car/pnw_vehicle.py.
+    self.dial_gap: bool = fp == "TESLA_MODEL_S_HW3" and self.op_long
     # wheelnoise2pnw: longcontrol smooths the P term here (toggle DisableSmoothSpeedControl). Measured on this truck: the ripple of
     # its aEgo reaches the brakes through P.
     self.smooth_long_p: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
@@ -1142,10 +1123,6 @@ class PnwVehicle:
     # autostart2pnw: starts by itself from a stop (opt-out toggle DisableAutoStart). Mirrors opendbc/car/pnw_vehicle.py.
     self.auto_start: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
-    # slew/stability state for aggressive_t_follow (reset whenever the override is not applicable)
-    self._tight_stable_s: float = 0.0
-    self._tight_prev_drel: float | None = None
-    self._tight_t_follow: float | None = None
     # read the tunable ramp ONCE at construction (defensive; defaults when absent = the intended ramp)
     self._curve_cfg = _load_curve_config()
     # stopgotruck2pnw: log only: the model held the truck while the lead drove off (2026-12-26). See stop_go_handoff.
@@ -1528,119 +1505,32 @@ class PnwVehicle:
     or "noCapability"."""
     return self._tesla_curve_cfg["why"] if self.curve_brain_vtsc else "noCapability"
 
-  def gentle_launch_accel(self, v_ego: float) -> float:
+  def gentle_launch_accel(self, v_ego: float, a0: float | None = None) -> float:
     """standstillsoft2pnw: a soft accel CEILING (m/s^2) out of a standstill so a follow-launch behind a
     departing lead is a smooth ramp, not a ~2.0 m/s^2 lurch. Ramps linearly from launch_accel at v=0 up
     to _LAUNCH_TOP (just above the stock max, so it stops binding) by launch_v; +inf above launch_v and
     on every non-Lightning car -> NO cap there. The caller applies it REDUCE-ONLY to the accel ceiling
     (min), so this can never RAISE the accel limit / speed the car up — it can only soften the launch.
-    Only the positive-accel ceiling is touched; braking authority (accel_clip[0]) is untouched."""
+    Only the positive-accel ceiling is touched; braking authority (accel_clip[0]) is untouched.
+    a0: in place of launch_accel (start_accel of stopnear.json)."""
     if not self.gentle_launch:
       return float('inf')
     v_lift = self._curve_cfg["launch_v_mph"] * _MPH_TO_MS
     if v_lift <= 0.0 or v_ego >= v_lift:
       return float('inf')
-    a0 = self._curve_cfg["launch_accel"]
+    a0 = self._curve_cfg["launch_accel"] if a0 is None else a0
     frac = _clamp(v_ego / v_lift, 0.0, 1.0)
     return a0 + frac * (_LAUNCH_TOP - a0)
 
-  def _tight_reset(self) -> None:
-    """Drop all tight-follow state. Called whenever the override cannot apply, so a later re-entry
-    starts from the baseline with a fresh stability clock instead of resuming mid-slew."""
-    self._tight_stable_s = 0.0
-    self._tight_prev_drel = None
-    self._tight_t_follow = None
-
-  def _tight_lead_is_calm(self, lead, v_ego: float, dt: float) -> bool:
-    """Advance the stability clock; True once this lead has been calm for _TIGHT_STABLE_MIN_S.
-
-    Fail-closed by construction: a missing lead, a malformed field, a lead SWAP (dRel step) or any
-    excursion past the vRel/aLead thresholds zeroes the clock, so the answer on anything unexpected
-    is False -> slew back toward the looser baseline."""
-    if lead is None or not lead.present:
-      self._tight_stable_s = 0.0
-      self._tight_prev_drel = None
-      return False
-    try:
-      d_rel = float(lead.dRel)
-      v_lead_k = float(lead.vLeadK)
-      a_lead_k = float(lead.aLeadK)
-    except (AttributeError, TypeError, ValueError):
-      self._tight_stable_s = 0.0
-      self._tight_prev_drel = None
-      return False
-    if not (math.isfinite(d_rel) and math.isfinite(v_lead_k) and math.isfinite(a_lead_k)):
-      self._tight_stable_s = 0.0
-      self._tight_prev_drel = None
-      return False
-
-    prev_drel = self._tight_prev_drel
-    self._tight_prev_drel = d_rel
-    if prev_drel is not None and abs(d_rel - prev_drel) > _TIGHT_LEAD_JUMP_M:
-      self._tight_stable_s = 0.0            # different car -> no credit carried over
-      return False
-    # DERIVED from the filtered lead speed, never lead.vRel (which is raw) -- see the constants above.
-    if abs(v_lead_k - v_ego) > _TIGHT_MAX_ABS_VREL or abs(a_lead_k) > _TIGHT_MAX_ABS_ALEAD:
-      self._tight_stable_s = 0.0
-      return False
-    self._tight_stable_s += dt
-    return self._tight_stable_s >= _TIGHT_STABLE_MIN_S
-
-  def aggressive_t_follow(self, personality, lead=None, v_ego: float = 0.0,
-                          baseline: float | None = None, dt: float | None = None) -> float | None:
-    """tightfollow2pnw v2: a tighter T_FOLLOW (s) for the Lightning's Aggressive personality only —
-    None (unchanged upstream behavior) for every other car and every other personality, including
-    the Tesla's own Aggressive. The caller passes this straight through as long_mpc's optional
-    t_follow_override; None there means "use the shared get_T_FOLLOW(personality) as before".
-
-    v2 is gated and slewed rather than flat (v1's flat 1.0 was reverted — it asked the MPC to chase
-    unfiltered vision-lead noise). Tightening applies only while the lead has been CALM for
-    _TIGHT_STABLE_MIN_S, and the target is slewed at _TIGHT_SLEW_S_PER_S so neither entering nor
-    leaving the gate can step the MPC's desired following distance.
-
-    Directionality is deliberate and asymmetric in the safe sense: `target` is clamped into
-    [tight, baseline], so this can only ever ask for a gap between the two — it can never tighten
-    past _TIGHT_AGGRESSIVE_T_FOLLOW nor loosen beyond the personality's own baseline."""
-    if not self.tight_aggressive_follow or personality != log.LongitudinalPersonality.aggressive:
-      self._tight_reset()
-      return None
-
-    step_dt = _TIGHT_DT_DEFAULT if dt is None else float(dt)
-    if not math.isfinite(step_dt) or step_dt <= 0.0:
-      step_dt = _TIGHT_DT_DEFAULT
-    base = _TIGHT_AGGRESSIVE_BASELINE if baseline is None else float(baseline)
-    if not math.isfinite(base):
-      base = _TIGHT_AGGRESSIVE_BASELINE
-    v_ego_f = float(v_ego) if math.isfinite(float(v_ego)) else 0.0
-
-    lo, hi = min(_TIGHT_AGGRESSIVE_T_FOLLOW, base), max(_TIGHT_AGGRESSIVE_T_FOLLOW, base)
-    target = _TIGHT_AGGRESSIVE_T_FOLLOW if self._tight_lead_is_calm(lead, v_ego_f, step_dt) else base
-    target = _clamp(target, lo, hi)
-
-    cur = base if self._tight_t_follow is None else self._tight_t_follow
-    cur = _clamp(cur, lo, hi)                       # a baseline change (personality edit) can't strand us
-    step = _TIGHT_SLEW_S_PER_S * step_dt
-    cur = min(cur + step, target) if cur < target else max(cur - step, target)
-    self._tight_t_follow = cur
-
-    # Indistinguishable from the shared baseline -> hand back None so the untouched upstream path
-    # runs (keeps the override genuinely inert whenever it isn't doing anything).
-    if abs(cur - base) < 1e-3:
-      return None
-    return cur
-
-  def truck_gap_t_follow(self, gap: int | None, personality, lead, v_ego: float, baseline: float, dt: float, active: bool) -> float | None:
-    """fordgap2pnw: T_FOLLOW (s) of the truck's gap setting (TruckGap.setting), the same with every personality. Another car =
-    aggressive_t_follow, unchanged. A new setting comes in at _TRUCK_GAP_SLEW_S_PER_S while openpilot is
-    enabled (active); else at once, so that SET never starts with the shorter gap of before."""
+  def truck_gap_t_follow(self, gap: int | None, v_ego: float, dt: float, active: bool, gaps: dict | None = None) -> float | None:
+    """fordgap2pnw: T_FOLLOW (s) that gives Ford's gap of the truck's setting (TruckGap.setting) at this speed, the same with every
+    personality. Another car = None = the personality's T. gaps: the table from followgap.json. A new setting comes in at
+    _TRUCK_GAP_SLEW_S_PER_S while openpilot is enabled (active); else at once, so that SET never starts with the shorter gap of before."""
     if not self.truck_gap:
-      return self.aggressive_t_follow(personality, lead=lead, v_ego=v_ego, baseline=baseline, dt=dt)
-    # always stepped, so its calm-lead clock is right when the driver changes to setting 1
-    closest = self.aggressive_t_follow(log.LongitudinalPersonality.aggressive, lead=lead, v_ego=v_ego, dt=dt)
-    if closest is None:
-      closest = _TIGHT_AGGRESSIVE_BASELINE
+      return None
     # setting 1 only when it really is 1; anything unexpected is the setting for "unknown", never the shortest gap
-    target = closest if type(gap) is int and gap == 1 else _TRUCK_GAP_T_FOLLOW.get(gap, _TRUCK_GAP_T_FOLLOW[_TRUCK_GAP_UNKNOWN])
+    setting = gap if type(gap) is int and gap in TRUCK_GAPS else _TRUCK_GAP_UNKNOWN
+    target = gap_to_t((gaps or TRUCK_GAPS)[setting], v_ego if math.isfinite(v_ego) else 0.0)
     cur = target if self._truck_gap_t is None or not active else self._truck_gap_t
     step = _TRUCK_GAP_SLEW_S_PER_S * dt
     self._truck_gap_t = _clamp(target, cur - step, cur + step)

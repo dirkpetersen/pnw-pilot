@@ -1,5 +1,4 @@
-"""jlswitch2pnw: hand the warped frame to jetlink_shadowd while modeld waits for the small model, not after it. Only with
-JetlinkSwitchTest or JetlinkDrive.
+"""jlswitch2pnw: hand the warped frame to jetlink_shadowd while modeld waits for the small model, not after it.
 
 ModelState.run() starts the warp and then the small model on the GPU, and waits only when it reads the output. The two calls around that
 wait are wrapped here, so without them modeld runs none of this. What is not sent in time takes the late copy, as without it."""
@@ -54,7 +53,7 @@ class Early:
         self.attach(model)
       if (off := switched_off()) != self.off:
         self.off = off
-        cloudlog.warning(f"jetlink switch test: early hand-over {'switched off by' if off else 'on again,'} {OFF}")
+        cloudlog.warning(f"jetlink switch: early hand-over {'switched off by' if off else 'on again,'} {OFF}")
       if self.tap.sock is not None and J.link_is_up() and not off:
         self.frame = inputs, frame_id, v_ego
         self.mark = 0
@@ -136,6 +135,6 @@ class Early:
     if self.originals is not None:
       self.model.run_warp, self.model.copy_outputs = self.originals
     try:
-      (cloudlog.exception if error else cloudlog.error)(f"jetlink switch test: no early hand-over in this drive, {why}. The late copy goes on")
+      (cloudlog.exception if error else cloudlog.error)(f"jetlink switch: no early hand-over in this drive, {why}. The late copy goes on")
     except Exception:
       pass   # the log itself is broken, and modeld must live. earlyMissed and handedMs in customReserved8 show it

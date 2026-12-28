@@ -19,7 +19,9 @@ from openpilot.selfdrive.controls.lib.ces_pnw.tests.test_curvelead2pnw import Fa
 BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": False, "stopHand": True, "stopHandWhy": "handoff", "junk": 1,
         "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}},   # ssashadow2pnw: nested, must arrive whole
         "auto": {"go": "green", "ford": 9.1},   # autostart2pnw
-        "gapSet": 3, "gapOk": True, "gapT": 1.6}   # fordgap2pnw
+        "gapSet": 3, "gapOk": True, "gapT": 1.6,   # fordgap2pnw
+        "stopNear": {"on": True, "nearer": 3.5, "why": "", "stop": {"n": 1, "rest": 2.6, "why": {"wait": 0.5}}, "set": {"gap1_ft": 6.0}},   # stopnear2pnw
+        "follow": {"on": True, "why": "", "a": -0.2, "need": 0.1}}   # followgap2pnw
 
 
 class _Mem:
@@ -49,6 +51,7 @@ def _read_map(blob):
 def test_read_map_ingests_exactly_the_listed_keys():
   g = _read_map(json.dumps(BLOB))
   assert set(g._stopgo_tele) == set(m.STOPGO_TELE_KEYS)
+  assert set(BLOB) - {"junk"} == set(m.STOPGO_TELE_KEYS), "a field of the planner would be lost in /dev/shm"
   assert g._stopgo_tele["ssa"] == BLOB["ssa"]
   assert g._stopgo_tele["mpcA"] == 0.55 and g._stopgo_tele["stopHand"] is True and g._stopgo_tele["stopHandWhy"] == "handoff"
 

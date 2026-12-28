@@ -591,6 +591,135 @@ def test_a_slow_drift_with_holes_is_no_departure():
   assert ford(STOOD + [10. + .11 * i * DT if i % 6 == 0 else FAR for i in range(1200)])[0] is None
 
 
+def rolling(kind, seq, d0=9., x=56., **o):
+  """The truck stops behind a car that rolls: some ticks of driving, then seq, one distance a tick while the truck stands."""
+  a, first = new(), None
+  a.path_x = x
+  last = d0
+  for i, d in enumerate([d0] * 20 + seq):
+    v = max((d - last) / DT, 0.) if math.isfinite(d) and math.isfinite(last) else 1.
+    k = dict(v_ego=2. if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(d, 1. if i < 20 else v, 0., True)))
+    if i == 20:
+      k |= o
+    if step(a, **k) is not None and first is None:
+      first = i - 19
+    last = d
+  return first, a
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+def test_a_car_that_never_stood_starts_us(logs, kind):  # noqa: F811
+  t, a = rolling(kind, off(9., 2.))
+  assert t * DT == pytest.approx(au.ROLL_GAIN / 2., abs=.06) and a.path == kind
+  assert a.status()["go"] == a.status()["last"] == kind + "Roll"
+  assert any(kind + "Roll" in str(r.msg) for r in logs.records), "the log names it"
+
+
+R = off(9., 2.)
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("name,seq,o,why", [
+  ("the path ends near", R, dict(x=29.), "RollsPathNear"), ("no path", R, dict(x=math.nan), "RollsPathNear"),
+  ("it came while we stood", [FAR] * 8 + R, {}, "NotStood"), ("openpilot was off", R, dict(active=False), "NotStood"), ("gas", R, dict(gas=True), "NotStood"),
+  ("an obstacle", R, dict(obstacle=True), "NotStood"), ("another car", [d + 2.5 for d in R], {}, "NotStood"),
+  ("it was never near", off(14.1, 2., 1.4), dict(d0=14.1), "Rolls"), ("it creeps 1.4 m and stops", off(9., 2., .7) + [10.4] * 60, {}, None),
+  ("too slow", off(9., .9, 5.), {}, None), ("lost for 0.35 s", R[:5] + [FAR] * 7 + R[12:], {}, "NotStood")])
+def test_a_rolling_car_no_start(kind, name, seq, o, why):
+  t, a = rolling(kind, seq, **o)
+  assert t is None and a.n == 0, name
+  assert why is None or a.why == kind + why
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+def test_a_start_behind_a_rolling_car_ends(kind):
+  def then(a, d, v=1., n=30):
+    return [step(a, **(dict(ford=d + v * i * DT) if kind == "ford" else dict(cam=(d + v * i * DT, v, 0., True)))) for i in range(n)]
+  a = rolling(kind, R[:20])[1]
+  assert a.path == kind and None not in then(a, 11.1)
+  a = rolling(kind, R[:20])[1]
+  a.short_s = au.PATH_SHUT_S   # it turned off on red, or it closes up in a queue
+  assert then(a, 11.1)[0] is None and a.end == "pathShut"
+  a = rolling(kind, R[:20])[1]
+  assert then(a, 11., 0.).index(None) * DT <= au.FORD_STOP_S and a.end == kind + "Stopped"
+  a = (ford(STOOD + off()) if kind == "ford" else cam(CAM_STOOD + CAM_OFF))[1]
+  a.short_s = a.shut_s = au.PATH_SHUT_S
+  assert then(a, a.status()[kind] + .1)[0] == au.GO_ACCEL and a.last == kind, "behind a car that stood the path is no condition"
+
+
+def _stops(kind, last=None, before=9., seq=None):
+  """before: the distance while the truck still drives, last: what is different in its last driving tick."""
+  a = new()
+  a.path_x = 56.
+  for i, d in enumerate([before] * 20 + (seq or R)):
+    k = dict(v_ego=.55 if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(*((d,) if isinstance(d, float) else d), 2., 0.)[:3] + (True,)))
+    step(a, **k | (last or {} if i == 19 else {}))
+  return a
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("last", [dict(active=False), dict(gas=True), dict(stale=True), dict(obstacle=True), dict(v_ego=math.nan)])
+def test_a_reason_in_the_last_driving_tick_is_no_stop_behind_a_car(kind, last):
+  assert _stops(kind).path == kind
+  a = _stops(kind, last)
+  assert a.n == 0 and a.why == kind + "NotStood"
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("hole", range(6))
+def test_a_lane_changer_after_an_empty_road_must_stand_first(kind, hole):
+  a = _stops(kind, before=FAR, seq=[FAR] * hole + R)
+  assert a.n == 0 and a.why == kind + "NotStood"
+  if kind == "cam":   # it was beside our lane until we stopped
+    assert _stops(kind, before=(9., 2., 2.5), seq=[(9., 2., 2.5)] * hole + R).n == 0
+
+
+@pytest.mark.parametrize("kind", ["ford", "cam"])
+@pytest.mark.parametrize("ticks", [1, 5, 6])
+def test_the_path_must_be_far_for_0_3_s_behind_a_rolling_car(kind, ticks):
+  for o in (None, dict(obstacle=True), dict(stale=True)):   # far_s starts anew after these
+    a = new()
+    for i, d in enumerate([9.] * 20 + R[:20]):
+      a.path_x = 56. if o or i >= 40 - ticks else 19.
+      k = dict(v_ego=.55 if i < 20 else 0.) | (dict(ford=d) if kind == "ford" else dict(cam=(d, 2., 0., True)))
+      step(a, **k)
+      if o and i == 39 - ticks:
+        a.far_s = 9.
+        step(a, **k | o)
+        assert a.far_s == 0.
+        break
+    assert o or a.n == (ticks == 6)
+  a.far_s = 9.
+  step(a, gas=True)
+  assert a.far_s == DT, "anew"
+
+
+@pytest.mark.parametrize("x,secs,end", [(12., .3, True), (19., .3, True), (19., .25, False), (21., 1., False), (0., .3, True)])
+def test_a_red_light_that_holds_the_path_ends_a_start_behind_a_rolling_car(x, secs, end):
+  a = rolling("ford", R[:20])[1]
+  assert a.path == "ford"
+  paths([(secs, x)], a, v_ego=.8)
+  assert (step(a, ford=11.1, v_ego=.8) is None) is end and a.end == ("pathShut" if end else "")
+  _, a = ford(STOOD + off())
+  paths([(secs, x)], a, v_ego=.8)
+  assert step(a, ford=11.6, v_ego=.8) == au.GO_ACCEL
+
+
+def test_a_car_far_ahead_in_the_last_driving_tick_is_not_the_one_we_stop_behind():
+  for d in (17., 17.1):
+    a = new()
+    step(a, v_ego=.55, ford=d, cam=(d, 2., 0., True))
+    assert a.ford.met is a.cam.met is (d <= au.FORD_FAR_M)
+
+
+def test_ford_holds_a_camera_start_behind_a_rolling_car():
+  a = new()
+  a.path_x = 56.
+  for i, d in enumerate([9.] * 20 + R):
+    step(a, v_ego=2. if i < 20 else 0., cam=(d, 1. if i < 20 else 2., 0., True), ford=10.)
+  assert a.n == 0 and a.why == "fordStands"
+
+
 # ---------------------------------------------------------------- planner wiring
 
 def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"0"):  # noqa: F811
@@ -606,19 +735,23 @@ def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"
 LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "selfdriveState")
 
 
-def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False):
+def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False, v_ego=0., big=None):
   out = []
   for d, v in seq:
     s = _sm(lead(d=d, vl=v, radar=False))
-    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]))
+    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]), frameId=7)
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
     s.valid |= dict.fromkeys(LIVE, True)
     s.updated = dict.fromkeys(LIVE, True)
+    s.seen = {"customReserved6": big is not None}
+    if big is not None:   # Jetlink's message
+      s["customReserved6"] = SimpleNamespace(**{"frameId": 7, "big": True, "pathEnd": 56.} | big)
+      s.valid["customReserved6"] = True
     if dead:
       getattr(s, dead[0])[dead[1]] = False
     assert p._stopgo_step(s, 0., False, False) is False
-    out.append(p._autostart_step(s, 0., active, False, 0., 1., False))
+    out.append(p._autostart_step(s, v_ego, active, False, 0., 1., False))
   return out
 
 
@@ -640,6 +773,66 @@ def test_the_planner_starts_on_the_path_while_the_model_says_stop(lp, monkeypatc
   monkeypatch.setitem(globals(), "lead", lambda **k: NO)
   assert not any(_run(p, STANDS, ford=lambda d: math.nan))
   assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56.)) and p.autostart.last == "greenPath"
+
+
+@pytest.mark.parametrize("big,dead,goes", [
+  (None, None, True), ({}, None, True), ({"big": False, "pathEnd": 12.}, None, True), ({"big": False, "pathEnd": math.nan}, None, True),
+  ({"pathEnd": 12.}, None, False), ({"pathEnd": math.nan}, None, False), ({"frameId": 6}, None, False), ({}, ("valid", "customReserved6"), False),
+  ({"big": False, "frameId": 6}, None, False)])
+def test_the_model_that_drives_must_see_the_way_too(lp, monkeypatch, tmp_path, big, dead, goes):  # noqa: F811
+  """modelV2's path is the small model's, also when the big one drives and says stop: it may see the red light that the small one misses."""
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big=big, dead=dead)
+  assert any(_run(p, [(d, 2.) for d in R], x=56., big=big, dead=dead)) is goes and p.autostart.last == ("fordRoll" if goes else None)
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  _run(p, STANDS, ford=lambda d: math.nan, big=big, dead=dead)
+  assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56., big=big, dead=dead)) is goes and p.autostart.last == ("greenPath" if goes else None)
+
+
+RED, OPEN, OFF, LOST = {"pathEnd": 12.}, {"pathEnd": 56.}, {"big": False}, {"frameId": 6}
+NO_CAR = dict(ford=lambda d: math.nan)
+
+
+@pytest.mark.parametrize("before, x, after", [(RED, 56., OFF), (RED, 56., None), (OFF, 12., OPEN)])
+@pytest.mark.parametrize("lost", [0, 1, 20])
+@pytest.mark.parametrize("stop", [True, False])   # greenPath and green
+def test_no_start_when_another_model_takes_over(lp, monkeypatch, tmp_path, before, x, after, lost, stop):  # noqa: F811
+  """Neon: the driving model changes at a red light, a blinker is enough. Messages that are lost in between hide nothing."""
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  assert not any(_run(p, STANDS * 2, x=x, big=before, **NO_CAR))
+  assert not any(_run(p, STANDS[:1] * lost, x=56., big=LOST, stop=stop, **NO_CAR))
+  assert not any(_run(p, STANDS * 2, x=56., big=after, stop=stop, **NO_CAR))
+  assert not any(_run(p, STANDS * 2, x=12., big=after, **NO_CAR)) and any(_run(p, STANDS, x=56., big=after, stop=stop, **NO_CAR)), "closed, then open"
+
+
+def test_a_stop_of_a_model_that_is_not_known_is_no_red_light(lp, monkeypatch, tmp_path):  # noqa: F811
+  """Neon: the small model saw no red light, only the lost messages had a stop."""
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  for big, stop in ((OFF, False), (LOST, True), (OFF, False)):
+    assert not any(_run(p, STANDS * 3, x=56., big=big, stop=stop, **NO_CAR))
+
+
+@pytest.mark.parametrize("red, green", [((56., RED), (56., OPEN)), ((12., OFF), (56., OFF))])   # (small model's path, Jetlink's message)
+@pytest.mark.parametrize("lost", [1, 20])
+@pytest.mark.parametrize("stop, wait", [(True, au.PATH_GO_S), (False, .3)])
+def test_lost_messages_of_the_same_model_only_delay_the_start(lp, monkeypatch, tmp_path, red, green, lost, stop, wait):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  k = dict(stop=stop, **NO_CAR)
+  _run(p, STANDS * 2, x=red[0], big=red[1], **NO_CAR)
+  assert not any(_run(p, STANDS[:1] * 4, x=green[0], big=green[1], **k)) and not any(_run(p, STANDS[:1] * lost, x=56., big=LOST, **k))
+  out = _run(p, STANDS, x=green[0], big=green[1], **k)
+  assert out.index(au.GO_ACCEL) + 1 == round(wait / DT), "all of the open time counts after the lost ones"
+
+
+def test_a_red_light_that_only_the_big_model_sees_ends_a_roll_start(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big={})
+  out = _run(p, [(d, 2.) for d in R[:20]], x=56., big={})
+  assert out[-1] and not _run(p, [(d, 2.) for d in R[20:]], x=56., big={"pathEnd": 15.})[-1] and p.autostart.end == "pathShut"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"1", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])

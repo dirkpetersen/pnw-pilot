@@ -262,6 +262,7 @@ class ShadowProcess:
     monkeypatch.setattr(J, 'READY', ready)
     monkeypatch.setattr(shadowd, 'LOG_EVERY', 1)
     monkeypatch.setattr(shadowd, 'FRAME_TIMEOUT_MS', 100)
+    monkeypatch.setattr(shadowd, 'PORT_POLL_S', 1e9)   # one sleep for each pause
     monkeypatch.setattr(shadowd, 'RESET_GAP', 10**6)   # and a gap of 10 frames is normal at this pace. It has its own test
     for limit in ('LATE_S', 'END_S', 'COPY_S', 'SEND_S'):
       monkeypatch.setattr(tap, limit, 10.)   # a busy laptop is not a slow comma

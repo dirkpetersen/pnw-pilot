@@ -37,7 +37,7 @@ def plug(monkeypatch, tmp_path, what):
 def test_manager_starts_nothing_for_it(monkeypatch, tmp_path, what):
   """Only our two Jetlink processes look at the port, and a panda stops them."""
   params = Params()
-  params.put_bool("Jetlink", True, block=True)
+  params.put_bool("DisableJetlink", False, block=True)
   params.put("CarParams", car.CarParams.new_message(brand="ford", carFingerprint="FORD_F_150_LIGHTNING_MK1").to_bytes(), block=True)
   monkeypatch.setattr(J, "_hooks", None)
 
