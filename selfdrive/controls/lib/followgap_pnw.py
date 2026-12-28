@@ -34,6 +34,7 @@ MAX_GAP_S = 3.5       # s
 MIN_PROB = 0.9
 MAX_Y = 1.5           # m from the model's path
 SURE_S = 0.5          # s that all must be true
+TAKE_OVER = -0.5      # m/s2: the rule does not start while the plan of before brakes harder. The noise of the camera's speed makes need() small for a moment
 QUICK_S = 0.5         # s: after a drop-out that is shorter, with the same car and a need under 2 x "need", the rule goes on at once
 SAME_CAR_M = 8.0      # m: a larger step of the distance is another car
 JERK = 0.6            # m/s3: how fast this rule changes the plan
@@ -196,8 +197,8 @@ class FollowGap:
     same = (not why or why == "need" and self.need <= 2.0 * self.tune["need"]) and abs(leads[0].dRel - self._d) <= SAME_CAR_M
     self.quick_s = 0.0 if not same else QUICK_S if self.on else self.quick_s - self.dt
     self._d = leads[0].dRel
-    was, self.on = self.on, not why and (self.on or self.quick_s > 1e-6 or self.sure_s >= SURE_S - 1e-6)
-    self.why = why or ("" if self.on else "wait")
+    was, self.on = self.on, not why and (self.on or a_before >= TAKE_OVER and (self.quick_s > 1e-6 or self.sure_s >= SURE_S - 1e-6))
+    self.why = why or ("" if self.on else "braking" if a_before < TAKE_OVER else "wait")
     if self.on != was and why != "off":
       cloudlog.event("follow_gap", on=self.on, why=self.why, v_ego=round(v_ego, 1), d=round(leads[0].dRel, 1), v_lead=round(leads[0].vLead, 1),
                      need=round(min(self.need, 9.0), 2), a_model=round(a_model, 2))

@@ -41,6 +41,9 @@ brake. And the plan is min(model, MPC): the model slows a little, the gap opens,
 **Short drop-outs.** After a drop-out under 0.5 s, only because of a `need` of less than twice the limit (a model that brakes or a cap at the same moment = no) and with the same car (distance step up to 8 m), the rule goes on at once. In the older drives
 11 of 51 brake requests came in that wait without a need. After every other reason it waits its 0.5 s.
 
+**Not in the middle of a braking.** While the plan of before brakes with more than 0.5 m/s2, the rule does not start, also not by the quick way. Before, the noise of the camera's speed made `need` small for 0.5 s
+while the MPC still braked with 1.2 m/s2. The rule took over and let go of the brakes for up to 1.4 s, then the MPC had to brake again.
+
 **Too near.** With a gap that is more than 3 m too short the truck never speeds up. Under 1 s the pull back grows, 100 m for each second. So a camera that reads the car ahead up to 1.5 m/s too fast cannot let the truck
 creep nearer than 0.8 s, at every speed (it settles at about 0.83 s). Values in the file that would allow the creep are refused as a set, and logged.
 
@@ -60,12 +63,11 @@ the MPC takes over from where the truck is.
 
 The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 4 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
 
-Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and 1.45 s at most (three by
-0.2 s or more; the 1.45 s case had 12 s to contact or more). The lowest plan is weaker in three of the cut-ins (by 0.07, 0.10 and 0.22 m/s2, at -1.7 to -3.2) and harder in some others (up to 0.41).
-The first light brake request is more than 0.5 s later in 10 of the 43, up to 2.85 s. The smallest time to contact is smaller: 11.9 to 7.7 s, 11.6 to 8.8 s. None goes from over 5 s to under it. So the truck brakes later and
-then a little harder. It follows about 0.1 to 0.2 s nearer than before.
+Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and 0.30 s at most.
+The lowest plan is weaker in three of the cut-ins (by 0.07, 0.10 and 0.22 m/s2, at -1.7 to -3.2) and in none harder by more than 0.2. The first light brake request is more than 0.5 s later in 10 of the 43, up to 2.85 s.
+The smallest time to contact is smaller: 11.6 to 8.8 s, 10.7 to 9.6 s. None goes from over 5 s to under it. The truck follows about 0.1 to 0.2 s nearer than before.
 
-In 5 of the 98 events the rule takes over for 0.2 to 1.4 s in the middle of a braking of more than 1 m/s2 and then gives it back (7 of 98 with `lead_s` 2.0). The slowing gets weaker in that time, down to 0.44 m/s2 in one.
+In none of the 98 events the rule takes over in the middle of a braking (7 of 98 in the version without the check at -0.5 m/s2).
 
 ## Values on the device
 
@@ -91,7 +93,7 @@ Too many brake requests: `need` up. Brakes too late or too hard: `lead_s` up (2.
 ## Telemetry
 
 `follow` in the ces_events ticks: `on`, `why`, `a` (the plan of this rule), `need`. `why`: `toggle`, `toggleUnreadable`, `off` (not Experimental, not engaged, a stop, an input not valid), `speed`, `danger`, `need`,
-`modelBrakes`, `cap`, `noLead`, `notSure`, `far`, `wait` (all true for less than 0.5 s), `notFinite`, `error` (an exception, off for this drive). `need` is the last that is tested: with a braking model or a cap at the same time
+`modelBrakes`, `cap`, `noLead`, `notSure`, `far`, `wait` (all true for less than 0.5 s), `braking` (all true, but the plan of before still brakes), `notFinite`, `error` (an exception, off for this drive). `need` is the last that is tested: with a braking model or a cap at the same time
 `why` names that one. Event `follow_gap` in the log at each change.
 
 ## What others do (read 2026-12-27)

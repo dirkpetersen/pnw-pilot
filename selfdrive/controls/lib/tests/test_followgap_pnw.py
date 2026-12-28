@@ -147,8 +147,16 @@ def test_the_rule_does_not_take_over_in_the_middle_of_a_real_braking():
     a = plan if plan is not None else max(a - 2. * DT, -1.5)
     v_ego += a * DT
   off = next(n for n, x in enumerate(plans) if x is None)
-  assert off < 38 and [n for n, x in enumerate(plans) if x is not None and n > off] in ([], [40])
-  assert plans[40] is None or plans[40] < -1.4, "one step at most, and it does not let go of the brakes"
+  assert off < 38 and [n for n, x in enumerate(plans) if x is not None and n > off] == []
+
+
+def test_it_does_not_start_while_the_plan_of_before_brakes():
+  f = FollowGap(DT)
+  assert all(step(f, a_before=-.51) is None for _ in range(40)) and f.why == "braking"
+  assert step(f, a_before=-.49) is not None, "the lead is sure since long"
+  assert step(f, a_before=-.8) is not None, "it stays by its own rules"
+  step(f, **FLASH)
+  assert step(f, a_before=-.51) is None and f.why == "braking", "also not the quick way back"
 
 
 def test_the_time_goes_with_the_car():
