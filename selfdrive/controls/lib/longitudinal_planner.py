@@ -334,7 +334,7 @@ class LongitudinalPlanner:
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
       return False
 
-  def _follow_step(self, sm, v_ego, v_cruise, active, a_model) -> float | None:
+  def _follow_step(self, sm, v_ego, v_cruise, capped, active, a_model) -> float | None:
     """followgap2pnw: the plan in place of min(model, MPC), None = that plan. An exception is logged and means None for the rest of the drive."""
     if self.follow is None or self.follow.why == "error":
       return None
@@ -345,7 +345,7 @@ class LongitudinalPlanner:
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
-      return self.follow.step(on, active, danger, float(v_ego), float(v_cruise), (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model,
+      return self.follow.step(on, active, danger, float(v_ego), float(v_cruise), capped, (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model,
                               float(self.output_a_target))
     except Exception:
       cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
@@ -617,9 +617,12 @@ class LongitudinalPlanner:
     output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental and not near, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
     # followgap2pnw: the Lightning only
-    follow = self._follow_step(sm, v_ego, v_cruise, long_active and experimental and not (near or force_slow_decel), output_a_target_e2e)
+    capped = v_cruise < v_cruise_set - 0.1
+    follow = self._follow_step(sm, v_ego, v_cruise, capped, long_active and experimental and not (near or force_slow_decel), output_a_target_e2e)
     if follow is not None:
       output_a_target, e2e_binds = follow, False
+      # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
+      self.v_desired_filter.x, self.a_desired = float(v_ego), follow
     # autostart2pnw: the Lightning only
     floor = self._autostart_step(sm, v_ego, long_active and experimental, force_slow_decel, output_a_target_e2e, output_a_target_mpc, output_should_stop_mpc)
     if floor is not None:

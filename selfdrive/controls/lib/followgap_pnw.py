@@ -23,7 +23,7 @@ TUNING = {
   "a_max": (0.5, 0.2, 1.2),        # m/s2
   "stop_m": (6.0, 3.0, 8.0),       # m: gap = this + T x speed
   "ahead_s": (1.0, 0.0, 3.0),      # s: the braking of the car ahead counts as if it went on this long. So the easing off starts early
-  "need": (0.35, 0.1, 0.45),        # m/s2: when a car needs more slowing than this, the plan of before brakes. Less than a_min gives
+  "need": (0.45, 0.1, 0.6),         # m/s2: when a car needs more slowing than this, the plan of before brakes
   "tau": (0.5, 0.05, 2.0),         # s: low pass, the speed from the camera is noisy
   "model_brakes": (-0.30, -0.6, -0.1),   # m/s2: a model that wants less than this decides itself
 }
@@ -34,6 +34,11 @@ MIN_PROB = 0.9
 MAX_Y = 1.5           # m from the model's path
 SURE_S = 0.5          # s that all must be true
 JERK = 0.6            # m/s3: how fast this rule changes the plan
+SHORT_M = 3.0         # m: with a gap that is more than this too short the truck never speeds up
+# nearer than 1 s the pull back grows, 3 m for each m. So a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer
+SHORT_S, SHORT_K = 1.0, 3.0
+CAMERA_FAST = 1.5     # m/s
+CAPPED = 0.5          # m/s: a cap (curve, speed limit) that is not at least this much over our speed is for the plan of before
 CAP_K = 0.35          # 1/s: toward the set speed
 MODEL_FADE = 0.2      # m/s2: from model_brakes to this over it the model holds back the speeding up, more and more
 # need(): the slowing that brings our speed to the car's at SAFE_M behind it, when its braking goes on for BRAKE_S and we react after REACT_S
@@ -46,13 +51,19 @@ NEED_BACK = 0.1       # m/s2 under "need" before the rule starts again
 
 def need(v_ego: float, lead) -> float:
   """m/s2 of slowing that this car asks for."""
-  if lead.dRel <= max(SAFE_M, SAFE_S * v_ego):
+  safe = max(SAFE_M, SAFE_S * v_ego)
+  if lead.dRel <= safe:
     return math.inf
   closing = v_ego - max(lead.vLead + min(lead.aLeadK, 0.0) * BRAKE_S, 0.0)
   if closing <= 0.0:
     return 0.0
-  room = lead.dRel - SAFE_M - closing * REACT_S
+  room = lead.dRel - safe - closing * REACT_S
   return closing * closing / (2.0 * room) if room > 0.0 else math.inf
+
+
+def creeps(q: dict) -> bool:
+  """These values let the truck creep up to a car at 0.6 s, at the lowest speed, when the camera reads the car CAMERA_FAST too fast."""
+  return q["kd"] * (q["near_m"] + SHORT_K * (SHORT_S - 0.6) * OFF_V) < q["kv"] * (CAMERA_FAST + SPEED_LOW)
 
 
 class FollowGap:
@@ -97,6 +108,9 @@ class FollowGap:
           tune[k] = float(x)
         else:
           bad.append(f"{k}={x!r}")
+      if creeps(tune):
+        bad.append(f"all: kd x near_m too small for kv={tune['kv']}, the truck could creep up to a car")
+        tune = {k: v[0] for k, v in TUNING.items()}
     except FileNotFoundError:
       pass   # no file = the built-in values
     except Exception as e:
@@ -112,12 +126,12 @@ class FollowGap:
   def fail(self) -> None:
     self.on, self.why = False, "error"
 
-  def _why(self, active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model) -> str:
+  def _why(self, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> str:
     if not active:
       return "off"
     if danger:
       return "danger"
-    if not all(map(math.isfinite, (v_ego, v_cruise, t_follow, a_model))):
+    if not all(map(math.isfinite, (v_ego, v_cruise, t_follow, a_model, a_before))):
       return "notFinite"
     if v_ego < (OFF_V if self.on else ON_V):
       return "speed"
@@ -131,7 +145,7 @@ class FollowGap:
       return "need"
     if a_model < self.tune["model_brakes"]:
       return "modelBrakes"
-    if v_cruise < v_ego - 0.5:
+    if v_cruise < v_ego + (CAPPED if capped else -0.5):
       return "cap"      # the set speed, a curve or a speed limit slows the truck
     # only to start: the plan of before uses the same leads, and "need" watches them. Going back and forth gave brake requests without a need
     if not self.on and (lead.modelProb < MIN_PROB or abs(lead.yRel + path_y) > MAX_Y):
@@ -140,11 +154,12 @@ class FollowGap:
       return "far"
     return ""
 
-  def step(self, enabled, active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model, a_before) -> float | None:
+  def step(self, enabled, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> float | None:
     """The plan (m/s2) in place of min(model, MPC), or None = that plan. active: openpilot controls the speed in Experimental and every input is good.
-    danger: any collision warning or a stop of the model. v_cruise: after every cap. path_y: m, the model's path beside the lead. a_before: the last plan."""
+    danger: any collision warning or a stop of the model. v_cruise: after every cap. capped: that is under the set speed.
+    path_y: m, the model's path beside the lead. a_before: the last plan."""
     if enabled:
-      why = self._why(active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model)
+      why = self._why(active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before)
     else:
       why = "toggleUnreadable" if self.enabled is None else "toggle"
     self.sure_s = 0.0 if why else self.sure_s + self.dt
@@ -161,6 +176,9 @@ class FollowGap:
     for lead in leads:
       if lead.status:
         error = max(-q["near_m"], min(q["far_m"], lead.dRel - q["stop_m"] - t_follow * v_ego))
+        if error < -SHORT_M:
+          a = min(a, 0.0)
+          error -= SHORT_K * max(SHORT_S * v_ego - lead.dRel, 0.0)
         a = min(a, q["kd"] * error + q["kv"] * (lead.vLead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
     step = (max(a, q["a_min"]) - a_before) * self.dt / (q["tau"] + self.dt)
     self.a = a_before + max(-JERK * self.dt, min(JERK * self.dt, step))

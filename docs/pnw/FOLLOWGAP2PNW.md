@@ -16,11 +16,11 @@ On by default. Opt-out toggle **Disable Steady Following** (`DisableSteadyFollow
 **When the truck brakes as before.** The rule is simple: the slowing that a car makes necessary is more than what easing off gives. Then the plan of before (model and
 MPC) is used at once, in the same step (0.05 s).
 
-    necessary = closing^2 / (2 * (distance - 10 m - closing * 1 s))
+    necessary = closing^2 / (2 * (distance - safe - closing * 1 s))      safe = 10 m or 0.5 s, the larger
     closing   = our speed - the car's speed after 2 more seconds of its braking
 
-Limit: `need` = 0.35 m/s2, the same as easing off gives. After that the rule starts again under 0.25. A car nearer than 10 m or 0.5 s is also always "brake as before". Also the plan of before, always: a collision warning or `hardBrakePredicted`, a
-stop of the model (red light, stop sign), a model that wants less than -0.30 m/s2, a cap under our speed (set speed, curve, speed limit), gas or brake pressed, an input that is missing or not valid.
+Limit: `need` = 0.45 m/s2 (owner: 0.35 was too careful). After that the rule starts again under 0.35. A car nearer than 10 m or 0.5 s is also always "brake as before". Also the plan of before, always: a collision warning or `hardBrakePredicted`, a
+stop of the model (red light, stop sign), a model that wants less than -0.30 m/s2, a set speed under our speed, a curve or a speed limit that lowers the set speed to less than 0.5 m/s over our speed, gas or brake pressed, an input that is missing or not valid.
 
 To **start**, the rule also wants a sure lead (probability 0.9, less than 1.5 m beside our path) for 0.5 s. To stay on it does not: the old plan uses the same leads, `need` watches them, and going back
 and forth gave 10 of 24 brake requests in the test drives, each without a need. (for each of the two leads, the lowest wins, never over the set speed cap):
@@ -34,21 +34,27 @@ speed of the car ahead that much too low (measured against Ford's radar). If the
 **Why the old plan surged.** The MPC wants 6 m + T * v + (v^2 - v_lead^2) / 5. At 30 m/s each 1 m/s of speed difference moves the wanted distance by 12 m, so the noise of the camera's speed becomes gas and
 brake. And the plan is min(model, MPC): the model slows a little, the gap opens, then the truck runs up again.
 
+**Too near.** With a gap that is more than 3 m too short the truck never speeds up. Under 1 s the pull back grows with each metre. So a camera that reads the car ahead up to 1.5 m/s too fast cannot let the truck
+creep up to it (it settles at about 0.85 s). Values in the file that would allow the creep are refused as a set, and logged.
+
+**Handing over.** While the rule drives, the MPC starts each step from the real speed and from the acceleration of the rule. So the collision warning works with the real speed, and
+the MPC takes over from where the truck is.
+
 ## Numbers, before and now (simulation, not driven)
 
 | | Brake requests per minute | Surges (dips) per minute | Median gap / speed |
 |---|---|---|---|
 | Evening of 2026-12-27, 14 min over 40 mph, as recorded in the truck | 1.86 (26) | 7.4 | 1.7 to 2.0 s |
 | the same, simulated with the old plan | 1.64 (23) | 4.0 | 1.6 to 1.7 s |
-| the same, simulated with this rule | **0.57 (8)** | 3.6 | 1.5 to 1.6 s |
+| the same, simulated with this rule | **0.43 (6)** | 3.4 | 1.5 to 1.6 s |
 | 37 min of older drives with the camera's real noise, not used for the choice of the constants: old plan | 1.81 | 5.2 | 1.79 s |
-| the same with this rule | **1.36** | 5.1 | 1.66 s |
+| the same with the first version of this rule (`need` 0.35, before the review) | **1.36** | 5.1 | 1.66 s |
 
-The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 6 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
+The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 4 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
 
-Real braking: 12 hard brakings and 86 cut-ins from recordings, both plans start from the same state. In the 43 where the old plan went under -1 m/s2, the new one gets there at most 0.10 s later
-(median 0.00 s) and never brakes less. The first light brake request comes later in some of them: 0.35 to 0.75 s in most, up to 2.8 s in one where the old plan first braked lightly. The smallest time to
-contact is up to 0.8 s smaller (7.8 s to 7.1 s; none of these under 6 s). After longer driving with this rule the truck follows nearer than before (median 0.13 s), so a hard braking starts from a smaller gap.
+Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and
+0.30 s at most (two more than 0.2 s). The lowest plan is weaker in three of the cut-ins (by 0.06, 0.08 and 0.21 m/s2, at -1.7 to -3.2). The first light brake request comes later in some, up to 2.8 s in one where the old plan first braked lightly for a car that was only
+1 m/s slower. The smallest time to contact is up to 1 s smaller (7.6 s to 6.6 s). The truck follows about 0.1 to 0.2 s nearer than before, so a hard braking starts from a smaller gap.
 
 ## Values on the device
 
@@ -64,7 +70,7 @@ contact is up to 0.8 s smaller (7.8 s to 7.1 s; none of these under 6 s). After 
 | `a_max` | 0.5 | 0.2 to 1.2 | the most that it speeds up |
 | `stop_m` | 6 | 3 to 8 | gap = this + T * speed |
 | `ahead_s` | 1.0 | 0 to 3 | s of further braking of the car ahead, so the easing off starts early |
-| `need` | 0.35 | 0.1 to 0.45 | necessary slowing over which the plan of before brakes |
+| `need` | 0.45 | 0.1 to 0.6 | necessary slowing over which the plan of before brakes |
 | `tau` | 0.5 | 0.05 to 2 | s, low pass |
 | `model_brakes` | -0.30 | -0.6 to -0.1 | a model that wants less than this decides |
 

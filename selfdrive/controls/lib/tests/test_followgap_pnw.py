@@ -19,7 +19,8 @@ def lead(d=43.5, v=30., a=0., y=0., p=1., status=True):
 
 
 NONE = lead(status=False)
-GOOD = dict(enabled=True, active=True, danger=False, v_ego=30., v_cruise=33., leads=(lead(), NONE), path_y=0., t_follow=1.25, a_model=0., a_before=0.)
+GOOD = dict(enabled=True, active=True, danger=False, v_ego=30., v_cruise=33., capped=False, leads=(lead(), NONE), path_y=0.,
+            t_follow=1.25, a_model=0., a_before=0.)
 
 
 def step(f, **k):
@@ -39,11 +40,13 @@ def on(**k):
   ("off", dict(active=False)), ("danger", dict(danger=True)),
   ("speed", dict(v_ego=15.9)), ("need", dict(leads=(lead(15.), NONE))), ("noLead", dict(leads=(NONE, NONE))),
   ("need", dict(leads=(lead(35., 24.), NONE))), ("need", dict(leads=(lead(), lead(35., 24.)))), ("need", dict(leads=(lead(9., 29.), NONE))),
-  ("need", dict(leads=(lead(35., 30., a=-3.), NONE))), ("modelBrakes", dict(a_model=-.31)), ("cap", dict(v_cruise=29.4)),
+  ("need", dict(leads=(lead(35., 30., a=-3.), NONE))), ("modelBrakes", dict(a_model=-.31)),
+  ("cap", dict(v_cruise=29.4)), ("cap", dict(v_cruise=30.4, capped=True)),
   ("notSure", dict(leads=(lead(p=.89), NONE))), ("notSure", dict(leads=(lead(y=1.6), NONE))), ("notSure", dict(path_y=1.6)),
   ("far", dict(leads=(lead(106.), NONE))),
   *(("notFinite", k) for x in (math.nan, math.inf) for k in (
-    dict(v_ego=x), dict(v_cruise=x), dict(t_follow=x), dict(a_model=x), dict(path_y=x), dict(leads=(lead(x), NONE)), dict(leads=(lead(v=x), NONE)),
+    dict(v_ego=x), dict(v_cruise=x), dict(t_follow=x), dict(a_model=x), dict(a_before=x), dict(path_y=x),
+    dict(leads=(lead(x), NONE)), dict(leads=(lead(v=x), NONE)),
     dict(leads=(lead(a=x), NONE)), dict(leads=(lead(y=x), NONE)), dict(leads=(lead(p=x), NONE)), dict(leads=(lead(), lead(x)))))])
 def test_when_the_old_plan_acts(why, k):
   f = FollowGap(DT)
@@ -67,8 +70,8 @@ def test_toggle_and_speed_band():
 
 def test_need():
   assert need(30., lead(60., 30.)) == need(30., lead(60., 35.)) == 0.
-  assert need(30., lead(60., 25.)) == pytest.approx(25. / (2 * 45.))    # 60 m - 10 m - 1 s of closing
-  assert need(30., lead(60., 30., a=-2.)) == pytest.approx(16. / (2 * 46.))   # its braking goes on for 2 s
+  assert need(30., lead(60., 25.)) == pytest.approx(25. / (2 * 40.))    # 60 m - 15 m (0.5 s) - 1 s of closing
+  assert need(30., lead(60., 30., a=-2.)) == pytest.approx(16. / (2 * 41.))   # its braking goes on for 2 s
   assert need(30., lead(60., 30., a=2.)) == 0. and need(30., lead(16., 23.)) == need(30., lead(15., 31.)) == need(18., lead(10., 19.)) == math.inf
   assert need(30., lead(15.1, 31.)) == 0.
 
@@ -86,7 +89,9 @@ def test_the_rule():
   assert settled(on()) == pytest.approx(.25 * .35, abs=1e-3)                                     # right gap, right speed
   assert settled(on(), leads=(lead(48.5, 30.), NONE)) == pytest.approx(.02 * 5 + .0875, abs=1e-3)
   assert settled(on(), leads=(lead(100., 29.), NONE)) == pytest.approx(.02 * 20 + .25 * (-1 + .35), abs=1e-3)   # far: closes gently
-  assert settled(on(), leads=(lead(20., 30.35), NONE)) == pytest.approx(-.02 * 8 + .25 * .7, abs=1e-3)   # a car cut in: only 8 m count
+  assert settled(on(), leads=(lead(31., 29.8), NONE)) == pytest.approx(-.02 * 8 + .25 * .15, abs=1e-3)   # a car cut in: only 8 m count
+  assert settled(on(), leads=(lead(31., 32.), NONE)) == settled(on(), leads=(lead(40., 34.), NONE)) == pytest.approx(0., abs=1e-3)   # too near: never speeds up
+  assert settled(on(), leads=(lead(26., 30.), NONE)) == pytest.approx(-.02 * (8 + 12) + .0875, abs=1e-3)   # under 1 s it pulls back more and more
   assert settled(on(), leads=(lead(43.5, 30., a=-1.2), NONE)) == pytest.approx(.25 * (.35 - 1.2), abs=1e-3)   # it brakes a little: eases off early
   assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=36.) == pytest.approx(.5, abs=1e-3)
   assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=31.) == pytest.approx(.35, abs=1e-3)       # toward the set speed
@@ -161,6 +166,8 @@ def test_values_from_the_file(logs):
   assert all(k in logs.out[0] for k in ("kd", "tau", "near_m", "x"))
   for bad in ("{", "[1]", "3"):
     assert read(bad) == built_in and "built-in" in logs.out[0]
+  assert read('{"kd": 0.01}') == built_in and "creep" in logs.out[0], "the truck would creep up to a car"
+  assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
   assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
   assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
 
@@ -207,6 +214,7 @@ def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., 
     md.frameId = k
     p.update(sm)
     out.append(p.output_a_target)
+  p.test_sm = sm
   return p, out
 
 
@@ -232,6 +240,35 @@ def test_the_old_plan_number_for_number(monkeypatch, why, k):
   ("notSure", lambda sm: setattr(sm['modelV2'].position, 'y', [2.] * 33)), ("notFinite", lambda sm: setattr(sm['modelV2'].position, 'x', []))])
 def test_the_inputs(monkeypatch, why, change):
   assert drive(monkeypatch, change=change, seconds=1.)[0].follow.why == why
+
+
+def test_the_mpc_starts_from_what_the_truck_does(monkeypatch):
+  """Its own plan is not driven here. Left alone it would believe in a lower speed: a late collision warning, and a jump when it takes over"""
+  p, a = drive(monkeypatch, ld=(31., 30.), seconds=6.)
+  assert p.follow.on and p.v_desired_filter.x == 30. and p.a_desired == pytest.approx(a[-1])
+  p.follow.step = lambda *a: None   # it lets go
+  before = p.output_a_target
+  p.update(p.test_sm)
+  assert abs(p.output_a_target - before) < .45
+
+
+@pytest.mark.parametrize("fast, gap_s", [(1.5, .75), (.8, .9), (0., .95)])
+def test_a_camera_that_reads_the_car_too_fast_cannot_let_the_truck_creep_up(fast, gap_s):
+  """The car drives 30 m/s, the camera reads it `fast` faster. The truck starts too near and 1 m/s faster"""
+  f, d, v, a = on(), 32., 31., 0.
+  for _ in range(int(120 / DT)):
+    a = f.step(**(GOOD | dict(v_ego=v, v_cruise=36., leads=(lead(d, 30. + fast), NONE), a_before=a)))
+    assert a is not None, (f.why, d)
+    v += a * DT
+    d += (30. - v) * DT
+    assert d > gap_s * 30.
+  assert abs(v - 30.) < .1
+
+
+def test_a_cap_near_our_speed_is_for_the_old_plan(monkeypatch):
+  def curve(sm):
+    sm['mapdOut'].suggestedSpeed, sm.valid['mapdOut'], sm.alive['mapdOut'] = 30.3, True, True
+  assert drive(monkeypatch, change=curve)[0].follow.why == "cap"
 
 
 def test_a_fault_is_logged_and_ends_it(monkeypatch):
