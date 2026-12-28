@@ -59,6 +59,6 @@ In a replay of one evening's drive with version 0.11.1, the big model drove 92 %
 - Other work on the laptop makes the answers late. Close other programs.
 - Not driven yet with openpilot 0.11.3.
 
-Jetlink was made for [zoompilot](https://github.com/zoompilot/zoompilot). PNW Pilot uses [its own copy](https://github.com/dirkpetersen/jetlink) with a Windows program.
+Jetlink was made by [Zeph Leggett](https://github.com/zephleggett) for [zoompilot](https://github.com/zoompilot/zoompilot). PNW Pilot uses [its own copy](https://github.com/dirkpetersen/jetlink) with a Windows program.
 
 [All entries about the driving model](../list/driving-model-and-jetlink.md){ .more }

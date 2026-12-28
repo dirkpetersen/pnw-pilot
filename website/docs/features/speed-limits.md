@@ -38,7 +38,7 @@ In Experimental mode the driving model controls the speed, and it often stays un
 - A curve, a lower limit, a police report and the car ahead still hold the speed down.
 - It does not see red lights or stop signs. When the driving model wants to slow down, the assist does not work against it.
 
-The idea and the curve come from zoompilot.
+The idea and the curve come from [Zeph Leggett](https://github.com/zephleggett) of zoompilot.
 
 ## Settings and defaults
 

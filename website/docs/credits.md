@@ -27,6 +27,7 @@
 | Green light alert | Jason Wen and the sunnypilot team, FrogAi |
 | Map speed limits and curves | [Jacob Pfeifer](https://github.com/pfeiferj), and the [Move Fast](https://github.com/move-fast) team |
 | Lane centering | [firestar5683](https://github.com/firestar5683) (StarPilot), and later ideas of alan-polk |
+| Set Speed Assist, and Jetlink with the big model on a computer | [Zeph Leggett](https://github.com/zephleggett) (zoompilot) |
 | Wheel that gives way (Tesla) | Penduras |
 
 The repository has [the long version](https://github.com/dirkpetersen/pnw-pilot/blob/3devpnw/CREDITS.md), with files and dates.

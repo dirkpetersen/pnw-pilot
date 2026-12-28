@@ -1,5 +1,5 @@
 ---
-updated: 2026-09-05
+updated: 2026-12-28
 status: current
 ---
 
@@ -21,6 +21,7 @@ wherever available.
 | BluePilot | [@BluePilotDev](https://github.com/BluePilotDev) / [@alan-polk](https://github.com/alan-polk) | Ford-focused fork; origin of the Ford lateral improvements and the Ford ICBM port, and collaborator on the 2025 F-150 Lightning fingerprint. |
 | FrogPilot | [@FrogAi](https://github.com/FrogAi) | Community fork; origin of the Conditional Experimental Mode concept. |
 | StarPilot | [@firestar5683](https://github.com/firestar5683) | Community openpilot fork; origin of the curvature-nudge lane-centering PNW-pilot ships. |
+| zoompilot | [@zephleggett](https://github.com/zephleggett) (Zeph Leggett) | Community fork; origin of Set Speed Assist and Jetlink (the big driving model on a computer). |
 
 ## Feature-by-feature attribution
 
