@@ -29,7 +29,7 @@ CARS = {"Lightning": "F-150 Lightning", "Raven": "Tesla Model S", "both cars": "
 CAR_KEY = {"Lightning": "lightning", "Raven": "tesla", "both cars": "both", "device": "device"}
 # in the source, but not on the site (owner, 2026-12-28): the driver monitoring group, and the entries about it in other groups
 HIDDEN_GROUPS = ("Driver monitoring",)
-HIDDEN_NUMBERS = ("2", "3", "4", "169", "326", "459")
+HIDDEN_NUMBERS = ("2", "3", "4", "169", "233", "326", "459")
 LABEL = re.compile(r"\s*\*(Note|Rows?|Other settings):\*\s*")
 
 
