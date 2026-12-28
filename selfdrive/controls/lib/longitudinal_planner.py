@@ -377,14 +377,13 @@ class LongitudinalPlanner:
     if self.follow is None or self.follow.why == "error":
       return None
     try:
-      on = self.follow.toggle_on(self._params)   # also when not active: the log shows the live state
       CS, radar, model, ss = sm['carState'], sm['radarState'], sm['modelV2'], sm['selfdriveState']
       active = active and ss.state == log.SelfdriveState.OpenpilotState.enabled and not (CS.gasPressed or CS.brakePressed) and all(
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
-      return self.follow.step(on, active, danger, float(v_ego), float(v_cruise), capped, (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model,
-                              float(self.output_a_target), float(a_old))
+      return self.follow.step(bool(self.follow.enabled), active, danger, float(v_ego), float(v_cruise), capped,
+                              (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
     except Exception:
       cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
       self.follow.fail()
@@ -582,6 +581,8 @@ class LongitudinalPlanner:
     just_set = enabled and not self._truck_gap_enabled
     self._truck_gap_enabled = enabled
     parked = sm.alive['carState'] and sm['carState'].gearShifter == car.CarState.GearShifter.park
+    if self.follow is not None:
+      self.follow.read(self._params)   # before its gaps are used, and also after an error of the rule
     t_follow_override = self.veh.truck_gap_t_follow(
       self._read_truck_gap(enabled, parked, at_once=just_set), v_ego,
       dt=self.dt,

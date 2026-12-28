@@ -19,22 +19,24 @@ Distance to the car ahead divided by the speed, behind a steady car (`TRUCK_GAPS
 
 | Setting | 31 mph | 40 | 51 | 60 | 76 and more | Ford stock ACC (measured, median) |
 |---|---|---|---|---|---|---|
-| 1 | 1.83 s | 1.45 s | 1.40 s | 1.36 s | 1.30 s | 1.83 / 1.43 / 1.38 / 1.28 / 1.03 s |
-| 2 | 1.90 s | 1.55 s | 1.44 s | 1.39 s | 1.39 s | 1.39 s from 51 mph |
-| 3 | 2.20 s | 1.90 s | 1.78 s | 1.76 s | 1.76 s | 1.76 s from 60 mph |
-| 4 | 2.70 s | 2.42 s | 2.30 s | 2.30 s | 2.30 s | 2.30 s from 51 mph |
+| 1 | 1.57 s | 1.45 s | 1.40 s | 1.36 s | 1.30 s | 1.83 / 1.43 / 1.38 / 1.28 / 1.03 s |
+| 2 | 1.67 s | 1.55 s | 1.44 s | 1.39 s | 1.39 s | 1.39 s from 51 mph |
+| 3 | 2.02 s | 1.90 s | 1.78 s | 1.76 s | 1.76 s | 1.76 s from 60 mph |
+| 4 | 2.52 s | 2.42 s | 2.30 s | 2.30 s | 2.30 s | 2.30 s from 51 mph |
 
 - Gaps 2, 3 and 4 were never seen in our recordings under the speeds in the last column. Those values are an estimate.
+- **At 31 mph and slower no gap is longer than before** (T 1.14 / 1.24 / 1.59 / 2.09 s). Ford keeps 1.83 s with gap 1 at 31 mph, 3.6 m more, and the owner wants no larger gap in slow traffic.
+  Simulation behind one car with camera noise, gap 1 at 10 / 20 / 30 mph: 11.9 / 17.6 / 22.3 m before, 11.4 / 16.7 / 21.0 m now; in a wave from 10 to 30 mph 12 brake requests in 8 minutes before, 11 now.
 - Between the points the distance in metres is linear, so it never gets shorter when the speed goes up. Under 31 mph the `T` of the planner stays, down to its 6 m (`stopnear2pnw` then stops nearer).
 - **Gap 1 is longer than Ford's from 51 mph.** With Ford's exact gap 1 the noise of the camera makes more brake requests: 1.28 per minute on 37 min of recordings, with this one 0.92, with the gap 1 of before 0.81
   (simulation). Few brake lights come first (owner). Gap 2 gives 0.84, gap 3 0.69, gap 4 0.61.
 
-**Change it live** in `/data/pnw/followgap.json` (read once per second, no restart). One list per gap, at 31, 40, 51, 60 and 76 mph. Ford's exact gap 1:
+**Change it live** in `/data/pnw/followgap.json` (read once per second, no restart). One list per gap, at 31, 40, 51, 60 and 76 mph. Ford's gap 1 from 40 mph on:
 
-    {"gap1": [1.83, 1.45, 1.38, 1.28, 1.03]}
+    {"gap1": [1.57, 1.45, 1.38, 1.28, 1.03]}
 
 `gap2`, `gap3` and `gap4` work the same way, together with the other values of that file. All four gaps go back to the built-in values, with a line in the log, when one is not 5 numbers, is under 0.8 s + 6 m or over 4 s, has fewer
-metres at a higher speed, or when a higher gap is shorter than a lower one. This works also with "Disable Steady Following" on.
+metres at a higher speed, or when a higher gap is shorter than a lower one. So Ford's 1.83 s at 31 mph for gap 1 needs a `gap2` of at least 1.83 s there too. This works also with "Disable Steady Following" on.
 
 - While openpilot is engaged, a new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds. Simulation at 45, 62 and
   74 mph: 1 to 4 brakes with at most 0.30 m/s2, 4 to 1 accelerates with at most 0.36 m/s2, 4 to 2 with at most 0.35 m/s2; largest jerk 0.16 m/s3,

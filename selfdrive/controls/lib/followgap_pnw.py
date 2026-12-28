@@ -116,8 +116,9 @@ class FollowGap:
     self._read_t = self._err_t = -1e9
     self._bad = ""
 
-  def toggle_on(self, params) -> bool:
-    """The toggle and the values, at 1 Hz. It drives nearer to a car, so unreadable = off. The bytes on disk: get_bool() reads a damaged file as False = run"""
+  def read(self, params) -> None:
+    """The toggle and the values, at 1 Hz. Never raises. It drives nearer to a car, so unreadable = off.
+    The bytes on disk: get_bool() reads a damaged file as False = run"""
     now = time.monotonic()
     if now - self._read_t >= 1.0:
       self._read_t = now
@@ -133,7 +134,6 @@ class FollowGap:
           self._err_t = now
           cloudlog.exception(f"followgap2pnw: {TOGGLE} unreadable, no steady following until it can be read")
       self._read_tuning()
-    return bool(self.enabled)
 
   def _read_tuning(self) -> None:
     tune, gaps, bad = {k: v[0] for k, v in TUNING.items()}, TRUCK_GAPS, []

@@ -24,9 +24,10 @@ from openpilot.selfdrive.controls.lib.drive_helpers import lat_accel_target_sour
 _MPH_TO_MS = 0.44704
 # fordgap2pnw: the gap (s, dRel / speed) that Ford's own cruise control keeps behind a steady car, per setting at TRUCK_GAP_V. Gap 1 is
 # measured at every speed, gap 2 from 23 m/s, 3 from 27, 4 from 23; the values under that are an estimate (docs/pnw/FORDGAP2PNW.md).
-# Gap 1 is longer than Ford's (1.38, 1.28, 1.03) from 23 m/s: with Ford's, the noise of the camera makes 1.28 brake requests per min, with this 0.92
+# Gap 1 is longer than Ford's (1.38, 1.28, 1.03) from 23 m/s: with Ford's, the noise of the camera makes 1.28 brake requests per min, with this 0.92.
+# At 14 m/s (and T under it) every gap is as before 2026-12-28, not Ford's 1.83 for gap 1: the owner wants no larger gaps in slow traffic
 TRUCK_GAP_V = (14.0, 18.0, 23.0, 27.0, 34.0)   # m/s: 31, 40, 51, 60, 76 mph
-TRUCK_GAPS = {1: (1.83, 1.45, 1.40, 1.36, 1.30), 2: (1.90, 1.55, 1.44, 1.39, 1.39), 3: (2.20, 1.90, 1.78, 1.76, 1.76), 4: (2.70, 2.42, 2.30, 2.30, 2.30)}
+TRUCK_GAPS = {1: (1.57, 1.45, 1.40, 1.36, 1.30), 2: (1.67, 1.55, 1.44, 1.39, 1.39), 3: (2.02, 1.90, 1.78, 1.76, 1.76), 4: (2.52, 2.42, 2.30, 2.30, 2.30)}
 _MPC_STOP_M = 6.0                    # long_mpc STOP_DISTANCE: the MPC's gap is this + T x speed. A test compares them
 _TRUCK_GAP_SLEW_S_PER_S = 0.2
 _TRUCK_GAP_LOST_S = 5.0              # no valid value for this long = unknown (FordLatStatus is published at 4 Hz)
