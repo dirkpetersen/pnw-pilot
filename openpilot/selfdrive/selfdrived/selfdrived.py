@@ -896,23 +896,11 @@ class SelfdriveD:
     # as it does before the state machine above), and without it a re-engage could carry a
     # saturated counter into an enabled frame and immediate-disable a car that is steering fine.
     #
-    # A panda whose health_t LAYOUT is not this build's (healthPacketMismatch) is skipped here, and
-    # ONLY here. The Tesla Raven's second (black F4) panda runs the frozen prebuilt DEV-fd39c10f:
-    # its health_t is 58 bytes and inserts fan_stall_count at byte 52, where ours (panda/board/
-    # health.h @ c5e431e1, 61 bytes) has none. The two layouts are identical through byte 51, so
-    # byte 34 controls_allowed_pkt (and safety_mode/param, heartbeat_lost, alt_experience) is
-    # trustworthy and the longitudinal check above is deliberately NOT gated. From byte 52 on the
-    # parse is misaligned (sbu voltages, sound level) or never written: byte 59
-    # controls_allowed_lateral_pkt and byte 60 mads_disengage_reason_pkt read 0 forever. Both
-    # Raven pandas carry teslaLegacy, so IGNORED_SAFETY_MODES does not cover it, and without this
-    # exclusion the counter climbs every frame from a value nobody measured and fires
-    # madsControlsMismatchLateral 2 s into every lateral-only state on that car. "Unknown" is
-    # neither True nor False: we do not substitute controlsAllowed for it, and a panda that DOES
-    # report the field is still held to it.
+    # Unlike the longitudinal check above, only the pandas that gate the steering frame count: the Raven's external panda has no
+    # MADS and says False from the brake press on, while the internal one still lets us steer. See panda_lateral_view.
     if self.enabled or not (self.mads.available and self.mads.lateral_only):
       self.lateral_mismatch_counter = 0
-    elif any(not ps.controlsAllowedLateral for ps in self.sm['pandaStates']
-             if ps.safetyModel not in IGNORED_SAFETY_MODES and not ps.healthPacketMismatch):
+    elif panda_lateral_view(self.sm['pandaStates'], self.CP.safetyConfigs, IGNORED_SAFETY_MODES) is False:
       self.lateral_mismatch_counter += 1
 
     return CS
@@ -1024,7 +1012,7 @@ class SelfdriveD:
     off_req = bool(self.off_request_t and
                    (self.sm.frame * DT_CTRL - self.off_request_t) <= OFF_REQUEST_HOLD_S)
     # madsbrake2pnw: the panda's own lateral answer, only from a sample that arrived THIS frame (None otherwise).
-    panda_lat = (panda_lateral_view(self.sm['pandaStates'], IGNORED_SAFETY_MODES)
+    panda_lat = (panda_lateral_view(self.sm['pandaStates'], self.CP.safetyConfigs, IGNORED_SAFETY_MODES)
                  if self.sm.updated['pandaStates'] and self.sm.valid['pandaStates'] else None)
     self.mads.update(self.enabled, self.active, CS.brakePressed or CS.regenBraking,
                      CS.cruiseState.enabled, self.events, CS.cruiseState.available, off_req, panda_lat,

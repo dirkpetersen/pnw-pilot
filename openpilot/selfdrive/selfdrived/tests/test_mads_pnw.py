@@ -19,20 +19,25 @@ import re
 import importlib.util
 import inspect
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
 from openpilot.cereal import custom, log
+from opendbc.car.ford.interface import CarInterface as FordInterface
+from opendbc.car.ford.values import CAR as FORD
 from opendbc.car.structs import car
+from opendbc.car.tesla.interface import CarInterface as TeslaInterface
+from opendbc.car.tesla.values import CAR as TESLA, TeslaSafetyFlags
 from openpilot.common.realtime import DT_CTRL
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 from openpilot.selfdrive.car.card import Car
 from openpilot.selfdrive.controls.controlsd import Controls
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events, AudibleAlert, EventNamePnw
-from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+from openpilot.selfdrive.selfdrived.selfdrived import IGNORED_SAFETY_MODES, SelfdriveD
 from openpilot.selfdrive.selfdrived.mads_pnw import (LATERAL_DISABLE_TYPES, MADS_TOLERATED_EVENTS,
-                                                     MadsPnw, has_blocking_event)
+                                                     MadsPnw, has_blocking_event, panda_lateral_view)
 
 EventName = log.OnroadEvent.EventName
 State = log.SelfdriveState.OpenpilotState
@@ -563,7 +568,7 @@ class _FakeMads:
     self.lateral_only = lateral_only
 
 
-def _sd_for_mismatch(available: bool, lateral_only: bool, enabled: bool, panda_states):
+def _sd_for_mismatch(available: bool, lateral_only: bool, enabled: bool, panda_states, safety_configs=()):
   """A real SelfdriveD with only the attributes data_sample's tail touches. No refactor, no
   reimplementation: the code under test is the shipped method."""
   sd = SelfdriveD.__new__(SelfdriveD)
@@ -572,6 +577,7 @@ def _sd_for_mismatch(available: bool, lateral_only: bool, enabled: bool, panda_s
   sd.sm = _FakeSM(panda_states)
   sd.initialized = True
   sd.enabled = enabled
+  sd.CP = SimpleNamespace(safetyConfigs=safety_configs)
   sd.mads = _FakeMads(available, lateral_only)
   sd.mismatch_counter = 0
   sd.lateral_mismatch_counter = 0
@@ -650,12 +656,8 @@ class TestLateralMismatchDetector:
     assert sd.mismatch_counter == 0, "MADS must never be able to move the longitudinal counter"
 
   # ---- healthPacketMismatch: an UNREAD field is unknown, not false ---------------------------
-  # The Tesla Raven's second (black, F4) panda runs the frozen prebuilt DEV-fd39c10f and answers
-  # 0xd2 with a 58-byte health_t that is layout-identical to ours (61 bytes, panda/board/health.h
-  # @ c5e431e1) only through byte 51: byte 34 controls_allowed_pkt is trustworthy, byte 59
-  # controls_allowed_lateral_pkt is never written and reads 0 forever. Both Raven pandas are
-  # teslaLegacy (NOT in IGNORED_SAFETY_MODES), so without the exclusion the counter would climb
-  # every frame from a value nobody measured.
+  # Such a panda (the Raven's external one, with the frozen firmware of 0.11.1) is teslaLegacy, so IGNORED_SAFETY_MODES
+  # does not cover it, and its lateral field reads 0 forever. 0.11.3 flashes it: see TestExternalPandaDoesNotSteer.
 
   def test_mismatched_panda_reporting_false_is_not_read_as_a_revoke(self):
     torn = _FakePandaState(False, health_packet_mismatch=True)
@@ -674,7 +676,7 @@ class TestLateralMismatchDetector:
       assert sd.lateral_mismatch_counter == expected
 
   def test_two_pandas_healthy_true_plus_mismatched_false_does_not_count(self):
-    """The Raven shape: the car's own panda reports truthfully and permits lateral; the frozen
+    """The Raven shape of 0.11.1: the car's own panda reports truthfully and permits lateral; the frozen
     second panda cannot report the field at all."""
     states = [_FakePandaState(True), _FakePandaState(False, health_packet_mismatch=True)]
     sd = _sd_for_mismatch(available=True, lateral_only=True, enabled=False, panda_states=states)
@@ -781,6 +783,85 @@ class TestLateralMismatchDetector:
     # Alert.duration is stored in FRAMES (int(duration / DT_CTRL)), not seconds.
     assert alerts[0].duration >= int(1.0 / DT_CTRL), \
       "the event fires for ONE frame; the alert must outlive it by seconds, not frames"
+
+
+class TestExternalPandaDoesNotSteer:
+  """First Tesla drive of 0.11.3, 2026-12-28: the driver braked, the Raven's external panda (no steering frame, no MADS) said
+  "lateral not permitted" while the internal one still permitted it, and 2 s later we stopped steering with a red alert."""
+
+  LEGACY = car.CarParams.SafetyModel.teslaLegacy
+
+  @staticmethod
+  def _configs(cp):
+    """Through capnp, as selfdrived reads them."""
+    return cp.as_reader().safetyConfigs
+
+  @classmethod
+  def _raven(cls):
+    configs = cls._configs(TeslaInterface.get_non_essential_params(TESLA.TESLA_MODEL_S_HW3))
+    assert len(configs) == 2
+    return configs
+
+  @staticmethod
+  def _pandas(*lateral, model=car.CarParams.SafetyModel.teslaLegacy):
+    msg = log.Event.new_message()
+    pss = msg.init('pandaStates', len(lateral))
+    for ps, lat in zip(pss, lateral, strict=True):
+      ps.safetyModel, ps.controlsAllowed, ps.controlsAllowedLateral = model, False, lat
+    return msg.as_reader().pandaStates
+
+  def _counter(self, pandas, configs, seconds):
+    sd = _sd_for_mismatch(available=True, lateral_only=True, enabled=False, panda_states=pandas, safety_configs=configs)
+    for _ in range(int(seconds / DT_CTRL)):
+      sd.data_sample()
+    assert sd.mismatch_counter == 0
+    return sd.lateral_mismatch_counter
+
+  def _view(self, pandas, configs):
+    return panda_lateral_view(pandas, configs, IGNORED_SAFETY_MODES)
+
+  def test_external_false_is_no_revoke(self):
+    assert self._counter(self._pandas(True, False), self._raven(), 10) == 0
+    assert self._view(self._pandas(True, False), self._raven()) is True
+
+  @pytest.mark.parametrize("external", [True, False])
+  def test_internal_false_still_fires_after_2_s(self, external):
+    pandas = self._pandas(False, external)
+    assert self._counter(pandas, self._raven(), 1.99) == 199
+    assert self._counter(pandas, self._raven(), 2) == 200
+    assert self._view(pandas, self._raven()) is False
+
+  def test_only_the_external_panda_is_unknown(self):
+    assert self._view(self._pandas(True, True), [self._raven()[1]] * 2) is None
+
+  @pytest.mark.parametrize("n_configs", [0, 1])
+  def test_a_panda_without_a_config_is_held_to_its_answer(self, n_configs):
+    configs = list(self._raven())[:n_configs]
+    assert self._counter(self._pandas(True, False), configs, 2) == 200
+    assert self._view(self._pandas(True, False), configs) is False
+
+  @pytest.mark.parametrize("lateral,count", [(True, 0), (False, 200)])
+  def test_ford_single_panda_unchanged(self, lateral, count):
+    cp = FordInterface.get_non_essential_params(FORD.FORD_F_150_LIGHTNING_MK1)
+    pandas = self._pandas(lateral, model=car.CarParams.SafetyModel.ford)
+    assert self._counter(pandas, self._configs(cp), 2) == count
+    assert self._view(pandas, self._configs(cp)) is lateral
+
+  def test_the_external_bit_means_nothing_in_another_safety_mode(self):
+    configs = [SimpleNamespace(safetyModel=car.CarParams.SafetyModel.ford, safetyParam=int(TeslaSafetyFlags.FLAG_EXTERNAL_PANDA))]
+    assert self._view(self._pandas(False, model=car.CarParams.SafetyModel.ford), configs) is False
+
+  def test_enabled_still_needs_controls_allowed_from_every_panda(self):
+    """The external panda gates the longitudinal frame, so the check while enabled keeps it."""
+    pandas = [_FakePandaState(True, self.LEGACY), _FakePandaState(False, self.LEGACY)]
+    sd = _sd_for_mismatch(available=True, lateral_only=False, enabled=True, panda_states=pandas, safety_configs=self._raven())
+    for _ in range(200):
+      sd.data_sample()
+    assert (sd.mismatch_counter, sd.lateral_mismatch_counter) == (200, 0)
+
+  def test_the_late_brake_arms_with_the_view_of_the_steering_panda(self):
+    """step() hands this view to MadsPnw: with the external panda in it the panda-confirmed tail could never arm."""
+    assert "panda_lateral_view(self.sm['pandaStates'], self.CP.safetyConfigs, IGNORED_SAFETY_MODES)" in inspect.getsource(SelfdriveD.step)
 
 
 class TestPandadHeartbeatPlumbing:
@@ -1298,12 +1379,11 @@ class TestPandaLateralView:
   IGN = (car.CarParams.SafetyModel.silent, car.CarParams.SafetyModel.noOutput)
 
   def test_views(self):
-    from openpilot.selfdrive.selfdrived.mads_pnw import panda_lateral_view
     P = self._PS
-    assert panda_lateral_view([P(True)], self.IGN) is True
-    assert panda_lateral_view([P(False)], self.IGN) is False
-    assert panda_lateral_view([], self.IGN) is None
-    assert panda_lateral_view([P(True, mismatch=True)], self.IGN) is None, "unreadable field is unknown, not True"
-    assert panda_lateral_view([P(True), P(False, mismatch=True)], self.IGN) is True
-    assert panda_lateral_view([P(True), P(False)], self.IGN) is False
-    assert panda_lateral_view([P(False, model=car.CarParams.SafetyModel.silent), P(True)], self.IGN) is True
+    assert panda_lateral_view([P(True)], (), self.IGN) is True
+    assert panda_lateral_view([P(False)], (), self.IGN) is False
+    assert panda_lateral_view([], (), self.IGN) is None
+    assert panda_lateral_view([P(True, mismatch=True)], (), self.IGN) is None, "unreadable field is unknown, not True"
+    assert panda_lateral_view([P(True), P(False, mismatch=True)], (), self.IGN) is True
+    assert panda_lateral_view([P(True), P(False)], (), self.IGN) is False
+    assert panda_lateral_view([P(False, model=car.CarParams.SafetyModel.silent), P(True)], (), self.IGN) is True
