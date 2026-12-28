@@ -1,4 +1,4 @@
-"""jlswitch2pnw: the choice between the two models, its fades, its practice faults, the early hand-over, and the big model that drives."""
+"""jlswitch2pnw: the choice between the two models, its fades, the early hand-over, and the big model that drives."""
 import functools
 import gc
 import math
@@ -81,7 +81,7 @@ def no_rails(monkeypatch):
 class Road:
   """Choice at 20 Hz, 40 ms after the camera. Each frame's answer is for the frame `age` before it, or none. rows = (out, source)."""
   def __init__(self, v=20.0, big=(0.0, 0.0, False), small=(0.0, 0.0, False)):
-    self.c, self.v, self.big, self.small, self.lane_change = S.Choice(), v, big, small, False
+    self.c, self.v, self.big, self.small, self.blocked, self.signal = S.Choice(), v, big, small, False, False
     self.coming: list = []   # late answers that are not here yet
     self.raw: float | None = None   # the big model's wish before the smoothing. None: a settled one, as in `big`
     self.frame, self.history, self.answer, self.rows, self.said, self.parked = 1000, 500, None, [], [], False
@@ -93,7 +93,7 @@ class Road:
       now = self.frame * FRAME_NS
       if age is not None and self.frame % every == 0:
         self.history += 1
-        a = S.Answer(self.frame - age, now - 20_000_000, "", self.history, "", *self.big, eof_ns=now - 40_000_000 - age * FRAME_NS,
+        a = S.Answer(self.frame - age, now - 20_000_000, "", self.history, *self.big, eof_ns=now - 40_000_000 - age * FRAME_NS,
                      raw=self.big[1] if self.raw is None else self.raw)
         came, self.coming = [*self.coming, a._replace(**bad)], []
         if late:
@@ -101,8 +101,8 @@ class Road:
       else:
         came, self.coming = self.coming, []
       self.answer = came[-1] if came else self.answer
-      self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small, self.lane_change, eof_ns=now - 40_000_000,
-                                 earlier=came[:-1], parked=self.parked)
+      self.changed = self.c.step(self.answer, self.frame, now, self.v, self.small, self.blocked, eof_ns=now - 40_000_000,
+                                 earlier=came[:-1], parked=self.parked, signal=self.signal)
       self.rows.append((self.c.out, self.c.source))
       self.said.append((self.c.big, self.c.reason))
     return self
@@ -138,6 +138,30 @@ def test_a_link_that_is_always_one_frame_late_never_drives():
   r = Road().to_big().go(S.PROVING_FRAMES)
   assert r.go(S.HOLDS, age=1).c.big and r.c.held_by_age == [S.HOLDS, 0, 0, 0]
   assert not r.go(200, age=1).c.big and r.c.changes == 1, "and one that drives is out"
+
+
+@pytest.mark.parametrize("age", [1, 2, 3, 4])
+def test_answers_in_a_row_that_are_late_but_young_drive_until_80(age):
+  """2026-12-27: one stall of the laptop, then each answer is late for 5 to 17 frames. 37 of 96 losses, and in nearly all the answer was usable."""
+  r = Road().to_big().go(S.PROVING_FRAMES)
+  assert r.go(S.HOLDS_MAX // age, age=age).c.big and r.c.gap == S.HOLDS_MAX // age and r.c.changes == 0
+  assert not r.go(age=age).c.big and r.c.reason == S.TOO_MANY_HELD
+
+
+def test_the_stall_of_the_truck_is_no_loss_and_a_dead_link_after_late_answers_is():
+  """04d0, 12:00:16: the answers in hand are 1, 2, 2, 1, 1, 1 frames old, then in time."""
+  r = Told().to_big().go(S.PROVING_FRAMES)
+  for age in (1, 2, 2, 1, 1, 1):
+    assert r.go(age=age).c.big and not r.c.missing
+  assert r.go(60).c.big and r.c.changes == 0 and r.told == []
+  r.go(10, age=1)   # the last one is 1 frame old already, so 3 more frames may use it
+  assert r.go(S.HOLDS - 1, age=None).c.big and not r.go(age=None).c.big and r.c.reason == S.LATE and r.c.changes == 1
+
+
+def test_a_late_answer_on_a_rail_is_still_a_loss_in_a_long_row():
+  r = Road().to_big().go(S.PROVING_FRAMES).go(8, age=1)
+  r.big = (.01, 0., False)
+  assert not r.go(age=1).c.big and r.c.reason == S.TOO_FAR
 
 
 @pytest.mark.parametrize("gap", [1, 4])
@@ -194,6 +218,10 @@ def test_two_in_a_row_are_held_right_after_the_change_and_three_are_a_loss(befor
   r = Road().to_big().go(before)
   for _ in range(5):
     assert r.go(2, age=None).c.big and r.go().c.big
+
+
+def test_after_the_frames_of_proof_three_in_a_row_are_held():
+  assert Road().to_big().go(S.PROVING_FRAMES - 3).go(3, age=None).c.big
 
 
 def test_a_held_answer_right_after_the_change_has_the_rails_of_now_too():
@@ -255,7 +283,7 @@ def test_a_bad_answer_in_time_and_then_none_costs_all(monkeypatch, bad):
 
 def test_no_second_wait_after_one_in_vain(monkeypatch):
   """Neon 5: that frame cannot drive any more."""
-  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 1, ms=42.)
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES - 1, ms=42.)
   assert w.t.choice.ready and w.go(ms=None).naps and not w.t.choice.ready
   assert not w.go(ms=None).naps
 
@@ -289,7 +317,7 @@ def test_a_late_answer_on_a_rail_says_so(monkeypatch, v, reason, next_ms):
   w.v = v
   w.go(5, ms=42.)
   for _ in range(S.REFUSED_FRAMES // 2 + S.MARK_EVERY):
-    w.go(ms=48., bigAcceleration=.5, path=[.02] * S.PATH_POINTS).go(ms=next_ms)
+    w.go(ms=48., bigAcceleration=-1.8, path=[.02] * S.PATH_POINTS).go(ms=next_ms)
     assert (w.t.choice.reason, w.t.choice.held) == (reason, "acceleration") and w.t.choice.path == pytest.approx(.02 * max(5., v))
     assert not w.t.choice.big and not w.t.choice.good
   assert J.refused() == reason
@@ -298,7 +326,7 @@ def test_a_late_answer_on_a_rail_says_so(monkeypatch, v, reason, next_ms):
 def test_the_reason_goes_with_the_speed_of_its_own_frame(monkeypatch):
   w = Waiting(monkeypatch)
   w.v = S.RAIL_SPEED + .1
-  w.go(5, ms=42.).go(ms=42., bigAcceleration=.5)
+  w.go(5, ms=42.).go(ms=48., bigAcceleration=-1.8)
   w.v = S.RAIL_SPEED - .1
   assert w.go(ms=42.).t.choice.reason == S.TOO_FAR and w.go(ms=42.).t.choice.reason == S.COMING_BACK
 
@@ -308,7 +336,7 @@ def test_the_reason_stays_while_the_next_answer_is_on_its_way(monkeypatch, was, 
   """Neon r10, 5."""
   w = Waiting(monkeypatch)
   w.v = S.RAIL_SPEED + was
-  assert w.go(5).go(bigAcceleration=.5).t.choice.reason == why
+  assert w.go(5).go(bigAcceleration=-1.8).t.choice.reason == why
   w.v = S.RAIL_SPEED + now
   assert w.go(ms=42.).t.choice.reason == why and w.t.choice.pending
 
@@ -388,21 +416,19 @@ def test_a_held_answer_has_a_limit_in_time_too(held, big):
   assert not r.go(age=None).c.big
 
 
-@pytest.mark.parametrize("ms, good", [(45, True), (47, False)])
-def test_what_counts_for_the_way_back(ms, good):
-  """Nobody waits before the big model is ready: its answer often comes just after modelV2. It counts when the wait would have got it."""
-  r = Road()
+def test_an_answer_just_after_the_wait_does_not_count_for_the_way_back():
+  ms, r = 47, Road()
   for _ in range(S.GOOD_FRAMES + 1):
     r.frame += 1
     now = r.frame * FRAME_NS   # 40 ms after the camera; the answer to the frame before came `ms` after its own
-    a = S.Answer(r.frame - 1, now - 90_000_000 + ms * 1_000_000, "", r.frame - 1, "", *r.big, eof_ns=now - 90_000_000)
+    a = S.Answer(r.frame - 1, now - 90_000_000 + ms * 1_000_000, "", r.frame - 1, *r.big, eof_ns=now - 90_000_000)
     r.c.step(a, r.frame, now, 20., r.small, eof_ns=now - 40_000_000)
-  assert not r.c.big and r.c.ready is good and (r.c.gap == 0) is good and r.c.reason == (S.COMING_BACK if good else S.LATE)
-  prev = S.Answer(r.frame, now - 40_000_000 + ms * 1_000_000, "", r.frame, "", *r.big, eof_ns=now - 40_000_000)
+  assert not r.c.big and not r.c.ready and r.c.gap and r.c.reason == S.LATE
+  prev = S.Answer(r.frame, now - 40_000_000 + ms * 1_000_000, "", r.frame, *r.big, eof_ns=now - 40_000_000)
   r.frame, now = r.frame + 1, now + FRAME_NS
-  a = S.Answer(r.frame, now - 1_000_000, "", r.frame, "", *r.big, eof_ns=now - 40_000_000)
+  a = S.Answer(r.frame, now - 1_000_000, "", r.frame, *r.big, eof_ns=now - 40_000_000)
   r.c.step(a, r.frame, now, 20., r.small, eof_ns=now - 40_000_000, earlier=[prev])
-  assert r.c.big is good, "the first answer to its own frame"
+  assert not r.c.big, "the first answer to its own frame"
 
 
 def test_no_answer_at_all_after_the_big_model_drove():
@@ -410,22 +436,6 @@ def test_no_answer_at_all_after_the_big_model_drove():
   r = Road().to_big()
   r.answer = None
   assert not r.go(age=None).c.big and r.c.reason == "no answer yet" and r.c.changes == 1
-
-
-@pytest.mark.parametrize("fault, frames", [("held back 0.1 s", 2), ("held back 0.5 s", 10), ("held back 3 s", 60)])
-def test_practice_ends_when_its_time_is_over(fault, frames):
-  """Review finding 6: the link dies during a practice fault."""
-  r = Road().to_big().go(practice=fault).go(frames + 2, age=None)
-  assert not r.c.big and r.c.practice and r.c.changes == 0
-  r.go(8, age=None)
-  assert not r.c.practice and r.c.changes == 1, "still nothing: real"
-  assert r.go(200, age=None).c.changes == 1, "and counted once"
-
-
-def test_a_practice_mark_on_a_bad_answer_does_not_cover_a_dead_link():
-  r = Road().to_big().go(practice="not finite", curvature=math.nan)
-  assert not r.c.big and r.c.practice and r.c.changes == 0
-  assert r.go(10, age=None).c.changes == 1
 
 
 BAD = {"not finite": dict(curvature=math.nan), "not finite ": dict(acceleration=math.inf),
@@ -591,27 +601,27 @@ def test_the_end_of_a_pause_that_began_with_another_reason_is_logged_too(monkeyp
   """Neon and Carbon r12: at the frame of the last loss the reason is that loss, and the car left Park at the next frame."""
   w = Waiting(monkeypatch)
   w.cs = Car(gearShifter=car.CarState.GearShifter.park)
-  w.go(S.REFUSED_FRAMES + 5, dropReason="link lost: x")
+  w.go(S.GOOD_FRAMES + S.PROVING_FRAMES + 10)
+  assert w.t.choice.big
   w.t.choice.falls.extend([w.t.choice.frame] * (S.GIVE_UP - 1))
-  w.t.choice.excused = 1   # an outage that began as practice and is too long for it
   w.cs = Car(valid=False)
-  w.go(ms=None)
+  w.go(dropReason="link lost: x")
   assert w.t.choice.gave_up == J.refused() == S.GAVE_UP != w.t.choice.reason
   w.cs = Car()
   w.go(dropReason="link lost: x")
   assert w.t.choice.gave_up == J.refused() == "" and [x for x in w.lines if "left Park" in x]
 
 
-@pytest.mark.parametrize("v, curvature, lane_change, waits", [(20., .0030, False, True), (20., .0020, False, False), (3., -.015, False, True),
+@pytest.mark.parametrize("v, curvature, blocked, waits", [(20., .0030, False, True), (20., .0020, False, False), (3., -.015, False, True),
                                                               (3., -.005, False, False), (20., 0., True, True)])
-def test_it_never_tries_again_in_a_turn_or_a_lane_change(v, curvature, lane_change, waits):
+def test_it_never_tries_again_in_a_turn_or_while_blocked(v, curvature, blocked, waits):
   r = flap(Road(v=v, big=(0., 0., False), small=(0., 0., False)))
   r.big = r.small = (curvature, 0., False)
-  r.lane_change = lane_change
+  r.blocked = blocked
   assert r.go(S.RETRY_FRAMES + 100).c.big is not waits and r.c.retries == 1 and not r.c.gave_up, "not for one frame"
-  r.big, r.lane_change = (0., 0., False), False
+  r.big, r.blocked = (0., 0., False), False
   r.small = r.big
-  assert r.go(S.GOOD_FRAMES if lane_change else 1).c.big, "at its end"
+  assert r.go(S.GOOD_FRAMES if blocked else 1).c.big, "at its end"
 
 
 def test_after_the_new_try_it_comes_back_in_a_turn_as_before():
@@ -645,11 +655,11 @@ def test_the_return_after_a_give_up_is_silent_and_a_new_loss_is_told():
 
 def test_a_long_lane_change_is_no_loss_but_a_dead_link_in_it_is():
   r = Told().to_big()
-  r.lane_change = True
+  r.blocked = True
   assert not r.go(400).c.big and r.told == []
-  r.lane_change = False
+  r.blocked = False
   assert r.to_big().told == []
-  r.lane_change = True
+  r.blocked = True
   assert len(r.go(100, age=None).told) == 1
 
 
@@ -658,31 +668,6 @@ def test_rare_changes_do_not_end_it():
   for _ in range(3 * S.GIVE_UP):
     r.to_big().lose().go(S.GIVE_UP_FRAMES // (S.GIVE_UP - 1))
   assert not r.c.gave_up and r.c.changes == 3 * S.GIVE_UP
-
-
-@pytest.mark.parametrize("fault, held", [("not finite", 0), ("held back 0.5 s", 10)])
-@pytest.mark.parametrize("after", [dict(curvature=math.nan), dict(made_ns=None), dict(every=2), dict(every=4), dict(drop="link lost: x")])
-def test_a_real_loss_after_a_practice_fault_counts_also_when_answers_come(fault, held, after):
-  """Carbon 2 of round 5: bad or late answers, or every second one, and the change was never counted."""
-  r = Road().to_big().go(practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
-  assert not r.c.big and r.c.changes == 0
-  for _ in range(30):   # late: 55 ms after its camera frame
-    r.go(**({"made_ns": (r.frame + 1) * FRAME_NS + 15_000_000} if "made_ns" in after else after))
-  assert not r.c.big and r.c.changes == 1
-  assert r.go(30, **({"every": 2} if "made_ns" in after else after)).c.changes == 1, "once"
-
-
-def test_a_missing_answer_on_the_way_back_from_a_practice_fault_is_no_real_loss():
-  r = Road().to_big().go(practice="held back 0.5 s").go(10, age=None).go(5).go(2, age=None).to_big()
-  assert r.c.changes == 0 and r.go(6, age=None).c.changes == 1
-
-
-def test_practice_faults_do_not_count_as_flapping():
-  r = Road()
-  for _ in range(3 * S.GIVE_UP):
-    r.to_big().go(practice="held back 0.5 s")   # still good
-    assert r.c.big and not r.go(5, age=None).c.big and r.answer.practice
-  assert not r.c.gave_up and r.c.changes == 0
 
 
 # -- telling the driver -----------------------------------------------------------------------
@@ -724,34 +709,6 @@ def test_a_real_loss_is_told_at_most_every_30_s_and_not_forgotten():
   assert len(r.told) == 2 and (r.told[1] - r.told[0]) * DT_MDL == pytest.approx(S.TELL_S, abs=.06), "still lost then: told"
   r.go(2000).go(20, age=None)
   assert len(r.told) == 3
-
-
-def test_practice_is_told_every_5_minutes_and_never_hides_a_real_loss():
-  def practice(r, frames=61):
-    return r.go(practice="held back 3 s").go(frames, age=None)
-  r = practice(Told().to_big()).to_big()
-  assert len(r.told) == 1
-  r.go(int(2 * S.TELL_S / DT_MDL))
-  practice(r).to_big()
-  assert len(r.told) == 1, "too soon"
-  practice(r, 200).to_big()
-  assert len(r.told) == 2, "it lasts longer than any practice fault: real"
-  r.go(int(S.TELL_PRACTICE_S / DT_MDL))
-  assert len(practice(r).told) == 3
-  r.to_big().go(20, age=None)
-  assert len(r.told) == 4, "a real one right after practice"
-
-
-@pytest.mark.parametrize("fault, held", [("held back 0.5 s", 10), ("not finite", 0), ("out of limits", 0)])
-def test_a_real_loss_right_after_a_practice_fault_is_told_in_time(fault, held):
-  """Review finding 2 of the sign: hidden for 4 s, or for good when it was shorter."""
-  r = Told().to_big()
-  r.loss.told[True] = r.frame * DT_MDL   # practice was told just now
-  r.go(practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None).go(10)
-  assert not r.c.big and r.told == []
-  at = r.frame
-  r.go(50, age=None)   # and it comes back after 2.5 s
-  assert len(r.told) == 1 and r.told[0] - at <= S.LOST_FRAMES + 2
 
 
 def test_a_link_that_loses_every_second_frame_is_told():
@@ -799,43 +756,6 @@ def test_a_short_gap_on_a_link_with_some_late_answers_is_silent(new):
   assert len(r.told) == 1, "a full loss: at once"
 
 
-@pytest.mark.parametrize("new", [60, 120])
-@pytest.mark.parametrize("fault, held", [("not finite", 0), ("out of limits", 0), ("held back 0.1 s", 2), ("held back 0.5 s", 10), ("held back 3 s", 60)])
-def test_a_practice_loss_does_not_turn_into_a_real_one(fault, held, new):
-  """Reviews 4 and 5: 60 s after the last practice sign, and good answers right after the fault."""
-  r = healthy(Told().to_big(), 10, new)
-  r.loss.told[True] = r.frame * DT_MDL
-  r.go(age=0, practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
-  assert r.c.big is (0 < held <= S.HOLDS), "0.1 s is not even a change"
-  healthy(r, 20, new)
-  assert r.c.big and r.told == [] and r.c.changes == 0
-
-
-@pytest.mark.parametrize("fault, held", [("held back 3 s", 60), ("not finite", 0)])
-@pytest.mark.parametrize("new", [0, 60])
-@pytest.mark.parametrize("n", [1, 21, 38])
-def test_a_long_practice_fault_on_the_way_back_from_a_glitch_is_no_real_loss(n, new, fault, held):
-  """Review 7, finding 1: the 6 s ran on through the fault. new: healthy()'s, 0 is a link without late answers."""
-  def good(frames):
-    for i in range(frames):
-      r.go(age=None if new and i % (new + 1) == new else 0)
-  r = Told().to_big().go(3, age=None)
-  assert not r.c.big and r.loss.real == 1, "the third of them is one too many: it is not proven yet"
-  good(n)
-  r.go(age=0, practice=fault, **({} if held else {"curvature": math.nan})).go(held, age=None)
-  good(170)
-  assert r.c.big and r.told == []
-  assert len(r.go(S.HOLDS + S.LOST_FRAMES + 2, age=None).told) == 1, "and a true loss right after is told at once"
-
-
-def test_a_link_that_dies_in_a_practice_fault_is_told_as_real_too():
-  """After the practice sign, and once."""
-  r = Told().to_big()
-  at = r.go(practice="held back 3 s").frame
-  r.go(400, age=None)
-  assert r.told == [at + S.PROVING_HOLDS + S.LOST_FRAMES + 1, at + 63 + S.LOST_FRAMES + 1] and r.loss.practice is False
-
-
 def degraded(r, rhythm, seconds):
   """Answers come, but the big model never comes back."""
   end = r.frame + int(seconds / DT_MDL)
@@ -851,39 +771,12 @@ def degraded(r, rhythm, seconds):
   return r
 
 
-@pytest.mark.parametrize("shown", [False, True])
 @pytest.mark.parametrize("rhythm", ["5 Hz", "always one frame late", "three in 41 missing", "every second, and three more in 63"])
-def test_a_bad_link_after_a_practice_fault_is_told_as_real(rhythm, shown):
-  """Review 6, finding 1: silent for up to 5 minutes, or for good when the practice sign was shown."""
-  r = Told().to_big()
-  if shown:
-    r.go(practice="held back 3 s").go(60, age=None)
-    assert len(r.told) == 1
-  else:
-    r.loss.told[True] = r.frame * DT_MDL
-    r.go(practice="not finite", curvature=math.nan)
-  signs, at = len(r.told), r.frame
-  degraded(r, rhythm, 40)
-  assert not r.c.big and len(r.told) == signs + 1 and not r.loss.practice
-  assert (r.told[-1] - at) * DT_MDL <= S.OUT_S + S.PRACTICE_SLACK_S + .1
-
-
-def test_practice_right_after_a_real_glitch_is_no_real_loss():
-  """Review 6, finding 2: ten frames held back on purpose counted as real, and then a true loss had to wait 30 s."""
-  r = Told().to_big().lose().go(10)
-  r.go(practice="held back 0.5 s").go(10, age=None).go(S.GOOD_FRAMES)
-  assert r.c.big and r.told == []
-  assert len(r.go(S.PROVING_HOLDS + S.LOST_FRAMES + 2, age=None).told) == 1
-
-
-@pytest.mark.parametrize("made_ns", [10**15, 1])
-def test_a_practice_mark_with_a_wrong_time_hides_nothing(made_ns):
-  """Review 4, finding 2."""
-  r = Told().to_big()
-  r.loss.told[True] = r.frame * DT_MDL
+def test_a_link_that_gets_bad_is_told(rhythm):
+  r = Told().to_big().go(curvature=math.nan)
   at = r.frame
-  r.go(practice="held back 0.1 s", made_ns=made_ns).go(30, age=None)
-  assert not r.c.practice and r.c.changes == 1 and r.told == [at + S.LOST_FRAMES + 1]
+  degraded(r, rhythm, 40)
+  assert not r.c.big and len(r.told) == 1 and (r.told[0] - at) * DT_MDL <= S.OUT_S + 2.
 
 
 def test_an_answer_from_the_future_is_refused():
@@ -908,7 +801,7 @@ def test_giving_up_is_told_at_once():
 def test_the_file_for_the_sign_and_the_tone(monkeypatch, error):
   monkeypatch.setattr(S, "HISTORY", 1)
   monkeypatch.setattr(S, "GOOD_FRAMES", 3)
-  t = S.ModeldSwitch(False)
+  t = S.ModeldSwitch()
   small = SimpleNamespace(desiredCurvature=0., desiredAcceleration=0., shouldStop=False)
   for frame in range(1, 40):
     m = big_answer(frame, 50, bigCurvature=0., bigAcceleration=0.)
@@ -919,26 +812,19 @@ def test_the_file_for_the_sign_and_the_tone(monkeypatch, error):
     queue = [m.to_bytes()] if frame < 10 or error else []
     t.sock = SimpleNamespace(receive=lambda non_blocking, queue=queue: queue.pop() if queue else None)
     one(t, frame, small)
-  assert J.lost() is not None and J.lost()[1] is False and t.dead == error
+  assert J.lost() is not None and t.dead == error
 
 
 @pytest.mark.parametrize("broken", ["file", "log"])
 def test_a_stop_tells_the_driver_and_a_failure_of_that_is_logged(monkeypatch, broken):
   """Review finding 3 of the sign."""
-  t, lines = S.ModeldSwitch(False), []
+  t, lines = S.ModeldSwitch(), []
   t.loss.open = True
   if broken == "file":
-    monkeypatch.setattr(J, "tell_lost", lambda drove: 1 / 0)
+    monkeypatch.setattr(J, "tell_lost", lambda: 1 / 0)
   monkeypatch.setattr(S, "cloudlog", SimpleNamespace(exception=lambda line: lines.append(line) if broken == "file" else 1 / 0))
   t.stop("a test", 1, None)
   assert ("cannot be told" in lines[-1]) if broken == "file" else J.lost() is not None
-
-
-@pytest.mark.parametrize("text", ["", "drove\n", "x"])
-def test_an_unknown_loss_is_an_error_and_not_practice(text):
-  J.LOST.write_text(text)
-  with pytest.raises(ValueError):
-    J.lost()
 
 
 # -- the fade ------------------------------------------------------------------------------
@@ -1021,8 +907,7 @@ def test_never_later_than_the_source_whatever_comes(no_rails):
 
 @pytest.fixture
 def test_on():
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkSwitchTest", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
 
 
 def a_device(monkeypatch, line):
@@ -1122,8 +1007,7 @@ class RealPub(ShadowProcess):
 
 def test_a_stall_at_the_first_frame_does_not_stop_the_harness(monkeypatch, tmp_path, gpu, real_clock, no_rails):
   """2026-12-26, a full laptop: "no answer to frame 8" after 20 s."""
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   send, first, go_on = tap.FrameTap.send, [], threading.Event()
 
   def sending(*a):   # inside RealPub's, which waits after it
@@ -1149,8 +1033,8 @@ def logged(monkeypatch):
   """What the choice logs. Not with a socket: msgq drops what was sent before the first receive after the publisher came."""
   got, real = [], S.ModeldSwitch.__init__
 
-  def init(self, drives):
-    real(self, drives)
+  def init(self):
+    real(self)
     self.pub = SimpleNamespace(send=lambda dat: got.append(messaging.log_from_bytes(dat).customReserved8))
   monkeypatch.setattr(S.ModeldSwitch, "__init__", init)
   return got
@@ -1160,35 +1044,22 @@ def sources(monkeypatch):
   """jlball2pnw: each customReserved6, with the clock when it went out."""
   got, real = [], S.ModeldSwitch.__init__
 
-  def init(self, drives):
-    real(self, drives)
-    if drives:
-      self.source_pub = SimpleNamespace(send=lambda dat: got.append((time.monotonic(), messaging.log_from_bytes(dat).customReserved6)))
+  def init(self):
+    real(self)
+    self.source_pub = SimpleNamespace(send=lambda dat: got.append((time.monotonic(), messaging.log_from_bytes(dat).customReserved6)))
   monkeypatch.setattr(S.ModeldSwitch, "__init__", init)
   return got
 
 
-@pytest.mark.parametrize("fault", ["none", "close", "nan", "practice"])
+@pytest.mark.parametrize("fault", ["none", "close", "nan"])
 @pytest.mark.parametrize("hand_over", ["early", "late"])
-def test_modelv2_is_the_same_bytes_with_the_test_on(monkeypatch, tmp_path, gpu, real_clock, no_rails, fault, hand_over):
-  monkeypatch.setattr(S, "HISTORY", 20)   # so that the big model "drives" soon
-  monkeypatch.setattr(S, "GOOD_FRAMES", 5)
-  monkeypatch.setattr(S, "MAX_LAT_ACCEL", 1e9)
-  # a busy laptop: old answers may be used, and practice starts after the big model "drove". The rules have their own tests
-  monkeypatch.setattr(S, "MAX_AGE_NS", 10**9)
-  monkeypatch.setattr(S, "HOLDS_MAX", 1000)
-  monkeypatch.setattr(S, "PROVING_FRAMES", 0)
-  monkeypatch.setattr(S, "WAIT_UNTIL_S", 1.)
-  monkeypatch.setattr(S, "WAIT_LATE_S", 1.)
-  if fault == "practice":
-    monkeypatch.setattr(S, "FAULTS", (("held back 0.5 s", .5),))
-    monkeypatch.setattr(S.Practice, "EVERY_S", 1.)
-    monkeypatch.setattr(S.Practice, "READY", 40)
+def test_modelv2_is_the_same_bytes_while_the_big_model_may_not_drive(monkeypatch, tmp_path, gpu, real_clock, no_rails, fault, hand_over):
+  monkeypatch.setattr(S, "GOOD_FRAMES", 10**9)
   if hand_over == "late":
     monkeypatch.setattr(E, "switched_off", lambda: True)
+  Params().put_bool("DisableJetlink", True, block=True)
   off = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model).run()
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkSwitchTest", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   seen = logged(monkeypatch)
   server = Server(fault=lambda frame_id, s: fault if s.frames in (80, 81) and fault in ("close", "nan") else None)
   with RealPub(monkeypatch, server, tmp_path):
@@ -1196,34 +1067,25 @@ def test_modelv2_is_the_same_bytes_with_the_test_on(monkeypatch, tmp_path, gpu, 
   assert on.services == off.services == STOCK_SERVICES and len(off.sent) == 600
   assert published(on) == published(off)
   assert {plan(m) for _, m, _ in on.of("modelV2")} == {SMALL} and all(valid for _, _, valid in on.of("modelV2")[1:]), "finding 5: no invalid frame"
-  assert any(m.big for m in seen) is (hand_over == "early"), [m.reason for m in seen]
+  assert not any(m.big for m in seen)
   early_frames = [m for m in seen if m.handedMs > 0]
   assert (len(early_frames) > len(seen) / 2) if hand_over == "early" else not early_frames
-  if fault != "none" and hand_over == "early":
-    first = next(i for i, m in enumerate(seen) if m.big)
-    assert any(not m.big for m in seen[first:])
-  if fault == "practice":
-    assert any(m.practice for m in seen)
   # the big model's pixels: the frame it says it is
   assert server.images and all(pixel == frame_id % 251 for frame_id, pixel in server.images)
 
 
-@pytest.mark.parametrize("both", [False, True])
 @pytest.mark.parametrize("fault", ["none", "close", "nan"])
-def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, real_clock, no_rails, fault, both):
-  """The action and the first 10 points of orientationRate.z, and nothing else. With both toggles ON: it drives, and no practice."""
+def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, real_clock, no_rails, fault):
+  """The action and the first 10 points of orientationRate.z, and nothing else."""
   for name, value in dict(HISTORY=20, GOOD_FRAMES=5, MAX_LAT_ACCEL=1e9, MAX_AGE_NS=10**9, HOLDS=20, HOLDS_MAX=1000, PROVING_FRAMES=0,
                           WAIT_UNTIL_S=1., WAIT_LATE_S=1.).items():
     monkeypatch.setattr(S, name, value)
-  monkeypatch.setattr(S.Practice, "EVERY_S", .1)
-  monkeypatch.setattr(S.Practice, "READY", 25)
+  Params().put_bool("DisableJetlink", True, block=True)
   off = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model).run()
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
-  Params().put_bool("JetlinkSwitchTest", both, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   seen, said = logged(monkeypatch), sources(monkeypatch)
   server = Server(fault=lambda frame_id, s: fault if s.frames in (80, 81) and fault != "none" else None)
-  with RealPub(monkeypatch, server, tmp_path) as shadow:
+  with RealPub(monkeypatch, server, tmp_path):
     on = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model, pace=.012).run()
   changed = 0
   for (_, service, a), (_, _, b) in zip(off.sent, on.sent, strict=True):
@@ -1237,7 +1099,6 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   near = [z[:S.PATH_POINTS] for z in rates]
   assert all(max(z) - min(z) < 1e-6 for z in near) and {SMALL, BIG} <= {round(z[0], 3) for z in near}, "and the values of the fades"
   assert all(m.drives for m in seen) and any(m.big for m in seen)
-  assert not any(m.practice for m in seen) and not any(m.practice for m in shadow.messages)
   # jlball2pnw: the meta is the small model's (without_the_big_model), and the big one's confidence goes beside each modelV2, before it
   models = on.of("modelV2")
   assert [s.frameId for _, s in said] == [m.frameId for _, m, _ in models] and all(a[0] < b[0] for a, b in zip(said, models, strict=True))
@@ -1263,33 +1124,34 @@ def without_the_big_model(d):
   return out
 
 
-@pytest.mark.parametrize("jetlink", [False, True])
-def test_off_is_today(monkeypatch, tmp_path, gpu, jetlink):
+@pytest.mark.parametrize("why", ["disabled", "another car"])
+def test_off_is_today(monkeypatch, tmp_path, gpu, why):
   """No switch, no wrapped call, no message, and neither file is even loaded."""
   import openpilot.system.jetlink_pnw as package
-  Params().put_bool("Jetlink", jetlink, block=True)
-  if jetlink:
-    monkeypatch.setattr(J, "READY", tmp_path / "ready")
-    J.beat("test")
+  Params().put_bool("DisableJetlink", why == "disabled", block=True)
+  monkeypatch.setattr(J, "READY", tmp_path / "ready")
+  J.beat("test")
   for name in ("switch", "early"):
     monkeypatch.delitem(sys.modules, f"openpilot.system.jetlink_pnw.{name}")
     monkeypatch.delattr(package, name, raising=False)
   sock = messaging.sub_sock(S.SERVICE)
   taps, real = [], M.jetlink_tap
   monkeypatch.setattr(M, "jetlink_tap", lambda CP: taps.append(real(CP)) or taps[-1])
-  d = Drive(monkeypatch, frames=10, small=gpu.model).run()
-  assert (taps[0] is not None) == jetlink and not (jetlink and (taps[0].switch or taps[0].early))
+  d = Drive(monkeypatch, frames=10, small=gpu.model)
+  if why == "another car":
+    Params().put("CarParams", car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").to_bytes(), block=True)
+  d.run()
+  assert taps == [None]
   assert "run_warp" not in vars(d.small) and "copy_outputs" not in vars(d.small) and not messaging.drain_sock(sock)
   assert not [n for n in ("switch", "early") if f"openpilot.system.jetlink_pnw.{n}" in sys.modules]
 
 
-def test_the_test_that_cannot_start_leaves_the_shadow(monkeypatch, test_on):
+def test_a_choice_that_cannot_start_leaves_the_shadow(monkeypatch, test_on):
   lines = []
   monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(exception=lines.append))
-  monkeypatch.setattr(S, "ModeldSwitch", lambda drives: 1 / 0)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  monkeypatch.setattr(S, "ModeldSwitch", lambda: 1 / 0)
+  t = tap.FrameTap()
   assert t.sock is not None and t.switch is None and t.early is None and len(lines) == 1
-  assert tap.FrameTap(car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").as_reader()).switch is None
 
 
 # -- modeld's side ---------------------------------------------------------------------------
@@ -1348,13 +1210,13 @@ def eof_of(frame_id):
   return EOFS.setdefault(frame_id, S.time.monotonic_ns() - 10_000_000)
 
 
-def big_answer(frame_id, history=500, path=None, eof_ns=None, **kw):
+def big_answer(frame_id, history=500, path=None, eof_ns=None, path_end=math.nan, **kw):
   msg = messaging.new_message(S.ANSWERS, valid=True)
   msg.logMonoTime = S.time.monotonic_ns()
   kw["timestampEof"] = eof_of(frame_id) if eof_ns is None else eof_ns
   kw = {"bigAcceleration": .2} | kw
   msg.customReserved7.answer = {"frameId": frame_id, "history": history, "bigCurvature": .001, "bigAccelerationRaw": kw["bigAcceleration"], **kw}
-  msg.customReserved7.path = [0.] * S.PATH_POINTS if path is None else path
+  msg.customReserved7.path, msg.customReserved7.pathEnd = [0.] * S.PATH_POINTS if path is None else path, path_end
   return msg
 
 
@@ -1371,7 +1233,7 @@ def frames(t, pm, n, start=1, v=None, **kw):
 
 def test_the_log_has_every_change_and_else_5_hz(monkeypatch):
   got = logged(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(False)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 81)
   frames(t, None, 8, 82)
   assert [m.frameId for m in got] == [1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 40, 41, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 86, 89]
@@ -1385,7 +1247,7 @@ def test_the_log_has_every_change_and_else_5_hz(monkeypatch):
 
 def test_a_new_jetlink_shadowd_is_heard():
   """Killed and started again: another publisher on the same queue."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(False)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 50)
   assert t.choice.big
   pm = messaging.PubMaster([S.ANSWERS])
@@ -1397,7 +1259,7 @@ def test_a_new_jetlink_shadowd_is_heard():
 
 @pytest.mark.parametrize("where", ["receive", "garbage", "log", "action"])
 def test_any_error_ends_the_test_and_not_modeld(monkeypatch, where):
-  lines, t, action = [], S.ModeldSwitch(False), ACTION
+  lines, t, action = [], S.ModeldSwitch(), ACTION
   monkeypatch.setattr(S, "cloudlog", SimpleNamespace(error=lambda line, exc_info: lines.append(line) or 1 / 0))   # a broken log too
   if where == "receive":
     t.sock = None
@@ -1412,22 +1274,26 @@ def test_any_error_ends_the_test_and_not_modeld(monkeypatch, where):
   assert t.dead and len(lines) == 1
 
 
-def test_a_slow_choice_ends(monkeypatch):
-  lines, clock, t = [], [0.0], S.ModeldSwitch(False)
+@pytest.mark.parametrize("before, after", [(.0011, 0.), (.0009, .0012)])
+def test_a_slow_choice_ends(monkeypatch, before, after):
+  """Two limits: the part before modelV2 (CHOOSE_S), and all of it with the report (SLOW_S)."""
+  lines, clock, t = [], [0.0], S.ModeldSwitch()
   monkeypatch.setattr(S, "cloudlog", SimpleNamespace(error=lambda line, exc_info: lines.append(line)))
+  monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0], monotonic_ns=lambda: int(clock[0] * 1e9)))
 
-  def now():
-    clock[0] += .0011
-    return clock[0]
-  monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=now, monotonic_ns=lambda: int(clock[0] * 1e9)))
+  def takes(what, seconds):
+    real = what.step
+    monkeypatch.setattr(what, "step", lambda *a: (clock.append(clock.pop() + seconds), real(*a))[1])
+  takes(t.choice, before)
+  takes(t.loss, after)
   for i in range(50):
     one(t, i)
-  assert t.dead and t.frames == S.SLOW_MAX and len(lines) == 1
+  assert t.dead and t.frames == (S.SLOW_MAX if after else S.CHOOSE_MAX + 1) and len(lines) == 1
 
 
 def test_the_choice_is_cheap_and_leaves_no_garbage():
   """With the big model in the message at each frame. Laptop: median under 0.6 ms, generous. modeld runs with the garbage collector off."""
-  t, queue, took = S.ModeldSwitch(True), [], []
+  t, queue, took = S.ModeldSwitch(), [], []
   t.sock = SimpleNamespace(receive=lambda non_blocking: queue.pop(0) if queue else None)
   dats = [big_answer(i, path=[.01] * S.PATH_POINTS).to_bytes() for i in range(1, 601)]
   small = small_v2()
@@ -1470,7 +1336,7 @@ def with_frame(t, frame_id, v=20.):
 
 def test_which_parts_come_from_which_model():
   """Only what has a rail. radard takes velocity.x[0] off the small model's leads, so velocity must be the small model's too."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 80, bigCurvature=.0015, path=[.01] * S.PATH_POINTS)
   assert t.choice.big and not t.choice.fading
   answer(pm, 81, bigCurvature=.0015, path=[.001 * i for i in range(S.PATH_POINTS)])
@@ -1482,7 +1348,7 @@ def test_which_parts_come_from_which_model():
 
 
 def test_a_held_frame_uses_the_last_path_again():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 80, path=[.01] * S.PATH_POINTS)
   for i in range(81, 85):
     m = with_frame(t, i)
@@ -1496,7 +1362,7 @@ def rate_of(m):
 
 @pytest.mark.parametrize("path", [[], [0.] * 9, [0.] * 11, [0.] * 9 + [math.nan], [math.inf] + [0.] * 9])
 def test_an_answer_without_its_whole_path_is_none(path):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   assert t.choice.big
   answer(pm, 61, path=path)
@@ -1507,7 +1373,7 @@ def test_an_answer_without_its_whole_path_is_none(path):
 @pytest.mark.parametrize("v, rate, big", [(20., .024, True), (20., .026, False), (20., -.026, False), (2., .09, True), (2., .11, False)])
 def test_the_path_that_the_car_steers_with_has_the_same_rail(v, rate, big):
   """0.5 m/s2, at 5 m/s under it. Nothing is cut: outside, the small model's at that frame."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, v=v)
   answer(pm, 61, path=[rate] * S.PATH_POINTS)
   m = with_frame(t, 61, v)
@@ -1522,7 +1388,7 @@ def test_the_part_of_the_path_that_is_checked(point):
   """Every point to 0.79 s. The Ford steering reads up to 0.3 s ahead and logs 0.7."""
   from openpilot.selfdrive.modeld.constants import ModelConstants
   assert ModelConstants.T_IDXS[S.PATH_POINTS - 2] < .7 < ModelConstants.T_IDXS[S.PATH_POINTS - 1]
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   assert t.choice.big
   answer(pm, 61, path=[.05 * (i == point) for i in range(S.PATH_POINTS)])
@@ -1531,7 +1397,7 @@ def test_the_part_of_the_path_that_is_checked(point):
 
 
 def test_a_path_that_is_far_does_not_come_back_before_2_s_inside():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   for i in range(1, 201):
     answer(pm, i, path=[.05] * S.PATH_POINTS)
     with_frame(t, i)
@@ -1574,21 +1440,19 @@ def test_a_speed_around_5_ms_does_not_make_it_flicker(inside):
   assert inside or r.c.changes <= 1
 
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_a_path_that_is_far_in_the_log(monkeypatch, drives):
-  """The dry run says the same, for both of its counts."""
+def test_a_path_that_is_far_in_the_log(monkeypatch):
   got = logged(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(drives)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
-  assert t.choice.big and t.free.big
+  assert t.choice.big
   answer(pm, 61, path=[.05] * S.PATH_POINTS)
   with_frame(t, 61)
-  assert got[-1].pathLatAccel == pytest.approx(1.) and got[-1].reason == S.TOO_FAR and not (t.choice.big or t.free.big)
+  assert got[-1].pathLatAccel == pytest.approx(1.) and got[-1].reason == S.TOO_FAR and not t.choice.big
 
 
 def test_low_speed_too_far_in_the_log_and_the_mark(monkeypatch):
   got = logged(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, v=4.)
   assert J.drives()
   frames(t, pm, 1, 61, v=4., bigCurvature=.03)
@@ -1600,7 +1464,7 @@ def test_low_speed_too_far_in_the_log_and_the_mark(monkeypatch):
 @pytest.mark.parametrize("where", ["action", "path"])
 def test_an_error_in_the_middle_gives_the_small_values_back(where):
   """tap.choose(): half of each model is worse than either."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, path=[.01] * S.PATH_POINTS)
   answer(pm, 61, path=[.01] * S.PATH_POINTS)
   writes = []
@@ -1626,12 +1490,9 @@ def test_an_error_in_the_middle_gives_the_small_values_back(where):
   assert t.dead
 
 
-@pytest.mark.parametrize("toggle", [None, "JetlinkDrive", "JetlinkSwitchTest"])
-def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path, toggle):
-  """jetlink_shadowd: one message for modeld, before the log's. None without a toggle for modeld, and empty for an answer that is none."""
+def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path):
+  """jetlink_shadowd: one message for modeld, before the log's. Empty for an answer that is none."""
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
-  if toggle:
-    Params().put_bool(toggle, True, block=True)
   client, sent = Client(), []
   good = client.infer
   client.infer = lambda *a, **kw: good(*a, **kw) if a[2] != 2 else raw_output(float("nan"))
@@ -1639,17 +1500,15 @@ def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path, toggle):
   monkeypatch.setattr(bus, "send", lambda service, msg: sent.append((service, msg.as_reader())))
   with pytest.raises(StopIteration):
     shadowd.serve(shadowd.Shadow(client, SPEC, J.adapter().model_face()), bus, bus)
-  if toggle is None:
-    assert {s for s, _ in sent} == {"customReserved15"}
-    return
   assert [s for s, _ in sent] == [S.ANSWERS, "customReserved15"] * 4
   for (_, both), (_, logged_one) in zip(sent[::2], sent[1::2], strict=True):
     a = both.customReserved7.answer
     assert str(a) == str(logged_one.customReserved15) and both.logMonoTime == logged_one.logMonoTime
     if a.dropReason:
-      assert len(both.customReserved7.path) == 0
+      assert len(both.customReserved7.path) == 0 and np.isnan(both.customReserved7.pathEnd)
       continue
     assert list(both.customReserved7.path) == pytest.approx([BIG] * S.PATH_POINTS) and np.isfinite(a.bigCurvature)
+    assert np.isfinite(both.customReserved7.pathEnd)
   assert sum(m.customReserved15.dropReason != "" for s, m in sent if s == "customReserved15") == 1
 
 
@@ -1663,6 +1522,7 @@ def test_the_path_is_the_turn_rate_of_the_first_points(monkeypatch):
   outputs = real({k: raw_output(0.)[np.newaxis, v] for k, v in SLICES.items()}) | {"plan": plan}
   fill_model_msg(m, outputs, ACTION, PublishState(), 0, 0, 0, 0., 0, 0., True)
   assert shadow.rates == pytest.approx(S.near_rate(m.modelV2)), "as modeld's own code fills orientationRate.z"
+  assert shadow.path_end == pytest.approx(m.modelV2.position.x[-1]) and shadow.path_end > 0
 
 
 def test_one_point_that_is_not_finite_is_no_answer(monkeypatch):
@@ -1680,9 +1540,9 @@ def test_one_point_that_is_not_finite_is_no_answer(monkeypatch):
 
 # -- the review of commit 1: numbers, times and ends --------------------------------------------
 
-def driving(monkeypatch, **kw):
+def driving(monkeypatch):
   """It has driven for longer than PROVING_FRAMES: from then on the last answer may be used again."""
-  w = Waiting(monkeypatch, **kw).go(S.GOOD_FRAMES + S.PROVING_FRAMES + 10)
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + S.PROVING_FRAMES + 10)
   assert w.t.choice.big and w.t.choice.drives > S.PROVING_FRAMES
   return w
 
@@ -1717,7 +1577,7 @@ def test_the_camera_skips_frames(monkeypatch, skipped, big):
   last = w.frame
   w.frame, w.eof = w.frame + skipped, w.eof + skipped * .05
   w.go(ms=30., frameId=last, of=.05 * (skipped + 1))
-  assert w.t.choice.big is big and (big or w.t.choice.reason == (S.OLD_FRAME if skipped == 4 else S.LATE))
+  assert w.t.choice.big is big and (big or w.t.choice.reason == S.LATE)
   assert not big or w.t.choice.held_by_age == [skipped == n for n in range(4)]
 
 
@@ -1827,7 +1687,7 @@ def test_a_model_that_brakes_less_in_the_fade_gives_no_throttle():
 def test_what_is_left_of_the_big_model_is_not_added_in_a_curve():
   """Carbon 1, second example: 1.65 m/s2 where neither wanted more than 1.30."""
   r = Road(big=(.00325, 0., False), small=(.0020, 0., False)).to_big().go(30)
-  r.lane_change = True   # a change with both models there
+  r.blocked = True   # a change with both models there
   for small in (.0026, .00325, .00325, .00325):
     r.small = (small, 0., False)
     r.go()
@@ -1895,7 +1755,7 @@ def test_the_other_models_live_values_do_not_come_back_in(no_rails):
 def test_the_other_model_is_lost_in_the_middle_of_a_fade(comes_back, no_rails):
   """It fades on from its last value, at the same pace, and a live value that comes back is not used."""
   r = Road(big=(.002, 0., False), small=(0., 0., False)).to_big().go(60)
-  r.lane_change, r.big = True, (.001, 0., False)
+  r.blocked, r.big = True, (.001, 0., False)
   r.go(3)
   assert r.c.out[0] == pytest.approx(.001 * .7), "the big model as it is now"
   r.big = (.002, 0., False)
@@ -1928,32 +1788,29 @@ def test_the_end_of_the_early_hand_over_in_the_pause(monkeypatch):
   assert J.refused() == S.NO_EARLY and w.t.dead
 
 
-@pytest.mark.parametrize("bad, ms", [({}, 76.), ({"bigCurvature": .5}, 42.), ({"bigAcceleration": -3.}, 42.), ({"bigCurvature": .01}, 42.), ({}, 42.)])
-def test_no_answer_is_overwritten_unseen(monkeypatch, bad, ms):
-  """Carbon 2: the answer right before the one it would take over with came too late, was out of the limits, or on a rail."""
-  w = Waiting(monkeypatch).go(S.GOOD_FRAMES, ms=42.)
-  assert w.t.choice.good == S.GOOD_FRAMES - 1 and not w.t.choice.big
-  w.go(ms=ms, **bad)
-  assert w.t.choice.ready
-  w.go(ms=42.)
-  assert w.t.choice.big is (not bad and ms == 42.)
-  if not bad and not w.t.choice.big:
-    assert w.go(5, ms=42.).t.choice.big, "only late: four less"
-  elif bad:
-    w.go(S.GOOD_FRAMES - 3, ms=42.)
-    assert not w.t.choice.big and w.go(5, ms=42.).t.choice.big
+@pytest.mark.parametrize("bad", [{}, {"bigCurvature": .5}, {"bigAcceleration": -3.}, {"bigAcceleration": .5}, {"bigCurvature": .01}])
+def test_no_answer_is_overwritten_unseen(monkeypatch, bad):
+  """Carbon 2: it came after the wait, so together with the next one, and was out of the limits, or on a rail. Only the next one is in time."""
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES - 2, ms=42.)
+  assert w.t.choice.good == S.GOOD_FRAMES - 2 and not w.t.choice.big
+  w.go(ms=48., **bad).go(ms=36.)
+  assert len(w.t.fresh) == 2 and w.t.choice.new and w.t.choice.good == (0 if bad else S.GOOD_FRAMES - 1 - S.LATE_COST), "only late: four less"
+  assert w.go(S.LATE_COST + 1, ms=36.).t.choice.big is not bool(bad)
+  w.go(S.GOOD_FRAMES - 2 - S.LATE_COST, ms=36.)
+  assert w.t.choice.big is not bool(bad) and w.go(ms=36.).t.choice.big, "else all of the 2 s"
 
 
 @pytest.mark.parametrize("rate, big", [(.024, True), (.026, False)])
 def test_the_path_of_the_answer_before_is_checked_too(monkeypatch, rate, big):
-  w = Waiting(monkeypatch).go(S.GOOD_FRAMES, ms=42.)
-  w.go(ms=42., path=[rate] * S.PATH_POINTS)
-  assert w.go(ms=42.).t.choice.big is big
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES - 2, ms=42.)
+  w.go(ms=48., path=[rate] * S.PATH_POINTS).go(ms=36.)
+  assert len(w.t.fresh) == 2 and bool(w.t.choice.good) is big
+  assert w.go(S.LATE_COST + 1, ms=36.).t.choice.big is big
 
 
 def test_a_frame_without_an_answer_right_before_it_would_drive(monkeypatch):
   """The proof for the frame before came late, and this one waited in vain."""
-  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 1, ms=42.)
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES - 1, ms=42.)
   assert w.t.choice.ready
   w.go(ms=None)
   assert w.naps and w.t.choice.gap == 1 and not w.t.choice.big
@@ -1961,7 +1818,7 @@ def test_a_frame_without_an_answer_right_before_it_would_drive(monkeypatch):
 
 
 def test_two_answers_wait_in_the_real_queue():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   answer(pm, 61, bigCurvature=.5)
   frames(t, pm, 1, 62)
@@ -1977,16 +1834,10 @@ def test_a_bad_answer_between_two_good_ones_is_a_loss_too(monkeypatch):
   assert not w.t.choice.big and w.t.choice.reason == "out of limits" and w.t.choice.changes == 1
 
 
-def test_a_practice_fault_between_two_good_ones_is_still_practice(monkeypatch):
-  w = driving(monkeypatch, drives=False)
-  w.go(ms=48., practice="not finite", bigCurvature=math.nan).go(ms=20.)
-  assert not w.t.choice.big and w.t.choice.changes == 0 and w.t.choice.practice
-
-
 @pytest.mark.parametrize("since", [5, S.PROVING_FRAMES + 10])
 @pytest.mark.parametrize("held", [0, S.HOLDS])
-@pytest.mark.parametrize("what", ["signal", "blip"])
-def test_a_turn_signal_is_never_a_late_answer(monkeypatch, since, held, what):
+@pytest.mark.parametrize("what", ["long", "blip"])
+def test_a_blocked_frame_is_never_a_late_answer(monkeypatch, since, held, what):
   """Carbon 4: it did not wait for the answer, and said that none came in time."""
   if held and since < S.PROVING_FRAMES:
     pytest.skip("then the big model is out already")
@@ -1995,13 +1846,10 @@ def test_a_turn_signal_is_never_a_late_answer(monkeypatch, since, held, what):
   w.go(held, ms=None)
   assert w.t.choice.big
   w.got.clear()
-  if what == "signal":
-    w.cs["carState"].leftBlinker = True
-  else:
-    w.cs.valid = {"carState": False}
+  w.cs.valid = {"carState": False}
   w.go(ms=42.)
   assert not w.naps and not w.t.choice.big and w.t.choice.reason == S.LANE_CHANGE and w.t.choice.changes == 0
-  w.go(30 if what == "signal" else 0, ms=42.)
+  w.go(30 if what == "long" else 0, ms=42.)
   assert w.t.choice.reason == S.LANE_CHANGE and not w.t.choice.missing
   w.cs = Car()
   w.go(S.GOOD_FRAMES + 2, ms=42.)
@@ -2009,11 +1857,11 @@ def test_a_turn_signal_is_never_a_late_answer(monkeypatch, since, held, what):
   assert not any(m.gapFrames for m in w.got if m.gapOpen) or held
 
 
-def test_a_turn_signal_after_a_gap_of_the_camera_is_no_loss(monkeypatch):
+def test_a_blocked_frame_after_a_gap_of_the_camera_is_no_loss(monkeypatch):
   """The last answer is too old by the clock, and nobody waited for the one to this frame."""
   w = driving(monkeypatch)
   w.eof += .3
-  w.cs["carState"].leftBlinker = True
+  w.cs.valid = {"carState": False}
   w.go(ms=42.)
   assert not w.t.choice.big and w.t.choice.reason == S.LANE_CHANGE and w.t.choice.changes == 0
 
@@ -2029,17 +1877,135 @@ def test_one_missing_answer_on_the_way_back_is_one_gap(monkeypatch):
   assert w.t.choice.gap and w.t.choice.reason == "not finite", "an answer that is none is a gap too"
 
 
+@pytest.mark.parametrize("side", ["leftBlinker", "rightBlinker", None])
+def test_the_blinkers_of_the_car_make_too_far_no_loss(monkeypatch, side):
+  w = driving(monkeypatch)
+  if side:
+    setattr(w.cs["carState"], side, True)
+  w.go(S.LOST_FRAMES + 5, bigCurvature=.01)
+  assert not w.t.choice.big and w.t.choice.reason == (S.LANE_CHANGE if side else S.TOO_FAR)
+  assert (J.lost() is None) is bool(side)
+
+
+@pytest.mark.parametrize("off_early", [0, 1])
+@pytest.mark.parametrize("seconds", [.2, 1.5, 6.])
+def test_the_end_of_a_turn_with_the_signal_on_is_no_loss(monkeypatch, off_early, seconds):
+  """Neon, Carbon: the sign came when the blinker went off. The answer to the frame before came with the signal on, and so did all 20 of FAR_FRAMES."""
+  w = driving(monkeypatch)
+  w.v = 10.
+  w.cs["carState"].leftBlinker = True
+  w.go(round(seconds / DT_MDL), ms=42., bigCurvature=.01)
+  assert not w.t.choice.big and w.t.choice.reason == S.LANE_CHANGE and not w.t.choice.far
+  w.cs["carState"].leftBlinker = False
+  w.go(off_early, ms=42., bigCurvature=.01)
+  assert w.t.choice.reason == S.LANE_CHANGE, "the answer that is there is of the frame before"
+  for _ in range(S.GOOD_FRAMES + 2):
+    w.go(ms=42.)
+    assert J.lost() is None and w.t.choice.far <= off_early
+  assert w.t.choice.big and w.t.choice.changes == 0
+
+
+@pytest.mark.parametrize("small, big", [(-.5, -.1), (-.5, -2.1), (0., 1.2)])
+@pytest.mark.parametrize("on, after", [(18, 0), (20, 0), (20, 2), (1, 0)])
+def test_a_second_on_the_acceleration_rail_with_a_turn_signal_in_it_is_no_loss(small, big, on, after):
+  """Neon jl3, 2: the signal went off after 0.9 to 1 s, and the first or third frame after it was told as a loss."""
+  r = Told(v=12., big=(0., small, False), small=(0., small, False)).to_big().go(S.PROVING_FRAMES)
+  r.signal, r.big = True, (0., big, False)
+  assert r.go(on).c.big and r.c.held == "acceleration"
+  r.signal = False
+  r.go(S.FAR_FRAMES + 1 - on)
+  assert not r.c.big and r.c.reason == S.LANE_CHANGE, "still not longer than 1 s"
+  r.go(after)
+  r.big = r.small
+  assert r.go(S.GOOD_FRAMES).c.big and r.told == [] and r.c.changes == 0
+  r.big = (0., big, False)
+  assert not r.go(S.FAR_FRAMES + 1).c.big and r.c.reason == S.TOO_FAR and r.told == [r.frame] and r.c.changes == 1, "a second without a signal is one"
+
+
+def test_too_far_to_the_side_right_after_the_signal_is_a_loss():
+  r = Told().to_big()
+  r.signal, r.big = True, (0., -2., False)
+  r.go(10)
+  r.signal, r.big = False, (.002, -2., False)
+  assert not r.go().c.big and r.c.reason == S.TOO_FAR
+
+
+def test_too_far_after_the_turn_signal_is_a_loss(monkeypatch):
+  w = driving(monkeypatch)
+  w.cs["carState"].leftBlinker = True
+  w.go(30, ms=42., bigCurvature=.01)
+  w.cs["carState"].leftBlinker = False
+  w.go(S.LOST_FRAMES, ms=42., bigCurvature=.01)
+  assert J.lost() is None and w.t.choice.reason == S.TOO_FAR
+  assert w.go(2, ms=42., bigCurvature=.01) and J.lost() is not None
+
+
+def test_a_signal_goes_with_its_own_frame(monkeypatch):
+  """Neon 2: slow and with the signal on, and at the next frame neither, but no new answer."""
+  w = driving(monkeypatch)
+  w.v, w.cs["carState"].leftBlinker = S.RAIL_SPEED - .1, True
+  assert w.go(ms=42., bigCurvature=.03).t.choice.reason == S.LANE_CHANGE
+  w.v, w.cs["carState"].leftBlinker = S.RAIL_SPEED + .1, False
+  assert w.go(ms=42.).t.choice.reason == S.LANE_CHANGE and w.t.choice.held == "lateral"
+  assert w.go(ms=42.).t.choice.reason == S.COMING_BACK
+  w = driving(monkeypatch)
+  assert w.go(ms=42., bigCurvature=.01).t.choice.reason == S.TOO_FAR
+  w.cs["carState"].leftBlinker = True
+  assert w.go(ms=42.).t.choice.reason == S.TOO_FAR, "the signal came later"
+
+
+@pytest.mark.parametrize("cs", [Car(leftBlinker=True, rightBlinker=True), Car(leftBlinker=True, valid=False), Car(leftBlinker=True, alive=False)])
+def test_hazard_lights_and_an_old_blinker_excuse_nothing(monkeypatch, cs):
+  """Neon 3. Only the small model drives, and the answer to such a frame, read at the next one, is what it is: too far."""
+  w = driving(monkeypatch)
+  w.cs = cs
+  assert not w.go(ms=42., bigCurvature=.01).t.choice.big and w.t.choice.reason == S.LANE_CHANGE and not w.naps
+  w.cs = Car()
+  assert w.go(ms=42.).t.choice.reason == S.TOO_FAR and w.t.choice.held == "lateral"
+
+
+def test_a_lane_change_excuses_nothing_while_it_is_blocked(monkeypatch):
+  """Neon jl3, 4: the hazard lights come on in the middle of it."""
+  t = driving(monkeypatch).t
+  one, signals = small_v2(), []
+  one.meta.laneChangeState = "laneChangeStarting"
+  t.step = lambda *args: signals.append(args[-1])
+  for blocked in (False, True):
+    t.choose(one, t.last_id + 1, 20., ACTION, blocked=blocked)
+  assert signals == [True, False]
+
+
+def test_a_forgotten_turn_signal_excuses_nothing_after_20_s():
+  far = (.002, 0., False)
+  r = Told().to_big()
+  r.signal, r.v = True, 0.
+  r.go(2 * S.SIGNAL_FRAMES)   # a red light
+  r.v = 20.
+  r.go(S.SIGNAL_FRAMES - 1).big = far
+  assert r.go().c.reason == S.LANE_CHANGE and r.c.changes == 0
+  r.big = r.small
+  r.go(S.GOOD_FRAMES).big = far
+  assert r.c.big and r.go().c.reason == S.TOO_FAR and r.c.changes == 1
+  assert r.go(S.LOST_FRAMES).told, "and the driver is told"
+  r.blocked, r.signal = True, False   # carState is not known for a moment
+  r.go().blocked, r.signal = False, True
+  assert r.go().c.reason == S.TOO_FAR, "still the same one"
+  r.signal = False
+  r.go().signal = True
+  assert r.go().c.reason == S.LANE_CHANGE, "a new one"
+
+
 def test_no_answers_during_a_turn_signal_is_still_a_loss(monkeypatch):
   w = driving(monkeypatch)
   w.cs["carState"].leftBlinker = True
   w.go(S.LOST_FRAMES + 5, ms=None)
-  assert w.t.choice.reason == S.LATE and J.lost()[1] is True
+  assert w.t.choice.reason == S.LATE and J.lost() is not None
 
 
 @pytest.mark.parametrize("waited", [False, True])
 def test_the_stamp_of_modelv2_is_the_time_it_goes_out(monkeypatch, waited):
   """N4: with the wait before it, the stamp of its making hid the delay. comma's modeld waits before it makes the message."""
-  Params().put_bool("Jetlink", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   ends = []
 
   def choose(self, *args):
@@ -2062,11 +2028,10 @@ def test_modeld_is_told_that_it_waited(monkeypatch):
   assert w.go(ms=43.).took is True and w.go(ms=20.).took is False
 
 
-@pytest.mark.parametrize("drives", [False, True])
 @pytest.mark.parametrize("drove", [False, True])
-def test_the_end_of_the_early_hand_over_is_a_refusal(monkeypatch, drives, drove):
+def test_the_end_of_the_early_hand_over_is_a_refusal(monkeypatch, drove):
   """N5 A: no answer can come in time any more, and the mark stayed green."""
-  w = driving(monkeypatch, drives=drives) if drove else Waiting(monkeypatch, drives=drives).go(5)
+  w = driving(monkeypatch) if drove else Waiting(monkeypatch).go(5)
   w.curvature = -.001   # so that there is something to fade
   w.go(3)
   w.tap.early.dead = True
@@ -2076,7 +2041,7 @@ def test_the_end_of_the_early_hand_over_is_a_refusal(monkeypatch, drives, drove)
     assert abs(w.t.choice.out[0] - last) * 400 <= S.FADE_JERK * DT_MDL + 1e-6
     last = w.t.choice.out[0]
   assert w.t.dead and last == pytest.approx(-.001) and not J.drives()
-  assert J.refused() == (S.NO_EARLY if drives else None) and (J.lost() is not None) is (drives or drove)
+  assert J.refused() == S.NO_EARLY and (J.lost() is not None) is drove, "before it drove only the mark says it"
   assert sum(S.NO_EARLY in line for line in w.lines) == 1
 
 
@@ -2090,21 +2055,8 @@ def test_a_wait_that_is_switched_off_is_a_refusal(monkeypatch, ms):
   w.over = 0.
   assert not w.t.waits
   w.go(30, ms=ms)
-  assert w.t.dead and J.refused() == S.NO_WAIT and J.lost()[1] is True and not J.drives()
+  assert w.t.dead and J.refused() == S.NO_WAIT and J.lost() is not None and not J.drives()
   assert sum(S.NO_WAIT in line for line in w.lines) == 1
-
-
-def test_not_one_wait_after_it_is_switched_off(monkeypatch):
-  """A dry run that still fades: what it would do without the pause is ready, and only the switch stops the wait."""
-  w = driving(monkeypatch, drives=False)
-  w.curvature, w.over = -.001, .002
-  for _ in range(S.WAIT_LATE_MAX):
-    w.go(ms=None).go(3)
-  w.go(ms=None)
-  w.over = 0.
-  assert not w.t.waits and not w.t.dead and w.t.free.ready
-  for _ in range(5):
-    assert w.go(ms=43.).took is False
 
 
 def test_no_wait_is_no_wait_in_the_log(monkeypatch):
@@ -2136,7 +2088,7 @@ def test_an_error_around_the_choice_is_a_loss_and_not_the_end_of_modeld(monkeypa
   w.curvature = .0007
   w.cs = {}
   w.go()
-  assert w.t.dead and J.lost()[1] is True and not J.drives() and "failed" in J.refused()
+  assert w.t.dead and J.lost() is not None and not J.drives() and "failed" in J.refused()
   assert w.sent.action.desiredCurvature == pytest.approx(.0007)
 
 
@@ -2160,14 +2112,13 @@ def test_only_the_sleep_is_not_the_choices_own_time(monkeypatch):
 
 def test_the_refusal_goes_away_last(monkeypatch, test_on):
   """Neon 3: it was gone before the choice was built, and when nothing more could be written the mark was green."""
-  Params().put_bool("JetlinkDrive", True, block=True)
   monkeypatch.setattr(J, "READY", J.REFUSED.with_name("ready"))
   Params().put("CarParams", LIGHTNING.copy().to_bytes(), block=True)
   J.beat(J.RUNS)
   J.tell_refused("from the drive before")
   at, real, write = [], S.ModeldSwitch, J._write
-  monkeypatch.setattr(S, "ModeldSwitch", lambda drives: at.append(J.refused()) or real(drives))
-  assert tap.FrameTap(LIGHTNING.as_reader()).switch is not None
+  monkeypatch.setattr(S, "ModeldSwitch", lambda: at.append(J.refused()) or real())
+  assert tap.FrameTap().switch is not None
   assert at == [None] and J.refused() == "" and J.ui_mark(Params()) == "runs"
   J.tell_refused("from the drive before")
 
@@ -2176,7 +2127,7 @@ def test_the_refusal_goes_away_last(monkeypatch, test_on):
       raise OSError(28, "No space left on device")
     write(path, text)
   monkeypatch.setattr(J, "_write", full)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   assert t.switch is None and t.early is None and t.sock is not None
   assert J.refused() is None and J.ui_mark(Params()) == "dropped"
 
@@ -2202,38 +2153,27 @@ def test_a_refusal_that_cannot_be_written_is_not_green_either(monkeypatch, why):
   assert w.t.dead and J.refused() is None and J.ui_mark(Params()) == "dropped"
 
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_only_values_of_one_frame_are_compared_on_the_way_back(monkeypatch, drives):
+def test_only_values_of_one_frame_are_compared_on_the_way_back(monkeypatch):
   """Neon 4: the answer to the frame before against the small model of now. In a curve that begins, the two were never near."""
-  w = Waiting(monkeypatch, drives)
+  w = Waiting(monkeypatch)
   for n in range(S.GOOD_FRAMES + 20):
     w.curvature = .001 * (-1) ** n   # 0.8 m/s2 between two frames, and both models say the same
     w.go(ms=42., bigCurvature=w.curvature, path=[w.curvature * 20.] * S.PATH_POINTS)
     assert w.t.choice.reason in ("", S.COMING_BACK) or n == 0, (n, w.t.choice.reason)
-    assert w.t.choice.big or w.t.choice.good == n
+    assert w.t.choice.big or w.t.choice.good in (n, n + 1)
   assert w.t.choice.big and not w.t.choice.changes
 
 
 def test_the_path_in_the_log_is_of_one_frame_too(monkeypatch):
   w = Waiting(monkeypatch).go(3, ms=42.)
-  w.go(ms=42., path=[.1] * S.PATH_POINTS)
-  assert w.t.choice.path == 0., "the answer before it"
+  w.go(ms=48., path=[.1] * S.PATH_POINTS)
+  assert math.isnan(w.t.choice.path), "it is not here yet"
   w.go(ms=42.)
   assert w.t.choice.path == pytest.approx(2.)
-  w = Waiting(monkeypatch).go(3, ms=42.)
+  w = Waiting(monkeypatch).go(1, ms=42.)   # no good answer yet: nobody waits for the next one
   w.rate = .1   # the small model of now, against the answer to the frame before
   assert w.go(ms=42.).t.choice.path == 0.
-
-
-def test_the_choice_waits_and_compares_also_when_only_the_one_with_the_pause_drives(monkeypatch):
-  """Carbon 3 of round 5, dry run: the one without it had too many old answers in the time that the other one had its pause."""
-  for ms in (43., None):
-    w = driving(monkeypatch, drives=False)
-    w.t.free.big, w.t.free.good = False, 0
-    w.rate = 0. if ms else .03   # 0.6 m/s2
-    w.go(ms=ms)
-    assert w.naps and w.t.choice.big is bool(ms) and w.t.choice.new is bool(ms)
-  assert w.t.choice.reason == S.TOO_FAR and w.t.choice.path == pytest.approx(.6)
+  assert w.go(ms=42.).t.choice.path == pytest.approx(2.), "now it waited: the answer to this frame"
 
 
 def test_the_path_in_the_log_belongs_to_the_rail_in_the_log(monkeypatch):
@@ -2256,20 +2196,20 @@ def test_the_path_of_a_held_answer_is_compared_with_the_small_model_of_now(monke
 
 
 @pytest.mark.parametrize("big", [dict(bigAcceleration=.5), dict(bigAcceleration=-1.8), dict(bigCurvature=.002)])
-def test_a_healthy_link_is_never_late_in_a_lane_change(monkeypatch, big):
+def test_a_healthy_link_is_never_late_while_it_is_blocked(monkeypatch, big):
   """Carbon 2: an answer 42 ms after the camera that touches a rail counted as none, and after 0.55 s the sign came."""
   w = driving(monkeypatch)
   w.go(10, ms=42.)
-  w.cs["carState"].leftBlinker = True
+  w.cs.valid = {"carState": False}
   for _ in range(200):
     w.go(ms=42., **big)
     assert w.t.choice.reason == S.LANE_CHANGE and not w.t.choice.gap and not w.t.choice.missing
   assert J.lost() is None and w.t.choice.changes == 0
   w.go(S.LOST_FRAMES + 5, ms=None)
-  assert w.t.choice.reason == S.LATE and J.lost()[1] is True, "the link died in it"
+  assert w.t.choice.reason == S.LATE and J.lost() is not None, "the link died in it"
 
 
-@pytest.mark.parametrize("big", [dict(bigAcceleration=.5), dict(bigCurvature=.002)])
+@pytest.mark.parametrize("big", [dict(bigAcceleration=-1.8), dict(bigCurvature=.002)])
 def test_a_rail_on_the_way_back_is_a_rail_and_not_a_late_answer(monkeypatch, big):
   w = Waiting(monkeypatch).go(5, ms=42.)
   w.go(2, ms=42., **big)
@@ -2306,16 +2246,15 @@ ENDS = {"slow": S.TOO_SLOW, "early": S.NO_EARLY, "wait": S.NO_WAIT, "frames": S.
         "report": "gave up: the report failed (ZeroDivisionError)"}
 
 
-@pytest.mark.parametrize("drives", [False, True])
 @pytest.mark.parametrize("phase", range(4))
 @pytest.mark.parametrize("why", ENDS)
-def test_the_last_message_says_why(monkeypatch, why, drives, phase):
+def test_the_last_message_says_why(monkeypatch, why, phase):
   """Neon 8, Carbon 3: it ended without one, or with one from before."""
-  w = Waiting(monkeypatch, drives).go(8 + phase)
+  w = Waiting(monkeypatch).go(8 + phase)
   if why == "slow":
     real = w.t.new_frame
     monkeypatch.setattr(w.t, "new_frame", lambda frame_id: setattr(w, "now", w.now + .003) or real(frame_id))
-    w.go(S.CHOOSE_MAX if drives else S.SLOW_MAX - 1)
+    w.go(S.CHOOSE_MAX)
   elif why == "early":
     w.tap.early.dead = True
   elif why == "wait":
@@ -2345,7 +2284,6 @@ def test_the_message_for_a_lost_link_has_no_path(monkeypatch, tmp_path):
   """Neon 9: a ping that failed sent the last good one again."""
   from jetlink.transport.base import LinkError
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
-  Params().put_bool("JetlinkDrive", True, block=True)
   client, sent = Client(), []
   def ping(timeout):
     raise LinkError("gone")
@@ -2386,7 +2324,8 @@ def test_the_numbers_of_the_rails():
   (20., (.0, -1.2, False), (.0, -1.1, False), (.0, -1.2, False), ""),
   (20., (.0, -.75, False), (.0, -1., False), (.0, -.75, False), ""),
   (20., (.0, .3, False), (.0, .1, True), (.0, .1, True), ""),                       # it stops: stop, and no more gas
-  (20., (.002, .9, False), (.0, .1, False), (.002, .4, False), "lateral and acceleration")])
+  (20., (.002, .9, False), (.0, .1, False), (.002, .4, False), "lateral and acceleration"),
+  (20., (.002, -3., False), (.0, .1, False), (.002, -1.4, False), "lateral and acceleration")])
 def test_each_rail(v, big, small, out, held):
   got, by = S.rails(big, small, v)
   assert got[:2] == pytest.approx(out[:2]) and got[2] is out[2] and by == held
@@ -2443,12 +2382,12 @@ def test_a_loss_in_a_curve_with_the_car_limits_on_top(v, small, big):
 
 
 def test_too_far_for_a_second_is_a_loss_that_is_told_at_once():
-  r = Told(big=(0., .9, False), small=(0., .1, False))
+  r = Told(big=(0., -2., False), small=(0., .1, False))
   r.big = r.small
   r.to_big()
-  r.big = (0., .9, False)
+  r.big = (0., -2., False)
   r.go(S.FAR_FRAMES)
-  assert r.c.big and r.c.held == "acceleration" and r.told == [] and r.c.out[1] <= .4 + 1e-9
+  assert r.c.big and r.c.held == "acceleration" and r.told == [] and r.c.out[1] >= -1.4 - 1e-9
   r.go()
   assert not r.c.big and r.c.reason == S.TOO_FAR and r.changed and r.c.changes == 1 and r.told == [r.frame]
   r.go(200)
@@ -2456,66 +2395,62 @@ def test_too_far_for_a_second_is_a_loss_that_is_told_at_once():
   r.big = r.small
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "inside for all of the 2 s"
   r.go(3, age=None).go(S.GOOD_FRAMES - 1)
-  r.big = (0., .9, False)
+  r.big = (0., -2., False)
   r.go()
   r.big = r.small
   assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "one frame on a rail starts them again"
-  r.big = (0., .9, False)
+  r.big = (0., -2., False)
   r.go(S.FAR_FRAMES)
   r.big = r.small
   assert r.go().c.big and r.c.far == 0, "a short time on the rail is only held"
-  r.big, r.v = (0., .9, False), S.RAIL_SPEED - .01
+  r.big, r.v = (0., -2., False), S.RAIL_SPEED - .01
   r.go(200)
-  assert r.c.big and r.c.held == "acceleration" and r.c.out[1] == pytest.approx(.4), "near a stop the rail is enough"
+  assert r.c.big and r.c.held == "acceleration" and r.c.out[1] == pytest.approx(-1.4), "near a stop the rail is enough"
   r.v = S.RAIL_SPEED
-  r.loss.told[False] = -math.inf
+  r.loss.told = -math.inf
   assert not r.go(S.FAR_FRAMES + 1).c.big and len(r.told) == 2
 
 
-def test_never_in_a_lane_change_and_that_is_no_loss():
+def test_never_while_it_is_blocked_and_that_is_no_loss():
   r = Told()
-  r.lane_change = True
+  r.blocked = True
   assert not r.go(200).c.big and r.c.reason == S.LANE_CHANGE
-  r.lane_change = False
+  r.blocked = False
   r.to_big()
   for _ in range(S.GIVE_UP + 2):
-    r.lane_change = True
+    r.blocked = True
     assert not r.go(100).c.big and r.changed is False
-    r.lane_change = False
+    r.blocked = False
     assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "from zero"
   assert r.c.changes == 0 and r.told == [] and not r.c.gave_up
-  r.lane_change = True
+  r.blocked = True
   assert r.go(200).told == [], "10 s of it"
   at = r.go().frame
   assert r.go(50, age=None).told == [at + S.LOST_FRAMES + 2], "a link that dies in it is one; nobody waited for the first answer"
 
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_only_the_toggle_puts_the_result_into_the_message(monkeypatch, drives):
+def test_the_result_is_put_into_the_message(monkeypatch):
   got = logged(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(drives)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   out = []
   for i in range(1, 101):
     if i <= 80:
       answer(pm, i, bigCurvature=.0015, bigAcceleration=.2)
     out.append(one(t, i))
   small = (ACTION.desiredCurvature, ACTION.desiredAcceleration, False)
-  if not drives:
-    assert set(out) == {small} and any(m.big for m in got) and not any(m.drives for m in got)
-    return
   assert out[:39] == [small] * 39 and out[79] == pytest.approx((.0015, .2, False)) and out[-1] == small
   assert abs(out[39][0] - .001) * 400 <= S.FADE_JERK * DT_MDL + 1e-6, "with the fade"
   assert all(m.drives for m in got) and got[-1].changes == 1
   # who drove, for every frame, from the messages alone
   known = {m.frameId - n: bool(m.drove >> n & 1) for m in got for n in range(min(4, m.frameId))}
   assert [known[i] for i in range(1, 98)] == [40 <= i <= 84 for i in range(1, 98)]
-  assert J.lost()[1] is True, "the sign without PRACTICE"
+  assert J.lost() is not None
 
 
 def test_the_source_says_at_each_frame_whose_speed_it_is(monkeypatch):
   """jlball2pnw: with the frame number of modelV2, the confidence of the answer in use, and as the JL mark: a start by the small model is not the big one."""
   said = sources(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigConfidence=.75)
   one(t, 61)   # held: the same answer again
   answer(pm, 62)
@@ -2529,7 +2464,7 @@ def test_the_source_says_at_each_frame_whose_speed_it_is(monkeypatch):
 
 def test_the_source_message_costs_next_to_nothing():
   """It goes out before modelV2, inside CHOOSE_S."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigConfidence=.75)
   took = []
   for i in range(2000):
@@ -2538,14 +2473,6 @@ def test_the_source_message_costs_next_to_nothing():
     took.append(time.perf_counter() - start)
   print(f"customReserved6: median {np.median(took) * 1e6:.0f} us, 99 % {np.percentile(took, 99) * 1e6:.0f} us")
   assert np.median(took) < S.CHOOSE_S / 5
-
-
-def test_a_dry_run_sends_no_source(monkeypatch):
-  opened = []
-  real = S.messaging.pub_sock
-  monkeypatch.setattr(S.messaging, "pub_sock", lambda s: opened.append(s) or real(s))
-  S.ModeldSwitch(False)
-  assert opened == [S.SERVICE]
 
 
 class Broken:
@@ -2565,7 +2492,7 @@ def test_what_cannot_say_that_it_drives_does_not_drive(monkeypatch, log_works):
   """The publisher stays broken for the rest of the drive: no frame of modeld may raise."""
   lines = []
   monkeypatch.setattr(S.cloudlog, "exception", lambda line: lines.append(line) if log_works else 1 / 0)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigAcceleration=.4)
   assert t.choice.big
   t.source_pub = broken = Broken()
@@ -2577,7 +2504,7 @@ def test_what_cannot_say_that_it_drives_does_not_drive(monkeypatch, log_works):
 
 
 def test_it_does_not_drive_after_a_send_that_failed_in_a_bad_frame_or_when_dead(monkeypatch):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   t.source_pub = Broken()
   t.bad_frame(1, 20., None)
   frames(t, pm, 60, 2, bigAcceleration=.4)
@@ -2589,7 +2516,7 @@ def test_it_does_not_drive_after_a_send_that_failed_in_a_bad_frame_or_when_dead(
 
 def test_an_error_of_the_choice_and_each_frame_after_it_say_the_small_model(monkeypatch):
   said = sources(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigAcceleration=.4)
   assert said[-1][1].big
   monkeypatch.setattr(t.choice, "step", lambda *a: 1 / 0)
@@ -2598,43 +2525,34 @@ def test_an_error_of_the_choice_and_each_frame_after_it_say_the_small_model(monk
 
 
 def test_an_error_before_the_choice_says_the_small_model(monkeypatch):
-  said, t = sources(monkeypatch), tap.FrameTap(LIGHTNING.as_reader())
-  t.switch = S.ModeldSwitch(True)
+  said, t = sources(monkeypatch), tap.FrameTap()
+  t.switch = S.ModeldSwitch()
   assert t.choose(small_v2(), 7, 20., ACTION, {}, S.FULL_FRAMES) is False   # no carState: KeyError
   assert isinstance(t.switch.failed, KeyError) and [(s.frameId, s.big) for _, s in said] == [(7, False)]
 
 
 def test_a_bad_frame_says_at_once_that_the_big_model_does_not_drive(monkeypatch):
   said = sources(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   assert said[-1][1].big
   t.bad_frame(61, 20., None)
   assert [(s.frameId, s.big) for _, s in said[60:]] == [(61, False)]
 
 
-def test_the_confidence_comes_also_while_the_small_model_drives(monkeypatch):
-  """Set Speed Assist needs it when it misses the message of the take over."""
+def test_the_confidence_and_the_path_end_come_also_while_the_small_model_drives(monkeypatch):
+  """Set Speed Assist needs the first when it misses the message of the take over. The second is for stopnear2pnw."""
   said = sources(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   one(t, 1)
-  answer(pm, 2, bigConfidence=.25)
+  answer(pm, 2, bigConfidence=.25, path_end=7.5)
   one(t, 2)
-  assert [(s.big, s.confidence) for _, s in said] == [(False, pytest.approx(math.nan, nan_ok=True)), (False, .25)]
-
-
-def test_a_practice_fault_never_drives():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
-  frames(t, pm, 60)
-  assert t.choice.big
-  answer(pm, 61, practice="held back 3 s")
-  assert one(t, 61)[1] == pytest.approx(.23) and not t.choice.big and "practice" in t.choice.reason
-  assert t.choice.changes == 1 and not t.choice.practice, "it counts as real"
+  assert [(s.big, s.confidence, s.pathEnd) for _, s in said] == [(False, *[pytest.approx(math.nan, nan_ok=True)] * 2), (False, .25, 7.5)]
 
 
 @pytest.mark.parametrize("where", ["receive", "step", "not finite", "write", "tell"])
 def test_any_error_gives_the_small_model_its_message_back(monkeypatch, where):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigAcceleration=.4)
   assert t.choice.big and J.drives()
   small = (ACTION.desiredCurvature, ACTION.desiredAcceleration, False)
@@ -2651,7 +2569,7 @@ def test_any_error_gives_the_small_model_its_message_back(monkeypatch, where):
   answer(pm, 61, bigAcceleration=.4)
   out = [one(t, i) for i in range(61, 66)]
   assert out[1:] == [small] * 4 and (out[0] == small or where == "tell") and t.dead
-  assert where == "tell" or not J.drives() and J.lost()[1] is True
+  assert where == "tell" or not J.drives() and J.lost() is not None
 
 
 def slow_choice(monkeypatch, t, late):
@@ -2675,7 +2593,7 @@ def test_the_limit_for_the_wait_of_modelv2():
 
 
 def test_a_comma_that_is_too_slow_never_lets_the_big_model_drive(monkeypatch):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   lines = slow_choice(monkeypatch, t, lambda n: True)
   out = []
   for i in range(1, 80):
@@ -2684,37 +2602,40 @@ def test_a_comma_that_is_too_slow_never_lets_the_big_model_drive(monkeypatch):
   assert t.dead and t.frames == S.CHOOSE_MAX + 1 and not t.drove and not J.drives()
   assert set(out) == {out[0]} and out[0][0] == pytest.approx(ACTION.desiredCurvature)
   assert len(lines) == 1 and "6 over 1 ms before modelV2" in lines[0]
-  assert J.lost()[1] is True and J.refused() == S.TOO_SLOW, "it never drove, and the driver knows why"
+  assert J.lost() is None and J.refused() == S.TOO_SLOW, "it never drove: the mark and the Status line say why"
 
 
 @pytest.mark.parametrize("late, ends", [(lambda n: n > 100 and n % 10 == 0, True), (lambda n: 100 < n <= 105, False), (lambda n: n % 241 == 0, False)])
 def test_a_slow_choice_ends_the_driving_and_rare_ones_do_not(monkeypatch, late, ends):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   slow_choice(monkeypatch, t, late)
   frames(t, pm, 1500)
   assert t.dead is ends and bool(J.drives()) is not ends
-  assert not ends or J.lost()[1] is True, "it drove: the driver is told"
+  assert not ends or J.lost() is not None, "it drove: the driver is told"
 
 
 def test_too_slow_after_a_give_up_is_final(monkeypatch):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   t.choice.gave_up = S.GAVE_UP
   slow_choice(monkeypatch, t, lambda n: True)
   frames(t, pm, 10)
   assert t.dead
 
 
-def test_a_dry_run_only_logs_the_wait(monkeypatch):
-  got, pm = logged(monkeypatch), messaging.PubMaster([S.ANSWERS])
-  t = S.ModeldSwitch(False)
-  slow_choice(monkeypatch, t, lambda n: n % 4 == 0)
-  frames(t, pm, 60)
-  assert not t.dead and t.choice.big
-  assert {round(m.waitMs, 1) for m in got[1:]} <= {.3, 1.2} and sum(m.waitMs > 1. for m in got) > 10, "the longest of four"
+@pytest.mark.parametrize("drove", [False, True])
+def test_the_end_is_a_loss_only_when_it_drove(monkeypatch, drove):
+  """jltoggle2pnw: a truck with ADB, a USB panda, a phone or nothing in the port has nothing to lose. The mark and the Status line say why."""
+  monkeypatch.setattr(J, "no_computer", lambda: pytest.fail("modeld may not load Jetlink"))
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
+  frames(t, pm, 60 if drove else 5)
+  assert t.choice.big is drove
+  monkeypatch.setattr(t.choice, "step", lambda *a: 1 / 0)
+  frames(t, pm, 5)
+  assert t.dead and (J.lost() is not None) is drove and J.refused() == "the choice failed (ZeroDivisionError)"
 
 
 def test_a_slow_choice_fades_out_before_it_ends(monkeypatch):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigCurvature=.002)
   assert t.choice.big
   t.choice.gave_up = S.TOO_SLOW
@@ -2727,7 +2648,7 @@ def test_a_slow_choice_fades_out_before_it_ends(monkeypatch):
 
 
 def test_a_slow_choice_lets_go_of_the_brake_before_it_ends():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 70, bigAcceleration=-.5)
   assert t.choice.big and t.choice.out[1] == -.5
   t.choice.gave_up = S.TOO_SLOW
@@ -2740,14 +2661,12 @@ def test_a_slow_choice_lets_go_of_the_brake_before_it_ends():
 
 # -- reviews of the driving mode, 2026-12-25 -------------------------------------------------------
 
-@pytest.mark.parametrize("sm, blinks", [(Car(), False), (Car(leftBlinker=True), True), (Car(rightBlinker=True), True), (Car(alive=False), True),
+@pytest.mark.parametrize("sm, blinks", [(Car(), False), (Car(leftBlinker=True), False), (Car(rightBlinker=True), False), (Car(alive=False), True),
                                         (Car(valid=False), True)])
-def test_the_turn_signal_is_the_small_models(monkeypatch, sm, blinks):
-  """C1: laneChangeState stays off with the signal on, below 20 mph and after 10 s. Not known counts as on."""
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
+def test_a_turn_signal_does_not_take_it_off_and_an_unknown_car_state_does(monkeypatch, sm, blinks):
+  Params().put_bool("DisableJetlink", False)
   monkeypatch.setattr(J, "link_is_up", lambda: False)
-  t, pm, m = tap.FrameTap(LIGHTNING.as_reader()), messaging.PubMaster([S.ANSWERS]), small_v2()
+  t, pm, m = tap.FrameTap(), messaging.PubMaster([S.ANSWERS]), small_v2()
   def go(sm, n, at):
     for i in range(at, at + n):
       answer(pm, i)
@@ -2765,13 +2684,16 @@ def test_the_turn_signal_is_the_small_models(monkeypatch, sm, blinks):
 
 
 @pytest.mark.parametrize("lane", ["preLaneChange", "laneChangeStarting", "laneChangeFinishing"])
-def test_each_state_of_a_lane_change(lane):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+def test_it_drives_in_each_state_of_a_lane_change_and_too_far_is_no_loss(lane):
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   assert t.choice.big
   answer(pm, 61)
   one(t, 61, lane=lane)
-  assert not t.choice.big and t.choice.reason == S.LANE_CHANGE and not J.drives()
+  assert t.choice.big and not t.choice.reason
+  answer(pm, 62, bigCurvature=.01)
+  one(t, 62, lane=lane)
+  assert not t.choice.big and t.choice.reason == S.LANE_CHANGE and t.choice.changes == 0 and not J.drives()
 
 
 def test_the_new_models_own_step_is_not_held_back():
@@ -2813,14 +2735,14 @@ def bad_frames(t, n, start):
 
 def test_a_bad_frame_of_the_small_model_ends_the_big_one():
   """C4: this branch of modeld never came to the choice."""
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, bigAcceleration=.1)
   assert t.choice.big and J.drives()
   last = t.choice.out
   bad_frames(t, 1, 61)
   assert not t.choice.big and t.choice.reason == S.SMALL_BAD and not J.drives() and t.choice.changes == 1 and J.lost() is None
   bad_frames(t, S.LOST_FRAMES, 62)
-  assert J.lost()[1] is True and t.choice.out == last and not t.dead
+  assert J.lost() is not None and t.choice.out == last and not t.dead
   first = None
   for i in range(80, 180):
     answer(pm, i)
@@ -2831,14 +2753,14 @@ def test_a_bad_frame_of_the_small_model_ends_the_big_one():
 
 
 def test_a_bad_first_frame_is_no_error():
-  t = S.ModeldSwitch(True)
+  t = S.ModeldSwitch()
   bad_frames(t, 20, 1)
   assert not t.dead and J.lost() is None and t.choice.changes == 0
   assert one(t, 21) == pytest.approx((.001, .5, False))
 
 
 def test_the_log_of_a_bad_frame_has_no_times_of_the_frame_before(monkeypatch, test_on):
-  got, t = logged(monkeypatch), tap.FrameTap(LIGHTNING.as_reader())
+  got, t = logged(monkeypatch), tap.FrameTap()
   t.early.done, t.early.ages = 1, (.001, .009, .011)
   t.switch.frames = S.LOG_EVERY
   t.bad_frame(2, 20.)
@@ -2857,8 +2779,7 @@ def test_modeld_with_bad_frames(monkeypatch, tmp_path, gpu, real_clock, no_rails
   for name, value in dict(HISTORY=20, GOOD_FRAMES=5, MAX_LAT_ACCEL=1e9, MAX_AGE_NS=10**9, HOLDS=20, HOLDS_MAX=1000, PROVING_FRAMES=0,
                           WAIT_UNTIL_S=1., WAIT_LATE_S=1.).items():
     monkeypatch.setattr(S, name, value)
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   seen, early_calls = logged(monkeypatch), []
   monkeypatch.setattr(S, "LOG_EVERY", 1)
   real = E.Early.before
@@ -2874,85 +2795,122 @@ def test_modeld_with_bad_frames(monkeypatch, tmp_path, gpu, real_clock, no_rails
   assert sum(drove[i] for i in range(200, 251)) > 25, [(m.frameId, m.reason) for m in seen[160:]]
   assert {m.reason for m in seen if 120 <= m.frameId < 140} == {S.SMALL_BAD}
   assert not set(early_calls) & set(range(121, 141)) and {120, 141} <= set(early_calls)
-  assert J.lost()[1] is True
+  assert J.lost() is not None
 
 
 def test_the_turn_signal_in_modeld(monkeypatch, tmp_path, gpu, real_clock, no_rails):
   for name, value in dict(HISTORY=20, GOOD_FRAMES=5, MAX_LAT_ACCEL=1e9, MAX_AGE_NS=10**9, HOLDS=20, HOLDS_MAX=1000, PROVING_FRAMES=0,
                           WAIT_UNTIL_S=1., WAIT_LATE_S=1., LOG_EVERY=1).items():
     monkeypatch.setattr(S, name, value)
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   seen = logged(monkeypatch)
   with RealPub(monkeypatch, Server(), tmp_path):
     Drive(monkeypatch, frames=200, small=gpu.model, pace=.012, on_frame=lambda d: setattr(d, "blinker", 120 <= d.frame < 150)).run()
   signal = [m for m in seen if 122 <= m.frameId <= 149]
-  assert not any(m.big for m in signal) and S.LANE_CHANGE in {m.reason for m in signal} and any(m.big for m in seen if m.frameId < 120)
-  assert any(m.big for m in seen if m.frameId > 155)
+  assert any(m.big for m in signal) and S.LANE_CHANGE not in {m.reason for m in seen}
 
 
 def test_too_far_while_it_is_out_is_told_at_once():
   """C5, N8."""
   r = Told(big=(0., 0., False), small=(0., 0., False)).to_big().lose()
-  r.big = (0., .9, False)
+  r.big = (0., -2., False)
   r.go(S.LOST_FRAMES - 1)
   assert r.told == [] and r.c.reason == S.TOO_FAR
   assert r.go().told == [r.frame], "Carbon 4: each of them counts like a missing answer"
 
 
-def test_a_lane_change_goes_before_too_far():
-  r = Told().to_big()
-  r.big = (0., .9, False)
+def test_too_far_with_the_turn_signal_on_is_no_loss():
+  for v, big in ((20., (.002, 0., False)), (20., (0., -2., False)), (3., (.03, 0., False))):
+    r = Told(v=v).to_big().go(S.PROVING_FRAMES)
+    r.signal = True
+    assert r.go(200).c.big and not r.c.reason, "the signal alone changes nothing"
+    r.big = big
+    assert not r.go(200).c.big and r.c.reason == S.LANE_CHANGE and r.told == [] and r.c.changes == 0
+    r.big = r.small
+    assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "also while it is still on"
+    assert not r.go(S.LOST_FRAMES + 5, age=None).c.big and r.c.changes == 1 and r.told, "a dead link is one"
+
+
+@pytest.mark.parametrize("small, stop, more, stays", [(1., False, .4, True), (0., False, .99, True), (1., False, 1.05, False), (-.05, False, .4, False),
+                                                      (-.9, False, .4, False), (-2.5, False, 3.7, False), (0., True, .4, False)])
+def test_more_gas_than_the_rail_is_no_loss_while_both_want_to_go(small, stop, more, stays):
+  """2026-12-27, 20:25:42 and 20:29:04 PT: +0.37 and +0.40 on an on-ramp took the big model off, once for 103 s."""
+  r = Told(small=(0., small, stop), big=(0., small, stop)).to_big()
+  r.big = (0., small + more, False)
   r.go(S.FAR_FRAMES)
-  r.lane_change = True
-  assert not r.go(200).c.big and r.c.reason == S.LANE_CHANGE and r.told == [] and r.c.changes == 0
+  assert r.c.big and r.c.held == "acceleration" and r.c.gas_cut and r.c.out[1] <= small + S.RAIL_GAS + 1e-9
+  assert r.go().c.big is stays and (stays or r.c.reason == S.TOO_FAR and r.told == [r.frame] and not r.c.gas_cut)
+  assert r.go(400).c.big is stays and r.c.changes == (not stays) and r.c.held == "acceleration"
 
 
-@pytest.mark.parametrize("broken", ["", "tell_refused", "tell_drives", "tell_lost"])
-def test_an_error_before_it_ever_drove_is_told(monkeypatch, broken):
+def test_the_small_model_slows_in_the_middle_of_a_merge():
+  r = Told(small=(0., 1., False), big=(0., 1., False)).to_big()
+  r.big = (0., 1.4, False)
+  r.go(400).small = (0., -1.1, False)
+  assert r.go().c.big and r.c.out[1] == -1.1, "its braking comes at once"
+  assert not r.go(S.FAR_FRAMES).c.big and r.told == [r.frame]
+
+
+@pytest.mark.parametrize("signal", [False, True])
+def test_it_never_takes_over_with_more_gas_than_the_rail(signal):
+  r = Told(small=(0., 1., False), big=(0., 1.4, False))
+  r.signal = signal
+  assert not r.go(200).c.big and r.c.held == "acceleration" and r.c.reason == (S.LANE_CHANGE if signal else S.TOO_FAR)
+  r.big = r.small
+  assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
+
+
+def test_set_speed_assist_is_told_what_the_small_model_wanted(monkeypatch):
+  said, w = sources(monkeypatch), driving(monkeypatch)
+  assert said[-1][1].big and math.isnan(said[-1][1].cutSmall)
+  w.go(ms=42., bigAcceleration=.4)
+  assert said[-1][1].big and said[-1][1].cutSmall == 0.
+  w.go(ms=42., bigAcceleration=.25)
+  assert math.isnan(said[-1][1].cutSmall)
+  w.go(ms=42., bigAcceleration=.4, bigCurvature=.01)
+  assert not said[-1][1].big and math.isnan(said[-1][1].cutSmall), "the small one drives"
+
+
+@pytest.mark.parametrize("broken", ["", "tell_refused", "tell_drives"])
+def test_an_error_before_it_ever_drove_is_told_by_the_mark(monkeypatch, broken):
   """C6. And one way to tell it that fails takes no other with it."""
-  t = S.ModeldSwitch(True)
+  t = S.ModeldSwitch()
   if broken:
     monkeypatch.setattr(J, broken, lambda *a: 1 / 0)
   t.sock = None
   one(t, 1)
-  assert t.dead and (J.lost() is None if broken == "tell_lost" else J.lost()[1] is True)
+  assert t.dead and J.lost() is None
   assert J.refused() == (None if broken == "tell_refused" else "the choice failed (AttributeError)")
 
 
-@pytest.mark.parametrize("drive", [False, True])
 @pytest.mark.parametrize("where", ["queue", "switch"])
-def test_a_start_that_fails_is_told(monkeypatch, where, drive):
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkSwitchTest", True, block=True)
-  Params().put_bool("JetlinkDrive", drive, block=True)
+def test_a_start_that_fails_is_told_by_the_mark(monkeypatch, where):
+  Params().put_bool("DisableJetlink", False, block=True)
   J.tell_refused("from the drive before")
   if where == "queue":
     monkeypatch.setattr(tap, "reserve_queue", lambda *a: 1 / 0)
     with pytest.raises(ZeroDivisionError):
-      tap.FrameTap(LIGHTNING.as_reader())
+      tap.FrameTap()
   else:
-    monkeypatch.setattr(S, "ModeldSwitch", lambda drives: 1 / 0)
-    assert tap.FrameTap(LIGHTNING.as_reader()).switch is None
-    assert drive or J.refused() is None
-  assert (J.lost() is not None) == drive and (not drive or "did not start" in J.refused())
+    monkeypatch.setattr(S, "ModeldSwitch", lambda: 1 / 0)
+    assert tap.FrameTap().switch is None
+  assert J.lost() is None and "did not start" in J.refused()
 
 
-def test_no_more_frames_is_told_once(monkeypatch):
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
+def test_no_more_frames_is_told_by_the_mark(monkeypatch):
+  Params().put_bool("DisableJetlink", False, block=True)
   told = []
-  monkeypatch.setattr(J, "tell_lost", told.append)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  monkeypatch.setattr(J, "tell_lost", lambda: told.append(True))
+  t = tap.FrameTap()
   t.sock = None
   for i in range(1, 20):
     t.choose(small_v2(), i, 20., ACTION, Car(), 100)
     t.send(None, None, i, 20., ACTION)
-  assert told == [True] and J.refused() == S.NO_FRAMES and t.switch.dead
+  assert told == [] and J.refused() == S.NO_FRAMES and t.switch.dead
 
 
 def test_a_give_up_shows_its_reason_until_the_next_try(monkeypatch):
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   t.choice.gave_up = S.GAVE_UP
   frames(t, pm, 1)
   assert J.refused() == S.GAVE_UP
@@ -2963,7 +2921,7 @@ def test_a_give_up_shows_its_reason_until_the_next_try(monkeypatch):
 
 def test_no_log_and_no_file_before_modelv2(monkeypatch):
   """C7."""
-  pm, t, busy = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True), [False]
+  pm, t, busy = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(), [False]
   def never(*a, **kw):
     assert not busy[0], "before modelV2"
   monkeypatch.setattr(S, "cloudlog", SimpleNamespace(warning=never, error=never, exception=never))
@@ -3009,9 +2967,8 @@ def test_the_way_back_of_choose_cannot_raise():
   class Message:
     action = property(lambda self: 1 / 0, lambda self, a: 1 / 0)
     meta = SimpleNamespace(laneChangeState="off")
-  Params().put_bool("Jetlink", True, block=True)
-  Params().put_bool("JetlinkDrive", True, block=True)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  Params().put_bool("DisableJetlink", False, block=True)
+  t = tap.FrameTap()
   assert t.choose(Message(), 1, 20., ACTION, Car(), 100) is False
   t.send(None, None, 1, 20., ACTION)
   assert t.switch.dead
@@ -3020,7 +2977,7 @@ def test_the_way_back_of_choose_cannot_raise():
 @pytest.mark.parametrize("every, ends", [(50, True), (70, False)])
 def test_slow_frames_count_in_one_minute(monkeypatch, every, ends):
   """C7, N5: twenty in the whole drive ended it."""
-  t, clock = S.ModeldSwitch(False), [0.0]
+  t, clock = S.ModeldSwitch(), [0.0]
   monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0], monotonic_ns=S.time.monotonic_ns))
   monkeypatch.setattr(t, "log", lambda frame_id, early: clock.__setitem__(0, clock[0] + (.003 if frame_id % every == 0 else 0)))
   monkeypatch.setattr(S, "LOG_EVERY", 1)
@@ -3030,7 +2987,7 @@ def test_slow_frames_count_in_one_minute(monkeypatch, every, ends):
 
 
 def test_the_mark_is_written_once_a_second(monkeypatch):
-  pm, t, wrote = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True), []
+  pm, t, wrote = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(), []
   monkeypatch.setattr(J, "tell_drives", lambda big, but="": wrote.append((t.frames, big)))
   frames(t, pm, 101)
   assert wrote == [(0, False), (39, True), (40, True), (60, True), (80, True), (100, True)]
@@ -3041,9 +2998,7 @@ def test_the_mark_is_written_once_a_second(monkeypatch):
 def test_a_new_modeld_takes_the_old_mark_away():
   J.tell_drives(True)
   assert J.drives()
-  S.ModeldSwitch(False)
-  assert J.drives(), "a dry run does not touch it"
-  S.ModeldSwitch(True)
+  S.ModeldSwitch()
   assert not J.drives()
 
 
@@ -3051,19 +3006,18 @@ def test_a_new_modeld_takes_the_old_mark_away():
 
 class Waiting:
   """FrameTap and its ModeldSwitch with a pretend clock. Every frame comes 38 ms after the camera, and its answer `ms` after the camera."""
-  def __init__(self, monkeypatch, drives=True):
+  def __init__(self, monkeypatch):
     self.now, self.eof, self.frame, self.queue, self.naps, self.lines = 1000., 1000., 1000, [], [], []
     self.curvature, self.rate, self.cs, self.took = 0., 0., Car(), None
     monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=self.clock, monotonic_ns=lambda: int(self.now * 1e9), sleep=self.sleep))
     monkeypatch.setattr(S, "cloudlog", SimpleNamespace(error=lambda line, exc_info=None: self.lines.append(line), warning=self.lines.append))
     self.got = logged(monkeypatch)
-    Params().put_bool("Jetlink", True, block=True)
-    Params().put_bool("JetlinkDrive" if drives else "JetlinkSwitchTest", True, block=True)
+    Params().put_bool("DisableJetlink", False, block=True)
     monkeypatch.setattr(J, "link_is_up", lambda: False)
     # camerad's clock is ahead by `boot` seconds
     monkeypatch.setattr(tap, "time", SimpleNamespace(CLOCK_BOOTTIME=7, monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9),
                                                      clock_gettime_ns=lambda clock: round(self.now * 1e9) + round(self.boot * 1e9)))
-    self.tap = tap.FrameTap(LIGHTNING.as_reader())
+    self.tap = tap.FrameTap()
     self.t = self.tap.switch
     self.t.sock = SimpleNamespace(receive=self.receive)
 
@@ -3118,9 +3072,9 @@ def test_a_lane_change_stops_the_clock_of_a_loss_and_does_not_set_it_back(pause)
     if r.told:
       break
     if pause == "lane change":
-      r.lane_change = True
+      r.blocked = True
       r.go(30)
-      r.lane_change = False
+      r.blocked = False
     else:
       r.v, r.big = 3., (.03, 0., False)
       r.go(30)
@@ -3132,7 +3086,7 @@ def test_a_lane_change_stops_the_clock_of_a_loss_and_does_not_set_it_back(pause)
 def test_a_long_lane_change_alone_is_no_loss(pause):
   r = Told().to_big()
   if pause == "lane change":
-    r.lane_change = True
+    r.blocked = True
   else:
     r.v, r.big = 3., (.03, 0., False)
   assert r.go(1000).told == [] and not r.c.big
@@ -3152,31 +3106,30 @@ def test_too_far_now_and_then_counts_like_missing_answers():
   assert r.go(200).told == r.told[:1] and len(r.told) == 1, "the 30 s hold"
 
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_a_refusal_for_10_s_is_shown_and_logged_once(monkeypatch, drives):
+def test_a_refusal_for_10_s_is_shown_and_logged_once(monkeypatch):
   """Carbon 5: before it ever drove there is no loss, so the mark stayed green for the whole drive."""
   Params().put("CarParams", LIGHTNING.copy().to_bytes(), block=True)
   monkeypatch.setattr(J, "READY", J.REFUSED.with_name("ready"))
-  w = Waiting(monkeypatch, drives)
+  w = Waiting(monkeypatch)
   J.beat(J.RUNS)
   w.go(S.REFUSED_FRAMES, bigCurvature=.01)
-  assert J.refused() == ("" if drives else None) and not [x for x in w.lines if "10 s" in x]
+  assert J.refused() == "" and not [x for x in w.lines if "10 s" in x]
   w.go(S.MARK_EVERY, bigCurvature=.01)
-  assert J.refused() == (S.TOO_FAR if drives else None)
-  assert not drives or J.ui_mark(Params()) == "dropped"
+  assert J.refused() == S.TOO_FAR
+  assert J.ui_mark(Params()) == "runs", "the answers are in time, only the paths differ"
   assert [x for x in w.lines if "10 s" in x] == [f"jetlink switch: the big model does not come (back) for over 10 s: {S.TOO_FAR}"]
   w.go(100, dropReason="not finite")
-  assert not drives or J.refused() == "not finite"
+  assert J.refused() == "not finite" and J.ui_mark(Params()) == "dropped"
   w.go(100, bigCurvature=.01)
   assert len([x for x in w.lines if "10 s" in x]) == 2, "each reason once"
   w.go(S.GOOD_FRAMES + 2)
-  assert w.t.choice.big and J.refused() == ("" if drives else None)
+  assert w.t.choice.big and J.refused() == ""
   assert J.lost() is None and not [x for x in w.lines if "tries again" in x]
 
 
-def test_a_lane_change_is_no_refusal(monkeypatch):
+def test_an_unknown_car_state_is_no_refusal(monkeypatch):
   w = Waiting(monkeypatch)
-  w.cs["carState"].leftBlinker = True
+  w.cs.valid = {"carState": False}
   w.go(3 * S.REFUSED_FRAMES)
   assert w.t.choice.reason == S.LANE_CHANGE and J.refused() == ""
 
@@ -3214,7 +3167,7 @@ def test_an_old_reason_is_not_told_after_the_pause(monkeypatch):
 def test_a_frame_that_nobody_could_answer_in_time_has_no_answer_in_time(hole):
   """Carbon 7: with eof_ns 0 the age is that of the clock itself, under the limit right after a start of the computer."""
   c = S.Choice()
-  x = S.Answer(5, 20_000_000, "", 500, "", 0., 0., False, 0)
+  x = S.Answer(5, 20_000_000, "", 500, 0., 0., False, 0)
   c.asked = 5, 1, 20., (0., 0., False)
   assert c.came(x)
   c.asked = (5, 1, 20., None) if hole == "no small values" else (5, 0, 20., (0., 0., False))
@@ -3228,7 +3181,7 @@ def test_the_scripts_own_changes_are_no_losses_in_park(monkeypatch, gear, planne
   w.cs["carState"].gearShifter = getattr(car.CarState.GearShifter, gear)
   for _ in range(S.GIVE_UP + 1):
     w.tap.early.off = True
-    w.go(60, ms=47., early=False)
+    w.go(100, ms=47., early=False)   # each answer is 1 frame old: a loss after 80
     assert not w.t.choice.big
     w.tap.early.off = False
     w.go(60)
@@ -3238,7 +3191,7 @@ def test_the_scripts_own_changes_are_no_losses_in_park(monkeypatch, gear, planne
 
 def test_the_log_says_if_a_wait_was_possible(monkeypatch):
   """Neon 3, Carbon 8: 0 ms is a number when each answer was there already."""
-  w = Waiting(monkeypatch).go(8)
+  w = Waiting(monkeypatch).go(8, early=False)
   assert not w.got[-1].waitPossible
   w.go(S.GOOD_FRAMES + 4)
   assert w.got[-1].waitPossible and w.got[-1].answerWaitMs == 0
@@ -3277,7 +3230,7 @@ class Drives:
 
   def __init__(self, monkeypatch, seed):
     self.rng, self.now, self.queue = random.Random(seed), 1000., []
-    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round", "unfair", "starts"), 0)
+    self.seen = dict.fromkeys(("frames", "fades", "ends", "cut", "outages", "held", "twins", "no speed", "turned round", "unfair", "starts", "blocked"), 0)
     monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: self.now, monotonic_ns=lambda: round(self.now * 1e9), sleep=self.sleep))
     monkeypatch.setattr(S, "tap", SimpleNamespace(reserve_queue=lambda service: None))
     monkeypatch.setattr(S, "messaging", SimpleNamespace(sub_sock=lambda s: self, pub_sock=lambda s: self, log_from_bytes=messaging.log_from_bytes))
@@ -3329,11 +3282,11 @@ class Drives:
       self.monkeypatch.setattr(S, name, value)
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
     self.queue.clear()
-    t, frame, good_run = S.ModeldSwitch(True), 100, 100
+    t, frame, good_run = S.ModeldSwitch(), 100, 100
     stands = not twin and rng.random() < .3   # at first, with a big model that says "stop" and does not brake
     v, lat, apart = 0. if stands else rng.uniform(5 if twin else 0, 35), [0.] * 11, [0.] * 11
     speed_up, ramp, small_a, big_a = 0., 0., .4 if stands else 0., -.1 if stands else 0.
-    outage = gap = blink = 0
+    outage = gap = blink = blocked = 0
     last = start = small = None
     fair, smalls, faulty = 0, {}, {}   # frames since anything that was wrong and not only late; the small model by frame
     known, was_unknown = 0, False   # frames since one without a speed
@@ -3375,6 +3328,7 @@ class Drives:
                  fault := rng.choice(("history", "not finite", "out of limits", "link lost", "clock")) if rng.random() < .01 else "")
         faulty[frame] = fault
       blink = blink - 1 if blink else rng.randint(1, 30) if rng.random() < .008 else 0
+      blocked = blocked - 1 if blocked else rng.randint(1, 20) if rng.random() < .004 else 0
       outage = outage - 1 if outage else rng.randint(1, 25) if rng.random() < .006 else 0
       if outage:
         t.bad_frame(frame, v, None)
@@ -3389,7 +3343,9 @@ class Drives:
       z = [*small[3:], *(7.,) * 23]
       action = SimpleNamespace(desiredCurvature=small[0], desiredAcceleration=small[1], shouldStop=small[2])
       m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=SimpleNamespace(**vars(action)), meta=SimpleNamespace(laneChangeState="off"))
-      t.choose(m, frame, math.nan if no_speed else v, action, blink > 0, good_run, round(eof * 1e9))
+      t.choose(m, frame, math.nan if no_speed else v, action, blink > 0 and not blocked, good_run, round(eof * 1e9), blocked=blocked > 0)
+      seen["blocked"] += blocked > 0
+      assert not (blocked and t.choice.big)
       t.report(frame, None)
       smalls[frame], fair = (round(eof * 1e9), small, kv), fair + 1
       for a in self.got:
@@ -3399,7 +3355,7 @@ class Drives:
           fair = 0
           seen["unfair"] += 1
       self.got.clear()
-      fair = 0 if blink or good_run < S.FULL_FRAMES else fair
+      fair = 0 if blocked or good_run < S.FULL_FRAMES else fair
       assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
       assert not t.dead and t.failed is None and z[10:] == [7.] * 23
       out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
@@ -3509,12 +3465,13 @@ def test_a_speed_that_is_not_a_number_gives_the_small_model(monkeypatch):
 
 
 @pytest.mark.parametrize("v, loss", [(4.9, False), (5., True)])
-def test_the_acceleration_rail_at_low_speed_is_no_loss(v, loss):
-  """Carbon 3: at a red light after a lane change, both models brake, one 0.4 m/s2 less."""
-  r = Told(v=v, big=(0., -.6, False), small=(0., -.6, False)).to_big()
-  r.lane_change = True
+@pytest.mark.parametrize("both, big", [(-.6, -.2), (.6, -1.)])
+def test_the_acceleration_rail_at_low_speed_is_no_loss(v, loss, both, big):
+  """Carbon 3: at a red light after a lane change both models brake, one 0.4 m/s2 less; or only one brakes."""
+  r = Told(v=v, big=(0., both, False), small=(0., both, False)).to_big()
+  r.blocked = True
   r.go(20)
-  r.lane_change, r.big = False, (0., -.2, False)
+  r.blocked, r.big = False, (0., big, False)
   r.go(30)
   assert r.c.held == "acceleration" and r.c.reason == (S.TOO_FAR if loss else S.SLOW_FAR) and bool(r.told) is loss
   assert bool(r.go(400).told) is loss
@@ -3522,12 +3479,11 @@ def test_the_acceleration_rail_at_low_speed_is_no_loss(v, loss):
 
 # -- modeld waits ----------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_modeld_waits_for_the_answer_to_this_frame(monkeypatch, drives):
-  w = Waiting(monkeypatch, drives).go(S.GOOD_FRAMES - 1)
+def test_modeld_waits_for_the_answer_to_this_frame(monkeypatch):
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES - 1)
   assert not w.t.choice.big and not w.naps, "never before it is ready"
   w.go(30, ms=44.)
-  assert w.t.choice.big and w.t.choice.new and w.end == pytest.approx(44., abs=S.WAIT_STEP_S * 1e3 + .01), "the dry run too"
+  assert w.t.choice.big and w.t.choice.new and w.end == pytest.approx(44., abs=S.WAIT_STEP_S * 1e3 + .01)
   assert max(w.naps) <= S.WAIT_STEP_S and w.t.waited == pytest.approx(0, abs=1e-9), "asleep, and it is not the choice's own time"
   w.go(ms=20.)
   assert not w.naps and w.end == pytest.approx(38.)
@@ -3540,7 +3496,7 @@ def test_modeld_waits_for_the_answer_to_this_frame(monkeypatch, drives):
 
 def test_the_wait_ends_when_the_link_is_lost(monkeypatch):
   """The message is about the frame before: nothing comes for this one."""
-  w = Waiting(monkeypatch, True).go(S.GOOD_FRAMES + 30)
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 30)
   w.go(ms=42., dropReason="link lost: x", frameId=w.frame)
   assert not w.t.choice.big and w.end == pytest.approx(42., abs=S.WAIT_STEP_S * 1e3 + .01)
 
@@ -3559,7 +3515,7 @@ def test_the_10_s_start_new_after_a_loss():
 def test_a_frame_that_was_not_handed_over_early_is_a_gap_at_once():
   """No answer to it can come in time, so it is not one that may still come."""
   for eof, gap in ((1, 0), (0, 1)):
-    r = Road().go(5)
+    r = Road()   # nobody waited: there is no good answer yet
     r.frame += 1
     now = r.frame * FRAME_NS
     r.c.step(r.answer, r.frame, now, 20., r.small, eof_ns=(now - 40_000_000) * eof)
@@ -3568,7 +3524,7 @@ def test_a_frame_that_was_not_handed_over_early_is_a_gap_at_once():
 
 def test_each_gap_has_its_own_message(monkeypatch):
   got = logged(monkeypatch)
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60)
   for i in range(61, 66):
     frames(t, None if i in (61, 63) else pm, 1, i)
@@ -3587,9 +3543,9 @@ def test_the_clock_of_camerad_is_ahead_when_the_comma_has_slept(monkeypatch, boo
 
 
 def test_modeld_waits_only_for_a_frame_that_went_out_early(test_on):
-  t, eofs = tap.FrameTap(LIGHTNING.as_reader()), []
+  t, eofs = tap.FrameTap(), []
   t.arrived(10**9)
-  t.switch.choose = lambda *args: eofs.append(args[-2])
+  t.switch.choose = lambda *args: eofs.append(args[-3])
   t.early.done = 5
   for frame in (5, 6):
     t.choose(None, frame, 20., ACTION, Car(), 100)
@@ -3597,11 +3553,11 @@ def test_modeld_waits_only_for_a_frame_that_went_out_early(test_on):
 
 
 def test_answers_that_come_just_before_or_just_after_modelv2_are_all_good(monkeypatch):
-  """Nobody waits on the way back, and two answers can come in one frame."""
+  """They are waited for on the way back too, from the first good one on."""
   w = Waiting(monkeypatch)
   for n in range(S.GOOD_FRAMES - 1):
     w.go(ms=(35., 44.)[n % 3 > 0])
-    assert not w.t.choice.big and not w.t.choice.gap and w.t.choice.good == n + (n % 3 == 0), "each one counts"
+    assert not w.t.choice.big and not w.t.choice.gap and w.t.choice.good == n + 1, "each one counts"
   w.go(ms=35.)
   assert w.t.choice.big and w.t.choice.changes == 0
   w = Waiting(monkeypatch)
@@ -3613,10 +3569,10 @@ def test_it_does_not_wait_when_that_is_known_to_be_useless(monkeypatch):
   w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 30)
   w.go(ms=None, early=False)
   assert not w.naps, "not handed over early"
-  w.cs["carState"].leftBlinker = True
+  w.cs.valid = {"carState": False}
   w.go(ms=None)
-  assert not w.naps, "a turn signal"
-  w.cs["carState"].leftBlinker = False
+  assert not w.naps, "blocked"
+  w.cs.valid = {"carState": True}
   w.go(ms=None)
   assert not w.naps, "on the way back"
   w.go(S.GOOD_FRAMES + 30).go(dropReason="link lost: x")
@@ -3629,15 +3585,6 @@ def test_it_does_not_wait_when_that_is_known_to_be_useless(monkeypatch):
   t, start = w.t, w.now
   t.wait(w.frame + 9, w.now + 5.)
   assert w.now == start, "the camera's clock is another one"
-
-
-def test_no_wait_in_a_practice_fault(monkeypatch):
-  w = Waiting(monkeypatch, False).go(S.GOOD_FRAMES + 30).go(practice="held back 0.5 s")
-  for _ in range(10):
-    w.go(ms=None)
-    assert not w.naps
-  w.go(S.GOOD_FRAMES + 30).go(ms=None)
-  assert w.naps and w.t.choice.changes == 0, "and after it as before"
 
 
 def test_a_wait_that_ends_too_late_too_often_is_the_last_one(monkeypatch):
@@ -3658,7 +3605,7 @@ def test_a_wait_that_ends_too_late_too_often_is_the_last_one(monkeypatch):
 
 
 def test_every_gap_is_in_the_log_with_its_length_and_reason(monkeypatch):
-  w = Waiting(monkeypatch, False).go(S.GOOD_FRAMES + 30)
+  w = Waiting(monkeypatch).go(S.GOOD_FRAMES + 30)
   w.got.clear()
   for bad in (dict(ms=None), dict(ms=None, early=False)):
     w.go(3, **bad).go(20)
@@ -3666,20 +3613,6 @@ def test_every_gap_is_in_the_log_with_its_length_and_reason(monkeypatch):
   ends = [(m.gapFrames, m.gapReason) for m in w.got if m.gapFrames and not m.gapOpen]
   assert ends == [(3, "answer late"), (3, "frame not handed over early"), (8, "link lost: x")]
   assert not w.got[-1].gapFrames and not w.got[-1].gapReason
-
-
-def test_the_log_says_what_the_pause_costs(monkeypatch):
-  """A dry run counts on as if nothing gave up; the driving mode has one choice."""
-  w = Waiting(monkeypatch, False)
-  for _ in range(S.GIVE_UP):
-    w.go(S.GOOD_FRAMES).go(dropReason="link lost: x")
-  w.go(100)
-  assert w.t.choice.gave_up and not w.t.free.gave_up and w.t.free.changes == S.GIVE_UP
-  assert w.got[-1].drove == 0 and w.got[-1].droveWithoutPause == 0xFFFFFFFF and not w.got[-1].big
-  w.go(ms=44.)
-  assert w.naps, "it waits for that too"
-  t = S.ModeldSwitch(True)
-  assert t.free is t.choice
 
 
 # -- the early hand-over ------------------------------------------------------------------------
@@ -3730,7 +3663,7 @@ def early(monkeypatch, tmp_path, test_on):
       w.line[1] += 1
       return self.copy_outputs()
   w.jump, w.model, w.sm = 1, Model(), Car()
-  w.tap = t = tap.FrameTap(LIGHTNING.as_reader())
+  w.tap = t = tap.FrameTap()
   t.sock = SimpleNamespace(send=lambda dat: (w.sent.append(messaging.log_from_bytes(dat).customReserved16), w.order.append(("sent", w.now - w.t0))))
   w.inputs = {"desire_pulse": np.zeros(8, np.float32), "traffic_convention": np.zeros(2), "action_t": np.array([.3, .4], np.float32)}
   monkeypatch.setattr(Buffer, "as_memoryview", as_memoryview_of(w, Buffer.as_memoryview))
@@ -3926,69 +3859,40 @@ def test_no_memory_for_a_queue_ends_the_test_before_any_socket(monkeypatch, test
   monkeypatch.setattr(tap, "reserve_queue", reserve)
   monkeypatch.setattr(tap, "cloudlog", SimpleNamespace(exception=lines.append))
   monkeypatch.setattr(S.messaging, "sub_sock", lambda *a, **kw: order.append("socket"))
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   assert t.sock is not None and t.switch is None and service in order and "socket" not in order and len(lines) == 1
 
 
 def test_the_memory_is_really_taken():
   path = f"/dev/shm/msgq_{os.environ['OPENPILOT_PREFIX']}/"
-  S.ModeldSwitch(False)
+  S.ModeldSwitch()
   for service in (S.SERVICE, S.ANSWERS):
     st = os.stat(path + service)
     assert st.st_blocks * 512 >= st.st_size > 100_000, "not sparse"
 
 
-# -- jetlink_shadowd's practice -------------------------------------------------------------------
+# -- jetlink_shadowd's answers -------------------------------------------------------------------
 
-def test_practice_faults_come_in_turn_and_are_marked(monkeypatch):
-  clock = [0.0]
-  monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-  p, sent = S.Practice(), []
-  for i in range(20 * 60 * 11):
-    clock[0] = i * DT_MDL
-    r = SimpleNamespace(history=min(i, 5000), dropReason="", practice="", bigCurvature=.001, bigAcceleration=.1)
-    sent.append((p.apply(r), r))
-  faults = [(i, r) for i, (_, r) in enumerate(sent) if r.practice]
-  assert [r.practice for _, r in faults] == [n for n, _ in S.FAULTS] * 2 and np.diff([i for i, _ in faults]).tolist() == [1200] * 9
-  held = [next(n for n in range(1, 99) if sent[i + n][0]) - 1 for i, _ in faults[:5]]
-  assert held == [2, 10, 60, 0, 0] and all(ok for i, _ in faults for ok in [sent[i][0]])
-  bad = [S.Answer(1, 0, "", 500, r.practice, r.bigCurvature, r.bigAcceleration, False, 0) for _, r in faults[3:5]]
-  assert [S.unfit(a, 20.) for a in bad] == ["not finite", "out of limits"]
-
-
-def test_no_practice_before_the_big_model_could_drive(monkeypatch):
-  clock = [0.0]
-  monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-  p = S.Practice()
-  clock[0] = 1000.
-  for history, drop in ((S.Practice.READY - 1, ""), (9999, "not finite")):
-    r = SimpleNamespace(history=history, dropReason=drop, practice="", bigCurvature=0., bigAcceleration=0.)
-    assert p.apply(r) and not r.practice
-  assert S.Practice.READY > S.HISTORY + S.GOOD_FRAMES
-
-
-@pytest.mark.parametrize("toggle", ["", "JetlinkSwitchTest", "JetlinkDrive"])
-def test_jetlink_shadowd_sends_each_answer_only_for_the_choice(monkeypatch, tmp_path, toggle):
-  on = toggle != ""
-  if on:
-    Params().put_bool(toggle, True, block=True)
+def test_jetlink_shadowd_sends_each_answer(monkeypatch, tmp_path):
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
   bus = Bus([message(i) for i in range(1, 41)])
   with pytest.raises(StopIteration):
     shadowd.serve(shadowd.Shadow(Client(), SPEC, J.adapter().model_face()), bus, bus)
-  assert [m.frameId for m in bus.sent] == list(range(1, 41, 1 if on else 4))
+  assert [m.frameId for m in bus.sent] == list(range(1, 41))
   assert [m.frameId for m in bus.sent if len(m.bigX)] == list(range(1, 41, 4)) and all(m.bigAcceleration > 0 for m in bus.sent)
-  assert "the big model runs" in J.READY.read_text()
+  assert J.READY.read_text().startswith(J.GETS_READY)
 
 
 def test_who_reads_the_source():
-  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought."""
+  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought.
+  The planner reads pathEnd (stopnear2pnw), only of the same frame: not known or not the same frame = no near stop."""
   found = subprocess.run(["git", "grep", "-E", r"^[^#]*customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True)
   assert {f for line in found.stdout.splitlines() if "/tests/" not in (f := line.split(":")[0])} == {   # process_replay: plannerd's ignore list
     f"openpilot/{f}" for f in ("cereal/services.py", "selfdrive/test/process_replay/process_replay.py",
                                "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
-                               "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py")}
+                               "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
+                               "selfdrive/controls/lib/longitudinal_planner.py")}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():
@@ -4013,7 +3917,7 @@ def test_the_time_stamp_is_the_end_of_the_answer(monkeypatch, tmp_path):
 
 def test_one_read_of_the_clock_after_the_answer(monkeypatch):
   """Review finding 5: the age is the one at the moment of the choice."""
-  t, clock, seen = S.ModeldSwitch(False), [10**9], []
+  t, clock, seen = S.ModeldSwitch(), [10**9], []
   monkeypatch.setattr(S, "time", SimpleNamespace(monotonic=S.time.monotonic, monotonic_ns=lambda: clock.append(clock[-1] + 1) or clock[-1]))
   t.sock = SimpleNamespace(receive=lambda non_blocking: clock.append(clock[-1] + 5 * 10**7))
   monkeypatch.setattr(t.choice, "step", lambda a, frame, now_ns, *rest: seen.append(now_ns))
@@ -4146,11 +4050,6 @@ def test_the_script_waits_for_a_message_after_the_end(parked, monkeypatch):
   assert code == 1 and "FAIL: no message from the choice in modeld after the end of the block" in out and "Done" not in out
 
 
-@pytest.mark.parametrize("drives", [False, True])
-def test_the_script_says_what_a_dry_run_does_not_measure(parked, drives):
-  assert ("again with JetlinkDrive ON" in parked(drives=drives)[1]) is not drives
-
-
 def test_the_script_says_how_often_the_small_model_came_back(parked):
   assert int(parked(changes=700)[1].split("count as a loss: ")[1].split(".")[0]) < 100, "only those of this run"
 
@@ -4197,8 +4096,8 @@ def test_the_texts_are_true():
   """Review 3, finding 7."""
   from openpilot.cereal import custom
   from openpilot.selfdrive.ui.layouts.settings.toggles import DESCRIPTIONS
-  text = DESCRIPTIONS["JetlinkSwitchTest"]
-  assert "PRACTICE" in text and "tone" in text and "notice nothing" not in text
+  text = DESCRIPTIONS["DisableJetlink"]
+  assert "steers and brakes" in text and "BIG MODEL LOST" in text and "Test" not in text
   last = max(f.proto.ordinal.explicit for f in custom.CustomReserved8.schema.fields.values())
   with open(os.path.join(BASEDIR, "docs/pnw/CAPNP-FORK-ORDINALS.md")) as f:
     assert f"`CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @{last}:" in f.read()
@@ -4313,7 +4212,7 @@ def test_a_loss_in_the_start_goes_on_with_the_small_model(loss):
   if loss == "link":
     r.lose()
   elif loss == "lane change":
-    r.lane_change = True
+    r.blocked = True
   else:
     r.big = (.1, *r.big[1:])
   for _ in range(40):
@@ -4675,7 +4574,7 @@ def test_a_loss_ends_the_wait():
 
 
 def test_the_raw_wish_comes_with_the_answer():
-  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch(True)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   answer(pm, 1, bigAccelerationRaw=-.7)
   one(t, 1)
   assert t.answer.raw == pytest.approx(-.7) and t.answer.acceleration == pytest.approx(.2)

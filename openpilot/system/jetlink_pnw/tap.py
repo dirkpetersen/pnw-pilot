@@ -1,14 +1,12 @@
-"""jetlink2pnw: modeld's side of the shadow model. It copies the frame the small model has just run on to jetlink_shadowd. It never
-waits for anyone. Only choose() gives something back to modeld, and only with JetlinkDrive."""
+"""jetlink2pnw: modeld's side of Jetlink. It copies the frame the small model has just run on to jetlink_shadowd. Only choose() gives something
+back to modeld, and only it can wait."""
 import os
 import time
 
 from opendbc.car.structs import car
 from openpilot.cereal import log, messaging
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.system.jetlink_pnw import adapter as J
 
 SERVICE = "customReserved16"
@@ -45,12 +43,11 @@ def to_monotonic(eof_ns: int) -> int:
 
 
 class FrameTap:
-  def __init__(self, CP):
+  def __init__(self):
     self.sock = self.early = self.switch = None
     try:
-      if PnwVehicle(CP).jetlink:   # the toggle is stored across cars
-        reserve_queue()
-        self.sock = messaging.pub_sock(SERVICE)
+      reserve_queue()
+      self.sock = messaging.pub_sock(SERVICE)
     except Exception:
       self.refuse("the way to the big model did not start")
       raise
@@ -62,35 +59,28 @@ class FrameTap:
     self.eof, self.eof_ns = 0.0, 0
     self.delay = float("inf")
     self.steered = float("nan")   # customReserved16.steeredCurvature
-    if self.sock is not None:
-      self.start_switch()
+    self.start_switch()
 
   def start_switch(self) -> None:
-    """jlswitch2pnw. An error here costs only the choice, not the shadow."""
+    """jlswitch2pnw. An error here costs only the choice, not the log of the answers."""
     try:
-      params = Params()
       J.REFUSED.unlink(missing_ok=True)   # from the drive before. While it is not there, the mark is not green
-      drives = params.get_bool("JetlinkDrive")   # wins when both are ON
-      if drives or params.get_bool("JetlinkSwitchTest"):
-        from openpilot.system.jetlink_pnw.early import Early
-        from openpilot.system.jetlink_pnw.switch import ModeldSwitch
-        self.early, self.switch = Early(self), ModeldSwitch(drives)
-        if drives:
-          J.tell_refused("")   # last: only what is complete may drive
-        cloudlog.warning("jetlink switch: " + ("THE BIG MODEL MAY DRIVE" if drives else "dry run, the small model drives"))
+      from openpilot.system.jetlink_pnw.early import Early
+      from openpilot.system.jetlink_pnw.switch import ModeldSwitch
+      self.early, self.switch = Early(self), ModeldSwitch()
+      J.tell_refused("")   # last: only what is complete may drive
+      cloudlog.warning("jetlink switch: THE BIG MODEL MAY DRIVE")
     except Exception:
       self.early = self.switch = None
       cloudlog.exception("jetlink switch: it does not run in this drive, the small model drives")
       self.refuse("the choice between the models did not start")
 
   def refuse(self, why: str) -> None:
-    """Never raises. Tells the driver, when the big model was to drive."""
-    for tell in (lambda: J.tell_refused(why), lambda: J.tell_lost(True)):
-      try:
-        if Params().get_bool("JetlinkDrive"):
-          tell()
-      except Exception:
-        cloudlog.exception("jetlink switch: the driver cannot be told that the big model does not drive")
+    """Never raises. The mark and the settings row say it: the big model has not driven, so nothing is lost."""
+    try:
+      J.tell_refused(why)
+    except Exception:
+      cloudlog.exception("jetlink switch: the driver cannot be told that the big model does not drive")
 
   def arrived(self, timestamp_eof: int) -> None:
     """modeld has just received this frame. The shortest delay seen since the camera's own time is an on-time arrival, so a frame that
@@ -109,7 +99,7 @@ class FrameTap:
       self.early.before(model, inputs, frame_id, v_ego)
 
   def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> bool:
-    """Right before modeld publishes the frame. Never raises. With JetlinkDrive it may put the big model's values into model_v2, and nothing else ever.
+    """Right before modeld publishes the frame. Never raises. It may put the big model's values into model_v2, and nothing else ever.
     good_run: the small model's good frames in a row. True: it waited for the big model, so the messages need a new stamp."""
     if self.switch is None:
       return False
@@ -120,11 +110,10 @@ class FrameTap:
       parked = cs.gearShifter == gears.park if known and cs.gearShifter != gears.unknown else None
       if parked and not cs.standstill:
         parked = None   # not possible
-      signal = cs.leftBlinker or cs.rightBlinker or not known   # not known: as if it were on
       # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
-      signal = signal or self.early.off and parked is True
-      return self.switch.choose(model_v2, frame_id, v_ego, action, signal, good_run, self.eof_ns if self.early.done == frame_id else 0,
-                                parked)
+      blocked = not known or cs.leftBlinker and cs.rightBlinker or self.early.off and parked is True   # both: the hazard lights
+      return self.switch.choose(model_v2, frame_id, v_ego, action, known and cs.leftBlinker != cs.rightBlinker, good_run,
+                                self.eof_ns if self.early.done == frame_id else 0, parked, blocked)
     except Exception as e:
       self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
       self.switch.tell_source(frame_id, False)

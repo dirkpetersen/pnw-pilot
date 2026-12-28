@@ -4,6 +4,7 @@ It publishes customReserved15 for the log and customReserved7 for modeld's choic
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import os
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import capnp
@@ -11,14 +12,14 @@ import numpy as np
 
 from openpilot.cereal import log, messaging
 from openpilot.common.hardware import PC
-from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.selfdrive.modeld.constants import Meta, Plan
 from openpilot.system.jetlink_pnw import adapter as J
-from openpilot.system.jetlink_pnw.switch import ANSWERS, PATH_POINTS, Practice
+from openpilot.system.jetlink_pnw.switch import ANSWERS, HISTORY, PATH_POINTS
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
+PORT_POLL_S = 1.0
 RESET_GAP = 10      # frames missed in a row after which the big model's history is worth nothing: start it over
 LOG_EVERY = 4       # answers: 5 Hz
 CORE = 5            # a fast one, and no real-time process may have it: the UI must stay on core 0, upstream's is here at FIFO 53 (test_nothing_real_time...)
@@ -30,6 +31,14 @@ FRAME_TIMEOUT_MS = 1000
 # first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
 ANSWER_S = 2.0
 NO_FRAMES = "no frames, modeld is too late or gave up"
+# "The computer is too slow", for the JL mark and the settings row only. modeld has a frame ready for the link about 14 ms after the camera and waits
+# for the answer until 46: a round trip over 35 ms is too late for it. In the drives of 2026-12-26 99 % took 33 ms at most, on 2026-12-27 with
+# a busy laptop 25 % took longer than 35
+LATE_MS = 35.0
+SLOW_FRAMES = 200               # the memory: 10 s
+SLOW_ON, SLOW_OFF = 20, 10      # frames of it without an answer in time: 10 % and it is too slow, until it is 5 % again
+FILL_FRAMES = 3 * HISTORY       # so many frames (15 s) without a full history: it is lost again and again, and that is an error
+SLOW_ANSWERS = 3                # and from so many late answers: one long stop, as when the computer wakes up, is not a slow computer
 
 
 def confidence(meta: np.ndarray) -> float:
@@ -64,9 +73,16 @@ class Shadow:
     self.seen: dict = {}   # of the last frame, for the log
     self.history = self.missed = self.late = self.bad = 0
     self.path = True     # put the path into the log
-    self.choosing = False   # jlswitch2pnw: modeld chooses between the models, it needs every answer
     self.rates: list[float] = []   # customReserved7.path
+    self.path_end = float("nan")   # customReserved7.pathEnd
     self.longest = 0.0   # round trip in ms, since the last message that was logged
+    self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
+    self.lost = 0        # the sum of these
+    self.too_slow = False
+    self.filling = 0     # frames since the history was full. A gap counts for 1 s at most: a longer one is "no frames"
+    from jetlink.comma import gadget
+    from jetlink.transport.base import USB_MEDIA
+    self.usb = USB_MEDIA.get(gadget.usb_speed(), "")   # "usb3", or empty: not known
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
     """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
@@ -82,6 +98,8 @@ class Shadow:
     self.missed += gap
     if gap >= RESET_GAP or restarted:
       self.history = 0
+    if restarted:
+      self.lates.clear()
 
     desire = np.array(f.desire, np.float32)
     # the edge against the last frame that got here, so a dropped frame does not lose a lane change
@@ -103,16 +121,41 @@ class Shadow:
       out.serverMs = self.client.last_timings[2] / 1e3
       self.late += out.roundTripMs > FRAME_MS
       self.longest = max(self.longest, out.roundTripMs)
+    self.note(f.frameId, out.roundTripMs)   # not for a lost link
     if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
       self.history += 1
     else:
       out.dropReason = "not finite"
       self.history = 0
       self.bad += 1
+    self.filling = 0 if self.history >= HISTORY else self.filling + 1 + min(gap, 20)
     msg.logMonoTime = time.monotonic_ns()   # the answer is complete now
     out.history = self.history
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg
+
+  def note(self, frame_id: int, ms: float) -> None:
+    """The one rule for "too slow". Display only: switch.py has its own rules for who drives."""
+    while self.lates and self.lates[0][0] <= frame_id - SLOW_FRAMES:
+      self.lates.popleft()
+    was = self.too_slow
+    stays = was and len(self.lates) > 0   # after a restart or a pause it begins again
+    if ms > LATE_MS:
+      self.lates.append((frame_id, max(1, int(ms // FRAME_MS))))   # the frames that came while the link was busy are lost too
+    self.lost = sum(frames for _, frames in self.lates)
+    self.too_slow = self.lost > SLOW_OFF if stays else self.lost >= SLOW_ON and len(self.lates) >= SLOW_ANSWERS
+    if self.too_slow != was:
+      cloudlog.warning(f"jetlink: {self.state()}" if self.too_slow else "jetlink: the computer is fast enough again")
+
+  def state(self) -> str:
+    """The start of the heartbeat text while answers are good."""
+    if self.too_slow:
+      usb = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
+      todo = "use a USB 3 cable and port" if self.usb == "usb2" else "close other programs on it"
+      return f"{J.SLOW}{usb}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s, {todo}"
+    if self.filling > FILL_FRAMES:
+      return "the big model loses its history again and again"
+    return J.RUNS if self.history >= HISTORY else J.GETS_READY
 
   def read(self, out, raw, f) -> bool:
     """The model's answer into `out`, or False when it is not finite."""
@@ -123,6 +166,7 @@ class Shadow:
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
     self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
+    self.path_end = float(plan[-1, 0])
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
     if "action" in outputs:   # as get_action_from_model(). Else it stays NaN, and there is no start by the small model
@@ -190,29 +234,25 @@ def serve(shadow: Shadow, sock, pm) -> None:
     answer(shadow, sock, pm)
   except LinkError as e:
     lost = messaging.new_message("customReserved15", valid=True)
-    lost.customReserved15 = {**shadow.seen, "dropReason": f"link lost: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
+    lost.customReserved15 = {**shadow.seen, "dropReason": f"{J.LINK_LOST}: {e}"[:80], "missed": shadow.missed, "late": shadow.late,
                              "bad": shadow.bad, "maxRoundTripMs": shadow.longest}
     send(shadow, pm, lost)
     raise
 
 
 def send(shadow: Shadow, pm, msg) -> None:
-  """To modeld first, when it chooses."""
-  if shadow.choosing:
-    both = messaging.new_message(ANSWERS, valid=True)
-    both.logMonoTime = msg.logMonoTime   # when the answer was complete
-    both.customReserved7.answer = msg.customReserved15
-    both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
-    pm.send(ANSWERS, both)
+  """To modeld first."""
+  both = messaging.new_message(ANSWERS, valid=True)
+  both.logMonoTime = msg.logMonoTime   # when the answer was complete
+  both.customReserved7.answer = msg.customReserved15
+  both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
+  both.customReserved7.pathEnd = float("nan") if msg.customReserved15.dropReason else shadow.path_end
+  pm.send(ANSWERS, both)
   pm.send("customReserved15", msg)
 
 
 def answer(shadow: Shadow, sock, pm) -> None:
-  params = Params()   # jlswitch2pnw
-  drives, test = params.get_bool("JetlinkDrive"), params.get_bool("JetlinkSwitchTest")
-  every = shadow.choosing = drives or test
-  practice = Practice() if test and not drives else None   # never a fault on purpose while the big model drives
-  answers, said, silent = 0, None, False
+  answers, silent = 0, False
   while True:
     dat = sock.receive()
     if dat is None:
@@ -225,20 +265,37 @@ def answer(shadow: Shadow, sock, pm) -> None:
       shadow.client.ping(timeout=2.0)
       J.beat(NO_FRAMES)   # the ping can take most of BEAT_S
       continue
-    shadow.path = not every or answers % LOG_EVERY == 0
+    shadow.path = answers % LOG_EVERY == 0
     with log.Event.from_bytes(dat) as event:
       msg = shadow.run(event.customReserved16)
     silent = False
     r = msg.customReserved15
-    if every or answers % LOG_EVERY == 0 or r.dropReason != said:
-      if practice is None or practice.apply(r):
-        send(shadow, pm, msg)
-      said, shadow.longest = r.dropReason, 0.0
+    send(shadow, pm, msg)   # modeld needs every answer
+    shadow.longest = 0.0
     if answers % CORE_EVERY == 0:
       take_core()
     answers += 1
-    J.beat(f"{r.dropReason or J.RUNS}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
+    J.beat(f"{r.dropReason or shadow.state()}, {r.roundTripMs:.0f} ms; {shadow.missed} frames missed, {shadow.late} late, {shadow.bad} bad" +
            (f"; not on core {CORE}: {slow}" if slow else ""))
+
+
+def pause(progress, why: str, seconds: float) -> bool:
+  """Before the next try. True: a computer was plugged in, so do not wait for the rest. With an empty port it is no failure ("failed" is orange):
+  nobody is there, and the one that comes has not failed yet."""
+  from jetlink.comma import gadget
+  empty, plugged, slept = gadget.cc_orientation() == 0, False, 0.0   # None: not known, as if something were there
+  progress.report("connect" if empty else "failed", 0.0, why)   # the settings row, each time: open_link() writes there too
+  while slept < seconds:
+    step = min(PORT_POLL_S, seconds - slept)
+    time.sleep(step)
+    slept += step
+    was, empty = empty, gadget.cc_orientation() == 0
+    if empty and not was:
+      progress.report("connect", 0.0, why)
+    plugged = not empty and (was or plugged)
+    if plugged and slept >= RETRY_MIN_S:   # also with a bad contact not more often
+      return True
+  return False
 
 
 def run() -> None:
@@ -250,11 +307,11 @@ def run() -> None:
   from jetlink.openpilot.parts import for_this_process
   op = J.adapter()
   parts = for_this_process(op)
+  parts.progress.clear()   # from one that was killed
   link = Link(op.log, name="shadow")
   face = op.model_face()
   sock = messaging.sub_sock("customReserved16", conflate=True, timeout=FRAME_TIMEOUT_MS)
   pm = messaging.PubMaster([ANSWERS, "customReserved15"])
-  parts.progress.clear()
   delay, said, told = RETRY_MIN_S, None, False
   try:
     while True:
@@ -270,7 +327,7 @@ def run() -> None:
         if not told:
           told = True
           cloudlog.warning("jetlink: the shadow model runs")
-        J.beat("the big model is ready, no frame yet")
+        J.beat(f"{J.GETS_READY}, no frame yet")
         up = time.monotonic()
         serve(shadow, sock, pm)
       except Exception as e:
@@ -284,9 +341,14 @@ def run() -> None:
         if said != str(e):   # each reason once: this can go on for the whole drive
           said = str(e)
           cloudlog.warning(f"jetlink: no shadow model ({type(e).__name__}: {e}), trying again every {RETRY_MIN_S:.0f} to {RETRY_MAX_S:.0f} s")
-        parts.progress.report("failed", 0.0, said[:120])   # the settings row, each time: open_link() writes there too
-        time.sleep(max(delay, getattr(e, "retry_after", 0)))
-        delay = min(delay * 2, RETRY_MAX_S)
+        plugged = pause(parts.progress, said[:120], max(delay, getattr(e, "retry_after", 0)))
+        delay = RETRY_MIN_S if plugged else min(delay * 2, RETRY_MAX_S)
+  except KeyboardInterrupt:   # manager's stop
+    parts.progress.clear()   # else the JL mark goes on to say that the model loads
+    raise
+  except Exception as e:   # retry_slowly() waits a minute now
+    parts.progress.report("failed", 0.0, f"jetlink_shadowd: {e}"[:120])
+    raise
   finally:
     try:
       J.READY.unlink(missing_ok=True)   # first: the close can take seconds, and modeld would go on copying

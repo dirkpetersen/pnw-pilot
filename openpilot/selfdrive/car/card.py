@@ -255,6 +255,7 @@ class Car:
     # pscmlimlog2pnw: LOGGING ONLY -- one ces_events record per change of the PSCM's lateral-limit report (pscmlim_pnw.py).
     self._pscmlim = self._pscm_limit_logger()
     self._pscmlim_err = 0
+    self._dial_gap = PnwVehicle(self.CP).dial_gap       # tesladial2pnw: only this car's gap_setting goes into carStatePnw
     self._cspnw_err = 0   # pscmtakecontrol2pnw: carStatePnw send failures (its own counter, so neither log hides the other)
 
     # teslastalk2pnw: LOGGING ONLY -- one ces_events record per change of the Raven's EPS-refusal verdict (epsref_pnw.py).
@@ -631,13 +632,14 @@ class Car:
       msg.carStatePnw.speedClusterUnit = self.CI.CS.speed_cluster_unit   # truckdecode2pnw
       msg.carStatePnw.speedLimitSign = self.CI.CS.speed_limit_sign   # fordtsr2pnw
       msg.carStatePnw.speedLimitSignStatus = self.CI.CS.speed_limit_sign_status
+      msg.carStatePnw.gapSetting = (self.CI.CS.gap_setting or 0) if self._dial_gap else 0   # tesladial2pnw. The Lightning's gap is in FordLatStatus
       self.pm.send('carStatePnw', msg)
     except Exception:
       # never into card; selfdrived logs the dead service too (its Take Control check goes dark)
       self._cspnw_err += 1
       if self._cspnw_err == 1 or self._cspnw_err % 6000 == 0:
         cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._cspnw_err} ticks) -- PSCM-limit Take Control, " +
-                         "auto start, the FSD guard and the sign speed limit are DARK")
+                         "auto start, the FSD guard, the sign speed limit and the distance dial are DARK")
 
   def _log_pscm_limit(self, CS) -> bool:
     """pscmlimlog2pnw: one logger tick; True if it ran. An exception is logged (first, then every 6000 ticks) and never

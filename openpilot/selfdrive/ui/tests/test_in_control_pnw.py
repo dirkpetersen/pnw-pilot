@@ -69,7 +69,7 @@ def test_no_restart_switch_works_while_openpilot_steers(monkeypatch, state, stee
   params.put_bool("PandaMadsSafety", True, block=True)
   layout = T.TogglesLayout()
   layout._update_toggles()   # the panel is open before openpilot steers
-  assert {p for p, d in layout._toggle_defs.items() if d[3]} == set(RESTARTS) | set(T.JETLINK_TOGGLES), "a new one must be in this test"
+  assert {p for p, d in layout._toggle_defs.items() if d[3]} == set(RESTARTS) | {"DisableJetlink"}, "a new one must be in this test"
   sm["selfdriveState"].enabled, sm["madsState"].enabled = state.get("engaged", False), state.get("mads", False)
   for param in RESTARTS:
     assert layout._toggles[param].action_item.enabled is not steers, param

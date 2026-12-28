@@ -1,5 +1,5 @@
 """jlswitch2pnw: the choice of switch.py over a recorded shadow drive. Not a test: the data is not in git.
-  replay_switch.py extract.z [--same-frame W | --measured] [--practice] [--never-give-up]
+  replay_switch.py extract.z [--same-frame W | --measured] [--never-give-up]
 extract.z: zlib(pickle({segment: dict})) of drives/2026-12-25/truck-jetlink-first-drive; only every 4th answer is in it, so:
 - which frames were skipped between two logged answers is taken from the times (the latest ones), their NUMBER is in the log;
 - the big model's values between two logged answers are a straight line; its shouldStop is not in the log, the small model's is used;
@@ -41,7 +41,7 @@ def rebuild(frames, answers, warp_ms, measured=False):
     t, frame, rtt, history, longest = j[0], j[1], j[2], j[7], j[17]
     values = np.array([j[10], j[11]])
     if j[4]:   # dropped, or the link lost: its own time
-      made[frame + 0.5] = (t, S.Answer(frame, int(t * 1e9), j[4], history, "", 0.0, 0.0, False, 0))
+      made[frame + 0.5] = (t, S.Answer(frame, int(t * 1e9), j[4], history, 0.0, 0.0, False, 0))
       last = None
       continue
     group = [frame]
@@ -63,7 +63,7 @@ def rebuild(frames, answers, warp_ms, measured=False):
       at = eof + (sent + (longest if n == 0 else rtt) + OVERHEAD_MS) * 1e-3
       if measured:
         at = eof + float(np.interp(rng.random(), ARRIVED, ARRIVED_MS)) * 1e-3
-      made[f] = at, S.Answer(f, int(at * 1e9), "", max(0, history - (len(group) - 1 - n)), "", float(val[0]), float(val[1]), frames[f][9], int(eof * 1e9))
+      made[f] = at, S.Answer(f, int(at * 1e9), "", max(0, history - (len(group) - 1 - n)), float(val[0]), float(val[1]), frames[f][9], int(eof * 1e9))
     last = frame, values, j[5]
   return made, skipped
 
@@ -73,7 +73,6 @@ def main():
   p.add_argument("extract")
   p.add_argument("--same-frame", type=float, metavar="W", help="early hand-over, the warp ready W ms after the camera's end of frame")
   p.add_argument("--measured", action="store_true", help="early hand-over, with the arrival times of ARRIVED")
-  p.add_argument("--practice", action="store_true")
   p.add_argument("--never-give-up", action="store_true")
   args = p.parse_args()
   frames, answers, speed = load(args.extract)
@@ -84,12 +83,7 @@ def main():
   choice, newest, n = S.Choice(gives_up=not args.never_give_up), None, 0
   why, jumps, ages, late_brake, late_stop, steps, last = Counter(), [], Counter(), 0, 0, [], None
   waits, far, held, beside, falls, start = [], [], Counter(), [], [], None   # far: big against small, m/s2
-  practice, clock, real = None, [0.0], 0
-  if args.practice:
-    S.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0])})
-    S.cloudlog = type("L", (), {"warning": staticmethod(lambda line: None)})
-    clock[0] = queue[0][0]
-    practice = S.Practice()
+  real = 0
   for f, m in frames.items():
     earlier: list = []
     now, eof = m[0] + 0.0015, m[0] - m[4] * 1e-3
@@ -98,13 +92,8 @@ def main():
       waits.append(until - now)
       now = until
     while n < len(queue) and queue[n][0] <= now:
-      clock[0], a = queue[n]
+      a = queue[n][1]
       n += 1
-      if practice is not None:
-        r = type("R", (), dict(history=a.history, dropReason=a.drop, practice="", bigCurvature=a.curvature, bigAcceleration=a.acceleration))()
-        if not practice.apply(r):
-          continue
-        a = a._replace(practice=r.practice, curvature=r.bigCurvature, acceleration=r.bigAcceleration)
       if newest is not None:
         earlier.append(newest)   # the one of the frame before is known, step() leaves it out
       newest = a
@@ -128,17 +117,17 @@ def main():
       if choice.reason == S.GAVE_UP:
         falls[-1] += f"; what it was: {S.refuse(newest, f, choice.gap > 0, v) or 'a rail or too many gaps'}"
     if choice.big != was:
-      jumps.append((*np.abs(choice.jump), choice.big, choice.since_good_ms, bool(newest.practice)))
+      jumps.append((*np.abs(choice.jump), choice.big, choice.since_good_ms))
     if last is not None and v > 3:
       steps.append((abs(choice.out[0] - last[0]) * v * v, abs(small[0] - last[1]) * v * v, choice.out[1] - last[2], small[1] - last[3]))
     last = choice.out[0], small[0], choice.out[1], small[1]
-  j, st = np.array(jumps, float).reshape(-1, 7), np.array(steps)
+  j, st = np.array(jumps, float).reshape(-1, 6), np.array(steps)
   back = j[j[:, 4] == 0]
   print(f"{len(frames)} frames, {skipped} skipped in the drive, {len(made)} answers")
   print("frames:", dict(why.most_common()), "| age of the answer used:", dict(ages))
   print(f"held {sum(choice.held_by_age)} frames, by age {choice.held_by_age}; waits {len(waits)}, ms 50/99/max: " +
         f"{np.percentile(np.array(waits or [0]) * 1e3, (50, 99, 100)).round(1)}")
-  print(f"changes {len(j)}, back to small {len(back)}, practice among them {int(back[:, 6].sum())}, " +
+  print(f"changes {len(j)}, back to small {len(back)}, " +
         f"real by the counter {choice.changes}, gave up: {choice.gave_up or 'no'}; big in {sum(b for *_, b in beside) / len(beside) * 100:.1f} % of the frames")
   print("changes to the small model, the last usable big value against the small one in m/s2:", *falls, sep="\n")
   for name, col in (("lateral, m/s2", 0), ("acceleration, m/s2", 2)):

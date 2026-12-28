@@ -1,7 +1,7 @@
 """port0113: the params table keeps every key of 3devpnw, and our code uses only keys that somebody writes.
 
 clearAll() deletes the file of each key that is not in params_keys.h at the first manager start. A key of 3devpnw that is missing here
-is a setting of the driver that is lost, also for the way back. fixtures/params_keys_0111_pnw.txt is the table of 3devpnw f9568c81b:
+is a setting of the driver that is lost, also for the way back. fixtures/params_keys_0111_pnw.txt is the table of 3devpnw e9712045d:
 name, type, flags, default as it is in the C++ text ("-": none).
 """
 import re
@@ -52,7 +52,7 @@ def _uses():
 def test_every_key_of_3devpnw_is_registered_as_it_was():
   table = _table()
   rows = [line.split(" ", 3) for line in FIXTURE.read_text().splitlines()]
-  assert len(rows) == 250
+  assert len(rows) == 249
   for name, typ, flags, default in rows:
     want = CHANGED.get(name, (typ, flags))
     assert name in table, f"{name} is not registered: its value is deleted at the first start"

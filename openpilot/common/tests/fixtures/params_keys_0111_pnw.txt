@@ -143,6 +143,7 @@ DisableSetSpeedAssist BOOL PERSISTENT "0"
 DisableSmoothSpeedControl BOOL PERSISTENT "0"
 DisableFordSmootherBrakeLights BOOL PERSISTENT "0"
 DisableAutoStart BOOL PERSISTENT "0"
+KeepSafeStopDistance BOOL PERSISTENT "0"
 HideCESDebug BOOL PERSISTENT "0"
 RainMode INT PERSISTENT "0"
 CESCurves BOOL PERSISTENT "1"
@@ -171,9 +172,7 @@ BattStatus JSON CLEAR_ON_MANAGER_START -
 DisableEverDrive BOOL PERSISTENT "0"
 AllowFordLkaFallback BOOL PERSISTENT "0"
 DisableFordLaneChangeDisplay BOOL PERSISTENT "0"
-Jetlink BOOL PERSISTENT "0"
-JetlinkSwitchTest BOOL PERSISTENT "0"
-JetlinkDrive BOOL PERSISTENT "0"
+DisableJetlink BOOL PERSISTENT "0"
 JetlinkProgress JSON CLEAR_ON_MANAGER_START -
 JetlinkSpec JSON PERSISTENT -
 DisableFordConvenience BOOL PERSISTENT "0"

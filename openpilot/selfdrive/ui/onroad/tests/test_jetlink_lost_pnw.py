@@ -35,6 +35,8 @@ class Raylib:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "LOST", tmp_path / "lost")
+  Params().put_bool("DisableJetlink", False, block=True)
+  monkeypatch.setattr(ui_state, "params", Params())
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   now, lines, drawn = [1000.0], [], Raylib()
   clock = SimpleNamespace(monotonic=lambda: now[0], monotonic_ns=lambda: round(now[0] * 1e9))
@@ -65,30 +67,39 @@ def world(tmp_path, monkeypatch):
 
 def test_four_seconds_for_each_loss_and_nothing_without_one(world):
   assert world.frames(100) == 0, "no file: the toggle is off, or nothing was lost"
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert 4 * FPS - 2 <= world.frames(1000) <= 4 * FPS + 2
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert world.frames(1000) >= 4 * FPS - 2
   assert world.lines == []
 
 
-@pytest.mark.parametrize("drove, texts", [(False, {"PRACTICE: BIG MODEL LOST", "Small model drives as always"}),
-                                          (True, {"BIG MODEL LOST", "Small model drives"})])
-def test_the_words_are_true(world, drove, texts):
-  J.tell_lost(drove)
+@pytest.mark.parametrize("raw", [b"1", b""])
+def test_no_sign_when_jetlink_is_disabled_since(world, raw):
+  """Neon: a loss in Park, the switch in the settings, and back to the road."""
+  J.tell_lost()
+  assert world.frames(FPS)
+  with open(Params().get_param_path("DisableJetlink"), "wb") as f:
+    f.write(raw)
+  world.frames(FPS // 2)
+  assert world.frames(1000) == 0
+
+
+def test_the_words_are_true(world):
+  J.tell_lost()
   world.frames(20)
-  assert {t for t, _, _ in world.drawn.texts} == texts
+  assert {t for t, _, _ in world.drawn.texts} == {"BIG MODEL LOST", "Small model drives"}
 
 
 def test_an_old_loss_is_not_news(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.now[0] += L.OLD_S + 1   # the UI starts again, or the next drive
   world.sign = L.JetlinkLostRenderer()
   assert world.frames(200) == 0 and world.lines == []
 
 
 def test_the_border_flashes_slower_than_two_times_a_second_and_the_words_stay(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   on = []
   for _ in range(4 * FPS):
     before = world.drawn.borders
@@ -100,12 +111,12 @@ def test_the_border_flashes_slower_than_two_times_a_second_and_the_words_stay(wo
 
 
 def test_an_alert_goes_first_and_the_sign_comes_after_it(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.alert.alertSize = AlertSize.small
   assert world.frames(3 * FPS) == 0
   world.alert.alertSize = AlertSize.none
   assert world.frames(1000) >= 4 * FPS - 2
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.sign.covered = True   # the police
   assert world.frames(1000) == 0 and len(world.lines) == 1, "never shown: that is said in the log"
 
@@ -116,7 +127,7 @@ def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
 
   def lost():
     world.now[0] += .00005
-    J.tell_lost(drove=True)
+    J.tell_lost()
     monkeypatch.setattr(J, "lost", real)
     return real()
   monkeypatch.setattr(J, "lost", lost)
@@ -125,7 +136,7 @@ def test_a_loss_between_two_reads_of_the_clock(world, monkeypatch):
 
 def test_a_sign_that_began_late_is_shown_to_its_end(world):
   """Review finding 4: police for 14.8 s, then 0.2 s of the sign."""
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.sign.covered = True
   world.frames(round((L.OLD_S - .3) * FPS))
   world.sign.covered = False
@@ -135,7 +146,7 @@ def test_a_sign_that_began_late_is_shown_to_its_end(world):
 @pytest.mark.parametrize("away", [19, 3600])
 def test_the_rest_of_an_old_sign_does_not_come_back(world, away):
   """Review 3, finding 2: half a second of it, then the settings, an alert or the next drive."""
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert world.frames(15) >= 10
   world.sign.covered = True
   world.frames(1)
@@ -145,7 +156,7 @@ def test_the_rest_of_an_old_sign_does_not_come_back(world, away):
 
 
 def test_nothing_later_than_19_s_after_the_loss(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   start = world.now[0]
   world.frames(10)
   world.sign.covered = True
@@ -157,7 +168,7 @@ def test_nothing_later_than_19_s_after_the_loss(world):
 
 @pytest.mark.parametrize("before", [.03, .06, .11])
 def test_a_first_frame_at_the_edge_does_not_flicker(world, before):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.sign.covered = True
   world.frames(round((L.OLD_S - 1) * FPS))
   world.now[0] = world.sign._id * 1e-9 + L.OLD_S - before - 1 / FPS
@@ -167,30 +178,30 @@ def test_a_first_frame_at_the_edge_does_not_flicker(world, before):
 
 def test_a_new_loss_after_the_settings_gets_all_of_its_time(world):
   """Review 4, finding 3: 0.2 s of it went to the time away."""
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.frames(10)
   world.now[0] += 25   # nothing is drawn
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert world.frames(1000) >= 4 * FPS
 
 
 def test_a_new_loss_during_a_sign_starts_again(world):
-  J.tell_lost(drove=True)
+  J.tell_lost()
   world.frames(3 * FPS)
-  J.tell_lost(drove=True)
+  J.tell_lost()
   assert world.frames(1000) >= 4 * FPS - 2
 
 
-def test_a_file_that_cannot_be_read_is_logged_once(world):
-  J.LOST.mkdir()
+def test_a_file_that_cannot_be_read_is_logged_once(world, monkeypatch):
+  (J.LOST.parent / "f").touch()
+  monkeypatch.setattr(J, "LOST", J.LOST.parent / "f" / "lost")   # NotADirectoryError
   assert world.frames(200) == 0 and len(world.lines) == 1
 
 
 @pytest.mark.parametrize("screen", SCREENS)
-@pytest.mark.parametrize("drove", [True, False])
-def test_it_stays_under_the_speed_and_its_words_stay_inside(world, screen, drove):
+def test_it_stays_under_the_speed_and_its_words_stay_inside(world, screen):
   world.screen = screen
-  J.tell_lost(drove)
+  J.tell_lost()
   world.frames(20)
   box, color = world.drawn.boxes[-1]
   assert box.y >= screen.y + loc.UI_CONFIG.header_height and box.y + box.height <= screen.y + screen.height
@@ -218,7 +229,7 @@ def test_the_order_in_the_real_view(world, monkeypatch, st, warning, alert, show
   monkeypatch.setattr(where, "_draw_juice_banner", lambda *a: seen.append("price"))
   where._st, where._cached_layout = st, ([], 40, 50, 100, 100) if st else None
   world.alert.alertSize = alert
-  J.tell_lost(drove=True)
+  J.tell_lost()
   me = object.__new__(view.AugmentedRoadView)
   me.close = lambda: None
   for name in ("model_renderer", "_hud_renderer", "confidence_ball_renderer", "speed_limit_renderer", "everdrive_status_renderer", "ces_status_renderer",
