@@ -470,7 +470,8 @@ def test_the_car_of_a_near_stop_that_is_lost_holds_the_truck(name, then):
 @pytest.mark.parametrize("name, then", [
   ("the camera sees it leave", away(3.)), ("Ford too, the camera has lost it", [(1., GONE, 3.3)] + away(0., ford=3.3)),
   ("the camera has it back", [(1., GONE, NAN)] + away(4.2)), ("it turns off", away(3., v=.4, y=1.)),
-  ("fast, and is out of sight after one frame at 1.05 m", [(DT, lead(3., y=.21 * i), NAN) for i in range(6)])])
+  ("fast, and is out of sight at 1.5 m", [(DT, lead(3., y=.25 * i), NAN) for i in range(7)]),
+  ("in a curve", [(DT, lead(3. + 1.5 * i * DT, 1.5, y=-.6), NAN, .6) for i in range(40)])])
 def test_a_car_that_is_seen_to_leave_holds_nothing(name, then):
   q, _ = follow_it(then, behind())
   assert q.cam is None and not any(follow_it([(5., GONE, NAN)], q)[1]), name
@@ -483,16 +484,53 @@ def test_the_place_is_dead_reckoned_and_an_exception_is_a_lost_car():
   assert follow_it([(DT, lead(4.8), NAN), (1., GONE, NAN)], behind())[0].d == pytest.approx(3.1), "a glide of the camera does not move it away"
   for v in (3., math.inf, NAN):
     assert q.step(False, v, GONE, NAN, 0.) and q.accel(v) <= -.5
-  assert not q.step(False, 3.01, GONE, NAN, 0.) and q.cam is None
+
+
+BESIDE = [(DT, lead(3.5 + .15 * i, 3., y=1.2), NAN) for i in range(40)]   # the next lane drives
 
 
 @pytest.mark.parametrize("name, then", [
   ("one frame beside us", [(DT, lead(3., y=1.05), NAN)]), ("two", [(2 * DT, lead(3., y=1.05), NAN)]), ("it stands at the side", [(3., lead(3., y=1.2), NAN)]),
-  ("it moves in our lane", [(DT, lead(3., y=.05 * i), NAN) for i in range(17)]),
-  ("in a curve", [(3., lead(3., y=-1.6), NAN, 1.6)]), ("the path comes in slowly", [(DT, lead(3., y=-1.4), NAN, 1.4 - .01 * i) for i in range(140)])])
-def test_a_car_that_only_seems_to_turn_off_still_holds(name, then):
-  q, held = follow_it(then, behind())
-  assert not any(held) and all(follow_it([(5., GONE, NAN)], q)[1]), name
+  ("slowly to 0.75 m", [(DT, lead(3., y=.05 * i), NAN) for i in range(16)]), ("two noisy frames", [(DT, lead(3., y=y), NAN) for y in (.3, .6, .9, .9, .5)]),
+  ("a car beside us while it is seen", BESIDE), ("... and after it was lost", [(.4, GONE, NAN)] + BESIDE),
+  ("one at 1 m after a short hole", [(.2, GONE, NAN), (2., lead(3., y=.95), NAN)]),
+  ("something nearer", [(.4, GONE, NAN), (2., lead(1.3), NAN)]),
+  ("lost on its way to the side", [(DT, lead(3., y=.3 * i), NAN) for i in range(5)] + [(2., GONE, NAN), (DT, lead(3., y=1.1), NAN)])])
+def test_a_car_that_only_seems_to_leave_still_holds(name, then):
+  q, _ = follow_it(then, behind())
+  assert all(follow_it([(5., GONE, NAN)], q)[1]), name
+
+
+def test_a_path_that_gets_shorter_in_a_curve_is_no_car_that_turns_off():
+  """Neon: 80 m, the path beside the car goes from 0.63 to 0.06 m while the truck slows."""
+  q, held = follow_it([(DT, lead(12., y=-1.14), NAN, max(.05, .63 - .04 * i)) for i in range(60)], near=.2)
+  assert not any(held) and all(follow_it([(5., GONE, NAN)], q)[1])
+
+
+@pytest.mark.parametrize("new, ends", [(True, True), (False, False)])
+def test_an_old_lead_message_again_is_no_car_that_leaves(new, ends):
+  """The truck rolls at 3 m/s and radard hangs: the same distance again looks like a car that drives off."""
+  q = NearCar(DT)
+  for i in range(30):
+    q.step(i < 5, 3., lead(12. - .14 * i, .5 if i > 26 else .2), NAN, 0.)
+  for _ in range(10):
+    q.step(False, 3., lead(7.94, .5), NAN, 0., new)
+  assert (q.cam is None) is ends
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_above_3_mps_it_ends_also_when_the_step_throws(monkeypatch, broken):
+  p = lp.LongitudinalPlanner(lightning_cp())
+  p.near_car = behind()
+  if broken:
+    monkeypatch.setattr(p, "_path_y", lambda *a: 1 / 0)
+  msg = {'carState': NS(gasPressed=False), 'radarState': NS(leadOne=GONE), 'carStatePnw': NS(fordLeadDist=NAN),
+         'modelV2': NS(position=NS(x=[0., 9.], y=[0., 0.]))}
+
+  class Msgs(dict):
+    alive = valid = updated = dict.fromkeys(msg, True)
+  assert p._near_car_step(Msgs(msg), 3., True, False) and p._near_car_step(Msgs(msg), math.inf, True, False)
+  assert not p._near_car_step(Msgs(msg), 3.01, True, False) and p.near_car.cam is None
 
 
 def test_it_starts_only_where_the_departure_can_be_seen():
@@ -506,6 +544,22 @@ def test_the_log_has_pairs(monkeypatch):
   monkeypatch.setattr("openpilot.selfdrive.controls.lib.stopnear_pnw.cloudlog.event", lambda name, **k: logs.append(k["on"]))
   q, _ = follow_it([(1., GONE, NAN), (1., lead(3.), 3.3), (1., GONE, 3.3), *away(0., ford=3.3)], behind())
   assert logs == [True, False, True, False] and q.cam is None
+  for i in range(40):   # also when the camera loses it in the tick in which Ford sees it leave
+    logs.clear()
+    leaves = [(DT, lead(3.) if k < i else GONE, 3.3 + 1.5 * k * DT) for k in range(40)]
+    q, _ = follow_it(leaves, behind())
+    assert q.cam is None and logs in ([], [True, False]), i
+
+
+def test_a_car_in_a_curve_is_followed_beside_the_path():
+  def curve(sm, t):
+    sm['modelV2'].position.y = [1.6] * 33
+    for x in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+      x.yRel = -1.6
+    return sm
+  q = []
+  drive(secs=8., spoil=curve, look=lambda p: q.append((p.near_car.cam is not None, p.near_car.hold)))
+  assert q[-1] == (True, False) and not any(hold for _, hold in q)
 
 
 # as it rolls at 0.4 m/s or stands. Without the hold: contact at each of them, and at each of the next test

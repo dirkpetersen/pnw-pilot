@@ -402,6 +402,9 @@ def test_a_plain_charger_in_the_port_is_no_fault(world, monkeypatch, real_type, 
   J.CHARGER.write_text(real_type)
   vars(world.status).update(port="host", progress={"stage": "failed"})
   assert set(seconds(world, monkeypatch, 2)) == {look} and world.lines == []
+  world.status.present = True   # USB came up: that is no charger
+  seconds(world, monkeypatch, 1)
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"}
 
 
 def test_a_jetlink_that_does_not_load_is_orange(world, monkeypatch):

@@ -7,7 +7,6 @@ distance of the truck's gap setting. It says only when, and how many metres near
 """
 import math
 from collections import deque
-from itertools import pairwise
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
@@ -36,8 +35,8 @@ NEARER_LEAD2 = 0.3     # m: the same for the second lead, which is the same car 
 MODEL_NEAR, MODEL_SHORT = 1.0, 8.0
 MODEL_ROLL = 10.0      # m, while it runs: a truck that rolls slowly has a path of 0.5 to 2 m whatever it stops for
 # NearCar
-# The car turns off: it is this far to the side (m, a standing one was at most 0.5) and moved out by SIDE_OUT in the last 0.2 s, in no step over SIDE_STEP
-SIDE_M, SIDE_OUT, SIDE_STEP, SIDE_N = 1.0, 0.15, 0.4, 5
+SIDE_M, SIDE_N = 0.8, 3   # m, frames: the car turns off: in the last frames it is this much farther to the side of us than it was
+SIDE_STEP = 0.4        # m from one frame to the next: another car
 FORD_MORE = 3.5        # m: Ford's object of the same car says at most this much more than the camera
 HOLD_M, HOLD_A = 2.0, -0.5   # m (dRel), m/s2: the hold stops the truck here, and brakes at least this much
 CAMERA_TO_FRONT = 1.52   # m: RADAR_TO_CAMERA, the path starts at the camera
@@ -136,40 +135,44 @@ class NearCar:
       cloudlog.event("near_car_hold", on=False, why=why)
     self.hold, self.cam, self.ford = False, None, None   # nothing is kept from one stop to the next
 
-  def _left(self, v_ego, lead, ford, path_y) -> str:
+  def _left(self, v_ego, lead, ford, path_y, new) -> str:
     """Follows the car. -> how it was seen to leave. Sets hold."""
     self.d -= v_ego * self.dt
-    d, y = (lead.dRel, lead.yRel + path_y) if lead.status else (math.nan, math.nan)
-    leaves = self.cam.update(d, v_ego, self.dt, lead.vLead, y, True)
+    d, y = (lead.dRel, lead.yRel) if lead.status else (math.nan, math.nan)
+    if abs(y - self.y) > SIDE_STEP:
+      self.cam._new()
+    self.y = y if math.isfinite(y) else self.y
+    leaves = self.cam.update(d, v_ego, self.dt, lead.vLead, y + path_y, new)
     seen = self.cam.dist is not None
-    if seen and self.cam.n != self.cam_n and d - self.d <= LEAD_JUMP:   # it is back. The next car in the queue is at least 3 m farther
+    ahead = abs(y + path_y) <= LEAD_MAX_Y   # a car beside us is not ours, and ends nothing
+    # it is back. The next car in the queue is at least 3 m farther
+    if seen and ahead and self.cam.n != self.cam_n and abs(d - self.d) <= LEAD_JUMP:
       self.cam_n = self.cam.n
     seen = seen and self.cam.n == self.cam_n
     ford_leaves = self.ford.update(ford, v_ego, self.dt) and self.ford.n == self.ford_n
     if seen:
       self.d = min(d, self.d + 0.1)   # m a tick: a glide of the camera to the next car does not move it away
-      self.cam.met = self.ford.met = True   # it is the car that we stopped behind
-      self.ford_n = self.ford.n if -NEARER_CAR <= ford - d <= FORD_MORE else None
-      self.sides.append(abs(y))
+      self.side = min(self.side, abs(y))   # not from the path: that gets shorter in a curve
+      self.out = 0 if abs(y) - self.side < SIDE_M else self.out + new
+      if ahead:
+        self.cam.met = self.ford.met = True   # it is the car that we stopped behind
+        self.ford_n = self.ford.n if -NEARER_CAR <= ford - d <= FORD_MORE else None
     else:
-      self.sides.clear()
-    s = self.sides
-    side = len(s) == SIDE_N and s[-1] > SIDE_M and s[-1] - s[0] >= SIDE_OUT and all(abs(b - a) <= SIDE_STEP for a, b in pairwise(s))
+      self.out = 0
     self.hold = not seen
-    return "cam" if seen and leaves else "side" if side else "ford" if ford_leaves else ""
+    return "cam" if seen and ahead and leaves else "side" if self.out >= SIDE_N else "ford" if ford_leaves else ""
 
-  def step(self, near: bool, v_ego: float, lead, ford: float, path_y: float) -> bool:
+  def step(self, near: bool, v_ego: float, lead, ford: float, path_y: float, new: bool = True) -> bool:
     """After StopNear.step. near: the near stop is on, only that starts it, and where the camera can judge a departure. lead: status False when
-    radarState is bad. ford: m, NaN = none. path_y: as in StopNear.step, NaN = the car counts as lost."""
-    if MAX_V < v_ego < math.inf:
-      self.end("speed")
-    elif near and self.cam is None and lead.dRel <= FORD_NEAR_M:
-      self.cam, self.ford, self.d, self.sides = CamLead(), FordLead(), lead.dRel, deque(maxlen=SIDE_N)
+    radarState is bad. ford: m, NaN = none. path_y: as in StopNear.step, NaN = the car counts as lost. new: not the lead of the last tick again."""
+    if near and self.cam is None and lead.dRel <= FORD_NEAR_M:
+      self.cam, self.ford, self.d = CamLead(), FordLead(), lead.dRel
+      self.y, self.side, self.out = lead.yRel, abs(lead.yRel), 0
       self.cam_n = self.ford_n = None
     if self.cam is None:
       return False
     was = self.hold
-    left = self._left(v_ego if math.isfinite(v_ego) else 0., lead, ford, path_y)
+    left = self._left(v_ego if math.isfinite(v_ego) else 0., lead, ford, path_y, new)
     if left:
       self.hold = was
       self.end(left)

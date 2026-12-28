@@ -22,7 +22,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, NearCar, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -270,8 +270,10 @@ class LongitudinalPlanner:
       stale = not math.isfinite(v_ego) or not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
       event = None
       if not stale:
-        end_x = float(np.min(self._path_ends(sm)))   # one that is not known (NaN) = no open path
-        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
+        ends = self._path_ends(sm)
+        end_x = float(np.min(ends))   # one that is not known (NaN) = no open path
+        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead,
+                                     source=(len(ends), math.isnan(end_x)))
       ford, obstacle = math.nan, False
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
       if ford_msg:
@@ -313,13 +315,15 @@ class LongitudinalPlanner:
     """stopnear2pnw: True = the car of the near stop is lost, and nothing shows that it left: the plan may not go above a stop. After _stopnear_step."""
     if self.near_car is None:
       return False
-    if not active or sm['carState'].gasPressed:   # not in the try below: this always ends it
-      self.near_car.end("gas" if active else "off")
+    fast = STOPNEAR_MAX_V < v_ego < math.inf
+    if not active or sm['carState'].gasPressed or fast:   # not in the try below: this always ends it
+      self.near_car.end("off" if not active else "speed" if fast else "gas")
       return False
     try:
       radar_ok, ford_ok = (sm.alive[s] and sm.valid[s] for s in ('radarState', 'carStatePnw'))
       lead = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message()
-      return self.near_car.step(near, v_ego, lead, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan, self._path_y(sm, lead))
+      return self.near_car.step(near, v_ego, lead, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan, self._path_y(sm, lead),
+                                bool(sm.updated['radarState']))
     except Exception:
       if time.monotonic() - self._near_car_err_t >= 60.:
         self._near_car_err_t = time.monotonic()

@@ -525,7 +525,7 @@ def _mark_without_link(params) -> str:
   if s.port == "empty" or not s.progress:   # no computer, or it has not answered yet
     return "no link"
   if s.progress.get("stage") not in LOADS:   # it failed, or nobody knows what this is. Also when USB never came up (`present` False)
-    return "no link" if plain_charger() else "dropped"
+    return "no link" if not s.present and plain_charger() else "dropped"
   return "ready" if s.present else "no link"   # `present` holds for 5 s
 
 
