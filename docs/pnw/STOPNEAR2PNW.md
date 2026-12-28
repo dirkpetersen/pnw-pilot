@@ -15,6 +15,31 @@ status: on by default (owner 2026-12-27), never run in the truck
 Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Read once a second; not readable = no near stop, with a line in the log.
 Never run in the truck so far.
 
+**`aim_ft`.** opendbc brakes up to 0.6 m/s2 more than asked under 3 m/s, so the truck stops short of the point that the lead plan aims at. So the near stop aims 3.5 ft nearer than the setting, but never nearer than 1.35 m (`dRel`, 1.5 ft
+between the bumpers), and not at all with a setting of 6 m. The truck's braking, the brake bit and the gas are not changed, and neither are model stops (red light, stop sign).
+
+**Too near.** 0.3 m nearer than the setting, the aim goes back at 5 m/s: the braking comes in 1 s, not in one tick, and then the model has it. When the car is more than 0.3 m nearer from one tick to the next, the model has it at once. There is no new near stop until the car ahead moves off. During a near stop the lead plan starts from the truck's
+speed when that is higher than its own. A lost car: the hold brakes at least as hard as the plan did just before.
+
+Simulation, ft between the bumpers with the camera offset of 0.9 m, from 6, 31 and 50 mph. Gap 1 and 2 with the real `CarController`. Never run in the truck:
+
+| Gap setting | 1 | 2 |
+|---|---|---|
+| Flat, normal creep braking | 5.0 to 5.6 | about 7.2 |
+| The same, the camera reads 0.3 m too far | 4.0 to 4.1 | 5.9 to 6.1 |
+| The same, the camera reads 0.6 m too far | 2.9 to 3.2 | 4.9 to 5.1 |
+
+A truck without the extra braking (the worst case. The recordings show the extra braking, but not for a wish between -0.3 and 0.2 m/s2), the smallest value:
+
+| Gap setting | 1 | 2 |
+|---|---|---|
+| Flat | 2.4 | 4.4 |
+| 4 % up | 2.2 | |
+| 4 % down that the truck does not take off | 0.8 | 2.7 |
+| The camera reads 0.3 m too far | 1.4 | 3.4 |
+| The camera reads 0.6 m too far | **0.4** | 2.4 |
+| The car rolls back 2 ft in the last metre, 4 % up | **0.4** | 2.5 |
+
 **The distance is only as good as the camera offset.** `dRel` counts from a point 1.52 m in front of the camera, and the code takes the front bumper 0.9 m (`camera_offset`) before that point: 2.42 m from the camera to
 the bumper. At gap 1 the car is then 3.94 m from the camera at rest = 1.52 m (5 ft) between the bumpers. If the real camera to bumper distance is 2.4 m: 1.54 m (5.1 ft); if it is 1.9 m: 2.04 m (6.7 ft). Not measured.
 
@@ -39,7 +64,7 @@ nearer or nearer than the target.
 ## Set it while driving: `/data/pnw/stopnear.json`
 
 Any of these keys, read once a second, no restart. No file or no key = the value here. A file that cannot be read, or a bad value (not a number, outside the bounds) = the last good
-value, and one error line in the log. After a restart there is no last good value: then the value here. Not in the settings menu. All values together never aim nearer than 2.2 m (`dRel`), and `model_roll` is at least `model_short`.
+value, and one error line in the log. With an unknown name in the file, a missing key gets the safer one of its last good value and the value here (a larger distance, a smaller `aim_ft`), and the log names what stays. After a restart there is no last good value: then the value here. Not in the settings menu. The gap and the camera offset together never give less than 2.2 m or more than 6 m (`dRel`), before `aim_ft`, and `model_roll` is at least `model_short`.
 
 | Key | Built in | Bounds | |
 |---|---|---|---|
@@ -47,6 +72,7 @@ value, and one error line in the log. After a restart there is no last good valu
 | `camera_offset` | 0.9 | 0.5 to 2 | m, **an estimate**: measure camera to front bumper with a tape, minus 1.52. Too small = the truck stops too near |
 | `lead_max_d` | 15 | 5 to 25 | m, the farthest car |
 | `model_short`, `model_roll` | 8, 10 | 3 to 15 | m from the end of the model's path to the car, at the start and while it runs. More = more near stops, and more stops over a line |
+| `aim_ft` | 3.5 | 0 to 4 | ft, the near stop aims this much nearer than the setting. The truck stops too near = make it smaller, too far = larger |
 | `start_accel` | 1.0 | 0.6 to 1.2 | m/s2, the start behind a leaving car and of auto start: the ceiling at 0 m/s, and the least of an auto start. 0.6 = the start of before. Above 0.6 it rises by at most 2 m/s3, from the moment that Ford lets the truck go |
 | `model_hard`, `model_fall` | -2, 0.6 | -3.5 to -0.5, 0.2 to 2 | m/s2, when the model gets the brake back |
 
@@ -73,7 +99,7 @@ stands, the lead plan (MPC) stops the truck, nearer than its 6 m:
 
 **So expect about 12 ft and more at setting 1, not 9 ft.** The target is the lead plan's own stop distance, nothing is added for the drag. "Extra drag" is the creep term of opendbc
 (up to 0.6 m/s2 more braking under 3 m/s). The recordings show that the truck has it, but not for a wish between -0.3 and 0.2 m/s2. An earlier version aimed 1.1 m nearer to make up for
-it: 3.6 m with the drag, but 2.9 m without. Do that again only with numbers from the road.
+it: 3.6 m with the drag, but 2.9 m without. Since 2026-12-28 `aim_ft` does it again, with a live value.
 
 The toggle is read once a second, also while driving. Not readable, missing or damaged = no near stop, with a line in the log
 and `why` = `toggleUnreadable`. Toggle ON (`why` = `toggle`) = the same plan as before number for number, and nothing is counted.
