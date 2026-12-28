@@ -1,11 +1,11 @@
 ---
-updated: 2026-12-27
-status: on by default (owner 2026-12-27), never run in the truck
+updated: 2026-12-28
+status: on by default (owner 2026-12-27), first stops in the truck 2026-12-28, one steady braking since then (not driven yet)
 ---
 
 # stopnear2pnw: stop near behind a standing car, by the truck's gap button
 
-**What it does.** Lightning with openpilot longitudinal, Experimental only, on by default. Behind a car that surely stands, the lead plan (MPC) stops the truck, and not the driving model:
+**What it does.** Lightning with openpilot longitudinal, Experimental only, on by default. Behind a car that surely stands, one steady braking stops the truck (`StopNear.accel`), and not the driving model:
 
 | Gap setting | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
@@ -13,37 +13,38 @@ status: on by default (owner 2026-12-27), never run in the truck
 | Target, `dRel` | 2.4 m | 3.0 m | 3.6 m | 4.3 m |
 
 Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Read once a second; not readable = no near stop, with a line in the log.
-Never run in the truck so far.
 
-**`aim_ft`.** opendbc brakes up to 0.6 m/s2 more than asked under 3 m/s, so the truck stops short of the point that the lead plan aims at. So the near stop aims 3.5 ft nearer than the setting, but never nearer than 1.35 m (`dRel`, 1.5 ft
-between the bumpers), and not at all with a setting of 6 m. The truck's braking, the brake bit and the gas are not changed, and neither are model stops (red light, stop sign).
+**One steady braking (since 2026-12-28).** From 4.5 m/s on: the braking that ends at the setting, `v^2 / (2 * distance to go)`, and never less than a floor that rises from 0.1 m/s2 at 3 m/s to `end_decel` (0.75) under 1 m/s.
+If there is more room than that floor needs, the truck hardly brakes until the room fits. The wish changes by at most 1.5 m/s3 up and 5 m/s3 down.
 
-**Too near.** 0.3 m nearer than the setting, the aim goes back at 5 m/s: the braking comes in 1 s, not in one tick, and then the model has it. When the car is more than 0.3 m nearer from one tick to the next, the model has it at once. There is no new near stop until the car ahead moves off. During a near stop the lead plan starts from the truck's
-speed when that is higher than its own. A lost car: the hold brakes at least as hard as the plan did just before.
+**Why (first stops in the truck, 2026-12-28 11:11 and 11:12 PT).** The lead plan (MPC) did the last metres until then, and the truck crawled for 6 to 9 s at 0.5 to 1.1 m/s and braked and rolled in turn:
 
-Simulation, ft between the bumpers with the camera offset of 0.9 m, from 6, 31 and 50 mph. Gap 1 and 2 with the real `CarController`. Never run in the truck:
+1. The MPC took over at 3 m/s with a braking of 1.0 m/s2. Its cost on jerk releases that over about 1 s, so the truck was down to 1 m/s with 6 m to go.
+2. Then it spread the way that was left over its 10 s: a wish of -0.05 to -0.13 for 6 s. ("source cruise" in the log is only the label of the nearest obstacle at 0 s; the cruise speed does nothing here.)
+3. LongControl made a command of about +0.1 of that. opendbc's `apply_creep_compensation` adds 0.6 m/s2 of braking at a command of 0 and none at 0.2, so there each 0.1 of command is 0.4 of brake: brake and creep in turn.
 
-| Gap setting | 1 | 2 |
+So the new braking stays above opendbc's extra braking in the last metres, and it counts with that braking and with the P and I part of LongControl (a test compares the numbers with the real ones). opendbc is not changed.
+
+**Too near.** 0.3 m nearer than the setting: the needed braking rises at once. When the car is more than 0.3 m nearer from one tick to the next, or after about 1 s, the model has it. There is no new near stop until the car ahead moves off.
+A lost car: the hold brakes at least as hard as the plan did just before.
+
+Simulation with the real `CarController`, camera noise as recorded, 4.5 to 0 m/s behind a standing car:
+
+| | Before | Now |
 |---|---|---|
-| Flat, normal creep braking | 5.0 to 5.6 | about 7.2 |
-| The same, the camera reads 0.3 m too far | 4.0 to 4.1 | 5.9 to 6.1 |
-| The same, the camera reads 0.6 m too far | 2.9 to 3.2 | 4.9 to 5.1 |
-
-A truck without the extra braking (the worst case. The recordings show the extra braking, but not for a wish between -0.3 and 0.2 m/s2), the smallest value:
-
-| Gap setting | 1 | 2 |
-|---|---|---|
-| Flat | 2.4 | 4.4 |
-| 4 % up | 2.2 | |
-| 4 % down that the truck does not take off | 0.8 | 2.7 |
-| The camera reads 0.3 m too far | 1.4 | 3.4 |
-| The camera reads 0.6 m too far | **0.4** | 2.4 |
-| The car rolls back 2 ft in the last metre, 4 % up | **0.4** | 2.5 |
+| From 3 m/s to rest (gap 1 to 4; 6, 31, 50 mph) | 8.6 to 9.7 s | 4.4 to 5.2 s |
+| Time under 1.2 m/s | 6.5 to 8.0 s | 1.5 to 1.7 s |
+| Braking on the way | 0.0 to 1.2 m/s2, up to 2 changes to gas | 0.4 to 1.0 m/s2, no change |
+| At rest, gap 1 / 2 / 3 / 4 (before, one of gap 4 stopped at once at 22 ft) | 5.3 to 6.9 / 7.2 to 8.7 / 8.9 to 10.8 / 11.3 to 22 ft | 5.0 / 7.0 / 9.0 / 11.0 ft |
+| Gap 1, camera noise | 3.2 to 4.0 ft | 5.0 to 5.1 ft |
+| Gap 1, the camera reads 0.3 / 0.6 m too far (before: without noise) | 4.0 / 2.9 ft | 4.0 / 3.0 ft |
+| Gap 1, 4 % up, 4 % down, truck brakes 0.2 m/s2 more or less | | 5.0 ft |
+| Gap 1, a truck without the extra braking | 2.4 ft | 4.6 ft |
 
 **The distance is only as good as the camera offset.** `dRel` counts from a point 1.52 m in front of the camera, and the code takes the front bumper 0.9 m (`camera_offset`) before that point: 2.42 m from the camera to
 the bumper. At gap 1 the car is then 3.94 m from the camera at rest = 1.52 m (5 ft) between the bumpers. If the real camera to bumper distance is 2.4 m: 1.54 m (5.1 ft); if it is 1.9 m: 2.04 m (6.7 ft). Not measured.
 
-**When.** From 3.0 down to 0.3 m/s, for 0.5 s: a standing camera lead at most 15 m ahead, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
+**When.** From 4.5 down to 0.3 m/s, for 0.5 s: a standing camera lead at most 20 m ahead, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
 model's path ends 1 to 8 m before the car (10 m while it runs; with the big model driving, both paths); openpilot fully on, no pedal, no blinker, wheel under 45 deg. It ends at once when one of these is not true. **The
 model gets the brake back for the whole stop** when it wants more than -2.0 m/s2 or its wish falls by 0.6 in 1 s, and with a pedestrian or unknown object from Ford, or a collision warning.
 
@@ -70,9 +71,10 @@ value, and one error line in the log. With an unknown name in the file, a missin
 |---|---|---|---|
 | `gap1_ft` .. `gap4_ft` | 5, 7, 9, 11 | 4 to 20 | ft between the bumpers |
 | `camera_offset` | 0.9 | 0.5 to 2 | m, **an estimate**: measure camera to front bumper with a tape, minus 1.52. Too small = the truck stops too near |
-| `lead_max_d` | 15 | 5 to 25 | m, the farthest car |
+| `lead_max_d` | 20 | 5 to 25 | m, the farthest car |
 | `model_short`, `model_roll` | 8, 10 | 3 to 15 | m from the end of the model's path to the car, at the start and while it runs. More = more near stops, and more stops over a line |
-| `aim_ft` | 3.5 | 0 to 4 | ft, the near stop aims this much nearer than the setting. The truck stops too near = make it smaller, too far = larger |
+| `aim_ft` | 0 | 0 to 4 | ft, aims this much nearer than the setting (never under 1.35 m `dRel`). The truck stops too far = larger. Too near = make `gapN_ft` larger |
+| `end_decel` | 0.75 | 0.6 to 1.5 | m/s2, the braking of the last 1 m/s. Larger = quicker there and a harder end |
 | `start_accel` | 1.0 | 0.6 to 1.2 | m/s2, the start behind a leaving car and of auto start: the ceiling at 0 m/s, and the least of an auto start. 0.6 = the start of before. Above 0.6 it rises by at most 2 m/s3, from the moment that Ford lets the truck go |
 | `model_hard`, `model_fall` | -2, 0.6 | -3.5 to -0.5, 0.2 to 2 | m/s2, when the model gets the brake back |
 

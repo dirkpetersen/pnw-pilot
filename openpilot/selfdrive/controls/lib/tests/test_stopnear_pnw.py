@@ -24,7 +24,7 @@ def lead(d=8., v=0., y=0., p=1., present=True):
   return NS(present=present, dRel=d, vLead=v, yRel=y, modelProb=p)
 
 
-NEARER = {1: 4.64, 2: 4.03, 3: 3.42, 4: 2.81}   # m, with aim_ft
+NEARER = {1: 3.58, 2: 2.97, 3: 2.36, 4: 1.75}   # m
 GOOD = dict(active=True, gap=1, v_ego=1.5, lead=lead(), lead2=lead(0., present=False), ford=8.8, danger=False, path_y=0., ends=[3.], a_model=-0.9)
 
 
@@ -41,7 +41,7 @@ def on(**k):
 # ---------------------------------------------------------------- when
 
 BAD = [
-  ("noLead", dict(lead=lead(present=False))), ("notSure", dict(lead=lead(p=.89))), ("notSure", dict(lead=lead(15.1), ford=16., ends=[10.])),
+  ("noLead", dict(lead=lead(present=False))), ("notSure", dict(lead=lead(p=.89))), ("notSure", dict(lead=lead(20.1), ford=21., ends=[15.])),
   ("notSure", dict(lead=lead(-1.), ford=1.)), ("leadMoves", dict(lead=lead(v=.51))), ("leadMoves", dict(lead=lead(v=-.31))),
   ("side", dict(lead=lead(y=.75))), ("side", dict(lead=lead(y=-.75))), ("side", dict(path_y=.75)), ("side", dict(lead=lead(y=.5), path_y=.5)),
   ("nearerCar", dict(ford=7.2)), ("nearerCar", dict(lead2=lead(7.6))), ("leadMoves", dict(lead2=lead(v=-.31))),
@@ -51,7 +51,7 @@ BAD = [
   ("path", dict(ends=[.9])), ("path", dict(ends=[8.6])), ("path", dict(ends=[3., .9])), ("path", dict(ends=[3., 8.6])),
   *(("notFinite", k) for x in (math.nan, math.inf) for k in (
     dict(ends=[x]), dict(ends=[3., x]), dict(path_y=x), dict(a_model=x), dict(lead=lead(x)), dict(lead=lead(v=x)), dict(lead=lead(y=x)), dict(lead2=lead(x)))),
-  ("off", dict(active=False)), ("speed", dict(v_ego=3.01)), ("speed", dict(v_ego=.29)), ("speed", dict(v_ego=math.nan)),
+  ("off", dict(active=False)), ("speed", dict(v_ego=4.51)), ("speed", dict(v_ego=.29)), ("speed", dict(v_ego=math.nan)),
   ("setting", dict(gap=5)), ("setting", dict(gap=None)), ("setting", dict(gap=True)), ("setting", dict(gap=1.)),
   ("danger", dict(danger=True)), ("modelBrakes", dict(a_model=-2.01))]
 
@@ -121,6 +121,8 @@ def test_the_hold_brakes_as_the_plan_before_and_never_with_a_bad_value(a, want):
 
 
 def test_the_aim_is_never_nearer_than_1_35_m(tuning):
+  assert [tuning.t.aim_m(g) for g in (1, 2, 3, 4)] == pytest.approx([2.42, 3.03, 3.64, 4.25], abs=.01), "the setting"
+  tuning(b'{"aim_ft": 3.5}')
   assert [tuning.t.aim_m(g) for g in (1, 2, 3, 4)] == pytest.approx([1.36, 1.97, 2.58, 3.19], abs=.01)
   tuning(b'{"aim_ft": 4, "gap1_ft": 4}')
   assert tuning.t.aim_m(1) == 1.35 and tuning.t.aim_m(2) == pytest.approx(1.81, abs=.01)
@@ -130,10 +132,13 @@ def test_the_aim_is_never_nearer_than_1_35_m(tuning):
 
 def test_a_wrong_name_gives_a_missing_key_the_safer_value(tuning):
   """the safer one of the last good and the built-in value"""
-  aggressive = b'{"aim_ft": 4, "gap1_ft": 4, "camera_offset": 0.7, "lead_max_d": 20, "model_short": 9, "model_hard": -3, "model_fall": 1, "start_accel": 1.2}'
-  assert len(tuning(aggressive)[1]) == 8 and tuning(b'{"_comment": 1}')[1] == {}
-  careful = {"aim_ft": 1., "gap1_ft": 6., "camera_offset": 1.1, "lead_max_d": 10., "model_short": 7., "model_hard": -1.5, "model_fall": .5, "start_accel": .8}
-  assert tuning(json.dumps(careful).encode())[1] == careful and tuning(b'{"_comment": 1}')[1] == careful
+  aggressive = b'{"aim_ft": 4, "gap1_ft": 4, "camera_offset": 0.7, "lead_max_d": 24, "model_short": 9, "model_hard": -3, "model_fall": 1, ' + \
+    b'"start_accel": 1.2, "end_decel": 1.2}'
+  assert len(tuning(aggressive)[1]) == 9 and tuning(b'{"_comment": 1}')[1] == {}
+  careful = {"aim_ft": 0., "gap1_ft": 6., "camera_offset": 1.1, "lead_max_d": 10., "model_short": 7., "model_hard": -1.5, "model_fall": .5,
+             "start_accel": .8, "end_decel": .7}
+  changed = {k: x for k, x in careful.items() if k != "aim_ft"}   # 0 is built in
+  assert tuning(json.dumps(careful).encode())[1] == changed and tuning(b'{"_comment": 1}')[1] == changed
 
 
 @pytest.mark.parametrize("early", [dict(active=False), dict(gap=5), dict(v_ego=.2), dict(v_ego=math.nan), dict(ends=[math.nan])])
@@ -153,7 +158,9 @@ def test_the_model_has_the_brake_until_the_truck_drives_again(why, k):
     assert not step(s, a_model=-.5, active=t % 30 > 5, v_ego=0. if t > 90 else 1.5)
   step(s)
   assert s.why == why
-  step(s, v_ego=3.1)
+  step(s, v_ego=4.4)
+  assert s.why == why, "the stop goes on"
+  step(s, v_ego=4.6)
   assert [step(s) for _ in range(30)][-1]
 
 
@@ -271,22 +278,67 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
 
 @pytest.mark.parametrize("creep", [True, False])   # without: the truck brakes only as hard as the plan wants
 def test_the_stop_is_nearer_but_never_nearer_than_the_setting(creep):
-  # without: the worst case of aim_ft, 2.4 ft between the bumpers at gap 1
-  for gap, least in ((1, 2.4), (2, 3.), (3, 3.6), (4, 4.3)) if creep else ((1, 1.6), (2, 2.2), (3, 2.9), (4, 3.6)):
+  for gap, want in (1, 2.42), (2, 3.03), (3, 3.64), (4, 4.25):
     for k in (dict(v0=13.9, d0=116., secs=30), dict(secs=14.), dict(secs=14., big=True), dict(d0=11., secs=12.)):
       new, old = (drive(gap=gap, creep=creep, old=old, **k) for old in (False, True))
-      assert new[-1, 2] == 0. and least <= new[:, 1].min() == new[-1, 1] < old[-1, 1] - .1 and not new[:, 5].any(), (gap, k)
+      assert new[-1, 2] == 0. and new[:, 1].min() == new[-1, 1] < old[-1, 1] - .1 and not new[:, 5].any(), (gap, k)
+      assert new[-1, 1] == pytest.approx(want, abs=.06 if creep else .2), (gap, k)
   o = drive(13.9, 116., secs=30, creep=creep)
-  assert o[-1, 1] == pytest.approx(2.52 if creep else 1.63, abs=.1)
-  assert np.abs(np.diff(o[:, 3])[(o[:-1, 2] > .45) & (o[:-1, 2] < 3)]).max() < .1
+  roll = o[(o[:, 0] > 11.5) & (o[:, 2] > .3)]
+  assert np.abs(np.diff(roll[:, 3])).max() < .12
+  if creep:   # one steady braking: no crawl at 1 m/s (it was 7 s under 1.2 m/s, with plans of -0.1), and quick
+    assert -.85 < roll[:, 4].min() and roll[:, 4].max() < -.4 and roll[:, 3].max() < -.25
+    slow = o[(o[:, 2] > 0.) & (o[:, 2] < 3.)]
+    assert len(slow) * DT < 5.5 and (slow[:, 2] < 1.2).sum() * DT < 2.
 
 
-def test_an_unknown_setting_chill_and_everything_above_3_mps_are_today_s():
+def test_the_braking_of_opendbc_and_of_the_speed_control_are_the_ones_that_accel_counts_with():
+  for v in np.linspace(0., 5., 26):
+    creep = np.interp(v, sn.CREEP_V, sn.CREEP_A)
+    for u in (-1., -.01, .05, .1, .15, .2, .5):
+      assert apply_creep_compensation(u, v) == pytest.approx(u - creep * np.interp(u, [0., sn.CREEP_OFF], [1., 0.])), (v, u)
+  pid = LongControl(lightning_cp()).pid
+  for pid.speed in (0., 1., 4.):
+    assert (pid.k_p, pid.k_i) == pytest.approx((sn.KP, sn.KI))
+
+
+def test_a_step_of_the_camera_comes_in_slowly_and_nothing_is_kept_for_the_next_stop():
+  s = on()
+  for i in range(21):
+    s.accel(1.5, lead(8. - 1.5 * DT * i - (.4 if i == 20 else 0.)), 1, -.5)
+  assert -.1 < s.room - (8. - 1.5 - 2.424) < -.02 and s.creep_i > .03
+  step(s, active=False)
+  assert math.isnan(s.room) and s.creep_i == 0.
+
+
+def test_the_lead_plan_goes_on_from_the_motion_of_the_truck_when_it_takes_over():
+  seen = []
+  o = drive(13.9, 116., secs=24., look=lambda q: seen.append((q.stopnear.on, q.v_desired_filter.x, q.a_desired, q.output_a_target)))
+  for (is_on, v, a, plan), v_ego in zip(seen[1:], o[:-1, 2], strict=True):
+    assert not is_on or (v == pytest.approx(v_ego) and a == pytest.approx(plan))
+
+
+@pytest.mark.parametrize("k", [dict(err=lambda t: .3), dict(grade=.39), dict(big=True), dict(gap=2)])
+def test_no_second_start_and_no_swing_on_the_way(k):
+  """vLead and dRel as noisy as on 2026-12-28"""
+  rng, n = np.random.default_rng(0), [0., 0.]
+
+  def noise(sm, t):
+    n[0], n[1] = n[0] + (rng.normal(0, .3) - n[0]) * .1, n[1] + (rng.normal(0, .5) - n[1]) * .1
+    for x in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+      x.vLead, x.dRel = .15 + n[0], max(0., x.dRel + n[1])
+    return sm
+  o = drive(13.9, 116., secs=24., spoil=noise, **k)
+  roll = o[(o[:, 7] > 0) & (o[:, 2] < 3.8)]
+  assert len(roll) > 90 and np.diff(roll[:, 2]).max() <= 0. and -1.1 < roll[:, 4].min() and roll[:, 4].max() < -.3 and o[-1, 2] == 0.
+
+
+def test_an_unknown_setting_chill_and_everything_above_4_5_mps_are_today_s():
   for k in (dict(gap=None), dict(exp=False)):
     new, old = drive(**k), drive(old=True, **k)
     assert np.array_equal(new, old), k
   new, old = drive(13.9, 116., secs=20), drive(13.9, 116., secs=20, old=True)
-  fast = old[:, 2] > 3.1
+  fast = old[:, 2] > 4.6
   assert fast.sum() > 100 and np.array_equal(new[fast], old[fast]) and not np.array_equal(new, old)
 
 
@@ -453,21 +505,21 @@ def test_without_a_lead_nothing_changes():
 
 
 @pytest.mark.parametrize("k, least", [
-  (dict(err=lambda t: 2.), 5.), (dict(seen=lambda t: t < 3), 5.5), (dict(seen=lambda t: not 3 < t < 3.05), 5.5),
-  (dict(spoil=lambda sm, t: Sm(sm, "valid", "modelV2") if 3 < t < 3.06 else sm), 5.5),
-  (dict(spoil=lambda sm, t: change('carState', 'gasPressed', 3 < t < 3.3)(sm, t)), 3.),
-  (dict(v_lead=lambda t: -.5 if 3 < t < 4 else 0.), 5.)])
+  (dict(err=lambda t: 2.), 5.), (dict(seen=lambda t: t < 1.5), 5.5), (dict(seen=lambda t: not 1.5 < t < 1.55), 2.4),
+  (dict(spoil=lambda sm, t: Sm(sm, "valid", "modelV2") if 1.5 < t < 1.56 else sm), 2.4),
+  (dict(spoil=lambda sm, t: change('carState', 'gasPressed', 1.5 < t < 1.8)(sm, t)), 2.4),
+  (dict(v_lead=lambda t: -.5 if 1.5 < t < 2.5 else 0.), 3.)])
 def test_what_ends_it_gives_the_stop_of_the_model_at_once(k, least):
   o = drive(**k)
   assert o[-1, 2] == 0. and o[:, 1].min() > least and not o[:, 5].any()
-  assert not o[o[:, 0] > 3.2, 7][:7].any()   # after the bad message at 3.0 it may be on again 0.5 s later
+  assert not o[o[:, 0] > 1.7, 7][:7].any()   # after the bad message at 1.5 it may be on again 0.5 s later
 
 
-@pytest.mark.parametrize("t, k", [(2.5, {}), (17., dict(v0=13.9, d0=116., secs=24))])   # it brakes at 1.3 m/s, it rolls at 0.8 m/s
+@pytest.mark.parametrize("t, k", [(2.5, {}), (16.1, dict(v0=13.9, d0=116., secs=24))])   # at 2.1 and 1.3 m/s
 def test_a_person_steps_in_between(t, k):
   o = drive(person=t, **k)
   before, after = o[o[:, 0] < t][-1], o[o[:, 0] > t]
-  assert before[7] and before[2] > .6 and before[1] - o[-1, 1] < before[2]**2 / 4 + .3
+  assert before[7] and before[2] > .6 and before[1] - o[-1, 1] < before[2]**2 / 4 + .5
   # the model's own braking of -3, not the slow ramp of LongControl's stopping state
   assert after[after[:, 2] > .5][:, 6].all() and after[:, 4].min() < -2.5 and o[-1, 2] == 0.
 
@@ -739,32 +791,32 @@ def test_a_close_car_lost_with_a_free_road_ahead_is_not_hit(gap, lost):
   assert o[-1, 2] == 0. and o[:, 1].min() > 1.6 and (o[o[:, 0] > lost + 4., 2] == 0.).all()
 
 
-@pytest.mark.parametrize("lost, v", [(14.8, 1.5), (15.85, 1.3), (16.65, 1.1), (17.65, .8), (19., .5)])   # 7.4 to 2.7 m ahead, no drag
+@pytest.mark.parametrize("lost, v", [(13.6, 2.6), (14.3, 2.3), (15.3, 1.8), (16.3, 1.2), (17., .5)])   # 8.5 to 2.4 m ahead, no drag
 def test_a_close_car_lost_while_the_truck_rolls_is_not_hit(lost, v):
   o = drive(13.9, 116., secs=lost + 8., creep=False, seen=lambda t: t < lost, blind=True, auto=True, ford=math.nan)
   assert o[o[:, 0] < lost][-1, 2] > v and o[-1, 2] == 0.
-  assert o[:, 1].min() > (1.8 if lost == 19. else 2.4)   # with aim_ft it still rolls at 2.4 m with 0.7 m/s
+  assert o[:, 1].min() > 2.
 
 
 def test_a_truck_that_is_faster_than_the_plan_brakes_harder():
   """from 2.9 m/s on 4 % down that it does not take off, without creep braking: with the plan's own speed it touched the car (0.9 m)"""
   o = drive(secs=16., creep=False, grade=.39)
-  assert o[-1, 2] == 0. and o[:, 1].min() > 1.1
+  assert o[-1, 2] == 0. and o[:, 1].min() > 2.2
 
 
-@pytest.mark.parametrize("aim", ["1.5", "3.5"])
+@pytest.mark.parametrize("aim", ["0", "1.5"])
 @pytest.mark.parametrize("grade", [0., .39])   # 4 % down that the truck does not take off
 def test_a_car_lost_in_the_last_metres_is_no_nearer_than_a_seen_one(tmp_path, monkeypatch, aim, grade):
   (tmp_path / "f").write_text(f'{{"aim_ft": {aim}}}')
   monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "f"))
   k = dict(v0=13.9, d0=116., creep=False, ford=math.nan, grade=grade)
   seen = drive(secs=30., **k)
-  for d in (2.2, 2.5, 3.):
+  for d in (2.4, 2.6, 3.):
     i = int(np.argmax(seen[:, 1] < d))
     lost, holds = seen[i, 0], []
     o = drive(secs=lost + 6., seen=lambda t, lost=lost: t < lost, blind=True, auto=True, look=lambda q, holds=holds: holds.append(q.near_car.hold), **k)
     first = int(np.argmax(holds))
-    assert seen[i, 2] > .15 and first >= i and holds[-1] and o[-1, 2] == 0. and o[:, 1].min() > seen[-1, 1] - .02, d
+    assert seen[i, 2] > .15 and first >= i and holds[-1] and o[-1, 2] == 0. and o[:, 1].min() > seen[-1, 1] - .05, d
     assert o[first:][o[first:, 2] > .05][:, 3].max(initial=-9.) <= min(o[first - 1, 3], -.5) + 1e-6, "not less braking than just before"
 
 
@@ -855,7 +907,7 @@ def whole_drive(parts, **k):
 
 NO_CAR = lambda t: GONE  # noqa: E731
 # it brakes to a standing car and rolls near
-ROLL = [(8., lambda t: lead(40. - 4. * t), 4., 8.), (3., lambda t: lead(8. - 1.5 * t), 1.5, 3.)]
+ROLL = [(8., lambda t: lead(40. - 4. * t), 4.6, 8.), (3., lambda t: lead(8. - 1.5 * t), 1.5, 3.)]
 BUSY = [   # leads come, go and switch at speed and at a low speed, one stop behind a car that leaves
   (3., lambda t: lead(20., 9.), 10., 60.), (3., NO_CAR, 10., 60.), (2., lambda t: lead(20., 9.), 10., 60.), (3., lambda t: lead(28., 5.), 10., 60.),
   (.05, lambda t: lead(4., .2, .6, .52), 2.8, 60.), (2., NO_CAR, 2.8, 60.),   # a ghost for one frame
@@ -998,7 +1050,7 @@ def test_each_stop_is_written_down():
 
 def test_a_second_stop_has_its_own_entry():
   s = StopNear(DT)
-  for v in (1., 0., 1., 4., 1., 0.):   # the third is a roll that ends without a stop
+  for v in (1., 0., 1., 5., 1., 0.):   # the third is a roll that ends without a stop
     for _ in range(30):
       step(s, v_ego=v)
   assert s.stop["n"] == 2 and s.stop["onS"] + sum(s.stop["why"].values()) == pytest.approx(1.5, abs=.15)

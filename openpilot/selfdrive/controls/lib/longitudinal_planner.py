@@ -24,7 +24,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear, Tuning  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.tesladial_pnw import DialGap  # tesladial2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
@@ -325,7 +325,7 @@ class LongitudinalPlanner:
     """stopnear2pnw: True = the car of the near stop is lost, and nothing shows that it left: the plan may not go above a stop. After _stopnear_step."""
     if self.near_car is None:
       return False
-    fast = STOPNEAR_MAX_V < v_ego < math.inf
+    fast = DRIVES_V < v_ego < math.inf
     if not active or sm['carState'].gasPressed or fast:   # not in the try below: this always ends it
       self.near_car.end("off" if not active else "speed" if fast else "gas")
       return False
@@ -347,7 +347,8 @@ class LongitudinalPlanner:
     return float(np.interp(lead.dRel + CAMERA_TO_FRONT, path.x, path.y)) if len(path.x) else math.nan
 
   def _stopnear_step(self, sm, v_ego, active) -> bool:
-    """stopnear2pnw: True = only the MPC plans, self.stopnear.nearer m nearer. An exception is logged and means False for the rest of the drive."""
+    """stopnear2pnw: True = self.stopnear.a is the plan, and the MPC sees the car self.stopnear.nearer m farther.
+    An exception is logged and means False for the rest of the drive."""
     if self.stopnear is None or self.stopnear.why == "error":
       return False
     if not self._stop_closer_on():
@@ -373,8 +374,11 @@ class LongitudinalPlanner:
         cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
       ford, obstacle = (sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle) if ford_msg else (None, False)
       danger = bool(obstacle or CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
-      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger,
+      near = self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger,
                                 self._path_y(sm, radar.leadOne), self._path_ends(sm), model.action.desiredAcceleration)
+      if near:
+        self.stopnear.a = self.stopnear.accel(v_ego, radar.leadOne, self.truck_gap.last, float(self.output_a_target))
+      return near
     except Exception:
       cloudlog.exception("stopnear2pnw: step FAILED, no near stop until the next drive")
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
@@ -698,6 +702,10 @@ class LongitudinalPlanner:
     a_e2e = a_e2e_curve + lift if lift > 0. else a_e2e_curve
     output_a_target, plan_stop, e2e_binds = combine_stop_plan(experimental and not near, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    if near:   # not the lead plan's: that spreads the last metres over its 10 s, and the truck crawls (2026-12-28)
+      output_a_target = self.stopnear.a
+      plan_stop = v_ego < self.veh.long_tuning.v_ego_stopping
+      self.v_desired_filter.x, self.a_desired = float(v_ego), output_a_target   # as with follow below
     # followgap2pnw: the Lightning only
     capped = v_cruise < v_cruise_set - 0.1
     follow = self._follow_step(sm, v_ego_raw, v_cruise, capped, long_active and experimental and mode_known and not (near or hold or force_slow_decel),
