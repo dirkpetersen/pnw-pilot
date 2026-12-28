@@ -175,6 +175,13 @@ DESCRIPTIONS = {
     "Turn this ON if you do not want that: the truck then keeps the longer distance as before. It changes within about a second, also " +
     "while driving. F-150 Lightning with Alpha Long only."
   ),
+  # followgap2pnw: runs by default, read by plannerd; this is the opt-OUT toggle.
+  "DisableSteadyFollowing": tr_noop(
+    "By default, in Experimental mode above 40 mph, the truck follows a moving car at the distance of the truck's gap setting. It speeds up and " +
+    "slows down gently, mostly with the motor alone, and gives a car that cuts in room slowly. When a car ahead needs real braking, or the driving model " +
+    "brakes, the truck brakes as before. The truck follows nearer than before: watch the road and keep your foot ready at the brake. Turn this ON " +
+    "to go back to the old way of following. It changes within about a second, also while driving. F-150 Lightning with Alpha Long only."
+  ),
   # jltoggle2pnw: opt-OUT, all of Jetlink. The live status line is appended in TogglesLayout._jetlink_text().
   "DisableJetlink": tr_noop(
     "By default a big driving model on a computer at the comma's USB-C port steers and brakes when it is ready, within narrow limits around the " +
@@ -374,6 +381,7 @@ CAR_GATED = {
   "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableAutoStart": (lambda v: v.auto_start, tr_noop("F-150 Lightning with Alpha Long only")),
   "KeepSafeStopDistance": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
+  "DisableSteadyFollowing": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -741,6 +749,13 @@ class TogglesLayout(Widget):
       "KeepSafeStopDistance": (
         lambda: tr("Keep Very Safe Distance Behind Cars"),
         DESCRIPTIONS["KeepSafeStopDistance"],
+        "speed_limit.png",
+        False,
+      ),
+      # followgap2pnw: opt-OUT (default OFF = steady following); greyed without the capability. No restart: read at ~1 Hz.
+      "DisableSteadyFollowing": (
+        lambda: tr("Disable Steady Following"),
+        DESCRIPTIONS["DisableSteadyFollowing"],
         "speed_limit.png",
         False,
       ),
@@ -1241,7 +1256,7 @@ class TogglesLayout(Widget):
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
-                  "DisableAutoStart", "KeepSafeStopDistance"):
+                  "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

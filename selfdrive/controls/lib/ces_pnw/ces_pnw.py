@@ -2828,7 +2828,7 @@ BRAKE_LAMP_TELE_KEYS = ("blOn", "blBit", "blCap", "blT", "blWhy")
 STOPGO_TELE_KEYS = ("eng", "lAct", "e2eStop", "mpcA", "mpcStop", "stopHand", "stopHandWhy", "ssa",
                     "auto",   # autostart2pnw: which path started, why it ended, Ford's object distance
                     # fordgap2pnw: the truck's gap setting (1 to 4), whether it is valid now, and the T_FOLLOW in force (s)
-                    "gapSet", "gapOk", "gapT", "stopNear")
+                    "gapSet", "gapOk", "gapT", "stopNear", "follow")
 SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise", "lastSet",
                 "ovr", "eng", "polLatch", "polSupp", "polKey", "polAhead", "polTgt", "epLim", "noRst", "zoneTgt", "zoneN", "zoneLast",
                 "icbmHold", "inst",
