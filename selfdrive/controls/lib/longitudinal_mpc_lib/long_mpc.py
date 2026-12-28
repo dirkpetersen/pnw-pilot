@@ -76,7 +76,7 @@ SAME_CAR_V = (0.15, 2.5)   # |vRel diff| < max(0.15 * max(vLead, |vRel|), 2.5 m/
 MODEL_A_TAU = 0.3          # s
 # lead2pnw: a lead swap restarts that filter: a new radarTrackId, or (vision leads, id -1) a step in one tick in dRel,
 # yRel (> SAME_CAR_Y) or vRel. vRel, not vLead: on a vision lead vLead is radard's Kalman output, which lags a swap.
-LEAD_SWAP_D = 8.0          # m, as PnwVehicle._TIGHT_LEAD_JUMP_M
+LEAD_SWAP_D = 8.0          # m
 LEAD_SWAP_V = 8.0          # m/s, as radard VisionLeadFilter._SWAP_JUMP_MS
 
 def get_jerk_factor(personality=log.LongitudinalPersonality.standard):

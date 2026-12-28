@@ -68,7 +68,7 @@ fingerprint (ignition cycle).
 | `nudgeless` | True | True | True | nudgeless lane change supported (BSM-gated) |
 | `lightning_curve_slow` | False | True | True | extra curve-speed penalty (weak EPS) |
 | `gentle_launch` | False | True | (True but moot — op-long-path code) | soft standstill-launch accel ramp |
-| `tight_aggressive_follow` | False | **False (reverted 07-16)** | False | 1.0 s Aggressive T_FOLLOW — disabled on data, plumbing kept |
+| `truck_gap` | False | **True** | False | the truck's own gap setting is the following distance ([FORDGAP2PNW](FORDGAP2PNW.md)). `tight_aggressive_follow` was removed 2026-12-28 |
 | `four_signal_lat` (opendbc) | False | True | True | BP 4-signal lateral (lateral is independent of Alpha Long) |
 | `pc_blend` / `ht_reset` (opendbc) | False | True | True | Ford lateral refinements (embedded in the 4-signal path) |
 

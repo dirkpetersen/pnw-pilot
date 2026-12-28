@@ -806,7 +806,7 @@ def test_no_near_stop_behind_the_next_car_while_ours_is_lost():
 
 def test_from_steady_following_at_60_mph_to_the_hold_behind_that_car(monkeypatch):
   """followgap2pnw and this in one planner: it follows a car, stops near behind it, and the camera loses it."""
-  monkeypatch.setattr(lp.FollowGap, "toggle_on", lambda self, params: True)
+  monkeypatch.setattr(lp.FollowGap, "read", lambda self, params: setattr(self, "enabled", True))
   seen = []
   o = drive(26.8, 45., secs=60., v_lead=lambda t: max(0., 26.8 - 1.5 * max(t - 10., 0.)), seen=lambda t: t < 48., blind=True, auto=True, ford=math.nan,
             look=lambda q: seen.append((q.follow.on, q.stopnear.on, q.near_car.hold, q.autostart.path, q.output_should_stop, q.a_desired == q.follow.a)))
