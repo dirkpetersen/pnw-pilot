@@ -26,6 +26,7 @@ from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  #
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
+from openpilot.selfdrive.controls.lib.tesladial_pnw import DialGap  # tesladial2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -157,6 +158,7 @@ class LongitudinalPlanner:
 
     self.truck_gap = TruckGap(time.monotonic())   # fordgap2pnw: the truck's own gap setting (1 to 4)
     self._truck_gap_tick = 0
+    self.dial = DialGap() if self.veh.dial_gap else None   # tesladial2pnw: None on every other car
     self._truck_gap_enabled = False          # enabled at the last tick
     self._truck_gap_park_t = -math.inf       # last read in Park
     self._truck_gap_fault: str | None = None  # how this loss was logged: "info" (Park) or "error"
@@ -394,6 +396,16 @@ class LongitudinalPlanner:
       self.follow.fail()
       return None
 
+  def _dial_step(self, sm, baseline, active) -> float | None:
+    """tesladial2pnw: the T of the Tesla's distance dial, None = the personality's. An exception is logged and means None for the rest of the drive."""
+    try:
+      pos = sm['carStatePnw'].gapSetting if sm.alive['carStatePnw'] and sm.valid['carStatePnw'] else 0
+      return self.dial.step(pos, baseline, self.dt, active)
+    except Exception:
+      cloudlog.exception("tesladial2pnw: step FAILED, the personality sets the time gap until the next drive")
+      self.dial = None
+      return None
+
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
     """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
     STOPGO_TELE_KEYS there, or it evaporates)."""
@@ -410,7 +422,8 @@ class LongitudinalPlanner:
         "mpcA": round(float(mpc_a), 3), "mpcStop": bool(mpc_stop), "stopHand": bool(self.stopgo.active and not log_only),
         "stopHandWhy": ("log only: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
         "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
-        "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
+        "ssa": self.ssa.status(), "gapSet": self.truck_gap.last if self.dial is None else self.dial.last,
+        "gapOk": self.truck_gap_ok if self.dial is None else self.dial.ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
         "stopNear": None if self.stopnear is None else self.stopnear.status() | {"hold": self.near_car.hold},
         "follow": None if self.follow is None else self.follow.status()})
@@ -603,9 +616,11 @@ class LongitudinalPlanner:
       active=enabled and not just_set,
       gaps=self.follow.gaps if self.follow is not None else None,
     )
+    if self.dial is not None:
+      t_follow_override = self._dial_step(sm, get_T_FOLLOW(personality), enabled and not just_set)
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
-    # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
+    # reaction ended 2 m closer behind a hard-braking lead than today. The same for positions 1 and 2 of the Tesla's dial.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
     experimental, mode_known = self._experimental(sm)
     near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))

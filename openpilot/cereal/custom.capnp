@@ -236,6 +236,7 @@ struct CarStatePnw @0xb057204d7deadf3f {
   speedClusterUnit @5 :SpeedUnit;            # truckdecode2pnw, was carState.cruiseState.speedClusterUnit @7
   speedLimitSign @6 :Float32;                # fordtsr2pnw, the number on the sign, not converted. 0 unless speedLimitSignStatus is valid
   speedLimitSignStatus @7 :SpeedLimitSignStatus;
+  gapSetting @8 :UInt8;   # tesladial2pnw: 1 to 7, the distance dial of the Tesla's stalk. 0: no valid value, or another car (the Lightning's is in FordLatStatus)
 
   enum TeslaAutopilot {
     unavailable @0;    # this car does not decode it

@@ -180,13 +180,14 @@ class _StepCar(_StubCar):
   """card's REAL step() with the CAN/publish plumbing stubbed out, to pin the pscmlim call site."""
   step = Car.step
 
-  def __init__(self, pscmlim):
+  def __init__(self, pscmlim, dial_gap=False):
     super().__init__(SimpleNamespace(passive=True), None)
     self.sm = _Seen(carControl=structs.CarControl(), onroadEvents=[])
     self._cs = structs.CarState()
     self._accdrop = None
     self._epsref = None   # teslastalk2pnw: card.step now also ticks the Raven-only EPS-refusal logger
     self._pscmlim = pscmlim
+    self._dial_gap = dial_gap
     self.calls: list = []
     self.sent: list = []
     self.CI = SimpleNamespace(CS=SimpleNamespace(lead_object_dist=float("nan"), lead_obstacle=False, tesla_autopilot="taccOnly",
@@ -214,6 +215,12 @@ def test_card_step_ticks_the_logger_with_this_ticks_carstate_and_skips_it_when_a
   cs = msg.carStatePnw
   assert name == "carStatePnw" and car._cspnw_err == 0 and not cs.pscmLatCtlLimSeen
   assert (str(cs.teslaAutopilot), str(cs.speedClusterUnit), cs.speedLimitSign, str(cs.speedLimitSignStatus)) == ("taccOnly", "mph", 35., "valid")
+  assert cs.gapSetting == 0                                 # tesladial2pnw: no dial on this car
+  for pos, want in ((5, 5), (None, 0)):
+    car = _StepCar(None, dial_gap=True)
+    car.CI.CS.gap_setting = pos
+    car.step()
+    assert car.sent[0][1].carStatePnw.gapSetting == want and car._cspnw_err == 0
 
 
 def test_the_carstatepnw_defaults_never_allow_the_fsd_guard_to_pass():

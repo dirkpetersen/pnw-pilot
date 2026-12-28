@@ -96,7 +96,7 @@ When the driver saw the "unknown" text even for a moment, `Gap n of 4` also come
 there is no text.
 
 **Log.** `ces_events` has `gapSet` (last valid setting, 1 to 4), `gapOk` (false = unknown, null = none seen yet) and `gapT` (T in force, seconds; also on the
-Tesla, there `gapSet` is null). opendbc logs an invalid raw value with its number and a stale frame, at most one line per 10 s;
+Tesla, there `gapSet` is the position of the dial, TESLADIAL2PNW.md). opendbc logs an invalid raw value with its number and a stale frame, at most one line per 10 s;
 "valid again" comes after 10 s without a fault.
 
 ## How others do it (code read 2026-12-25, after a fetch)
