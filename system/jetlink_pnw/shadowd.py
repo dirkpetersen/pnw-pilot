@@ -74,6 +74,7 @@ class Shadow:
     self.history = self.missed = self.late = self.bad = 0
     self.path = True     # put the path into the log
     self.rates: list[float] = []   # customReserved7.path
+    self.path_end = float("nan")   # customReserved7.pathEnd
     self.longest = 0.0   # round trip in ms, since the last message that was logged
     self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
     self.lost = 0        # the sum of these
@@ -165,6 +166,7 @@ class Shadow:
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
     self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
+    self.path_end = float(plan[-1, 0])
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
     if "action" in outputs:   # as get_action_from_model(). Else it stays NaN, and there is no start by the small model
@@ -244,6 +246,7 @@ def send(shadow: Shadow, pm, msg) -> None:
   both.logMonoTime = msg.logMonoTime   # when the answer was complete
   both.customReserved7.answer = msg.customReserved15
   both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
+  both.customReserved7.pathEnd = float("nan") if msg.customReserved15.dropReason else shadow.path_end
   pm.send(ANSWERS, both)
   pm.send("customReserved15", msg)
 

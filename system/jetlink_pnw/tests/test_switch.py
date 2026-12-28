@@ -1211,13 +1211,13 @@ def eof_of(frame_id):
   return EOFS.setdefault(frame_id, S.time.monotonic_ns() - 10_000_000)
 
 
-def big_answer(frame_id, history=500, path=None, eof_ns=None, **kw):
+def big_answer(frame_id, history=500, path=None, eof_ns=None, path_end=math.nan, **kw):
   msg = messaging.new_message(S.ANSWERS, valid=True)
   msg.logMonoTime = S.time.monotonic_ns()
   kw["timestampEof"] = eof_of(frame_id) if eof_ns is None else eof_ns
   kw = {"bigAcceleration": .2} | kw
   msg.customReserved7.answer = {"frameId": frame_id, "history": history, "bigCurvature": .001, "bigAccelerationRaw": kw["bigAcceleration"], **kw}
-  msg.customReserved7.path = [0.] * S.PATH_POINTS if path is None else path
+  msg.customReserved7.path, msg.customReserved7.pathEnd = [0.] * S.PATH_POINTS if path is None else path, path_end
   return msg
 
 
@@ -1506,9 +1506,10 @@ def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path):
     a = both.customReserved7.answer
     assert str(a) == str(logged_one.customReserved15) and both.logMonoTime == logged_one.logMonoTime
     if a.dropReason:
-      assert len(both.customReserved7.path) == 0
+      assert len(both.customReserved7.path) == 0 and np.isnan(both.customReserved7.pathEnd)
       continue
     assert list(both.customReserved7.path) == pytest.approx([BIG] * S.PATH_POINTS) and np.isfinite(a.bigCurvature)
+    assert np.isfinite(both.customReserved7.pathEnd)
   assert sum(m.customReserved15.dropReason != "" for s, m in sent if s == "customReserved15") == 1
 
 
@@ -1522,6 +1523,7 @@ def test_the_path_is_the_turn_rate_of_the_first_points(monkeypatch):
   outputs = real({k: raw_output(0.)[np.newaxis, v] for k, v in SLICES.items()}) | {"plan": plan}
   fill_model_msg(m, outputs, ACTION, PublishState(), 0, 0, 0, 0., 0, 0., True)
   assert shadow.rates == pytest.approx(S.near_rate(m.modelV2)), "as modeld's own code fills orientationRate.z"
+  assert shadow.path_end == pytest.approx(m.modelV2.position.x[-1]) and shadow.path_end > 0
 
 
 def test_one_point_that_is_not_finite_is_no_answer(monkeypatch):
@@ -2425,14 +2427,14 @@ def test_a_bad_frame_says_at_once_that_the_big_model_does_not_drive(monkeypatch)
   assert [(s.frameId, s.big) for _, s in said[60:]] == [(61, False)]
 
 
-def test_the_confidence_comes_also_while_the_small_model_drives(monkeypatch):
-  """Set Speed Assist needs it when it misses the message of the take over."""
+def test_the_confidence_and_the_path_end_come_also_while_the_small_model_drives(monkeypatch):
+  """Set Speed Assist needs the first when it misses the message of the take over. The second is for stopnear2pnw."""
   said = sources(monkeypatch)
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   one(t, 1)
-  answer(pm, 2, bigConfidence=.25)
+  answer(pm, 2, bigConfidence=.25, path_end=7.5)
   one(t, 2)
-  assert [(s.big, s.confidence) for _, s in said] == [(False, pytest.approx(math.nan, nan_ok=True)), (False, .25)]
+  assert [(s.big, s.confidence, s.pathEnd) for _, s in said] == [(False, *[pytest.approx(math.nan, nan_ok=True)] * 2), (False, .25, 7.5)]
 
 
 @pytest.mark.parametrize("where", ["receive", "step", "not finite", "write", "tell"])
@@ -3720,11 +3722,12 @@ def test_jetlink_shadowd_sends_each_answer(monkeypatch, tmp_path):
 
 
 def test_who_reads_the_source():
-  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought."""
+  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought.
+  The planner reads pathEnd (stopnear2pnw), only of the same frame: not known or not the same frame = no near stop."""
   found = subprocess.run(["git", "grep", "-lE", r"customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR, capture_output=True, text=True, check=True)
   assert {f for f in found.stdout.split() if "/tests/" not in f} == {
     "cereal/services.py", "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
-    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py"}
+    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py", "selfdrive/controls/lib/longitudinal_planner.py"}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():

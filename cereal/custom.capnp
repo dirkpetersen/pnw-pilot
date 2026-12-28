@@ -34,12 +34,14 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
   frameId @0 :UInt32;               # modelV2.frameId of that frame
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
   confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
+  pathEnd @3 :Float32 = nan;        # stopnear2pnw: m, the end of the big model's path (T_IDXS[-1]) in that answer. NaN: no answer
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
 struct CustomReserved7 @0xb86e6369214c01c8 {
   answer @0 :CustomReserved15;
   path @1 :List(Float32);           # the big model's orientationRate.z at the first switch.PATH_POINTS of T_IDXS. Empty with a dropReason
+  pathEnd @2 :Float32 = nan;        # stopnear2pnw: m, the end of its path. NaN with a dropReason
 }
 
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a

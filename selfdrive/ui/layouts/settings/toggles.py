@@ -167,6 +167,13 @@ DESCRIPTIONS = {
     "It can be wrong: watch the road and be ready to brake. The brake or the gas pedal ends the start at once. Turn this ON to " +
     "disable it. It changes within about a second, also while driving. F-150 Lightning with Alpha Long only."
   ),
+  # stopnear2pnw: opt-IN, read by plannerd.
+  "StopCloser": tr_noop(
+    "Turn this ON to stop nearer behind a car that stands. The gap setting of the truck sets the distance: 1 is about 9 ft, often a few feet " +
+    "more, 2 is farther, 3 and 4 change nothing. It works only in Experimental mode, and not at each stop. The truck rolls the last feet " +
+    "slowly. It can roll over a stop line, or toward a person, when a car stands right behind the line or the person: watch the road and keep " +
+    "your foot ready at the brake. It changes within about a second, also while driving. F-150 Lightning with Alpha Long only."
+  ),
   # jltoggle2pnw: opt-OUT, all of Jetlink. The live status line is appended in TogglesLayout._jetlink_text().
   "DisableJetlink": tr_noop(
     "By default a big driving model on a computer at the comma's USB-C port steers and brakes when it is ready, within narrow limits around the " +
@@ -365,6 +372,7 @@ CAR_GATED = {
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableAutoStart": (lambda v: v.auto_start, tr_noop("F-150 Lightning with Alpha Long only")),
+  "StopCloser": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -725,6 +733,13 @@ class TogglesLayout(Widget):
       "DisableAutoStart": (
         lambda: tr("Disable Auto Start"),
         DESCRIPTIONS["DisableAutoStart"],
+        "speed_limit.png",
+        False,
+      ),
+      # stopnear2pnw: opt-IN (default OFF = stops as before); greyed without the capability. No restart: read at ~1 Hz.
+      "StopCloser": (
+        lambda: tr("Stop Closer Behind Cars"),
+        DESCRIPTIONS["StopCloser"],
         "speed_limit.png",
         False,
       ),
@@ -1225,7 +1240,7 @@ class TogglesLayout(Widget):
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
-                  "DisableAutoStart"):
+                  "DisableAutoStart", "StopCloser"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

@@ -1,0 +1,409 @@
+"""stopnear2pnw: the last metres behind a standing car. The numbers are written out here on purpose, not taken from the module."""
+import collections
+import math
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from cereal import custom, messaging
+from opendbc.car.ford.carcontroller import apply_creep_compensation
+from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
+from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
+from openpilot.selfdrive.controls.lib.stopnear_pnw import StopNear
+from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
+from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import DT, Mem, lightning_cp
+from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
+
+
+def lead(d=8., v=0., y=0., p=1., status=True):
+  return NS(status=status, dRel=d, vLead=v, yRel=y, modelProb=p)
+
+
+NEARER = {1: 2.4, 2: 1.0}   # m
+GOOD = dict(active=True, gap=1, v_ego=1.5, lead=lead(), lead2=lead(0., status=False), ford=8.8, danger=False, path_y=0., ends=[3.], a_model=-0.9)
+
+
+def step(s, **k):
+  return s.step(**(GOOD | k))
+
+
+def on(**k):
+  s = StopNear(DT)
+  assert [step(s, **k) for _ in range(20)] == [False] * 9 + [True] * 11
+  return s
+
+
+# ---------------------------------------------------------------- when
+
+BAD = [
+  ("noLead", dict(lead=lead(status=False))), ("notSure", dict(lead=lead(p=.89))), ("notSure", dict(lead=lead(12.1), ford=13., ends=[7.])),
+  ("notSure", dict(lead=lead(-1.), ford=1.)), ("leadMoves", dict(lead=lead(v=.51))), ("leadMoves", dict(lead=lead(v=-.31))),
+  ("side", dict(lead=lead(y=.75))), ("side", dict(lead=lead(y=-.75))), ("side", dict(path_y=.75)), ("side", dict(lead=lead(y=.5), path_y=.5)),
+  ("nearerCar", dict(ford=6.9)), ("nearerCar", dict(lead2=lead(6.9))), ("near", dict(lead=lead(3.2), ford=4., ends=[.1])),
+  ("noFord", dict(ford=math.nan)), ("noFord", dict(ford=math.inf)), ("noFordMsg", dict(ford=None)), ("fordFar", dict(ford=11.1)),
+  ("path", dict(ends=[2.5])), ("path", dict(ends=[8.6])), ("path", dict(ends=[3., 2.5])), ("path", dict(ends=[3., 8.6])),
+  *(("notFinite", k) for x in (math.nan, math.inf) for k in (
+    dict(ends=[x]), dict(ends=[3., x]), dict(path_y=x), dict(a_model=x), dict(lead=lead(x)), dict(lead=lead(v=x)), dict(lead=lead(y=x)), dict(lead2=lead(x)))),
+  ("off", dict(active=False)), ("speed", dict(v_ego=3.01)), ("speed", dict(v_ego=.29)), ("speed", dict(v_ego=math.nan)),
+  ("setting", dict(gap=3)), ("setting", dict(gap=None)), ("setting", dict(gap=True)), ("setting", dict(gap=1.)),
+  ("danger", dict(danger=True)), ("modelBrakes", dict(a_model=-1.26))]
+
+
+@pytest.mark.parametrize("why, k", BAD)
+def test_all_of_this_must_be_true(why, k):
+  s = StopNear(DT)
+  assert not any(step(s, **k) for _ in range(40)) and s.why == why and s.nearer == 0. and s.sure_s == 0.   # nothing is charged
+  if k not in (dict(ends=[2.5]), dict(ends=[3., 2.5])):
+    s = on()
+    s.d = k.get("lead", s).dRel if why == "near" else s.d   # else it is a jump
+    assert not step(s, **k) and s.why == why, "at once"
+
+
+def test_the_recorded_wish_is_not_too_hard():
+  assert step(on(a_model=-1.2), a_model=-1.24)
+
+
+def test_while_it_runs_the_path_may_be_shorter_but_not_stay_at_a_line():
+  s = on()
+  assert step(s, ends=[.1]) and step(s, lead=lead(9.), ford=9.8, ends=[1.1])
+  assert not step(s, lead=lead(9.), ford=9.8, ends=[.9])
+
+
+def test_another_car_must_be_seen_for_half_a_second():
+  s = on()
+  k = dict(lead=lead(6.4), ford=7.2, ends=[1.])
+  assert [(step(s, **k), s.why) for _ in range(11)] == [(False, "notSure")] + [(False, "wait")] * 9 + [(True, "")]
+
+
+def test_the_distance_comes_with_5_mps_and_goes_at_once():
+  s, n = on(), []
+  for i in range(100):
+    step(s, gap=1 if i < 40 else 2)
+    n.append(s.nearer)
+  assert n[39] == pytest.approx(NEARER[1]) and n[-1] == pytest.approx(NEARER[2]) and np.abs(np.diff(n)).max() <= .25 + 1e-9
+  for k in (dict(active=False), dict(gap=4), dict(lead=lead(4.)), dict(v_ego=.2), dict(ends=[math.nan]), dict(ford=None)):
+    s = on()
+    assert s.nearer > 1. and not step(s, **k) and s.nearer == 0. and not s.held
+
+
+@pytest.mark.parametrize("early", [dict(active=False), dict(gap=4), dict(v_ego=.2), dict(v_ego=math.nan), dict(ends=[math.nan])])
+@pytest.mark.parametrize("why, k", [("danger", dict(danger=True)), ("modelBrakes", dict(a_model=-3.))])
+def test_a_danger_in_the_tick_of_a_bad_message_counts_too(early, why, k):
+  s = on()
+  assert not step(s, **(early | k)) and s.held == why
+  step(s, v_ego=math.inf)
+  assert not any(step(s) for _ in range(40)) and s.why == why
+
+
+@pytest.mark.parametrize("why, k", [("modelBrakes", dict(a_model=-1.26)), ("modelFalls", dict(a_model=-.96)), ("danger", dict(danger=True))])
+def test_the_model_has_the_brake_until_the_truck_drives_again(why, k):
+  s = on(a_model=-.5)
+  assert s.nearer > 2. and not step(s, **k) and s.nearer == 0.
+  for t in range(120):   # one bad message, a gas tap or a standstill does not give it back
+    assert not step(s, a_model=-.5, active=t % 30 > 5, v_ego=0. if t > 90 else 1.5)
+  step(s)
+  assert s.why == why
+  step(s, v_ego=3.1)
+  assert [step(s) for _ in range(30)][-1]
+
+
+def test_a_slow_fall_counts_the_recorded_ones_and_old_ones_do_not():
+  for fall, why in ((.55, "modelFalls"), (.36, "")):
+    s = on(a_model=-.6)
+    for i in range(20):
+      step(s, a_model=-.6 - fall * (i + 1) / 20)
+    assert s.why == why
+  s = on(a_model=-.3)
+  for _ in range(21):
+    step(s, v_ego=0.)
+  step(s, a_model=-.9)
+  assert s.why == "wait"
+  s = on(a_model=-.5)
+  step(s, active=False)
+  step(s, a_model=-1.)
+  assert s.why == "modelFalls", "one bad message does not blind it"
+
+
+# ---------------------------------------------------------------- the MPC
+
+def solve(nearer, v=1., d=9.):
+  radar = messaging.new_message("radarState").radarState
+  radar.leadOne = {"status": True, "dRel": d, "modelProb": 1.}
+  m = LongitudinalMpc()
+  for _ in range(5):
+    m.set_weights(True)
+    m.set_cur_state(v, 0.)
+    m.update(radar, 10., **({} if nearer is None else {"nearer": nearer}))
+  return m
+
+
+def test_the_mpc_without_it_is_the_one_of_before_and_with_it_sees_the_car_farther():
+  assert np.array_equal(solve(None).x_sol, solve(0.).x_sol)
+  a, b = solve(3.5, d=9.), solve(None, d=12.5)
+  assert np.array_equal(a.params, b.params) and np.array_equal(a.x_sol, b.x_sol)
+
+
+def test_the_crash_count_sees_the_real_car():
+  assert solve(3.5, v=3., d=3.).crash_cnt == solve(None, v=3., d=3.).crash_cnt == 5   # 0 with a car 3.5 m farther
+
+
+# ---------------------------------------------------------------- closed loop: real planner and LongControl, creep braking, 0.15 s delay and 0.2 s lag
+
+def follow(v, d, vl):
+  return float(np.clip(.25 * (d + vl * vl / 5 - 7.5 - 1.3 * v - v * v / 5) + .5 * (vl - v), -3.5, 1.))
+
+
+def wish(v, d, vl, big):
+  """The driving model: it wants to stand 7.5 m behind the car, near it with the braking that the recordings show."""
+  if vl > .5:
+    return follow(v, d, vl)
+  near = (1.2 if big else .95) * np.interp(d, [4, 8, 12], [1., .9, .5]) * np.interp(v, [0, 1], [.2, 1.])
+  return -float(min(3.5, np.interp(v, [2.5, 4], [near, v * v / (2 * max(d - 7.5, .5))])))
+
+
+def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead=lambda t: 0., err=lambda t: 0., seen=lambda t: True, person=99.,
+          spoil=None, ford=.8, line=0., big_end=None, toggle=True, creep=True):
+  """-> t, distance, speed, planned accel, real accel, FCW, LongControl is in pid, the rule is on. big: the big model drives, big_end: m, its path."""
+  cp = lightning_cp()
+  pl = Plant(lead_relevancy=True, speed=v0, distance_lead=d0, e2e=exp, radar_track=True)
+  q, lc = lp.LongitudinalPlanner(cp, init_v=v0), LongControl(cp)
+  q._stopgo_mem = Mem(gap=gap)
+  q._stop_closer_on = lambda: toggle
+  if old:
+    q.stopnear = None
+  c, sent, out = NS(v=v0, a=0., d=d0, t=0., m=wish(v0, d0, 0., big)), collections.deque([0.] * 15, maxlen=16), []
+  prob = FirstOrderFilter(1., .2, DT)   # as radard
+
+  class Hook:
+    output_a_target, output_should_stop, fcw = 0., False, False
+
+    def update(self, sm):
+      p = prob.update(.99 if seen(c.t) else 0.)
+      for x in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+        x.status, x.modelProb, x.dRel = p > .5, float(p), float(max(0., c.d + err(c.t)))
+      w = -3. if c.t > person else wish(c.v, c.d + err(c.t) - (line and line - 7.5), v_lead(c.t), big) if seen(c.t) else -min(c.v, 1.)
+      c.m += (w - c.m) * .2
+      sm['modelV2'].action.desiredAcceleration, sm['modelV2'].action.shouldStop = float(c.m), bool(c.v < .5 and c.m < .1)
+      # the end of the path as recorded: 5 m at 2.5 m/s, 2.5 at 1.5, 1.5 at 1
+      end = float(40. if c.m > -.05 else c.v**2 / (2 * max(-c.m, .3)) + .8 * c.v)
+      sm['modelV2'].position.x, sm['modelV2'].position.y = np.linspace(0., end, 33).tolist(), [0.] * 33
+      if big:
+        sm['customReserved6'] = custom.CustomReserved6.new_message(big=True, pathEnd=end if big_end is None else big_end)
+      sm['carState'].aEgo, sm['selfdriveState'].enabled, sm['selfdriveState'].state = float(c.a), True, 'enabled'
+      sm['carStatePnw'] = custom.CarStatePnw.new_message(fordLeadDist=float(c.d + ford))
+      q.update(spoil(sm, c.t) if spoil else sm)
+      self.fcw = q.fcw
+  pl.planner = Hook()
+  for _ in range(round(secs / DT)):
+    pl.speed, pl.distance, pl.distance_lead = c.v, 0., c.d
+    vl = float(v_lead(c.t))
+    pl.step(vl, v_cruise=max(v0, 8.))
+    for _ in range(5):
+      cs = NS(vEgo=c.v, aEgo=c.a, brakePressed=False, cruiseState=NS(standstill=False))
+      u = float(lc.update(True, cs, q.output_a_target, q.output_should_stop, (-3.5, 2.)))
+      sent.append(apply_creep_compensation(u, c.v) if creep else u)
+      c.a = 0. if c.v <= 0. and sent[0] < .6 else c.a + (sent[0] - c.a) * .05
+      c.v = max(0., c.v + c.a * .01)
+      c.d += (vl - c.v) * .01
+      c.t += .01
+    out.append((c.t, c.d, c.v, q.output_a_target, c.a, pl.planner.fcw, lc.long_control_state == LongCtrlState.pid, bool(q.stopnear and q.stopnear.on)))
+  return np.array(out)
+
+
+@pytest.mark.parametrize("creep", [True, False])   # without: the truck brakes only as hard as the plan wants
+def test_the_stop_is_nearer_but_never_nearer_than_the_setting(creep):
+  for gap, least in ((1, 3.6), (2, 4.4)):   # 2 wants 5.0: after a late start without drag it is up to 0.5 nearer, see the doc
+    for k in (dict(v0=13.9, d0=116., secs=30), dict(secs=14.), dict(secs=14., big=True), dict(d0=11.)):
+      new, old = (drive(gap=gap, creep=creep, old=old, **k) for old in (False, True))
+      assert new[-1, 2] == 0. and least <= new[:, 1].min() == new[-1, 1] < old[-1, 1] - .1 and not new[:, 5].any(), (gap, k)
+  o = drive(13.9, 116., secs=30, creep=creep)
+  assert o[-1, 1] == pytest.approx(4.6 if creep else 3.8, abs=.15) and np.abs(np.diff(o[:, 3])[(o[:-1, 2] > .45) & (o[:-1, 2] < 3)]).max() < .1
+
+
+def test_settings_3_and_4_chill_and_everything_above_3_mps_are_today_s():
+  for k in (dict(gap=3), dict(gap=4), dict(gap=None), dict(exp=False)):
+    new, old = drive(**k), drive(old=True, **k)
+    assert np.array_equal(new, old), k
+  new, old = drive(13.9, 116., secs=20), drive(13.9, 116., secs=20, old=True)
+  fast = old[:, 2] > 3.1
+  assert fast.sum() > 100 and np.array_equal(new[fast], old[fast]) and not np.array_equal(new, old)
+
+
+class Sm(dict):
+  """The plant's messages, one of them not alive or not valid."""
+  def __init__(self, sm, kind, service):
+    super().__init__(sm)
+    self.alive, self.valid = sm.alive, sm.valid
+    getattr(self, kind)[service] = False
+    self.freq_ok = self.seen = self.updated = self.valid
+
+
+def change(service, field, value):
+  def f(sm, t):
+    setattr(sm[service], field, value)
+    return sm
+  return f
+
+
+def meta(field, value):
+  def f(sm, t):
+    setattr(sm['modelV2'].meta, field, value)
+    return sm
+  return f
+
+
+def jetlink(**k):
+  def f(sm, t):
+    sm['customReserved6'] = custom.CustomReserved6.new_message(**k)
+    return sm
+  return f
+
+
+def jetlink_not_valid(sm, t):
+  sm = Sm(jetlink()(sm, t), "valid", "customReserved6")
+  sm.seen = sm.valid | {"customReserved6": True}
+  return sm
+
+
+@pytest.mark.parametrize("spoil", [
+  change('carState', 'gasPressed', True), change('carState', 'brakePressed', True), change('controlsState', 'forceDecel', True),
+  change('carState', 'leftBlinker', True), change('carState', 'rightBlinker', True), change('carState', 'steeringAngleDeg', -46.),
+  change('controlsState', 'longControlState', 'off'), change('selfdriveState', 'state', 'softDisabling'), meta('laneChangeState', 'preLaneChange'),
+  change('carState', 'stockAeb', True), change('carState', 'stockFcw', True), meta('hardBrakePredicted', True), change('carStatePnw', 'fordObstacle', True),
+  change('carStatePnw', 'fordLeadDist', math.nan), change('carStatePnw', 'fordLeadDist', 40.),
+  jetlink(big=True), jetlink(big=True, pathEnd=.1), jetlink(frameId=7, pathEnd=3.),
+  jetlink_not_valid,
+  *(lambda sm, t, k=k, x=x: Sm(sm, k, x) for k in ("alive", "valid") for x in (
+    "radarState", "carState", "modelV2", "controlsState", "selfdriveState", "carStatePnw"))])
+def test_the_planner_asks_only_when_all_is_good(spoil):
+  assert not drive(secs=2.5, spoil=spoil)[:, 7].any()
+
+
+def test_the_path_beside_the_car_starts_at_the_camera(monkeypatch):
+  got = []
+  monkeypatch.setattr(StopNear, "step", lambda self, active, gap, v, lead, lead2, ford, danger, path_y, *a: got.append((lead.dRel, path_y)))
+
+  def bent(sm, t):
+    sm['modelV2'].position.x, sm['modelV2'].position.y = np.linspace(0., 40., 33).tolist(), np.linspace(0., 4., 33).tolist()
+    return sm
+  drive(secs=.2, spoil=bent)
+  assert got and all(y == pytest.approx((d + 1.52) / 10, abs=1e-4) for d, y in got)
+
+
+def test_with_jetlink_the_small_model_alone_is_enough_when_it_drives():
+  assert drive(secs=2.5, spoil=jetlink())[:, 7].any()
+
+
+def test_the_crash_count_of_the_lead_plan_ends_it():
+  def crash(sm, t):
+    q[0].mpc.crash_cnt = 1
+    return sm
+  q, init = [], lp.LongitudinalPlanner.__init__
+  with pytest.MonkeyPatch.context() as m:
+    m.setattr(lp.LongitudinalPlanner, "__init__", lambda s, *a, **k: (init(s, *a, **k), q.insert(0, s))[0])
+    assert not drive(secs=2.5, spoil=crash)[:, 7].any()
+
+
+def test_an_exception_and_a_dead_ford_message_are_logged_once(monkeypatch):
+  logs = []
+  monkeypatch.setattr(lp.cloudlog, "error", lambda x, *a, **k: logs.append(x))
+  drive(secs=2., spoil=lambda sm, t: Sm(sm, "alive", "carStatePnw"))
+  assert len([x for x in logs if "stopnear2pnw" in x]) == 1
+  monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
+
+  def broken(self, *a):
+    self.on, self.nearer = True, 3.
+    return 1 / 0
+  monkeypatch.setattr(StopNear, "step", broken)
+  assert np.array_equal(drive(secs=4.)[:, :7], drive(secs=4., old=True)[:, :7]) and len([x for x in logs if "stopnear2pnw" in x]) == 2
+
+
+def test_a_stop_for_a_line_with_a_car_well_beyond_it_is_today_s():
+  new, old = (drive(13.9, 116., line=9., secs=24, old=old) for old in (False, True))
+  assert np.array_equal(new, old)
+
+
+def test_the_toggle_off_is_today_s():
+  assert np.array_equal(drive(toggle=False), drive(old=True))
+
+
+def planner(tmp_path, toggle):
+  q, f = lp.LongitudinalPlanner(lightning_cp()), tmp_path / "StopCloser"
+  if toggle is not None:
+    f.write_bytes(toggle)
+  q._params = NS(get_param_path=lambda k: str(tmp_path / k))
+  return q, f
+
+
+@pytest.mark.parametrize("toggle, want", [(b"1", True), (b"0", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])
+def test_the_toggle_is_opt_in_and_unreadable_is_off_and_logged(monkeypatch, tmp_path, toggle, want):
+  logs = []
+  monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
+  q, _ = planner(tmp_path, toggle)
+  assert [q._stop_closer_on() for _ in range(3)] == [bool(want)] * 3 and q.stop_closer is want
+  assert sum("StopCloser unreadable" in x for x in logs) == (want is None)
+  if not want:
+    q.stopnear.on, q.stopnear.nearer, q.stopnear.sure_s, q.stopnear.held = True, 2., 1., "danger"
+    assert q._stopnear_step({}, 1., True) is False   # no message is read
+    s = q.stopnear
+    assert (s.on, s.nearer, s.sure_s, s.held, s.why) == (False, 0., 0., "", "toggle")
+
+
+def test_the_toggle_is_read_once_a_second(monkeypatch, tmp_path):
+  q, f = planner(tmp_path, b"1")
+  now = [100.]
+  monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
+  assert q._stop_closer_on()
+  f.write_bytes(b"0")
+  now[0] += .9
+  assert q._stop_closer_on()
+  now[0] += .2
+  assert not q._stop_closer_on()
+
+
+def test_a_toggle_that_breaks_in_the_drive_is_off_and_logged_once_a_minute(monkeypatch, tmp_path):
+  q, f = planner(tmp_path, b"1")
+  now, logs = [100.], []
+  monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
+  assert q._stop_closer_on()
+  f.write_bytes(b"")
+  for i in range(63):
+    now[0] += 1.01
+    assert not q._stop_closer_on() and len(logs) == 1 + (i >= 60)
+
+
+def test_no_other_car_has_it():
+  assert lp.LongitudinalPlanner(tesla_cp()).stopnear is None and lp.LongitudinalPlanner(lightning_cp()).stopnear is not None
+
+
+def test_without_a_lead_nothing_changes():
+  assert np.array_equal(*(drive(4., 20., seen=lambda t: False, old=old) for old in (False, True)))
+
+
+@pytest.mark.parametrize("k, least", [
+  (dict(err=lambda t: 2.), 5.), (dict(seen=lambda t: t < 3), 5.5), (dict(seen=lambda t: not 3 < t < 3.05), 5.5),
+  (dict(spoil=lambda sm, t: Sm(sm, "valid", "modelV2") if 3 < t < 3.06 else sm), 5.5),
+  (dict(spoil=lambda sm, t: change('carState', 'gasPressed', 3 < t < 3.3)(sm, t)), 5.),
+  (dict(v_lead=lambda t: -.5 if 3 < t < 4 else 0.), 5.)])
+def test_what_ends_it_gives_the_stop_of_the_model_at_once(k, least):
+  o = drive(**k)
+  assert o[-1, 2] == 0. and o[:, 1].min() > least and not o[:, 5].any()
+  assert not o[o[:, 0] > 3.2, 7][:8].any()
+
+
+@pytest.mark.parametrize("t, k", [(2.5, {}), (17., dict(v0=13.9, d0=116., secs=24))])   # it brakes at 1.3 m/s, it rolls at 0.8 m/s
+def test_a_person_steps_in_between(t, k):
+  o = drive(person=t, **k)
+  before, after = o[o[:, 0] < t][-1], o[o[:, 0] > t]
+  assert before[7] and before[2] > .6 and before[1] - o[-1, 1] < before[2]**2 / 4 + .3
+  # the model's own braking of -3, not the slow ramp of LongControl's stopping state
+  assert after[after[:, 2] > .5][:, 6].all() and after[:, 4].min() < -2.5 and o[-1, 2] == 0.
+
+
+def test_it_starts_behind_a_leaving_car_not_earlier_than_today():
+  go = lambda old: next(t for t, _, v, *_ in drive(secs=17., old=old, v_lead=lambda t: min(8., max(0., t - 11))) if t > 11 and v > .3)  # noqa: E731
+  assert go(False) >= go(True)
