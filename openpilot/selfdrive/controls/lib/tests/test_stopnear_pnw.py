@@ -114,20 +114,20 @@ def test_behind_a_car_that_rolls_on_the_truck_stops_where_the_model_wants_to():
   s, a = rolling(1., n=10, end=2.7)
   assert s.moved == pytest.approx(.9) and s.end == pytest.approx(2.7 - 1.5 * DT * 18)
   t, b = rolling(1., n=26, end=2.7)
-  assert t.moved == pytest.approx(1.7) and t.end == pytest.approx(2.7 - 1.5 * DT * 34) and b < a - .5
-  # the model does not stop: the end of its path of now
-  t, b = rolling(1., n=26, end=2.7, a_model=-.2)
-  assert t.end == 2.7 and b > -.6
+  assert t.moved == pytest.approx(1.7) and t.end == pytest.approx(2.7 - 1.5 * DT * 34) and b < a - .3
+  t, c = rolling(1., n=50, end=2.7)
+  assert t.end < -1.5 and c == pytest.approx(b), "no jab when the place is already behind the truck"
   step(t, active=False)
   assert math.isnan(t.end) and t.moved == 0.
-  # its path gets longer with the car ahead, but it still brakes: the first place counts
-  s = on()
+
+
+def test_the_end_of_the_path_that_counts():
+  s = on(lead=lead(v=1.))
   end = s.end
-  assert step(s, ends=[6.]) and s.end == pytest.approx(end - 1.5 * DT)
-  s = StopNear(DT)
-  for i in range(12):   # a jump at the start does not count
-    step(s, v_ego=1., ends=[6. if i == 0 else 3. - DT * i])
-  assert s.on and s.end == pytest.approx(3. - DT * 11)
+  assert step(s, lead=lead(v=1.), ends=[6.]) and s.end == pytest.approx(end - .5 * DT), "no faster than the car ahead"
+  assert step(s, lead=lead(v=1.), ends=[1.5]) and s.end == pytest.approx(end - 7. * DT), "no jump"
+  s.end = end = 2.3
+  assert step(s, lead=lead(v=1.), ends=[2.45]) and s.end == pytest.approx(end - 1.5 * DT), "2.45 m is only the roll"
 
 
 def test_a_standing_car_that_is_read_as_rolling_is_no_light():
@@ -136,35 +136,62 @@ def test_a_standing_car_that_is_read_as_rolling_is_no_light():
   assert settled(s, 1.5, lead(6., .6)) > -.2
 
 
-@pytest.mark.parametrize("v, brakes, at", [(2.2, .5, 1.), (1.2, 1., 2.5), (3., 6., 1.5)])
-def test_a_car_that_rolls_and_stops(v, brakes, at):
-  """the first is the stop of 2026-12-28 11:14 PT. The path ends 5 m before the car, as recorded, and the model brakes softly"""
+def follows(v_lead, lag=0.):
+  """a model that brakes softly, its path ends 5 m before the car, as recorded"""
   def spoil(sm, t):
     m, l = sm['modelV2'], sm['radarState'].leadOne
     m.position.x = np.linspace(0., max(l.dRel - 3.5, .5), 33).tolist()
     m.action.desiredAcceleration = -.7
+    if lag:
+      l.vLead = sm['radarState'].leadTwo.vLead = float(v_lead(t - lag))
     return sm
-  o = drive(4., 14., secs=22., v_lead=lambda t: max(0., v - max(0., t - at) * brakes), spoil=spoil)
+  return spoil
+
+
+@pytest.mark.parametrize("v, brakes, at", [(2.2, .5, 1.), (1.2, 1., 2.5), (3., 6., 1.5)])
+@pytest.mark.parametrize("lag", [0., .4])
+def test_a_car_that_rolls_and_stops(v, brakes, at, lag):
+  """the first is the stop of 2026-12-28 11:14 PT. lag: s, of the camera's speed of the car"""
+  v_lead = lambda t: max(0., v - max(0., t - at) * brakes)  # noqa: E731
+  o = drive(4., 14., secs=22., v_lead=v_lead, spoil=follows(v_lead, lag))
   k = int(np.argmax(o[:, 2] == 0.))
   assert o[k, 2] == 0. and 2.3 <= o[k, 1] <= 2.6 and o[:, 1].min() >= 2.3 and not o[:, 5].any() and o[:k, 4].min() > -1.6
   assert o[(o[:, 0] > .6) & (o[:, 2] > .35), 7].all(), "no hand-back to the model on the way"
+  assert (o[:k, 2] < 1.2).sum() * DT <= 2. and (o[:k, 2] < 3.).sum() * DT <= 7.5, "no crawl"
+
+
+@pytest.mark.parametrize("v, brakes, stands, goes", [(1.2, .6, 3.2, 1.2), (2.2, .5, 6., 1.2), (1.2, 1., 4., 2.)])
+def test_a_car_that_stops_and_starts_again_gives_no_jab(v, brakes, stands, goes):
+  v_lead = lambda t: max(0., v - max(0., t - 1.2) * brakes) if t < stands + 1.4 else goes * (t - stands - 1.4)  # noqa: E731
+  o = drive(4., 14., secs=12., v_lead=v_lead, spoil=follows(v_lead))
+  assert o[:, 3].min() > -1. and (o[10:, 3] - o[:-10, 3]).min() > -.6 and o[:, 1].min() > 2.3
+
+
+@pytest.mark.parametrize("v, d, brakes", [(3., 8., 6.), (4., 6., 6.), (2., 7., 8.)])
+def test_a_near_car_that_brakes_hard_is_not_hit_with_a_late_speed(v, d, brakes):
+  v_lead = lambda t: max(0., v - max(0., t - 1.5) * brakes)  # noqa: E731
+  new, base = (drive(4., d, secs=12., v_lead=v_lead, spoil=follows(v_lead, .5), old=old) for old in (False, True))
+  assert new[:, 1].min() > min(2.2, base[:, 1].min()) and new[-1, 2] == 0.
 
 
 @pytest.mark.parametrize("v", [.8, 1.5, 2.5, 4.])
 @pytest.mark.parametrize("gap", [3., 6., 9.])
 @pytest.mark.parametrize("beyond", [2., 6.])
-def test_a_red_light_that_the_car_ahead_rolls_over(v, gap, beyond):
-  """the model stops for the light at 24 m, its path ends so much after that"""
-  c = NS(x=0., t=0., m=-.8, at=math.nan)
+@pytest.mark.parametrize("stands, noise", [(math.inf, 0.), (math.inf, .4), (3., 0.), (4.5, .4)])
+def test_a_red_light_that_the_car_ahead_rolls_over(v, gap, beyond, stands, noise):
+  """the model stops for the light at 24 m, its path ends so much after that. stands: s, then the car stands for 1.5 s and drives over the line.
+  noise: m, of the path end, with some jumps of 5 m"""
+  c, rng = NS(x=0., t=0., m=-.8), np.random.default_rng(0)
 
   def spoil(sm, t):
     u = sm['carState'].vEgo
     c.x, c.t = c.x + u * (t - c.t), t
     c.m += (-min(3.5, u * u / (2 * max(24. - c.x, .5))) - c.m) * .2
     sm['modelV2'].action.desiredAcceleration, sm['modelV2'].action.shouldStop = float(c.m), bool(u < .5)
-    sm['modelV2'].position.x = np.linspace(0., max(24. - c.x + beyond, .5 * u + .5), 33).tolist()
+    jump = noise and rng.normal(0., noise) + rng.choice([-5., 0., 5.], p=[.02, .96, .02])
+    sm['modelV2'].position.x = np.linspace(0., max(24. - c.x + beyond + jump, .5 * u + .5), 33).tolist()
     return sm
-  o = drive(8., 24. + gap - 3. * v, secs=20., v_lead=lambda t: v, spoil=spoil)
+  o = drive(8., 24. + gap - 3. * v, secs=20., v_lead=lambda t: v if t < stands else 0. if t < stands + 1.5 else 1.2 * (t - stands - 1.5), spoil=spoil)
   k = int(np.argmax(o[:, 2] == 0.))
   assert o[k, 2] == 0. and o[:k, 2].sum() * DT < 24. + 1.6
 
