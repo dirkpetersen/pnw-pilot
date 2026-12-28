@@ -112,7 +112,7 @@ def test_the_rule():
   assert settled(on(), leads=(lead(100., 29.), NONE)) == pytest.approx(.02 * 20 + .25 * (-1 + .35), abs=1e-3)   # far: closes gently
   assert settled(on(), leads=(lead(31., 29.8), NONE)) == pytest.approx(-.02 * 8 + .25 * .15, abs=1e-3)   # a car cut in: only 8 m count
   assert settled(on(), leads=(lead(31., 32.), NONE)) == settled(on(), leads=(lead(40., 34.), NONE)) == pytest.approx(0., abs=1e-3)   # too near: never speeds up
-  assert settled(on(), leads=(lead(26., 30.), NONE)) == pytest.approx(-.02 * (8 + 12) + .0875, abs=1e-3)   # under 1 s it pulls back more and more
+  assert settled(on(), leads=(lead(26., 30.), NONE)) == pytest.approx(-.02 * (8 + 100 * (1 - 26 / 30)) + .0875, abs=1e-3)   # under 1 s: more
   assert settled(on(), leads=(lead(43.5, 30., a=-1.2), NONE)) == pytest.approx(.25 * (.35 - 1.2), abs=1e-3)   # it brakes a little: eases off early
   assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=36.) == pytest.approx(.5, abs=1e-3)
   assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=31.) == pytest.approx(.35, abs=1e-3)       # toward the set speed
@@ -189,6 +189,7 @@ def test_values_from_the_file(logs):
     assert read(bad) == built_in and "built-in" in logs.out[0]
   assert read('{"kd": 0.01}') == built_in and "creep" in logs.out[0], "the truck would creep up to a car"
   assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
+  assert read('{"near_m": 2}') == built_in and "creep" in logs.out[0]
   assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
   assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
 
@@ -273,17 +274,28 @@ def test_the_mpc_starts_from_what_the_truck_does(monkeypatch):
   assert abs(p.output_a_target - before) < .45
 
 
-@pytest.mark.parametrize("fast, gap_s", [(1.5, .75), (.8, .9), (0., .95)])
-def test_a_camera_that_reads_the_car_too_fast_cannot_let_the_truck_creep_up(fast, gap_s):
-  """The car drives 30 m/s, the camera reads it `fast` faster. The truck starts too near and 1 m/s faster"""
-  f, d, v, a = on(), 32., 31., 0.
+@pytest.mark.parametrize("v_lead", [16.5, 18., 20., 30., 35.])
+@pytest.mark.parametrize("fast, tune", [(1.5, {}), (.8, {}), (0., {}), (1.5, dict(near_m=2., kd=.022)), (1.5, dict(near_m=3., kd=.022))])
+def test_a_camera_that_reads_the_car_too_fast_cannot_let_the_truck_creep_up(v_lead, fast, tune):
+  """The camera reads the car `fast` faster than it is. The truck starts at 1.05 s and 1 m/s faster"""
+  f = FollowGap(DT)
+  f.tune.update(tune)
+  assert not fg.creeps(f.tune)
+  f.on, d, v, a = True, 1.05 * (v_lead + 1.), v_lead + 1., 0.
   for _ in range(int(120 / DT)):
-    a = f.step(**(GOOD | dict(v_ego=v, v_cruise=36., leads=(lead(d, 30. + fast), NONE), a_before=a)))
+    a = f.step(**(GOOD | dict(v_ego=v, v_cruise=v_lead + 6., leads=(lead(d, v_lead + fast), NONE), a_before=a)))
     assert a is not None, (f.why, d)
     v += a * DT
-    d += (30. - v) * DT
-    assert d > gap_s * 30.
-  assert abs(v - 30.) < .1
+    d += (v_lead - v) * DT
+    assert d > .7 * v   # it swings a little below at first
+  assert abs(v - v_lead) < .2 and d >= .8 * v
+
+
+@pytest.mark.parametrize("near_m", [2., 3., 8.])
+def test_too_near_never_speeds_up_with_any_near_m(near_m):
+  f = on()
+  f.tune["near_m"] = near_m
+  assert settled(f, leads=(lead(40., 34.), NONE)) <= 0.
 
 
 def test_a_cap_near_our_speed_is_for_the_old_plan(monkeypatch):

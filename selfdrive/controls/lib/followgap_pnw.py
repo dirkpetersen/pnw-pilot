@@ -37,8 +37,8 @@ QUICK_S = 0.5         # s: after a drop-out that is shorter, with the same car a
 SAME_CAR_M = 8.0      # m: a larger step of the distance is another car
 JERK = 0.6            # m/s3: how fast this rule changes the plan
 SHORT_M = 3.0         # m: with a gap that is more than this too short the truck never speeds up
-# nearer than 1 s the pull back grows, 3 m for each m. So a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer
-SHORT_S, SHORT_K = 1.0, 3.0
+# nearer than SHORT_S the pull back grows, SHORT_K m for each s: a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer than HOLD_S
+SHORT_S, SHORT_K, HOLD_S = 1.0, 100.0, 0.8
 CAMERA_FAST = 1.5     # m/s
 CAPPED = 0.5          # m/s: a cap (curve, speed limit) that is not at least this much over our speed is for the plan of before
 CAP_K = 0.35          # 1/s: toward the set speed
@@ -64,8 +64,9 @@ def need(v_ego: float, lead) -> float:
 
 
 def creeps(q: dict) -> bool:
-  """These values let the truck creep up to a car at 0.6 s, at the lowest speed, when the camera reads the car CAMERA_FAST too fast."""
-  return q["kd"] * (q["near_m"] + SHORT_K * (SHORT_S - 0.6) * OFF_V) < q["kv"] * (CAMERA_FAST + SPEED_LOW)
+  """These values let the truck creep nearer than HOLD_S when the camera reads the car CAMERA_FAST too fast. The pull back is in seconds, so this is the same at
+  every speed. At HOLD_S the gap is at least stop_m too short."""
+  return q["kd"] * (min(q["near_m"], q["stop_m"]) + SHORT_K * (SHORT_S - HOLD_S)) < q["kv"] * (CAMERA_FAST + SPEED_LOW)
 
 
 class FollowGap:
@@ -113,7 +114,7 @@ class FollowGap:
         else:
           bad.append(f"{k}={x!r}")
       if creeps(tune):
-        bad.append(f"all: kd x near_m too small for kv={tune['kv']}, the truck could creep up to a car")
+        bad.append(f"all: kd={tune['kd']} or near_m={tune['near_m']} too small for kv={tune['kv']}, the truck could creep up to a car")
         tune = {k: v[0] for k, v in TUNING.items()}
     except FileNotFoundError:
       pass   # no file = the built-in values
@@ -182,10 +183,11 @@ class FollowGap:
             a_model + (a_model - q["model_brakes"]) / MODEL_FADE if a_model < q["model_brakes"] + MODEL_FADE else math.inf)
     for lead in leads:
       if lead.status:
-        error = max(-q["near_m"], min(q["far_m"], lead.dRel - q["stop_m"] - t_follow * v_ego))
-        if error < -SHORT_M:
+        raw = lead.dRel - q["stop_m"] - t_follow * v_ego
+        error = max(-q["near_m"], min(q["far_m"], raw))
+        if raw < -SHORT_M:
           a = min(a, 0.0)
-          error -= SHORT_K * max(SHORT_S * v_ego - lead.dRel, 0.0)
+          error -= SHORT_K * max(SHORT_S - lead.dRel / v_ego, 0.0)
         a = min(a, q["kd"] * error + q["kv"] * (lead.vLead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
     step = (max(a, q["a_min"]) - a_before) * self.dt / (q["tau"] + self.dt)
     self.a = a_before + max(-JERK * self.dt, min(JERK * self.dt, step))

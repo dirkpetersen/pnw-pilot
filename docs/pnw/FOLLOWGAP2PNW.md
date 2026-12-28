@@ -37,8 +37,8 @@ brake. And the plan is min(model, MPC): the model slows a little, the gap opens,
 **Short drop-outs.** After a drop-out under 0.5 s, only because of a `need` of less than twice the limit and with the same car (distance step up to 8 m), the rule goes on at once. In the older drives
 11 of 51 brake requests came in that wait without a need. After every other reason it waits its 0.5 s.
 
-**Too near.** With a gap that is more than 3 m too short the truck never speeds up. Under 1 s the pull back grows with each metre. So a camera that reads the car ahead up to 1.5 m/s too fast cannot let the truck
-creep up to it (it settles at about 0.85 s). Values in the file that would allow the creep are refused as a set, and logged.
+**Too near.** With a gap that is more than 3 m too short the truck never speeds up. Under 1 s the pull back grows, 100 m for each second. So a camera that reads the car ahead up to 1.5 m/s too fast cannot let the truck
+creep nearer than 0.8 s, at every speed (it settles at about 0.83 s). Values in the file that would allow the creep are refused as a set, and logged.
 
 **Handing over.** While the rule drives, the MPC starts each step from the real speed and from the acceleration of the rule. So the collision warning works with the real speed, and
 the MPC takes over from where the truck is.
@@ -77,7 +77,7 @@ Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 1
 | `tau` | 0.5 | 0.05 to 2 | s, low pass |
 | `model_brakes` | -0.30 | -0.6 to -0.1 | a model that wants less than this decides |
 
-Too many brake requests: `need` up. Eases off too late: `ahead_s` up. Surges: `kv` and `kd` down.
+Too many brake requests: `need` up. Eases off too late: `ahead_s` up. Surges: `kv` down first, then `kd` (a set with `kd` too small for `kv` is refused).
 
 ## Telemetry
 
