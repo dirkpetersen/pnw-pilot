@@ -15,6 +15,7 @@ from openpilot.system.ui.widgets import Widget
 
 REFRESH_S = 1.0
 DRIVE_REFRESH_S = 0.2   # with JetlinkDrive ON, as the sign for a loss: the box may not say "drives" into a lane change
+HALF_S = 0.5   # bright, then dim: 1 Hz
 TEXT = "JL"
 FONT_SIZE, W, H, LINE = 48, 88, 60, 5   # all halved while an alert is up
 RIGHT = 72       # left of the confidence ball
@@ -24,9 +25,13 @@ BG = rl.Color(0, 0, 0, 140)   # as the CES box
 COLORS = {
   "drives": rl.Color(60, 230, 90, 255),   # with FILLED
   "runs": rl.Color(60, 230, 90, 255),
+  "ready": rl.Color(60, 230, 90, 255),    # BLINKS
+  "slow": rl.Color(255, 149, 0, 255),     # BLINKS
   "dropped": rl.Color(255, 149, 0, 255),
   "no link": rl.Color(170, 170, 170, 255),
 }
+BLINKS = ("ready", "slow")
+DIM = 0.35   # of its alpha. Never gone: the driver must see that the mark is there
 FILLED = rl.Color(0, 40, 10, 255)   # jlswitch2pnw: the letters on a box of the state's colour: the big model steers and brakes now
 
 
@@ -39,6 +44,9 @@ class JetlinkMarkRenderer(Widget):
     self.small = False   # set by augmented_road_view: an alert is up
     self.crowded = False   # and: with `lift` the CES box would come up to the wheel button. Then no lift, and the mark is small
     self._filled = False
+    self._blinks = False
+    self._half = 0       # of the blinking, by the clock
+    self._dim = False    # in this half
     self._logged = ""
     self._font = gui_app.font(FontWeight.BOLD)
 
@@ -55,12 +63,12 @@ class JetlinkMarkRenderer(Widget):
     if now - self._read_at < self._every:
       return
     self._read_at = now
-    self._filled = False
+    self._filled = self._blinks = False
     try:
       state = jetlink.ui_mark(ui_state.params)
       self._color = None if state is None else COLORS[state]
       self._every = DRIVE_REFRESH_S if state is not None and ui_state.params.get_bool("JetlinkDrive") else REFRESH_S
-      self._filled = state == "drives"
+      self._filled, self._blinks = state == "drives", state in BLINKS
       self._logged = ""   # the same error later is a new one
     except Exception as e:   # any error of the read: it must not take the UI down, and it must not look like "no link"
       self._color = COLORS["dropped"]
@@ -71,10 +79,15 @@ class JetlinkMarkRenderer(Widget):
   def _render(self, rect: rl.Rectangle):
     if self._color is None:
       return
+    # it gets dim only where a dim half begins: a state that jumps cannot make it flash faster
+    if (half := int(time.monotonic() // HALF_S)) != self._half:
+      self._half, self._dim = half, half % 2 == 1
+    self._dim = self._dim and self._blinks
+    color = rl.fade(self._color, DIM) if self._dim else self._color
     font_size, w, h, line = (n // 2 if self.small or self.crowded else n for n in (FONT_SIZE, W, H, LINE))
     box = rl.Rectangle(rect.x + rect.width - RIGHT - w, rect.y + rect.height - BOTTOM - h, w, h)
     rl.draw_rectangle_rounded(box, 0.4, 6, self._color if self._filled else BG)
     inner = rl.Rectangle(box.x + line, box.y + line, w - 2 * line, h - 2 * line)   # raylib draws the line outside of it
-    rl.draw_rectangle_rounded_lines_ex(inner, 0.4, 6, line, self._color)
+    rl.draw_rectangle_rounded_lines_ex(inner, 0.4, 6, line, color)
     size = measure_text_cached(self._font, TEXT, font_size)
-    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, FILLED if self._filled else self._color)
+    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, FILLED if self._filled else color)

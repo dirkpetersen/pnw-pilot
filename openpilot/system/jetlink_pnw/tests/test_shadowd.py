@@ -408,7 +408,7 @@ def test_the_log_is_rate_limited_also_with_a_computer_that_answers_only_nonsense
   good = client.infer
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
   assert len(sent) == 10 and [m.frameId for m in sent] == list(range(1, 41, shadowd.LOG_EVERY))
-  assert "the big model runs" in J.READY.read_text()
+  assert J.READY.read_text().startswith(J.GETS_READY)
   client.infer = lambda *a, **kw: good(*a, **kw) if len(client.sent) < 6 else bad
   client.sent.clear()
   sent = serve(monkeypatch, tmp_path, [message(i) for i in range(1, 41)], client)
@@ -654,3 +654,239 @@ def test_jetlinks_own_open_link_runs_over_our_adapter(monkeypatch, tmp_path):
   client.deadline = 20.   # a busy laptop is not a silent computer
   shadow = shadowd.Shadow(client, spec, op.model_face())
   assert shadow.run(frame(1, pixels=bytes(spec.warped_nbytes))).customReserved15.bigAcceleration > 0
+
+
+# -- "the computer is too slow" ---------------------------------------------------------------
+
+def feed(shadow, trips, first=1):
+  """Round trips in ms as they are on the road: while the link is busy the frames are lost. Returns the frames at which "too slow" changed."""
+  frame_id, changes = first, []
+  for ms in trips:
+    was = shadow.too_slow
+    shadow.note(frame_id, ms)
+    if shadow.too_slow != was:
+      changes.append(frame_id)
+    frame_id += max(1, int(-(-ms // shadowd.FRAME_MS)))
+  return frame_id, changes
+
+
+@pytest.fixture
+def shadow(monkeypatch):
+  lines = []
+  monkeypatch.setattr(shadowd.cloudlog, "warning", lines.append)
+  s = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())
+  s.lines, s.history = lines, 1000
+  return s
+
+
+@pytest.mark.parametrize("ms", [36., 60., 170., 523., 1999.])
+def test_one_or_two_late_answers_are_no_slow_computer(shadow, ms):
+  assert feed(shadow, [24.] * 300 + [ms] + [24.] * 50 + [ms] + [24.] * 300)[1] == [] and shadow.state() == J.RUNS and shadow.lines == []
+
+
+def test_a_normal_drive_is_not_slow(shadow):
+  """2026-12-26: 99 % under 34 ms, and in the worst normal 10 s of the rlogs 6 frames late."""
+  assert feed(shadow, ([24.] * 32 + [40.]) * 200 + [34.9] * 2000)[1] == []
+
+
+def test_a_busy_laptop_is_slow_and_the_text_says_what_to_do(shadow):
+  """2026-12-27: 25 % over 35 ms, and of these one in ten over 135."""
+  shadow.usb = "usb3"
+  trips = np.random.default_rng(0).choice([25., 40., 92., 135., 325.], 1500, p=[.75, .06, .1, .07, .02])
+  at, changes = feed(shadow, trips)
+  assert len(changes) == 1 and changes[0] < 200 and shadow.too_slow, "on within 10 s, and it does not jump"
+  assert shadow.state() == f"{J.SLOW}, connected over USB 3: {100 * shadow.lost // 200} % late answers in the last 10 s, close other programs on it"
+  shadow.usb = "usb2"
+  assert "connected over USB 2" in shadow.state() and "use a USB 3 cable" in shadow.state()
+  shadow.usb = ""
+  assert shadow.state().startswith(f"{J.SLOW}: ")
+  off = feed(shadow, [24.] * 400, first=at)[1]
+  assert len(off) == 1 and off[0] - at <= 200 and shadow.state() == J.RUNS, "10 s without late ones"
+  assert len(shadow.lines) == 2 and J.SLOW in shadow.lines[0] and "fast enough" in shadow.lines[1]
+
+
+def test_the_limits_of_too_slow(shadow):
+  assert feed(shadow, [40.] * (shadowd.SLOW_ON - 1) + [24.] * 100)[1] == []
+  shadow.lates.clear()
+  frame_id, on = feed(shadow, [40.] * shadowd.SLOW_ON, first=1000)
+  assert on == [1000 + shadowd.SLOW_ON - 1]
+  assert feed(shadow, [24.] * 300, first=frame_id)[1] == [1000 + shadowd.SLOW_FRAMES + shadowd.SLOW_ON - shadowd.SLOW_OFF - 1]
+
+
+def test_a_computer_that_is_always_late_never_goes_over_100_percent(shadow):
+  feed(shadow, [350.] * 100)   # 29 answers of 7 frames each touch the last 200
+  assert shadow.lost > shadowd.SLOW_FRAMES and " 100 % late" in shadow.state()
+
+
+def test_a_camerad_that_starts_again_forgets_the_late_ones(shadow):
+  feed(shadow, [40.] * 50, first=5000)
+  assert shadow.too_slow
+  shadow.last_id = 5050
+  shadow.run(frame(1))
+  assert not shadow.too_slow and not shadow.lates
+
+
+def test_the_heartbeat_says_ready_then_runs_then_slow(monkeypatch, tmp_path):
+  """With JetlinkDrive OFF, through the real loop."""
+  said, beat, client = [], J.beat, Client()
+  monkeypatch.setattr(J, "beat", lambda text: (said.append(text), beat(text)))
+  clock, good = [0.], client.infer
+
+  def infer(*args, **kw):
+    clock[0] += .040 if len(client.sent) >= 150 else .024
+    return good(*args, **kw)
+  client.infer = infer
+  monkeypatch.setattr(shadowd, "time", SimpleNamespace(perf_counter=lambda: clock[0], monotonic_ns=shadowd.time.monotonic_ns))
+  serve(monkeypatch, tmp_path, [message(i) for i in range(1, 201)], client)
+  kinds = [next(k for k in (J.GETS_READY, J.RUNS, J.SLOW) if text.startswith(k)) for text in said]
+  assert kinds == [J.GETS_READY] * (shadowd.HISTORY - 1) + [J.RUNS] * (150 - shadowd.HISTORY + shadowd.SLOW_ON) + [J.SLOW] * (51 - shadowd.SLOW_ON)
+
+
+@pytest.mark.parametrize("first", [1, 1300])
+def test_a_restart_or_a_pause_forgets_too_slow(shadow, first):
+  """Neon 5 A: one wake-up of 600 ms kept it on for 10 s more."""
+  feed(shadow, [40.] * 30, first=971)
+  assert shadow.too_slow
+  shadow.last_id = 1000
+  if first == 1:
+    shadow.run(frame(1))
+  assert feed(shadow, [600.] + [24.] * 100, first=first + (first == 1))[1] == ([] if first == 1 else [first])
+  assert not shadow.too_slow and shadow.lost == 12
+
+
+def test_a_lost_link_is_no_slow_computer(shadow):
+  """Neon 5 B."""
+  from jetlink.transport.base import LinkError
+  feed(shadow, [36.] * 2)
+
+  def dead(*args, **kw):
+    raise LinkError("pulled")
+  shadow.client.infer = dead
+  shadow.note = lambda *args: pytest.fail("no answer came")
+  with pytest.raises(LinkError):
+    shadow.run(frame(3))
+
+
+@pytest.mark.parametrize("every, step", [(50, 11), (1, 12), (1, 18)])
+def test_a_history_that_never_fills_is_an_error(shadow, every, step):
+  """Frames are missing again and again: "gets ready, nothing to do" may not stay for ever."""
+  shadow.history, frame_id, said = 0, 0, {}
+  while frame_id < 2 * shadowd.FILL_FRAMES:
+    frame_id += step if every == 1 or len(said) % every == every - 1 else 1
+    shadow.run(frame(frame_id))
+    said[frame_id] = shadow.state()
+  bad = [i for i, text in said.items() if text != J.GETS_READY]
+  assert shadowd.FILL_FRAMES < bad[0] <= shadowd.FILL_FRAMES + 2 * step, "15 s, also with few answers"
+  assert bad == [i for i in said if i >= bad[0]] and {said[i] for i in bad} == {"the big model loses its history again and again"}
+  for i in range(1, shadowd.HISTORY + 1):
+    shadow.run(frame(frame_id + i))
+  assert shadow.state() == J.RUNS
+
+
+def test_the_end_of_the_process_takes_the_progress_away(monkeypatch, tmp_path):
+  """Neon 3 B: SIGINT in the middle of open_link()."""
+  from jetlink.openpilot import link
+  server = Server()
+  ShadowProcess(monkeypatch, server, tmp_path)
+
+  def stopped(parts, _):
+    parts.progress.report("load", .5)
+    assert Params().get("JetlinkProgress")["stage"] == "load"
+    raise KeyboardInterrupt
+  monkeypatch.setattr(link, "open_link", stopped)
+  with pytest.raises(KeyboardInterrupt):
+    shadowd.run()
+  assert Params().get("JetlinkProgress") is None
+  server.close()
+
+
+def test_a_long_pause_is_not_a_history_that_never_fills(shadow):
+  shadow.run(frame(1))
+  shadow.run(frame(5000))
+  assert shadow.history == 1 and shadow.state() == J.GETS_READY
+
+
+class Port:
+  """The CC pin, by the second: 0 is empty. And what the pause makes of it."""
+  def __init__(self, monkeypatch, pins):
+    from jetlink.comma import gadget
+    self.now, self.said = 0., []
+    monkeypatch.setattr(gadget, "cc_orientation", lambda: pins(self.now))
+    monkeypatch.setattr(shadowd, "time", SimpleNamespace(sleep=self.sleep))
+
+  def sleep(self, seconds):
+    self.now += seconds
+
+  def report(self, stage, frac, msg):
+    self.said.append((self.now, stage))
+
+
+@pytest.mark.parametrize("pins, woken, end, said", [
+  (lambda t: 0, False, 60, [(0, "connect")]),                      # nobody comes
+  (lambda t: 1 if t >= 30 else 0, True, 30, [(0, "connect")]),     # plugged in: no "failed" in between
+  (lambda t: 2 if t >= 2 else 0, True, 5, [(0, "connect")]),       # not sooner than the shortest pause
+  (lambda t: 1, False, 60, [(0, "failed")]),                       # a real failure stays one, and keeps its pause
+  (lambda t: None, False, 60, [(0, "failed")]),                    # the pin cannot be read
+  (lambda t: 1 if t < 10 or t >= 40 else 0, True, 40, [(0, "failed"), (10, "connect")]),   # out and in again
+  (lambda t: 1 if t == 3 else 0, False, 60, [(0, "connect"), (4, "connect")]),   # touched only
+])
+def test_the_pause_ends_when_a_computer_is_plugged_in(monkeypatch, pins, woken, end, said):
+  port = Port(monkeypatch, pins)
+  assert shadowd.pause(port, "no jetson attached", 60.) is woken and port.now == end and port.said == said
+
+
+def test_after_the_plug_the_pauses_are_short_again(monkeypatch, tmp_path):
+  from jetlink.openpilot import link
+  server = Server()
+  shadow = ShadowProcess(monkeypatch, server, tmp_path)
+  asked, woken = [], iter([False, False, False, True, False, False])
+
+  def no_computer(parts, _):
+    raise TimeoutError("no jetson attached")
+
+  def pause(progress, why, seconds):
+    asked.append(seconds)
+    if (answer := next(woken, None)) is None:
+      raise Done
+    return answer
+  monkeypatch.setattr(link, "open_link", no_computer)
+  monkeypatch.setattr(shadowd, "pause", pause)
+  shadow.thread.start()
+  shadow.thread.join(10)
+  server.close()
+  assert not shadow.thread.is_alive() and asked == [5, 10, 20, 40, 5, 10, 20]
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_the_link_is_closed_also_when_the_progress_cannot_be_written(monkeypatch, tmp_path, error):
+  """Neon 2 A of the second review: an open transport can wedge the USB port."""
+  from jetlink.openpilot import link, status
+  server, closed = Server(), []
+  shadow = ShadowProcess(monkeypatch, server, tmp_path)
+
+  def stopped(*args):
+    def broken(*args, **kw):
+      raise error
+    monkeypatch.setattr(status.Progress, "clear", broken)
+    raise KeyboardInterrupt
+  monkeypatch.setattr(shadowd, "serve", stopped)
+  monkeypatch.setattr(link.Link, "close", lambda self: closed.append(shadow.ready.exists()))
+  with pytest.raises(error):
+    shadowd.run()
+  assert closed == [False]
+  server.close()
+
+
+def test_a_crash_stays_on_the_mark_as_failed(monkeypatch, tmp_path):
+  """Neon 2 B: retry_slowly() waits 60 s, and the mark said "plug it in"."""
+  server = Server()
+  ShadowProcess(monkeypatch, server, tmp_path)
+
+  def broken(*args):
+    raise RuntimeError("the handler fails")
+  monkeypatch.setattr(shadowd, "serve", broken)
+  monkeypatch.setattr(shadowd, "pause", broken)
+  with pytest.raises(RuntimeError):
+    shadowd.run()
+  assert Params().get("JetlinkProgress")["stage"] == "failed"
+  server.close()

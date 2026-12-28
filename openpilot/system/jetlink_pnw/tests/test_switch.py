@@ -3163,10 +3163,10 @@ def test_a_refusal_for_10_s_is_shown_and_logged_once(monkeypatch, drives):
   assert J.refused() == ("" if drives else None) and not [x for x in w.lines if "10 s" in x]
   w.go(S.MARK_EVERY, bigCurvature=.01)
   assert J.refused() == (S.TOO_FAR if drives else None)
-  assert not drives or J.ui_mark(Params()) == "dropped"
+  assert J.ui_mark(Params()) == "runs", "the answers are in time, only the paths differ"
   assert [x for x in w.lines if "10 s" in x] == [f"jetlink switch: the big model does not come (back) for over 10 s: {S.TOO_FAR}"]
   w.go(100, dropReason="not finite")
-  assert not drives or J.refused() == "not finite"
+  assert not drives or J.refused() == "not finite" and J.ui_mark(Params()) == "dropped"
   w.go(100, bigCurvature=.01)
   assert len([x for x in w.lines if "10 s" in x]) == 2, "each reason once"
   w.go(S.GOOD_FRAMES + 2)
@@ -3978,7 +3978,7 @@ def test_jetlink_shadowd_sends_each_answer_only_for_the_choice(monkeypatch, tmp_
     shadowd.serve(shadowd.Shadow(Client(), SPEC, J.adapter().model_face()), bus, bus)
   assert [m.frameId for m in bus.sent] == list(range(1, 41, 1 if on else 4))
   assert [m.frameId for m in bus.sent if len(m.bigX)] == list(range(1, 41, 4)) and all(m.bigAcceleration > 0 for m in bus.sent)
-  assert "the big model runs" in J.READY.read_text()
+  assert J.READY.read_text().startswith(J.GETS_READY)
 
 
 def test_who_reads_the_source():

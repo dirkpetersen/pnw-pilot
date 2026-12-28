@@ -302,7 +302,11 @@ def test_the_row_of_the_driving_mode(world, monkeypatch):
   assert text() == "the small model drives, no frames, modeld is too late or gave up"
   J.tell_refused("gave up: too many changes")
   assert text() == "the small model drives: gave up: too many changes"
+  slow = f"{J.SLOW}, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it, 92 ms"
+  J.beat(slow)
+  assert text() == f"the small model drives: gave up: too many changes; {slow}"
   J.tell_refused("")
+  assert text() == f"the small model drives, {slow}"
   J.tell_drives(True)
   assert text() == "THE BIG MODEL DRIVES"
   J.tell_drives(True, "start by the small model")

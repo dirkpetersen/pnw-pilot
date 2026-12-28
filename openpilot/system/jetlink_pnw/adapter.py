@@ -34,7 +34,19 @@ REFUSED = Path("/dev/shm/pnw_jetlink_refused")   # tell_refused() of modeld: why
 BEAT_S = 4.0           # longer than one wait for a frame (1 s) and its answer (2 s); older, and its writer is dead or hangs
 # policy_engine's and the USB controller's switch that keep the comma a USB device, as jetlink-root.sh names them
 USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Path("/sys/devices/platform/soc/a600000.ssusb/usb_compliance_mode")]
-RUNS = "the big model runs"   # the start of the beat() text while answers come and are good; ui_mark() looks for it
+# the start of the beat() text while the link works; ui_mark() looks for it. All else is an error
+RUNS = "the big model runs"         # answers come, are good, and in time
+GETS_READY = "the big model gets ready"   # no frame yet, or its history is not full
+SLOW = "the computer is too slow"   # Shadow.note() in shadowd.py has the rule
+# the stages of JetlinkProgress in which the computer gets the model ready (jetlink/client.py ensure_engine(), PROGRESS_CODES in status.py)
+LOADS = ("connect", "download", "upload", "patch", "parse", "convert", "compile", "build", "load", "warm")
+# the reasons of switch.py that the mark must know
+LATE, OLD_FRAME, TOO_MANY_HELD = "no answer in time", "answer to a frame too long ago", "too many late answers"
+NOT_FULL, GAVE_UP = "its history is not full", "gave up: too many changes"
+TOO_FAR = "too far from the small model"
+SLOW_FAR = "too far from the small model at low speed"   # under RAIL_SPEED, often a stop, where the two often differ: no loss, like a lane change
+LINK_LOST = "link lost"   # the start of the reason, from jetlink_shadowd
+BY_LATE = (LATE, OLD_FRAME, TOO_MANY_HELD, NOT_FULL)   # what a slow computer causes, and what goes away when it is fast again
 DRAW_CUT = Path("/dev/shm/pnw_jetlink_draw_cut")   # there while the USB-C port's current limit is 0. tmpfs, so gone at a reboot, like the limit
 RETRY_S = 60.0         # after a process of ours failed: manager starts it again at once, twice a second
 ROOT_RETRY_S = 10.0    # after the current limit could not be set
@@ -450,27 +462,46 @@ def hooks():
 
 # -- the mark on the driving screen ---------------------------------------------------
 
+def _mark_without_link(params) -> str:
+  """ui_mark() while there is no heartbeat. Jetlink's own status, made for a UI that asks 5 times a second."""
+  if start_block(True, params) is not None:   # ADB, a USB panda: Jetlink may not run, whatever is plugged in
+    return "dropped"
+  s = hooks().status()
+  if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
+    return "dropped"
+  if not s.present or s.port == "empty" or not s.progress:   # no computer (`present` holds for 5 s), or it has not answered yet
+    return "no link"
+  return "ready" if s.progress.get("stage") in LOADS else "dropped"   # else it failed, or nobody knows what this is
+
+
 def ui_mark(params) -> str | None:
-  """"drives" (the big model), "runs", "dropped" (there is a link, but no good answers, or the big model refuses to drive), "no link", or
-  None: the toggle is off, or the car has no Jetlink or is not identified yet. Raises when the state cannot be read. Cheap: the UI asks up to
-  5 times a second, so it does not ask the start lock why."""
+  """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (the computer is too slow), "dropped"
+  (something is wrong, or the big model refuses to drive), "no link", or None: the toggle is off, or the car has no Jetlink or is not
+  identified yet. Raises when the state cannot be read. The UI asks up to 5 times a second."""
   if not params.get_bool(TOGGLE):
     return None
   cp_bytes = params.get("CarParams")
   if not cp_bytes or _car_block(cp_bytes) is not None:
     return None
-  try:
+  live = False
+  with contextlib.suppress(FileNotFoundError):
     with READY.open() as f:   # one open file: beat() replaces it, and old text must not get the new time
       text, age = f.read(), time.monotonic_ns() - os.fstat(f.fileno()).st_mtime_ns
-  except FileNotFoundError:
-    return "no link"
-  if not 0 <= age < BEAT_S * 1e9:   # as link_is_up(), to which every error is "no link"
-    return "no link"
-  if big := drives():
+    live = 0 <= age < BEAT_S * 1e9   # as link_is_up()
+  if not live:
+    state = _mark_without_link(params)
+  elif big := drives():
     return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
-  if params.get_bool("JetlinkDrive") and refused() != "":   # None too: nobody knows
-    return "dropped"
-  return "runs" if text.startswith(RUNS) else "dropped"
+  else:
+    state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow")) if text.startswith(start)), "dropped")
+  if state in ("no link", "dropped") or not params.get_bool("JetlinkDrive"):
+    return state
+  why = refused()
+  if why is None:   # nobody knows if it may drive. But at the start of a drive the computer may load before modeld has said anything
+    return state if not live and not REFUSED.exists() else "dropped"
+  passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or \
+           state == "slow" and why == GAVE_UP or state == "ready" and why.startswith(LINK_LOST)
+  return state if passes else "dropped"
 
 
 # -- the settings rows --------------------------------------------------------------
@@ -485,12 +516,12 @@ def drive_text(started: bool, params) -> str:
     return f"the small model drives: {why}"
   if big := drives():
     return big
-  if why := refused():
-    return f"the small model drives: {why}"
   text = ""
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
       text = READY.read_text()
+  if why := refused():
+    return f"the small model drives: {why}" + (f"; {text}" if text.startswith(SLOW) else "")
   if not text:
     return "the small model drives, no link to the computer"
   if why is None:

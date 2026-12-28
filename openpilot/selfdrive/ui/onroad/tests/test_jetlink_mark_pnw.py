@@ -16,6 +16,8 @@ LIGHTNING = ("ford", "FORD_F_150_LIGHTNING_MK1")
 TESLA = ("tesla", "TESLA_MODEL_S_HW3")
 GREEN, ORANGE, GREY = (M.COLORS[k] for k in ("runs", "dropped", "no link"))
 RUNS = "the big model runs, 24 ms; 0 frames missed, 0 late, 0 bad"
+SLOW = f"{J.SLOW}, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it, 92 ms"
+READY = f"{J.GETS_READY}, 24 ms"
 SCREENS = [rl.Rectangle(30, 30, 2100, 1020), rl.Rectangle(330, 30, 1800, 1020)]   # the content without and with the sidebar
 
 
@@ -29,6 +31,10 @@ def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "READY", tmp_path / "ready")
   monkeypatch.setattr(J, "DRIVES", tmp_path / "drives")
   monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
+  (tmp_path / "usb").mkdir()
+  monkeypatch.setattr(J, "USB_DEVICES", tmp_path / "usb")
+  status = SimpleNamespace(reason=None, present=False, port=None, progress=None)
+  monkeypatch.setattr(J, "_hooks", SimpleNamespace(status=lambda: status))
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   now, lines, params = [100.0], [], Params()
   monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
@@ -37,7 +43,7 @@ def world(tmp_path, monkeypatch):
   params.put_bool("Jetlink", True, block=True)
   set_car(params, LIGHTNING)
   J.beat(RUNS)
-  return SimpleNamespace(params=params, now=now, lines=lines, mark=M.JetlinkMarkRenderer())
+  return SimpleNamespace(params=params, now=now, lines=lines, status=status, mark=M.JetlinkMarkRenderer())
 
 
 def color(w):
@@ -56,7 +62,7 @@ def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
     color(world)
     calls = []
     rec = SimpleNamespace(Rectangle=rl.Rectangle, Vector2=rl.Vector2, draw_rectangle_rounded=lambda *a: calls.append(a[-1]),
-                          draw_text_ex=lambda *a: calls.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: None)
+                          draw_text_ex=lambda *a: calls.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: None, fade=rl.fade)
     with monkeypatch.context() as m:
       m.setattr(M, "rl", rec)
       m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(20, 20))
@@ -116,7 +122,7 @@ def test_the_mark_is_not_green_when_nobody_knows_if_the_big_model_may_drive(worl
 
 
 @pytest.mark.parametrize("text", ["not finite, 24 ms; 0 frames missed, 0 late, 1 bad", "no frames, modeld is too late or gave up",
-                                  "the big model is ready, no frame yet", ""])
+                                  "from another version", ""])
 def test_a_link_without_good_answers_is_orange(world, text):
   J.beat(text)
   assert color(world) is ORANGE and world.lines == []
@@ -285,3 +291,206 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert, car
   assert order.count("jetlink_mark_renderer") == 1 and me.jetlink_mark_renderer.small is (alert is not None) and me.jetlink_mark_renderer.crowded is crowded
   assert {n: 1050 - b for n, b in bottoms.items() if b != 1050} == ({"ces_status_renderer": lift, "everdrive_status_renderer": lift} if lift else {})
   assert order.index("jetlink_mark_renderer") < order.index("alert_renderer")
+
+
+def shown(w, monkeypatch):
+  """What is on the screen at this moment: orange, green or grey, "dim" when it is, "filled"."""
+  colors = []
+  rec = SimpleNamespace(Rectangle=rl.Rectangle, Vector2=rl.Vector2, draw_rectangle_rounded=lambda *a: colors.append(a[-1]), fade=rl.fade,
+                        draw_text_ex=lambda *a: colors.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: colors.append(a[-1]))
+  with monkeypatch.context() as m:
+    m.setattr(M, "rl", rec)
+    m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(20, 20))
+    w.mark._update_state()
+    w.mark._render(SCREENS[0])
+  box, line, letters = colors
+  rgb = {(c.r, c.g, c.b): name for name, c in (("green", GREEN), ("orange", ORANGE), ("grey", GREY))}[line.r, line.g, line.b]
+  if box is not M.BG:
+    assert box is line and letters is M.FILLED and line.a == 255
+    return f"{rgb} filled"
+  assert (letters.r, letters.g, letters.b, letters.a) == (line.r, line.g, line.b, line.a)
+  assert line.a == 255 or 60 < line.a < 120, "dim, not gone"
+  return rgb if line.a == 255 else f"{rgb} dim"
+
+
+def seconds(w, monkeypatch, n, dt=0.05):
+  """At 20 fps."""
+  out = []
+  for _ in range(round(n / dt)):
+    w.now[0] = round(w.now[0] + dt, 6)
+    out.append(shown(w, monkeypatch))
+  return out
+
+
+def flashes(looks):
+  return sum("dim" in b and "dim" not in a for a, b in zip(looks, looks[1:], strict=False))
+
+
+STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
+  "in time, lane change, coming back": (RUNS, "", None, "green", False),
+  "too far": (RUNS, J.TOO_FAR, None, "green", False),
+  "too far, slowly": (RUNS, J.SLOW_FAR, None, "green", False),
+  "it only steers": (RUNS, "", "start by the small model", "green", False),
+  "drives": (RUNS, "", "", "green filled", False),
+  "drives with a slow computer": (SLOW, "", "", "green filled", False),
+  "history": (READY, "", None, "green", True),
+  "history after a long loss": (READY, J.NOT_FULL, None, "green", True),
+  "slow": (SLOW, "", None, "orange", True),
+  "slow for long": (SLOW, J.LATE, None, "orange", True),
+  "slow, many changes": (SLOW, J.GAVE_UP, None, "orange", True),
+  "slow and too far": (SLOW, J.TOO_FAR, None, "orange", True),
+  "late, but not by the computer": (RUNS, J.LATE, None, "orange", False),
+  "link lost, but answers": (RUNS, "link lost: pulled", None, "orange", False),
+  "many changes": (RUNS, J.GAVE_UP, None, "orange", False),
+  "many changes, history": (READY, J.GAVE_UP, None, "orange", False),
+  "refused for good": (SLOW, "gave up: the choice takes too long", None, "orange", False),
+  "modeld is dead": (SLOW, None, None, "orange", False),
+  "modeld is dead, history": (READY, None, None, "orange", False),
+  "not finite": ("not finite, 24 ms", "", None, "orange", False),
+  "no frames": ("no frames, modeld is too late or gave up", "", None, "orange", False),
+}
+
+
+@pytest.mark.parametrize("small", [False, True])
+@pytest.mark.parametrize("name", STATES)
+def test_each_state_of_the_driving_mode(world, monkeypatch, name, small):
+  text, refusal, but, look, blinks = STATES[name]
+  world.params.put_bool("JetlinkDrive", True)
+  world.mark.small = small
+  monkeypatch.setattr(J, "DRIVES_S", 60.)
+  monkeypatch.setattr(J, "BEAT_S", 60.)
+  J.beat(text)
+  if refusal is not None:
+    J.tell_refused(refusal)
+  if but is not None:
+    J.tell_drives(True, but)
+  looks = seconds(world, monkeypatch, 5)
+  assert set(looks) == ({look, f"{look} dim"} if blinks else {look}) and world.lines == []
+  assert not blinks or flashes(looks) in (4, 5) and 45 <= sum("dim" in x for x in looks) <= 55, "1 Hz, half of the time"
+
+
+@pytest.mark.parametrize("text, look", [(RUNS, {"green"}), (READY, {"green", "green dim"}), (SLOW, {"orange", "orange dim"})])
+def test_the_shadow_alone_shows_them_too(world, monkeypatch, text, look):
+  """JetlinkDrive OFF: what modeld said in another drive does not count."""
+  J.beat(text)
+  J.tell_refused("gave up: too many changes")
+  assert set(seconds(world, monkeypatch, 3)) == look
+
+
+NO_LINK = [
+  ({}, {"grey"}),
+  ({"progress": {"stage": "failed"}}, {"grey"}),   # nobody there
+  ({"progress": {"stage": "build"}}, {"grey"}),    # unplugged in the middle of it
+  ({"present": True}, {"grey"}),
+  ({"present": True, "port": "empty", "progress": {"stage": "connect"}}, {"grey"}),   # pulled out a second ago
+  ({"present": True, "progress": {}}, {"grey"}),
+  ({"present": True, "progress": {"stage": "load"}}, {"green", "green dim"}),
+  *(({"present": True, "progress": {"stage": stage}}, {"green", "green dim"}) for stage in ("connect", "upload", "build", "warm")),
+  *(({"present": True, "progress": {"stage": stage}}, {"orange"}) for stage in ("failed", "stopped", "", None, 7, ["load"], {"load": 1})),
+  ({"present": True, "progress": {"frac": 0.5}}, {"orange"}),
+  ({"reason": "something was in the USB-C port before the comma was ready for it: unplug it"}, {"orange"}),
+]
+
+
+@pytest.mark.parametrize("old", [False, True])
+@pytest.mark.parametrize("status, look", NO_LINK)
+def test_without_a_link_jetlinks_own_status_counts(world, monkeypatch, status, look, old):
+  if old:
+    monkeypatch.setattr(J, "BEAT_S", 0)
+  else:
+    J.READY.unlink()
+  vars(world.status).update(status)
+  assert set(seconds(world, monkeypatch, 3)) == look and world.lines == []
+
+
+def test_a_jetlink_that_does_not_load_is_orange(world, monkeypatch):
+  J.READY.unlink()
+  monkeypatch.setattr(J, "_hooks", SimpleNamespace(status=lambda: None))
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"}
+
+
+def test_an_error_never_blinks(world, monkeypatch):
+  J.beat(SLOW)
+  assert "orange dim" in seconds(world, monkeypatch, 2)
+  monkeypatch.setattr(J, "ui_mark", lambda params: 1 / 0)
+  seconds(world, monkeypatch, 1)
+  assert set(seconds(world, monkeypatch, 3)) == {"orange"} and len(world.lines) == 1
+
+
+def test_a_state_that_jumps_flashes_no_faster(world, monkeypatch):
+  """5 reads a second with the driving mode, each another state."""
+  world.params.put_bool("JetlinkDrive", True)
+  states = ["ready", "runs", "slow", "drives", "slow", "ready", "drives"]
+  monkeypatch.setattr(J, "ui_mark", lambda params: states[int(world.now[0] * 5) % len(states)])
+  looks = seconds(world, monkeypatch, 20)
+  assert 2 <= flashes(looks) <= 20
+  assert "green filled dim" not in looks
+
+
+def test_when_it_drives_the_mark_is_bright_at_once(world, monkeypatch):
+  world.params.put_bool("JetlinkDrive", True)
+  J.beat(READY)
+  J.tell_refused("")
+  assert any("dim" in seconds(world, monkeypatch, .05)[0] for _ in range(30)), "stops in the first dim frame"
+  J.tell_drives(True)
+  assert "green filled" in seconds(world, monkeypatch, M.DRIVE_REFRESH_S + .05)
+
+
+LOADS = {"present": True, "progress": {"stage": "load"}}
+
+
+@pytest.mark.parametrize("told, look", [
+  ("", {"green", "green dim"}), ("link lost: pulled", {"green", "green dim"}),
+  (J.LATE, {"green", "green dim"}), (J.GAVE_UP, {"orange"}), ("gave up: the choice takes too long", {"orange"}),
+  ("the choice between the models did not start", {"orange"}), ("dead", {"orange"}), ("garbage", {"orange"}), ("nothing yet", {"green", "green dim"})])
+def test_a_computer_that_loads_does_not_hide_a_modeld_that_will_not_drive(world, monkeypatch, told, look):
+  """Neon 2. Nothing yet: the start of the first drive, modeld has written no file."""
+  world.params.put_bool("JetlinkDrive", True)
+  J.READY.unlink()
+  vars(world.status).update(LOADS)
+  if told == "dead":
+    J.REFUSED.write_text("1 1\n")
+  elif told == "garbage":
+    J.REFUSED.write_text("garbage")
+  elif told != "nothing yet":
+    J.tell_refused(told)
+  assert set(seconds(world, monkeypatch, 3)) == look
+  world.status.present = False
+  assert set(seconds(world, monkeypatch, 3)[25:]) == {"grey"}, "no computer is no fault"
+  world.params.put_bool("JetlinkDrive", False)
+  world.status.present = True
+  assert "green dim" in seconds(world, monkeypatch, 3), "the shadow alone does not ask modeld"
+
+
+@pytest.mark.parametrize("lock", ["adb", "panda", "unreadable"])
+@pytest.mark.parametrize("status", [{}, LOADS])
+def test_the_start_lock_is_orange(world, monkeypatch, lock, status):
+  """Neon 6: "plug it in" would be the wrong advice. The Status line says why."""
+  J.READY.unlink()
+  vars(world.status).update(status)
+  if lock == "adb":
+    world.params.put_bool("AdbEnabled", True)
+  elif lock == "panda":
+    d = J.USB_DEVICES / "1-1"
+    d.mkdir()
+    (d / "idVendor").write_text("3801\n")
+    (d / "idProduct").write_text("ddcc\n")
+  else:
+    J.USB_DEVICES.rmdir()
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"} and world.lines == []
+
+
+@pytest.mark.parametrize("record, look", [(None, "grey"), ({"stopping": True}, "grey"), ({"stopping": False}, "orange")])
+def test_before_the_first_status_of_jetlinkd_it_is_grey(world, monkeypatch, tmp_path, record, look):
+  """With Jetlink's real status(). One that was killed without a stop is a fault, also from the drive before."""
+  import json
+  from jetlink.comma import gadget
+  from jetlink.openpilot.warp import Warps
+  monkeypatch.setattr(J, "_hooks", None)
+  monkeypatch.setattr(Warps, "built", lambda self: True)
+  for name in ("STATUS", "GADGET_STATUS", "LENDER_STATUS"):
+    monkeypatch.setattr(gadget, name, tmp_path / name)
+  if record is not None:
+    gadget.STATUS.write_text(json.dumps({"pid": 1, "at": J.time.monotonic() - 60, "error": None, "present": True} | record))
+  J.READY.unlink()
+  assert set(seconds(world, monkeypatch, 2)) == {look} and world.lines == []
