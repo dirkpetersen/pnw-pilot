@@ -24,6 +24,7 @@ TUNING = {
   "stop_m": (6.0, 3.0, 8.0),       # m: gap = this + T x speed
   "ahead_s": (1.0, 0.0, 3.0),      # s: the braking of the car ahead counts as if it went on this long. So the easing off starts early
   "need": (0.45, 0.1, 0.6),         # m/s2: when a car needs more slowing than this, the plan of before brakes
+  "lead_s": (0.5, 0.3, 2.0),       # s: new braking of the car ahead counts for this long in need(), then longer while it lasts. 2.0 = in full at once
   "tau": (0.5, 0.05, 2.0),         # s: low pass, the speed from the camera is noisy
   "model_brakes": (-0.30, -0.6, -0.1),   # m/s2: a model that wants less than this decides itself
 }
@@ -47,19 +48,19 @@ MODEL_FADE = 0.2      # m/s2: from model_brakes to this over it the model holds 
 SAFE_M = 10.0         # m, dRel
 SAFE_S = 0.5          # s: nearer than this (or SAFE_M) is always for the plan of before
 BRAKE_S = 2.0         # s: how long the braking of the car ahead goes on
-# The camera often reads braking that is not there. So new braking counts for BRAKE_NEW_S, and for as much longer as it lasts, up to BRAKE_S.
+# The camera often reads braking that is not there. So new braking counts for "lead_s", and for as much longer as it lasts, up to BRAKE_S.
 # In full at once: braking of HARD or more, or a gap under NEAR_S. A short time to contact needs no line: under 6 s need() is 0.8 or more without any braking
-BRAKE_NEW_S, BRAKE_ON = 0.5, -0.5   # s, m/s2
+BRAKE_ON = -0.5       # m/s2
 HARD, NEAR_S = -2.5, 1.0   # m/s2, s
 REACT_S = 1.0         # s
 NEED_BACK = 0.1       # m/s2 under "need" before the rule starts again
 
 
-def brake_time(v_ego: float, lead, lasted: float) -> float:
-  """s for which the braking of this car counts. lasted: s that it has been read already."""
+def brake_time(v_ego: float, lead, lasted: float, lead_s: float) -> float:
+  """s for which the braking of this car counts. lasted: s that it has been read already. lead_s: the value from the file."""
   if lead.aLeadK <= HARD or lead.dRel < NEAR_S * v_ego:
     return BRAKE_S
-  return min(BRAKE_NEW_S + lasted, BRAKE_S)
+  return min(lead_s + lasted, BRAKE_S)
 
 
 def need(v_ego: float, lead, brake_s: float = BRAKE_S) -> float:
@@ -157,7 +158,7 @@ class FollowGap:
       return "noLead"
     if not all(map(math.isfinite, [path_y, lead.yRel, lead.modelProb] + [x for q in leads if q.status for x in (q.dRel, q.vLead, q.aLeadK)])):
       return "notFinite"
-    self.need = max(need(v_ego, q, brake_time(v_ego, q, t)) for q, t in zip(leads, self.braking, strict=True) if q.status)
+    self.need = max(need(v_ego, q, brake_time(v_ego, q, t, self.tune["lead_s"])) for q, t in zip(leads, self.braking, strict=True) if q.status)
     if a_model < self.tune["model_brakes"]:
       return "modelBrakes"
     if v_cruise < v_ego + (CAPPED if capped else -0.5):
