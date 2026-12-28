@@ -24,6 +24,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, StopNear  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -65,6 +66,7 @@ LEADLOSS_ERR_LOG_S = 60.0
 # stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
 STOPGO_ERR_LOG_S = 60.0
 FORD_DEAD_S = 5.0   # autostart2pnw: s of a dead or invalid carStatePnw before the log line
+STOPNEAR_MAX_STEER = 45.   # deg, stopnear2pnw: a curve of about 80 m, 0.6 m to the side in 10 m. The model's path often ends before the car
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
 TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
 
@@ -129,6 +131,10 @@ class LongitudinalPlanner:
     self._autostart_err_t = -1e9
     self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
     self._ford_dead_s = 0.0
+    self.stopnear = StopNear(self.dt) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
+    self._stopnear_logged = False
+    self.stop_closer: bool | None = None   # not the opt-OUT toggle KeepSafeStopDistance, read at 1 Hz. None = not readable = off
+    self._stop_closer_read_t = self._stop_closer_err_t = -1e9
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -171,7 +177,7 @@ class LongitudinalPlanner:
         cloudlog.warning("port0113: selfdriveStatePnw usable again")
       else:
         cloudlog.error("port0113: selfdriveStatePnw dead or invalid, Chill or Experimental not known: the plan keeps the model's limits, " +
-                       "no Set Speed Assist, no auto start")
+                       "no Set Speed Assist, no auto start, no near stop")
     return bool(sm['selfdriveStatePnw'].experimentalMode) if known else True, known
 
   def _leadloss_shadow_step(self, sm, v_ego):
@@ -275,6 +281,61 @@ class LongitudinalPlanner:
         cloudlog.exception("autostart2pnw: step FAILED, no auto start this tick")
       return None
 
+  def _stop_closer_on(self) -> bool:
+    # stopnear2pnw: on by default, but it lets the truck roll nearer, so unreadable = off. The bytes on disk, as in _auto_start_on
+    now = time.monotonic()
+    if now - self._stop_closer_read_t >= 1.0:
+      self._stop_closer_read_t = now
+      try:
+        with open(self._params.get_param_path("KeepSafeStopDistance"), "rb") as f:
+          on = {b"0": True, b"1": False}[f.read(2)]
+        if on is not self.stop_closer:
+          cloudlog.warning(f"stopnear2pnw: stop closer on = {on}")
+        self.stop_closer = on
+      except Exception:
+        self.stop_closer = None
+        if now - self._stop_closer_err_t >= 60.:
+          self._stop_closer_err_t = now
+          cloudlog.exception("stopnear2pnw: KeepSafeStopDistance unreadable, no near stop until it can be read")
+    return bool(self.stop_closer)
+
+  def _stopnear_step(self, sm, v_ego, active) -> bool:
+    """stopnear2pnw: True = only the MPC plans, self.stopnear.nearer m nearer. An exception is logged and means False for the rest of the drive."""
+    if self.stopnear is None or self.stopnear.why == "error":
+      return False
+    if not self._stop_closer_on():
+      why = "toggleUnreadable" if self.stop_closer is None else "toggle"
+      if self.stopnear.why != why:
+        if self.stopnear.on:
+          cloudlog.event("stop_near", on=False, why=why, v_ego=round(v_ego, 2))
+        self.stopnear = StopNear(self.dt)   # nothing is kept
+        self.stopnear.why = why
+      return False
+    try:
+      CS, radar, model = sm['carState'], sm['radarState'], sm['modelV2']
+      ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car
+      turn = CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or model.meta.laneChangeState != log.LaneChangeState.off
+      enabled = sm['selfdriveState'].state == log.SelfdriveState.OpenpilotState.enabled
+      ok = active and enabled and not (CS.gasPressed or CS.brakePressed or turn) and all(
+        sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
+      if ok and not ford_msg and not self._stopnear_logged:
+        self._stopnear_logged = True
+        cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
+      ford, obstacle = (sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle) if ford_msg else (None, False)
+      x = model.position.x
+      ends = [x[-1] if len(x) else math.nan]
+      if sm.seen['customReserved6']:   # Jetlink. The model that drives must agree, and which one that is must be known
+        s = sm['customReserved6']
+        ends += [math.nan] if s.frameId != model.frameId or not sm.valid['customReserved6'] else [s.pathEnd] if s.big else []
+      path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, x, model.position.y)) if len(x) else math.nan
+      danger = bool(obstacle or CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
+      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger, path_y, ends,
+                                model.action.desiredAcceleration)
+    except Exception:
+      cloudlog.exception("stopnear2pnw: step FAILED, no near stop until the next drive")
+      self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
+      return False
+
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
     """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
     STOPGO_TELE_KEYS there, or it evaporates)."""
@@ -292,7 +353,8 @@ class LongitudinalPlanner:
         "stopHandWhy": ("log only: " if log_only else "") + self.stopgo.why, "wouldStart": self.would_start.last,
         "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
-        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2)})
+        "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
+        "stopNear": None if self.stopnear is None else self.stopnear.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -491,7 +553,10 @@ class LongitudinalPlanner:
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
-    self.mpc.set_weights(prev_accel_constraint, personality=log.LongitudinalPersonality.aggressive if fast else personality)
+    experimental, mode_known = self._experimental(sm)
+    near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))
+    # near: the cost on a change of its acceleration would keep the braking until the truck stands, 1 to 3 m too early
+    self.mpc.set_weights(prev_accel_constraint and not near, personality=log.LongitudinalPersonality.aggressive if fast else personality)
     # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
     # A dead or invalid modelV2 is never fused (radar-only), and each switch is logged.
     model_v2 = None
@@ -506,7 +571,7 @@ class LongitudinalPlanner:
         self.model_lead_ok = model_ok
       model_v2 = sm['modelV2'] if model_ok else None
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                     t_follow_override=t_follow_override, model_v2=model_v2)
+                     t_follow_override=t_follow_override, model_v2=model_v2, nearer=0.0 if self.stopnear is None else self.stopnear.nearer)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -537,7 +602,6 @@ class LongitudinalPlanner:
 
     # stopgo2pnw: while a lead is demonstrably pulling away from a standstill the MPC's stop decision replaces the e2e veto (stopgo_pnw);
     # handoff False is exactly the stock combine.
-    experimental, mode_known = self._experimental(sm)
     handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental and mode_known, output_a_target_e2e)
     # ssaactive2pnw: Set Speed Assist lifts the model's candidate only, so the MPC (lead, every speed cap) and the clips below still bound it.
     # 0.0 when disabled or with stock ACC: the candidate is then the model's own value, untouched.
@@ -545,7 +609,7 @@ class LongitudinalPlanner:
     lift = self.ssa.lift_step(sm, active=long_active and experimental and mode_known and not handoff, on=self._set_speed_assist_on(), v_target=v_cruise,
                               a_model=a_e2e_curve, a_mpc=output_a_target_mpc)
     a_e2e = a_e2e_curve + lift if lift > 0. else a_e2e_curve
-    output_a_target, plan_stop, e2e_binds = combine_stop_plan(experimental, handoff, a_e2e,
+    output_a_target, plan_stop, e2e_binds = combine_stop_plan(experimental and not near, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
     # autostart2pnw: the Lightning only
     floor = self._autostart_step(sm, v_ego, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,

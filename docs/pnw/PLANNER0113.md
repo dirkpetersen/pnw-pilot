@@ -20,10 +20,10 @@ Services beyond upstream's, each in the ignore lists of plannerd, so a missing o
 
 | Service | When it is missing |
 |---|---|
-| `selfdriveStatePnw` | the mode is unknown: the plan keeps the model's limits and stops, no Set Speed Assist, no hand-off, no auto start; logged |
+| `selfdriveStatePnw` | the mode is unknown: the plan keeps the model's limits and stops, no Set Speed Assist, no hand-off, no auto start, no near stop; logged |
 | `mapdOut` | no cap of the map |
-| `carStatePnw` | dead or invalid: no auto start (logged after 5 s), no speed limit of the car's camera (logged) |
-| `customReserved6` | never sent: Set Speed Assist takes the confidence of `modelV2`. Lost while in use: no Set Speed Assist, logged |
+| `carStatePnw` | dead or invalid: no auto start (logged after 5 s), no near stop (logged once), no speed limit of the car's camera (logged) |
+| `customReserved6` | never sent: Set Speed Assist takes the confidence of `modelV2`. Lost while in use: no Set Speed Assist, logged. Lost or of another frame: no near stop |
 
 Test that the slowdowns brake as before: `lib/tests/test_slowdown_strength_pnw.py`.
 Test that LongControl gives the commands of 3devpnw: `tests/test_longcontrol_3devpnw.py`.
