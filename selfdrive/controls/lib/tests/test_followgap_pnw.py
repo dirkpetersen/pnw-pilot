@@ -79,11 +79,11 @@ def test_a_short_harmless_drop_out(between, seconds, back):
   assert (step(f, leads=(lead(p=.8, y=1.8), NONE)) is not None) is (back or seconds > .5), "not sure for a moment"
 
 
-@pytest.mark.parametrize("also", [dict(a_model=-.4), dict(v_cruise=29.), dict(leads=(lead(d=106., a=-9.), NONE))])
+@pytest.mark.parametrize("also", [dict(a_model=-.4), dict(v_cruise=29.), dict(leads=(lead(d=106., a=-4.8), NONE))])
 def test_no_quick_way_back_when_need_is_not_the_only_reason(also):
-  f = on()
-  assert step(f, **(FLASH | also)) is None and f.why != "need"
-  assert step(f) is None or also.get("leads"), "the wait"
+  f = on(leads=(lead(104.), NONE))
+  assert step(f, **(dict(leads=(lead(104., a=-4.8), NONE)) | also)) is None and .45 < f.need < .9 and f.why not in ("", "need")
+  assert step(f, leads=(lead(104.), NONE)) is None, "the wait"
 
 
 def test_not_sure_does_not_count_at_the_end_of_the_quick_way_back():
@@ -110,9 +110,62 @@ def test_new_braking_counts_more_the_longer_it_lasts(ld, tick):
   assert got == ticks_to_old_plan((lead(), ld)) == tick
   if tick:
     f = on()
-    for _ in range(3):    # read for less than that, again and again: never
-      assert all(step(f, leads=(ld, NONE)) is not None for _ in range(tick))
-      assert step(f) is not None
+    for _ in range(5):    # read for less than that and then not for as long, again and again: never
+      assert all(step(f, leads=(ld, NONE)) is not None for _ in range(tick)) and all(step(f) is not None for _ in range(tick))
+
+
+def handoff(gap_every, lead_s, v=30., d=35., a=-1.6):
+  """s until the plan of before acts, behind a car that really brakes, while one step of 0.05 s each gap_every reads no braking."""
+  f = on(leads=(lead(d, v), NONE))
+  f.tune["lead_s"] = lead_s
+  v_ego, v_lead = v, v
+  for n in range(100):
+    v_lead += a * DT
+    d += (v_lead - v_ego) * DT
+    read = -.49 if gap_every and n % gap_every == gap_every - 1 else a
+    plan = step(f, v_ego=v_ego, leads=(lead(d, v_lead, a=read), NONE))
+    if plan is None:
+      return n * DT
+    v_ego += plan * DT
+  raise AssertionError("never")
+
+
+def test_one_step_without_braking_does_not_start_the_time_again():
+  clean, gaps = handoff(0, .5), handoff(10, .5)
+  assert clean <= gaps <= clean + .15
+
+
+def test_the_rule_does_not_take_over_in_the_middle_of_a_real_braking():
+  """The plan of before brakes with 1.5 m/s2 behind a car that brakes with 1.8, and one step reads no braking."""
+  f, v_ego, v_lead, d = on(leads=(lead(44., 30.), NONE)), 30., 30., 44.
+  a, plans = 0., []
+  for n in range(60):
+    v_lead -= 1.8 * DT
+    d += (v_lead - v_ego) * DT
+    plan = step(f, v_ego=v_ego, leads=(lead(d, v_lead, a=-.49 if n == 40 else -1.8), NONE), a_before=a)
+    plans.append(plan)
+    a = plan if plan is not None else max(a - 2. * DT, -1.5)
+    v_ego += a * DT
+  off = next(n for n, x in enumerate(plans) if x is None)
+  assert off < 38 and [n for n, x in enumerate(plans) if x is not None and n > off] in ([], [40])
+  assert plans[40] is None or plans[40] < -1.4, "one step at most, and it does not let go of the brakes"
+
+
+def test_the_time_goes_with_the_car():
+  a, b = lead(30.), lead(42., a=-2.2)
+  for before, after in (((a, b), (b, NONE)), ((b, NONE), (a, b))):   # the car between us leaves, or one cuts in
+    f = on()
+    for _ in range(20):
+      step(f, leads=before)
+    step(f, leads=after)
+    assert max(t for _, t in f.braking) == pytest.approx(21 * DT)
+  for lost in ((NONE, NONE), (lead(60., a=-2.2), NONE)):
+    step(f, leads=(b, NONE))
+    step(f, leads=lost)
+    assert max(t for _, t in f.braking) <= DT
+  for _ in range(200):
+    step(f, leads=(b, NONE))
+  assert f.braking[0][1] == pytest.approx(1.5), "not without a limit: it would count long after the braking"
 
 
 def test_lead_s_from_the_file():

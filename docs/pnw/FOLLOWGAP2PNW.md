@@ -19,7 +19,7 @@ MPC) is used at once, in the same step (0.05 s).
     necessary = closing^2 / (2 * (distance - safe - closing * 1 s))      safe = 10 m or 0.5 s, the larger
     closing   = our speed - the car's speed after some more time of its braking
 
-**How much of its braking counts.** The camera often reads braking that is not there. So new braking (more than 0.5 m/s2) counts for `lead_s` (0.5 s), and one second more for each second that it lasts, up to 2 s. Braking of
+**How much of its braking counts.** The camera often reads braking that is not there. So new braking (more than 0.5 m/s2) counts for `lead_s` (0.5 s), and one second more for each second that it lasts, up to 2 s. When it is not read as braking, that time goes down again as fast, not to 0 at once. Braking of
 2.5 m/s2 or more, or a gap under 1 s, counts for the full 2 s at once. A short time to contact by speed alone (under 6 s) is always over the limit. The MPC keeps its own values.
 
 Limit: `need` = 0.45 m/s2 (owner: 0.35 was too careful). After that the rule starts again under 0.35. A car nearer than 10 m or 0.5 s is also always "brake as before". Also the plan of before, always: a collision warning or `hardBrakePredicted`, a
@@ -60,10 +60,12 @@ the MPC takes over from where the truck is.
 
 The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 4 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
 
-Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and 1.8 s at most (three more than
-0.2 s; the 1.8 s case: smallest time to contact 13.7 s before, 10.9 s now). The lowest plan is weaker in three of the cut-ins (by 0.06, 0.10 and 0.21 m/s2, at -1.7 to -3.2) and harder in some others (up to 0.46).
-The first light brake request comes 0.65 s later in the middle of the hard ones, up to 2.95 s. The smallest time to contact is smaller: 7.6 to 6.5 s, 7.0 to 6.2 s, 11.9 to 7.7 s. None goes from over 5 s to under it; one that
-had 3.5 s with the old plan has 3.1 s. So the truck brakes later and then a little harder. It follows about 0.1 to 0.2 s nearer than before.
+Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and 1.45 s at most (three by
+0.2 s or more; the 1.45 s case had 12 s to contact or more). The lowest plan is weaker in three of the cut-ins (by 0.07, 0.10 and 0.22 m/s2, at -1.7 to -3.2) and harder in some others (up to 0.41).
+The first light brake request is more than 0.5 s later in 10 of the 43, up to 2.85 s. The smallest time to contact is smaller: 11.9 to 7.7 s, 11.6 to 8.8 s. None goes from over 5 s to under it. So the truck brakes later and
+then a little harder. It follows about 0.1 to 0.2 s nearer than before.
+
+In 5 of the 98 events the rule takes over for 0.2 to 1.4 s in the middle of a braking of more than 1 m/s2 and then gives it back (7 of 98 with `lead_s` 2.0). The slowing gets weaker in that time, down to 0.44 m/s2 in one.
 
 ## Values on the device
 

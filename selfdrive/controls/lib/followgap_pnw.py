@@ -88,7 +88,7 @@ class FollowGap:
     self.why = "off"                # why it is not on
     self.sure_s = 0.0
     self.quick_s = 0.0              # what is left of QUICK_S
-    self.braking = [0.0, 0.0]       # s that each lead has been read as braking
+    self.braking = [(math.inf, 0.0)] * 2   # for each lead: its distance (m) and the time (s) that it has been read as braking. See _count_braking
     self._d = 0.0                   # the distance in the step before
     self.a = 0.0
     self.need = 0.0
@@ -144,6 +144,16 @@ class FollowGap:
   def fail(self) -> None:
     self.on, self.why = False, "error"
 
+  def _count_braking(self, leads) -> None:
+    """Up while a car is read as braking, down as fast while not: one step without it in a real braking changes almost nothing. The time goes with the car,
+    also into the other lead's place. Two cars that near to each other both get the longer time."""
+    top = BRAKE_S - self.tune["lead_s"]
+    now = []
+    for q in leads:
+      t = max((t for d, t in self.braking if abs(d - q.dRel) <= SAME_CAR_M), default=0.0) if q.status else 0.0
+      now.append((q.dRel if q.status else math.inf, min(t + self.dt, top) if q.aLeadK < BRAKE_ON else max(t - self.dt, 0.0)))
+    self.braking = now
+
   def _why(self, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> str:
     if not active:
       return "off"
@@ -158,7 +168,7 @@ class FollowGap:
       return "noLead"
     if not all(map(math.isfinite, [path_y, lead.yRel, lead.modelProb] + [x for q in leads if q.status for x in (q.dRel, q.vLead, q.aLeadK)])):
       return "notFinite"
-    self.need = max(need(v_ego, q, brake_time(v_ego, q, t, self.tune["lead_s"])) for q, t in zip(leads, self.braking, strict=True) if q.status)
+    self.need = max(need(v_ego, q, brake_time(v_ego, q, t, self.tune["lead_s"])) for q, (_, t) in zip(leads, self.braking, strict=True) if q.status)
     if a_model < self.tune["model_brakes"]:
       return "modelBrakes"
     if v_cruise < v_ego + (CAPPED if capped else -0.5):
@@ -177,7 +187,7 @@ class FollowGap:
     """The plan (m/s2) in place of min(model, MPC), or None = that plan. active: openpilot controls the speed in Experimental and every input is good.
     danger: any collision warning or a stop of the model. v_cruise: after every cap. capped: that is under the set speed.
     path_y: m, the model's path beside the lead. a_before: the last plan."""
-    self.braking = [t + self.dt if q.status and q.aLeadK < BRAKE_ON else 0.0 for q, t in zip(leads, self.braking, strict=True)]
+    self._count_braking(leads)
     if enabled:
       why = self._why(active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before)
     else:
