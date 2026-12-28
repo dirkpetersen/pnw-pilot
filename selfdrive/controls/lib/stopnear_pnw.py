@@ -30,10 +30,14 @@ TUNING = {
   # m/s2: the model has the brake with a harder wish, or one that falls by this much in 1 s. A plain stop had -1.6 (12-27 19:36:23)
   "model_hard": (-2., -3.5, -0.5),
   "model_fall": (0.6, 0.2, 2.),
+  # ft: the near stop aims this much nearer, because opendbc brakes up to 0.6 m/s2 more than asked under 3 m/s and the truck stops short of the aim
+  "aim_ft": (3.5, 0., 4.),
   "start_accel": (1.0, 0.6, 1.2),   # m/s2: gentle_launch_accel at 0 m/s, and the least of an auto start. The owner starts with 1.0. 2.0 was the lurch of July
 }
 FT = 0.3048
 MIN_STOP = 2.2         # m, dRel: never nearer, whatever the file says. The lead plan comes to rest up to 0.4 m nearer than it aims
+AIM_MIN = 1.35         # m, dRel: the lead plan never aims nearer, 1.5 ft between the bumpers. The truck stops short of it
+CLOSE = 0.3            # m: nearer than the setting by this much is too near. The noise of a good stop
 RATE = 5.0             # m/s, how fast the lead plan's stop distance changes. Slower: it brakes to under 0.5 m/s at first, and then the truck stops there
 
 MAX_V = 3.0            # m/s. With 2.5 the lead plan has too little room, and brakes on to a stop: up to 1.1 m farther in the recorded stops
@@ -88,6 +92,9 @@ class Tuning:
       cloudlog.error(f"stopnear2pnw: {TUNING_PATH} not used, the values of before count, {self.changed()}: {e!r}")
       return
     was, self.v = self.v, {k: d for k, (d, _, _) in TUNING.items()}
+    if not new.keys() <= TUNING.keys():   # maybe a wrong name for a key that is missing now: that gets the safer of its last good and built-in value
+      self.v = {k: (max if k.startswith("gap") or k in ("camera_offset", "model_hard") else min)(was[k], d) for k, d in self.v.items()}
+      bad += [f"{k} stays {x}" for k, x in self.v.items() if k not in new and x != TUNING[k][0]]
     for k, x in new.items():
       if k in TUNING and type(x) in (int, float) and TUNING[k][1] <= x <= TUNING[k][2]:
         self.v[k] = float(x)
@@ -98,6 +105,8 @@ class Tuning:
       bad.append(f"model_roll under model_short, {self.v['model_short']} counts")
       self.v["model_roll"] = self.v["model_short"]   # else the near stop would go on and off
     bad += [f"gap{g}: stops at {MIN_STOP} m (dRel)" for g in (1, 2, 3, 4) if self.stop_m(g) == MIN_STOP]
+    bad += [f"gap{g}: aims at {AIM_MIN} m (dRel)" for g in (1, 2, 3, 4) if self.aim_m(g) == AIM_MIN]
+    bad += [f"gap{g}: not farther than {STOP_DISTANCE} m (dRel), as without this" for g in (1, 2, 3, 4) if self.stop_m(g) == STOP_DISTANCE]
     if bad:
       cloudlog.error(f"stopnear2pnw: {TUNING_PATH}: not used as written: {bad}")
     cloudlog.warning(f"stopnear2pnw: values that are not built in: {self.changed()}")
@@ -106,8 +115,13 @@ class Tuning:
     return {k: x for k, x in self.v.items() if x != TUNING[k][0]}
 
   def stop_m(self, gap: int) -> float:
-    """m, dRel: the lead plan's own stop distance."""
-    return max(MIN_STOP, self.v[f"gap{gap}_ft"] * FT + self.v["camera_offset"])
+    """m, dRel: where the truck shall stop."""
+    return min(STOP_DISTANCE, max(MIN_STOP, self.v[f"gap{gap}_ft"] * FT + self.v["camera_offset"]))
+
+  def aim_m(self, gap: int) -> float:
+    """m, dRel: where the lead plan aims."""
+    stop = self.stop_m(gap)
+    return stop if stop == STOP_DISTANCE else max(AIM_MIN, stop - self.v["aim_ft"] * FT)
 
 
 class StopNear:
@@ -115,10 +129,12 @@ class StopNear:
     self.dt = dt
     self.tuning = tuning or Tuning()
     self.on = False
+    self.close = False              # too near, until the car ahead moves off
     self.why = "off"                # why it is not on
     self.held = ""                  # why the model has the brake back, until the truck is faster than MAX_V again
     self.sure_s = 0.0
     self.d = math.nan               # m, the lead's distance at the last tick
+    self.d_near = math.nan          # m, the same, of the lead or of Ford's object if that is nearer
     self.nearer = 0.0               # m, for LongitudinalMpc.update()
     self.whys: Counter[str] = Counter()   # ticks under MAX_V of this stop, by why. "" = on
     self.rest_s = 0.0
@@ -130,7 +146,7 @@ class StopNear:
     last, self.d = self.d, lead.dRel if lead.status else math.nan
     # before every return: a danger in the one tick of a bad message counts too
     if MAX_V < v_ego < math.inf:
-      self.held = ""
+      self.held, self.close = "", False
     elif not self.held:
       self.held = "danger" if danger else "modelBrakes" if a_model < v["model_hard"] else ""
     if not active:
@@ -157,12 +173,17 @@ class StopNear:
     if lead.modelProb < LEAD_MIN_PROB or abs(lead.dRel - last) > LEAD_JUMP or not 0. < lead.dRel <= v["lead_max_d"]:
       return "notSure"
     if not LEAD_BACK_V <= lead.vLead <= LEAD_STILL_V or lead2.status and lead2.vLead < LEAD_BACK_V:
+      self.close = self.close and lead.vLead <= LEAD_STILL_V
       return "leadMoves"
     if abs(lead.yRel + path_y) > LEAD_MAX_Y:
       return "side"
     if ford < lead.dRel - NEARER_CAR or lead2.status and lead2.dRel < lead.dRel - NEARER_LEAD2:   # ford NaN: no
       return "nearerCar"
-    if min(lead.dRel, ford if ford == ford else math.inf) < self.tuning.stop_m(gap) - 0.3:   # that is the noise of a good stop
+    was, self.d_near = self.d_near, min(lead.dRel, ford if ford == ford else math.inf)
+    jump = was - self.d_near > CLOSE
+    if self.d_near < self.tuning.stop_m(gap) - CLOSE:
+      self.close = True
+    if self.close and (jump or not (self.on and self.nearer > 0.)):   # a slow drift: the braking comes in 1 s, not in one tick, and then the model has it
       return "near"
     short = v["model_roll" if self.on else "model_short"]
     return "" if all(MODEL_NEAR <= lead.dRel + CAMERA_TO_FRONT - x <= short for x in ends) else "path"
@@ -180,7 +201,8 @@ class StopNear:
     self.why = why or ("" if self.on else "wait")
     # off: at once. It only brakes more, and a slow end would hide a cut-in from the lead plan
     if self.on:
-      self.nearer += max(-RATE * self.dt, min(RATE * self.dt, STOP_DISTANCE - self.tuning.stop_m(gap) - self.nearer))
+      aim = 0. if self.close else STOP_DISTANCE - self.tuning.aim_m(gap)
+      self.nearer += max(-RATE * self.dt, min(RATE * self.dt, aim - self.nearer))
     else:
       self.nearer = 0.0
     self._note_stop(gap, v_ego, lead, ford)
@@ -220,7 +242,7 @@ class NearCar:
   def end(self, why: str) -> None:
     if self.hold:
       cloudlog.event("near_car_hold", on=False, why=why)
-    self.hold, self.cam, self.ford = False, None, None   # nothing is kept from one stop to the next
+    self.hold, self.a, self.cam, self.ford = False, 0., None, None   # nothing is kept from one stop to the next
 
   def _left(self, v_ego, lead, ford, path_y, new) -> str:
     """Follows the car. -> how it was seen to leave. Sets hold."""
@@ -251,9 +273,10 @@ class NearCar:
     self.hold = not seen
     return "cam" if seen and ahead and leaves and new else "side" if self.out >= SIDE_N else "ford" if ford_leaves and not seen else ""
 
-  def step(self, near: bool, v_ego: float, lead, ford: float, path_y: float, new: bool = True) -> bool:
+  def step(self, near: bool, v_ego: float, lead, ford: float, path_y: float, new: bool = True, a_last: float = 0.) -> bool:
     """After StopNear.step. near: the near stop is on, only that starts it, and where the camera can judge a departure. lead: status False when
-    radarState is bad. ford: m, NaN = none. path_y: as in StopNear.step, NaN = the car counts as lost. new: not the lead of the last tick again."""
+    radarState is bad. ford: m, NaN = none. path_y: as in StopNear.step, NaN = the car counts as lost. new: not the lead of the last tick again.
+    a_last: m/s2, the plan of the last tick."""
     if near and self.cam is None and lead.dRel <= FORD_NEAR_M:
       self.cam, self.ford, self.d = CamLead(), FordLead(), lead.dRel
       self.y, self.side, self.out = lead.yRel, abs(lead.yRel), 0
@@ -261,6 +284,8 @@ class NearCar:
     if self.cam is None:
       return False
     was = self.hold
+    if not was:
+      self.a = a_last if math.isfinite(a_last) else 0.   # 0: HOLD_A counts
     left = self._left(v_ego if math.isfinite(v_ego) else 0., lead, ford, path_y, new)
     if left:
       self.hold = was
@@ -275,5 +300,5 @@ class NearCar:
     return self.hold
 
   def accel(self, v_ego: float) -> float:
-    """m/s2, the most that the plan may ask for while hold is True."""
-    return min(HOLD_A, -v_ego**2 / (2 * max(self.d - HOLD_M, 0.3)))
+    """m/s2, the most that the plan may ask for while hold is True. Not less braking than just before the car was lost."""
+    return min(self.a, HOLD_A, -v_ego**2 / (2 * max(self.d - HOLD_M, 0.3)))
