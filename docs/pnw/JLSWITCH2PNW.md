@@ -15,18 +15,18 @@ The dry run with practice faults (`JetlinkSwitchTest`) and the toggle `JetlinkDr
 
 1. The small model runs on every frame, first, and its history stays warm.
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
-   frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
-   useless: frame not handed over early, turn signal, link lost. When it waited, the messages get a new stamp right before they go out.
+   frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits when the big model drives, and on the way back from its first good answer on, and not when the wait is known to be
+   useless: frame not handed over early, `carState` not valid, a pause, link lost, or right after a wait in vain. When it waited, the messages get a new stamp right before they go out.
 3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. An older one is a loss (so with no answer at all the 5th frame), and so are more than 80 held ones in 10 s (one that is 2, 3 or 4 frames old counts as 2, 3 or 4), or one that is 3 frames old in the
    first 20 frames after a change to the big model. How many answers in a row are late does not matter while it drives (`jlkeep2pnw`, [below](#late-in-a-row-is-no-loss-jlkeep2pnw)). Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
    in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
 4. The big model starts to drive with a good answer to the current frame, after a count of 40 good ones (2 s): finite, inside plain limits, with a history of 100 frames.
-   On that way nobody waits, so an answer that came within the 46 ms counts also when it was after `modelV2`. Else the small model drives, at this same frame.
+   An answer that came within the 46 ms counts also when nobody waited for it and it was after `modelV2`. Else the small model drives, at this same frame.
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
    and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is late or missing takes 4 off the count, and the third in a row all:
    with 10 % late it takes about 4 s, with 18 % about 20 s, with much more it never comes. That is only for an answer with nothing wrong but its time: one
-   outside the limits, on a rail of its own frame, dropped, too old to be compared, or with a wrong clock starts from zero, also when it is late, and so does a turn signal; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
+   outside the limits, on a rail of its own frame, dropped, too old to be compared, or with a wrong clock starts from zero, also when it is late, and so does a `carState` that is not valid; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
 5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`, each behind a rail. All the rest of `modelV2` is always the small model's:
    [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
@@ -334,9 +334,10 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 | `shouldStop` of the big model | counts only at 2 m/s or slower | it opens the way to -2 m/s2 past the rail. In 9,016 recorded frames the small model set it only under 0.5 m/s (3,640 frames), and it began at 0.29 m/s or slower. Its braking inside the rails stays |
 
 **To the side nothing is cut:** the action and the path must fit together, so outside the rail the small model takes over at that same frame, with the fade.
-At 5 m/s or faster this is a loss ("too far"). Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
+At 5 m/s or faster this is a loss ("too far"), but not while a turn signal is on or in a lane change: the driver often steers such a turn himself. Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
 (its own `reason`, and the JL mark is not filled). The way back takes the whole 2 s, and both changes fade.
-**The acceleration** is held at its rail and `held` says it. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
+**More acceleration** than the rail allows is only cut to +0.3: no change, no loss, for as long as it lasts, and `held` stays empty (`bigAcceleration` and `smallAcceleration` in the log show it).
+**Harder braking** is held at its rail and `held` says it. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
 Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
 drives, and in the first frame after the small model was out. See [The fade](#the-fade).
 
@@ -365,16 +366,45 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
 - The other way round is as before: when the small model says "stop", the car stays, whatever the big one says.
 - It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is not filled, and the Status line says that the big model only steers.
 
+### Merging, lane changes and strong acceleration (jlmerge2pnw)
+
+2026-12-27, 19:58 to 20:51 PT: 27 changes to the small model in 43 min, none by the link: 19 by a turn signal, 2 because the big model wanted 0.36 to 0.43 m/s2 more gas on an
+on-ramp, 6 when parking. "Without a blinker" in 6 of the 19: the blinker came less than 0.2 s later, the log of `carState` is thinned.
+
+- **The turn signal does not take it off any more.** comma (`8acf04083f`), BluePilot `bp-dev` (`e689f92af1`) and zoompilot (`10c075371`) give the desire to the model that drives
+  and keep it for the whole lane change. Ours gets it too: `desire_pulse` goes with each frame to `jetlink_shadowd`, from the one `DesireHelper` in modeld, which still reads the small model.
+  With a signal or in a lane change over 29 mph the two were at most 0.45 m/s2 apart (123 s in both sets of recordings), never outside of the rail.
+  In real turns with the signal on they can be: then the small model drives, with this `reason`, no loss, no sign and no count for the pause.
+- **More gas is only cut**, see [The rails](#the-rails). Steering does not change hands because of it. So the big model can now want +0.3 m/s2 more than the small one for longer than 1 s.
+- **modeld waits on the way back too.** While nobody waited, `modelV2` went out some ms earlier and more answers were late, in the 10 s before and after a change by a turn signal: tonight
+  2 % and 11 % over 46 ms, in the recordings of 12-26 and 12-27 0.6 % and 8 %. The usual one came at the same 39 ms. Each late one takes 4 of the 40 off, so the way back took up to 49 s.
+
+Replay:
+
+| | 12-27 evening, 39 min: before | after | 12-26 and 12-27, 66 min: before | after |
+|---|---|---|---|---|
+| Impala drives | 77 % | **92 %** | 76 % | **80 %** |
+| ... while the turn signal is on | 0 % | 78 % | 0 % | 63 % |
+| Changes to the small model per hour | 48 | **31** | 36 | 34 |
+| ... that count for the pause, in all | 3 | 3 | 17 | 17 |
+| Back after, median / longest | 12 / 65 s | **6 / 31 s** | 12 / 78 s | 7 / 78 s |
+| Largest step at a change, with the fade: side / speed, m/s2 | 0.04 / 0.31 | 0.08 / 0.31 | 0.05 / 0.16 | 0.10 / 0.27 |
+
+The replay keeps the late answers as they were logged, also those that came late because nobody waited. When they are thinned to the rate while Impala drove, the evening gives 95 %, 31 per hour and
+4 s, and the older recordings 80 % and 39 per hour, with one 10 minute pause (it is back sooner, so 5 losses fit into 5 minutes). Of the evening only the 5 Hz messages of the choice are known, so its
+answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (40 and 42 per hour), so it stays 40.
+
 ### When it drives
 
 - After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
-- Never while a turn signal is on (hazard lights too), in a lane change, or when `carState` is missing. The small model drives for that time; that is no loss and no
+- Also while a turn signal is on and in lane changes, inside the same rails (`jlmerge2pnw`, [below](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw)).
+- Never when `carState` is missing or not valid. The small model drives for that time; that is no loss and no
   sign, also when the answer to that frame is not there yet, because nobody waits for it. After it the 2 s of good answers start from zero.
 - While openpilot does not steer, the big model's curvature starts from the steered one (`steeredCurvature`), as modeld does it for the small model. So turned wheels in Park are no difference.
 - When the small model gives a bad frame (not finite), modeld sends its last output again for 21 frames, as always. The big model is out from the first of them, nothing is
   handed over early, and the loss is told after 0.5 s. It comes back when the small model's history is full (36 good frames), plus the 2 s.
 - 5 real changes back within 5 minutes: it gives up, the small model drives. After 10 minutes it may try again, at most twice in a drive, after 2 s of good
-  answers and never in a turn (over 1.0 m/s2 to the side, or a radius under 100 m) or a lane change. Then the 5 changes count from zero.
+  answers and never in a turn (over 1.0 m/s2 to the side, or a radius under 100 m). Then the 5 changes count from zero.
 - Its return makes no tone and no sign: only the JL mark is filled again.
 - Steering and speed change together, except in [the start from a standstill](#the-start-from-a-standstill).
 - The choice itself takes time before `modelV2`, besides the wait. More than 5 frames in one minute with over 1 ms of it: the small model drives for the rest of the drive, with one line in the log
@@ -446,7 +476,7 @@ Nothing heavy runs on the laptop. Quiet roads that the driver knows, daylight, d
 and the log can be checked, then engaged. Do not pull the cable while driving.
 
 **Stop the test and switch `DisableJetlink` ON** when: the truck pulls to one side or moves within the lane at a change; it brakes without a reason or brakes late; the sign comes more
-than once in 5 minutes; any openpilot alert that is not normal; the mark is filled in a lane change.
+than once in 5 minutes; any openpilot alert that is not normal.
 
 ### Still open
 
