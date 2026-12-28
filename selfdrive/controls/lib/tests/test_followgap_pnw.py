@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib import followgap_pnw as fg
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap, need
+from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAPS
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
 from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import DT, lightning_cp
 
@@ -174,6 +175,16 @@ def test_a_lead_that_is_not_sure_is_never_credited():
   assert step(f) is None
 
 
+def test_the_gaps_of_the_file_in_the_planner(tmp_path, monkeypatch):
+  """Ford's exact gap 1, the line of FORDGAP2PNW.md. Also with the toggle on."""
+  path = tmp_path / "followgap.json"
+  monkeypatch.setattr(fg, "TUNING_PATH", str(path))
+  assert drive(monkeypatch, v=34., ld=(50., 34.))[0].t_follow == pytest.approx(1.30 - 6 / 34)
+  path.write_text('{"gap1": [1.83, 1.45, 1.38, 1.28, 1.03]}')
+  for off in (b"0", b"1"):
+    assert drive(monkeypatch, v=34., ld=(50., 34.), off=off)[0].t_follow == pytest.approx(1.03 - 6 / 34)
+
+
 def test_the_planner_gives_the_plan_of_this_step(monkeypatch):
   given, plans = [], []
   real, combine = FollowGap.step, lp.combine_stop_plan
@@ -318,6 +329,14 @@ def test_values_from_the_file(logs):
   assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
   assert read('{"near_m": 2}') == built_in and "creep" in logs.out[0]
   assert read('{"lead_s": 2.0}') == built_in | {"lead_s": 2.} and read('{"lead_s": 0.2}') == read('{"lead_s": 2.1}') == built_in
+  assert f.gaps == TRUCK_GAPS and read('{"stop_m": 6}') == built_in and "stop_m" in logs.out[0]
+  gap1 = [1.9, 1.5, 1.4, 1.3, 1.1]
+  assert read(json.dumps({"gap1": gap1, "a_max": .6})) == built_in | {"a_max": .6} and f.gaps == TRUCK_GAPS | {1: gap1}
+  for bad, why in (([1.9, 1.5, 1.4, 1.3], "5 numbers"), ([1.9, 1.5, 1.4, 1.3, "1"], "5 numbers"), ([1.9, 1.5, 1.4, 1.3, True], "5 numbers"), (1.5, "5 numbers"),
+                   ([1.9, 1.5, 1.4, 1.3, .97], "too short"), ([4.1, 4., 4., 4., 4.], "too long"), ([1.9, 1.5, 1.1, 1.3, 1.1], "fewer metres"),
+                   ([1.9, 1.5, 1.45, 1.3, 1.1], "higher gap")):
+    f._bad = ""   # the same text is logged once
+    assert read(json.dumps({"gap1": bad, "a_max": .6})) == built_in | {"a_max": .6} and f.gaps == TRUCK_GAPS and why in logs.out[0], bad
   assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
   assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
 

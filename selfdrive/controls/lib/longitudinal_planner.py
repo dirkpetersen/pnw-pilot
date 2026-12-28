@@ -575,10 +575,6 @@ class LongitudinalPlanner:
       v_cruise = 0.0
 
     self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
-    # tightfollow2pnw v2: None on every car/personality except the Lightning's Aggressive — see
-    # PnwVehicle.aggressive_t_follow (capability-gated, the shared upstream T_FOLLOW is untouched).
-    # v2 is lead-stability-gated and slewed, so it needs the live lead + v_ego + the personality's
-    # own baseline each tick. leadOne is the lead the MPC itself follows.
     personality = sm['selfdriveState'].personality
     # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
     enabled = bool(sm['selfdriveState'].enabled)
@@ -587,17 +583,11 @@ class LongitudinalPlanner:
     self._truck_gap_enabled = enabled
     parked = sm.alive['carState'] and sm['carState'].gearShifter == car.CarState.GearShifter.park
     t_follow_override = self.veh.truck_gap_t_follow(
-      self._read_truck_gap(enabled, parked, at_once=just_set), personality,
-      # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
-      # lead frozen in place and the gate would hold the tightened target on stale data until the
-      # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
-      # override slews back to baseline within ~2 s.
-      lead=sm['radarState'].leadOne if sm.alive['radarState'] else None,
-      v_ego=sm['carState'].vEgo,
-      baseline=get_T_FOLLOW(personality),
+      self._read_truck_gap(enabled, parked, at_once=just_set), v_ego,
       dt=self.dt,
       # enabled, not longActive: a short gas press must not let a new setting jump
       active=enabled and not just_set,
+      gaps=self.follow.gaps if self.follow is not None else None,
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow

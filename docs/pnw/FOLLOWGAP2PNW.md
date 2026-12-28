@@ -81,7 +81,7 @@ In none of the 98 events the rule takes over in the middle of a braking (7 of 98
 | `far_m` | 20 | 5 to 40 | the same for a gap that is too long |
 | `a_min` | -0.35 | -0.5 to -0.1 | the most that easing off slows |
 | `a_max` | 0.5 | 0.2 to 1.2 | the most that it speeds up |
-| `stop_m` | 6 | 3 to 8 | gap = this + T * speed |
+| `gap1` to `gap4` | see [FORDGAP2PNW](FORDGAP2PNW.md) | | the four gaps of the truck's button, 5 numbers each |
 | `ahead_s` | 1.0 | 0 to 3 | s of further braking of the car ahead, so the easing off starts early |
 | `need` | 0.45 | 0.1 to 0.6 | necessary slowing over which the plan of before brakes |
 | `lead_s` | 0.5 | 0.3 to 2.0 | s for which new braking of the car ahead counts at first |

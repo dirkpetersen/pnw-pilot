@@ -10,6 +10,8 @@ import time
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
+from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAP_V, TRUCK_GAPS
 
 TOGGLE = "DisableSteadyFollowing"
 TUNING_PATH = "/data/pnw/followgap.json"   # read at 1 Hz, no restart
@@ -21,13 +23,13 @@ TUNING = {
   "far_m": (20.0, 5.0, 40.0),      # m: the same for a gap that is too long. So the truck does not run up to the car
   "a_min": (-0.35, -0.5, -0.1),    # m/s2. The brake bit comes at -0.43 on a flat road
   "a_max": (0.5, 0.2, 1.2),        # m/s2
-  "stop_m": (6.0, 3.0, 8.0),       # m: gap = this + T x speed
   "ahead_s": (1.0, 0.0, 3.0),      # s: the braking of the car ahead counts as if it went on this long. So the easing off starts early
   "need": (0.45, 0.1, 0.6),         # m/s2: when a car needs more slowing than this, the plan of before brakes
   "lead_s": (0.5, 0.3, 2.0),       # s: new braking of the car ahead counts for this long in need(), then longer while it lasts. 2.0 = in full at once
   "tau": (0.5, 0.05, 2.0),         # s: low pass, the speed from the camera is noisy
   "model_brakes": (-0.30, -0.6, -0.1),   # m/s2: a model that wants less than this decides itself
 }
+MAX_TABLE_S = 4.0     # s, for gap1 to gap4 in the file
 SPEED_LOW = 0.35      # m/s: the camera reads the speed of the car ahead this much too low. Against Ford's radar at 15 to 60 m 0.27 to 0.42, 2026-12-27 0.33
 ON_V, OFF_V = 18.0, 16.0   # m/s: 40 and 36 mph
 MAX_GAP_S = 3.5       # s
@@ -78,8 +80,23 @@ def need(v_ego: float, lead, brake_s: float = BRAKE_S) -> float:
 
 def creeps(q: dict) -> bool:
   """These values let the truck creep nearer than HOLD_S when the camera reads the car CAMERA_FAST too fast. The pull back is in seconds, so this is the same at
-  every speed. At HOLD_S the gap is at least stop_m too short."""
-  return q["kd"] * (min(q["near_m"], q["stop_m"]) + SHORT_K * (SHORT_S - HOLD_S)) < q["kv"] * (CAMERA_FAST + SPEED_LOW)
+  every speed. At HOLD_S the gap is at least STOP_DISTANCE too short: bad_gaps() sees to that."""
+  return q["kd"] * (min(q["near_m"], STOP_DISTANCE) + SHORT_K * (SHORT_S - HOLD_S)) < q["kv"] * (CAMERA_FAST + SPEED_LOW)
+
+
+def bad_gaps(gaps: dict) -> str:
+  """What is wrong with this table of the four gaps, or ""."""
+  for n, g in gaps.items():
+    if type(g) not in (list, tuple) or len(g) != len(TRUCK_GAP_V) or not all(type(x) in (int, float) and math.isfinite(x) for x in g):
+      return f"gap{n} is not {len(TRUCK_GAP_V)} numbers"
+    if not all(HOLD_S + STOP_DISTANCE / v <= x <= MAX_TABLE_S for x, v in zip(g, TRUCK_GAP_V, strict=True)):
+      return f"gap{n} too short or too long"
+    d = [x * v for x, v in zip(g, TRUCK_GAP_V, strict=True)]
+    if d != sorted(d):
+      return f"gap{n}: fewer metres at a higher speed"
+  if any(list(x) != sorted(x) for x in zip(*(gaps[n] for n in sorted(gaps)), strict=True)):
+    return "a higher gap is shorter than a lower one"
+  return ""
 
 
 class FollowGap:
@@ -95,6 +112,7 @@ class FollowGap:
     self.need = 0.0
     self.enabled: bool | None = None   # not the opt-OUT toggle. None = not readable = off
     self.tune = {k: v[0] for k, v in TUNING.items()}
+    self.gaps = TRUCK_GAPS             # the four gaps for PnwVehicle.truck_gap_t_follow
     self._read_t = self._err_t = -1e9
     self._bad = ""
 
@@ -118,17 +136,22 @@ class FollowGap:
     return bool(self.enabled)
 
   def _read_tuning(self) -> None:
-    tune, bad = {k: v[0] for k, v in TUNING.items()}, []
+    tune, gaps, bad = {k: v[0] for k, v in TUNING.items()}, TRUCK_GAPS, []
     try:
       with open(TUNING_PATH) as f:
         raw = json.load(f)
+      mine = TRUCK_GAPS | {n: raw.pop(f"gap{n}") for n in TRUCK_GAPS if f"gap{n}" in raw}
+      if wrong := bad_gaps(mine):
+        bad.append(f"all four gaps: {wrong}")
+      else:
+        gaps = mine
       for k, x in raw.items():
         if k in TUNING and type(x) in (int, float) and TUNING[k][1] <= x <= TUNING[k][2]:
           tune[k] = float(x)
         else:
           bad.append(f"{k}={x!r}")
       if creeps(tune):
-        bad.append("all: kd={kd}, near_m={near_m} or stop_m={stop_m} too small for kv={kv}, the truck could creep up to a car".format(**tune))
+        bad.append("all: kd={kd} or near_m={near_m} too small for kv={kv}, the truck could creep up to a car".format(**tune))
         tune = {k: v[0] for k, v in TUNING.items()}
     except FileNotFoundError:
       pass   # no file = the built-in values
@@ -138,9 +161,9 @@ class FollowGap:
     if text and text != self._bad:
       cloudlog.error(f"followgap2pnw: {TUNING_PATH}: the built-in value is used for: {text}"[:400])
     self._bad = text
-    if tune != self.tune:
-      cloudlog.warning(f"followgap2pnw: values {tune}")
-      self.tune = tune
+    if (tune, gaps) != (self.tune, self.gaps):
+      cloudlog.warning(f"followgap2pnw: values {tune}, gaps {gaps}")
+      self.tune, self.gaps = tune, gaps
 
   def fail(self) -> None:
     self.on, self.why = False, "error"
@@ -211,7 +234,7 @@ class FollowGap:
             a_model + (a_model - q["model_brakes"]) / MODEL_FADE if a_model < q["model_brakes"] + MODEL_FADE else math.inf)
     for lead in leads:
       if lead.status:
-        raw = lead.dRel - q["stop_m"] - t_follow * v_ego
+        raw = lead.dRel - STOP_DISTANCE - t_follow * v_ego
         error = max(-q["near_m"], min(q["far_m"], raw))
         if raw < -SHORT_M:
           a = min(a, 0.0)
