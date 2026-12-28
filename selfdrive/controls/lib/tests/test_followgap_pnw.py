@@ -58,6 +58,27 @@ def test_when_the_old_plan_acts(why, k):
     assert step(f, **k) is None and f.why == why, "at once"
 
 
+FLASH = dict(leads=(lead(d=43.5, v=30., a=-3.1), NONE))   # the camera reads hard braking for a moment: need 0.8
+
+
+@pytest.mark.parametrize("between, seconds, back", [
+  (FLASH, .05, True), (FLASH, .4, True), (FLASH, .55, False),
+  (dict(leads=(lead(43.5, 22.), NONE)), .05, False),   # a real need
+  (dict(leads=(NONE, NONE)), .05, False), (dict(danger=True), .05, False), (dict(active=False), .05, False), (dict(v_cruise=29.), .05, False),
+  (dict(a_model=-.4), .05, False), (dict(enabled=False), .05, False)])
+def test_a_short_harmless_drop_out(between, seconds, back):
+  assert .45 < need(30., FLASH["leads"][0]) < .9
+  f = on()
+  assert all(step(f, **between) is None for _ in range(round(seconds / DT)))
+  assert (step(f) is not None) is back
+  f = on()
+  step(f, **between)
+  assert step(f, leads=(lead(33.), NONE)) is None, "another car"
+  f = on()
+  step(f, **between)
+  assert (step(f, leads=(lead(p=.8, y=1.8), NONE)) is not None) is (back or seconds > .5), "not sure for a moment"
+
+
 def test_toggle_and_speed_band():
   f = FollowGap(DT)
   assert step(f, enabled=False) is None and f.why == "toggleUnreadable"

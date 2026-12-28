@@ -33,6 +33,8 @@ MAX_GAP_S = 3.5       # s
 MIN_PROB = 0.9
 MAX_Y = 1.5           # m from the model's path
 SURE_S = 0.5          # s that all must be true
+QUICK_S = 0.5         # s: after a drop-out that is shorter, with the same car and a need under 2 x "need", the rule goes on at once
+SAME_CAR_M = 8.0      # m: a larger step of the distance is another car
 JERK = 0.6            # m/s3: how fast this rule changes the plan
 SHORT_M = 3.0         # m: with a gap that is more than this too short the truck never speeds up
 # nearer than 1 s the pull back grows, 3 m for each m. So a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer
@@ -72,6 +74,8 @@ class FollowGap:
     self.on = False
     self.why = "off"                # why it is not on
     self.sure_s = 0.0
+    self.quick_s = 0.0              # what is left of QUICK_S
+    self._d = 0.0                   # the distance in the step before
     self.a = 0.0
     self.need = 0.0
     self.enabled: bool | None = None   # not the opt-OUT toggle. None = not readable = off
@@ -148,7 +152,7 @@ class FollowGap:
     if v_cruise < v_ego + (CAPPED if capped else -0.5):
       return "cap"      # the set speed, a curve or a speed limit slows the truck
     # only to start: the plan of before uses the same leads, and "need" watches them. Going back and forth gave brake requests without a need
-    if not self.on and (lead.modelProb < MIN_PROB or abs(lead.yRel + path_y) > MAX_Y):
+    if not self.on and self.quick_s <= 0.0 and (lead.modelProb < MIN_PROB or abs(lead.yRel + path_y) > MAX_Y):
       return "notSure"
     if lead.dRel > MAX_GAP_S * v_ego:
       return "far"
@@ -163,7 +167,10 @@ class FollowGap:
     else:
       why = "toggleUnreadable" if self.enabled is None else "toggle"
     self.sure_s = 0.0 if why else self.sure_s + self.dt
-    was, self.on = self.on, not why and (self.on or self.sure_s >= SURE_S - 1e-6)
+    same = (not why or why == "need" and self.need <= 2.0 * self.tune["need"]) and abs(leads[0].dRel - self._d) <= SAME_CAR_M
+    self.quick_s = 0.0 if not same else QUICK_S if self.on else self.quick_s - self.dt
+    self._d = leads[0].dRel
+    was, self.on = self.on, not why and (self.on or self.quick_s > 1e-6 or self.sure_s >= SURE_S - 1e-6)
     self.why = why or ("" if self.on else "wait")
     if self.on != was and why != "off":
       cloudlog.event("follow_gap", on=self.on, why=self.why, v_ego=round(v_ego, 1), d=round(leads[0].dRel, 1), v_lead=round(leads[0].vLead, 1),
