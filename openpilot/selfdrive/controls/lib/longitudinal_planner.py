@@ -332,7 +332,7 @@ class LongitudinalPlanner:
       radar_ok, ford_ok = (sm.alive[s] and sm.valid[s] for s in ('radarState', 'carStatePnw'))
       lead = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message()
       return self.near_car.step(near, v_ego, lead, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan, self._path_y(sm, lead),
-                                bool(sm.updated['radarState']))
+                                bool(sm.updated['radarState']), self.output_a_target)
     except Exception:
       if time.monotonic() - self._near_car_err_t >= 60.:
         self._near_car_err_t = time.monotonic()
@@ -624,6 +624,10 @@ class LongitudinalPlanner:
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
     experimental, mode_known = self._experimental(sm)
     near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))
+    # else the plan brakes for its own speed. In the simulation the truck was up to 0.5 m/s faster on a downhill, and stopped 2 ft nearer
+    if near and v_ego > self.v_desired_filter.x:
+      self.v_desired_filter.x = float(v_ego)
+      self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
     hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state, near)
     # near: the cost on a change of its acceleration would keep the braking until the truck stands, 1 to 3 m too early
     self.mpc.set_weights(prev_accel_constraint and not near, personality=log.LongitudinalPersonality.aggressive if fast else personality)
