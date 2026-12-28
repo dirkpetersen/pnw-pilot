@@ -1,5 +1,6 @@
 """stopnear2pnw: the last metres behind a standing car. The numbers are written out here on purpose, not taken from the module."""
 import collections
+import json
 import math
 from types import SimpleNamespace as NS
 
@@ -23,7 +24,7 @@ def lead(d=8., v=0., y=0., p=1., present=True):
   return NS(present=present, dRel=d, vLead=v, yRel=y, modelProb=p)
 
 
-NEARER = {1: 3.58, 2: 2.97, 3: 2.36, 4: 1.75}   # m
+NEARER = {1: 4.64, 2: 4.03, 3: 3.42, 4: 2.81}   # m, with aim_ft
 GOOD = dict(active=True, gap=1, v_ego=1.5, lead=lead(), lead2=lead(0., present=False), ford=8.8, danger=False, path_y=0., ends=[3.], a_model=-0.9)
 
 
@@ -61,7 +62,8 @@ def test_all_of_this_must_be_true(why, k):
   assert not any(step(s, **k) for _ in range(40)) and s.why == why and s.nearer == 0. and s.sure_s == 0.   # nothing is charged
   if k not in (dict(ends=[.9]), dict(ends=[3., .9])):
     s = on()
-    s.d = k.get("lead", s).dRel if why == "near" else s.d   # else it is a jump
+    if why == "near":   # not at once: see test_too_near_has_no_step
+      s.d, s.nearer = k["lead"].dRel, 0.   # else it is a jump
     assert not step(s, **k) and s.why == why, "at once"
 
 
@@ -90,6 +92,48 @@ def test_the_distance_comes_with_5_mps_and_goes_at_once():
   for k in (dict(active=False), dict(gap=5), dict(lead=lead(4.)), dict(v_ego=.2), dict(ends=[math.nan]), dict(ford=None)):
     s = on()
     assert s.nearer > 1. and not step(s, **k) and s.nearer == 0. and not s.held
+
+
+def test_too_near_has_no_step_and_lasts_until_the_car_ahead_moves_off():
+  s, n = on(lead=lead(2.3), ford=2.3, ends=[1.]), []
+  s.nearer = NEARER[1]
+  k = dict(lead=lead(2.1), ford=2.1, ends=[1.])
+  while len(n) < 40 and step(s, **k):
+    n.append(s.nearer)
+  assert 15 <= len(n) <= 19 and max(np.diff([NEARER[1]] + n)) < 0. and min(np.diff([NEARER[1]] + n)) >= -.25 - 1e-9 and s.why == "near" and s.nearer == 0.
+  k["ford"] = k["lead"].dRel = 3.   # noise, or it rolls back a little
+  assert not any(step(s, **k) for _ in range(40)) and s.why == "near"
+  step(s, **(k | dict(lead=lead(3., v=.6))))
+  assert [step(s, **k) for _ in range(12)][-1], "a new stop"
+
+
+@pytest.mark.parametrize("k", [dict(lead=lead(1.5), ford=2.9), dict(lead=lead(2.9), ford=2.2, gap=2)])
+def test_a_jump_to_too_near_gives_the_model_the_brake_at_once(k):
+  s = on(lead=lead(2.9), ford=3., gap=k.get("gap", 1), ends=[1.], v_ego=1.)
+  assert s.nearer > 2. and not step(s, **(dict(v_ego=1., ends=[1.]) | k)) and s.nearer == 0. and s.why == "near"
+
+
+@pytest.mark.parametrize("a, want", [(-1.2, -1.2), (.3, -.5), (math.nan, -.5), (-math.inf, -.5)])
+def test_the_hold_brakes_as_the_plan_before_and_never_with_a_bad_value(a, want):
+  q = behind()
+  for i in range(3):   # only the plan just before the loss counts
+    assert q.step(False, .3, GONE, NAN, 0., True, -2. if i else a) and q.accel(.3) == pytest.approx(want)
+
+
+def test_the_aim_is_never_nearer_than_1_35_m(tuning):
+  assert [tuning.t.aim_m(g) for g in (1, 2, 3, 4)] == pytest.approx([1.36, 1.97, 2.58, 3.19], abs=.01)
+  tuning(b'{"aim_ft": 4, "gap1_ft": 4}')
+  assert tuning.t.aim_m(1) == 1.35 and tuning.t.aim_m(2) == pytest.approx(1.81, abs=.01)
+  tuning(b'{"aim_ft": 3, "gap4_ft": 20}')
+  assert tuning.t.aim_m(4) == 6., "as without the near stop"
+
+
+def test_a_wrong_name_gives_a_missing_key_the_safer_value(tuning):
+  """the safer one of the last good and the built-in value"""
+  aggressive = b'{"aim_ft": 4, "gap1_ft": 4, "camera_offset": 0.7, "lead_max_d": 20, "model_short": 9, "model_hard": -3, "model_fall": 1, "start_accel": 1.2}'
+  assert len(tuning(aggressive)[1]) == 8 and tuning(b'{"_comment": 1}')[1] == {}
+  careful = {"aim_ft": 1., "gap1_ft": 6., "camera_offset": 1.1, "lead_max_d": 10., "model_short": 7., "model_hard": -1.5, "model_fall": .5, "start_accel": .8}
+  assert tuning(json.dumps(careful).encode())[1] == careful and tuning(b'{"_comment": 1}')[1] == careful
 
 
 @pytest.mark.parametrize("early", [dict(active=False), dict(gap=5), dict(v_ego=.2), dict(v_ego=math.nan), dict(ends=[math.nan])])
@@ -169,10 +213,11 @@ def wish(v, d, vl, big):
 
 def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead=lambda t: 0., err=lambda t: 0., seen=lambda t: True, person=99.,
           spoil=None, ford=.8, line=0., big_end=None, toggle=True, creep=True, blind=False, auto=False, look=None,
-          stop_mode=0.):
+          stop_mode=0., grade=0.):
   """-> t, distance, speed, planned accel, real accel, FCW, LongControl is in pid, the rule is on. big: the big model drives, big_end: m, its path.
   blind: a model that does not see the car sees a free road. auto: with auto start. look(planner): called after every tick.
-  stop_mode: s from our go until Ford's own stop mode ends (recorded 0.02 to 0.22)."""
+  stop_mode: s from our go until Ford's own stop mode ends (recorded 0.02 to 0.22).
+  grade: m/s2 that a downhill adds, and that the truck does not take off."""
   cp = lightning_cp()
   pl = Plant(lead_relevancy=True, speed=v0, distance_lead=d0, e2e=exp, radar_track=True)
   q, lc = lp.LongitudinalPlanner(cp, init_v=v0), LongControl(cp)
@@ -216,7 +261,7 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
       cs = NS(vEgo=c.v, aEgo=c.a, brakePressed=False, cruiseState=NS(standstill=c.v == 0. and c.go < stop_mode))
       u = float(lc.update(True, cs, q.output_a_target, q.output_should_stop, (-3.5, 2.)))
       sent.append(apply_creep_compensation(u, c.v) if creep else u)
-      c.a = 0. if c.v <= 0. and sent[0] < .6 else c.a + (sent[0] - c.a) * .05
+      c.a = 0. if c.v <= 0. and sent[0] < .6 else c.a + (sent[0] + grade - c.a) * .05
       c.v = max(0., c.v + c.a * .01)
       c.d += (vl - c.v) * .01
       c.t += .01
@@ -226,12 +271,14 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
 
 @pytest.mark.parametrize("creep", [True, False])   # without: the truck brakes only as hard as the plan wants
 def test_the_stop_is_nearer_but_never_nearer_than_the_setting(creep):
-  for gap, least in ((1, 2.4), (2, 2.8), (3, 3.3), (4, 3.9)):   # after a late start without drag up to 0.4 nearer than it wants
-    for k in (dict(v0=13.9, d0=116., secs=30), dict(secs=14.), dict(secs=14., big=True), dict(d0=11.)):
+  # without: the worst case of aim_ft, 2.4 ft between the bumpers at gap 1
+  for gap, least in ((1, 2.4), (2, 3.), (3, 3.6), (4, 4.3)) if creep else ((1, 1.6), (2, 2.2), (3, 2.9), (4, 3.6)):
+    for k in (dict(v0=13.9, d0=116., secs=30), dict(secs=14.), dict(secs=14., big=True), dict(d0=11., secs=12.)):
       new, old = (drive(gap=gap, creep=creep, old=old, **k) for old in (False, True))
       assert new[-1, 2] == 0. and least <= new[:, 1].min() == new[-1, 1] < old[-1, 1] - .1 and not new[:, 5].any(), (gap, k)
   o = drive(13.9, 116., secs=30, creep=creep)
-  assert o[-1, 1] == pytest.approx(3.5 if creep else 2.5, abs=.15) and np.abs(np.diff(o[:, 3])[(o[:-1, 2] > .45) & (o[:-1, 2] < 3)]).max() < .1
+  assert o[-1, 1] == pytest.approx(2.52 if creep else 1.63, abs=.1)
+  assert np.abs(np.diff(o[:, 3])[(o[:-1, 2] > .45) & (o[:-1, 2] < 3)]).max() < .1
 
 
 def test_an_unknown_setting_chill_and_everything_above_3_mps_are_today_s():
@@ -575,7 +622,7 @@ def test_the_truck_starts_again_when_only_ford_sees_the_lost_car_leave(creep):
             look=lambda q: got.append((q.stopnear.on, q.near_car.hold, q.autostart.last)))
   t, (near, hold, _) = o[:, 0], map(np.array, zip(*got, strict=True))
   assert near.any() and hold[(t > 13.) & (t < 20.)].all() and not hold[t > 22.5].any()
-  assert (o[(t > 13.) & (t < 20.), 2] == 0.).all() and got[-1][2] is not None and o[t > 24., 2].min() > .3 and o[:, 1].min() > 2.
+  assert (o[(t > 13.) & (t < 20.), 2] == 0.).all() and got[-1][2] is not None and o[t > 24., 2].min() > .3 and o[:, 1].min() > 1.8
 
 
 def test_a_car_on_our_path_in_a_curve_does_not_turn_off():
@@ -613,7 +660,7 @@ def test_above_3_mps_it_ends_also_when_the_step_throws(monkeypatch, broken):
 
 def test_the_planner_says_if_the_lead_message_is_new(monkeypatch):
   seen = []
-  monkeypatch.setattr(NearCar, "step", lambda self, near, v, ld, ford, path_y, new=True: seen.append(new))
+  monkeypatch.setattr(NearCar, "step", lambda self, near, v, ld, ford, path_y, new=True, a_last=0.: seen.append(new))
 
   def hangs(sm, t):
     sm = Sm(sm, "valid", "other")
@@ -664,10 +711,33 @@ def test_a_close_car_lost_with_a_free_road_ahead_is_not_hit(gap, lost):
   assert o[-1, 2] == 0. and o[:, 1].min() > 1.6 and (o[o[:, 0] > lost + 4., 2] == 0.).all()
 
 
-@pytest.mark.parametrize("lost, v", [(14.8, 1.5), (15.85, 1.3), (16.65, 1.1), (17.65, .8), (19., .5)])   # 7.6 to 3 m ahead, no drag
+@pytest.mark.parametrize("lost, v", [(14.8, 1.5), (15.85, 1.3), (16.65, 1.1), (17.65, .8), (19., .5)])   # 7.4 to 2.7 m ahead, no drag
 def test_a_close_car_lost_while_the_truck_rolls_is_not_hit(lost, v):
   o = drive(13.9, 116., secs=lost + 8., creep=False, seen=lambda t: t < lost, blind=True, auto=True, ford=math.nan)
-  assert o[o[:, 0] < lost][-1, 2] > v and o[-1, 2] == 0. and o[:, 1].min() > 2.4
+  assert o[o[:, 0] < lost][-1, 2] > v and o[-1, 2] == 0.
+  assert o[:, 1].min() > (1.8 if lost == 19. else 2.4)   # with aim_ft it still rolls at 2.4 m with 0.7 m/s
+
+
+def test_a_truck_that_is_faster_than_the_plan_brakes_harder():
+  """from 2.9 m/s on 4 % down that it does not take off, without creep braking: with the plan's own speed it touched the car (0.9 m)"""
+  o = drive(secs=16., creep=False, grade=.39)
+  assert o[-1, 2] == 0. and o[:, 1].min() > 1.1
+
+
+@pytest.mark.parametrize("aim", ["1.5", "3.5"])
+@pytest.mark.parametrize("grade", [0., .39])   # 4 % down that the truck does not take off
+def test_a_car_lost_in_the_last_metres_is_no_nearer_than_a_seen_one(tmp_path, monkeypatch, aim, grade):
+  (tmp_path / "f").write_text(f'{{"aim_ft": {aim}}}')
+  monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "f"))
+  k = dict(v0=13.9, d0=116., creep=False, ford=math.nan, grade=grade)
+  seen = drive(secs=30., **k)
+  for d in (2.2, 2.5, 3.):
+    i = int(np.argmax(seen[:, 1] < d))
+    lost, holds = seen[i, 0], []
+    o = drive(secs=lost + 6., seen=lambda t, lost=lost: t < lost, blind=True, auto=True, look=lambda q, holds=holds: holds.append(q.near_car.hold), **k)
+    first = int(np.argmax(holds))
+    assert seen[i, 2] > .15 and first >= i and holds[-1] and o[-1, 2] == 0. and o[:, 1].min() > seen[-1, 1] - .02, d
+    assert o[first:][o[first:, 2] > .05][:, 3].max(initial=-9.) <= min(o[first - 1, 3], -.5) + 1e-6, "not less braking than just before"
 
 
 def test_an_old_radar_state_is_no_lead():
@@ -855,7 +925,8 @@ def test_a_bad_file_or_value_keeps_the_last_good_one_and_is_logged_once(tuning, 
   good = {"gap1_ft": 8., "model_fall": 1.}
   assert tuning(b'{"gap1_ft": 8, "model_fall": 1}')[1] == good
   one_key = bad.endswith(b'}')
-  want = {k: x for k, x in good.items() if not one_key or f'"{k}"'.encode() in bad}   # a key that a good file does not have is the built-in one
+  # a key that a good file does not have is the built-in one, but with an unknown name beside it the safer one of that and the last good one
+  want = {k: x for k, x in good.items() if not one_key or f'"{k}"'.encode() in bad or b'"gap1"' in bad and k == "gap1_ft"}
   assert tuning(bad)[1:] == (want, 1) and tuning(bad)[1:] == (want, 1)
   if one_key:
     assert tuning(bad[:-1] + b', "gap2_ft": 8}')[1] == want | {"gap2_ft": 8.}, "the good key next to it counts"
@@ -877,7 +948,8 @@ def test_a_file_that_cannot_be_read_keeps_the_last_good_values(tuning):
 
 def test_values_that_are_good_alone_but_not_together(tuning):
   assert tuning(b'{"gap1_ft": 4, "camera_offset": 0.5}')[2] == 1 and tuning.t.stop_m(1) == 2.2 and tuning.t.stop_m(2) == pytest.approx(2.63, abs=.01)
-  assert tuning(b'{"model_short": 12, "model_roll": 9}')[1:] == ({"model_short": 12., "model_roll": 12.}, 2)
+  assert tuning(b'{"gap4_ft": 20}')[2] == 2 and tuning.t.stop_m(4) == sn.STOP_DISTANCE == 6.
+  assert tuning(b'{"model_short": 12, "model_roll": 9}')[1:] == ({"model_short": 12., "model_roll": 12.}, 3)
 
 
 def test_the_planner_stops_where_the_file_says(tmp_path, monkeypatch):
