@@ -21,11 +21,12 @@ Distance to the car ahead divided by the speed, behind a steady car (`TRUCK_GAPS
 |---|---|---|---|---|---|---|
 | 1 | 1.57 s | 1.45 s | 1.40 s | 1.36 s | 1.30 s | 1.83 / 1.43 / 1.38 / 1.28 / 1.03 s |
 | 2 | 1.67 s | 1.55 s | 1.44 s | 1.39 s | 1.39 s | 1.39 s from 51 mph |
-| 3 | 2.02 s | 1.90 s | 1.78 s | 1.76 s | 1.76 s | 1.76 s from 60 mph |
-| 4 | 2.52 s | 2.42 s | 2.30 s | 2.30 s | 2.30 s | 2.30 s from 51 mph |
+| 3 | 2.03 s | 1.94 s | 1.87 s | 1.76 s | 1.76 s | 1.76 s from 60 mph |
+| 4 | 2.53 s | 2.44 s | 2.30 s | 2.30 s | 2.30 s | 2.30 s from 51 mph |
 
-- Gaps 2, 3 and 4 were never seen in our recordings under the speeds in the last column. Those values are an estimate.
-- **At 31 mph and slower no gap is longer than before** (T 1.14 / 1.24 / 1.59 / 2.09 s). Ford keeps 1.83 s with gap 1 at 31 mph, 3.6 m more, and the owner wants no larger gap in slow traffic.
+- Gaps 2, 3 and 4 were never seen in our recordings under the speeds in the last column. Gap 2 there is an estimate, 3 and 4 are as before.
+- **Gaps 3 and 4 are as before where Ford's was not measured** (T 1.60 and 2.10 s). A shorter gap 3 left 0.2 m and not 1.1 m to a car that brakes with 5 m/s2 from 45 mph.
+- **At 31 mph and slower no gap is longer than before** (T 1.14 / 1.24 / 1.60 / 2.10 s). Ford keeps 1.83 s with gap 1 at 31 mph, 3.6 m more, and the owner wants no larger gap in slow traffic.
   Simulation behind one car with camera noise, gap 1 at 10 / 20 / 30 mph: 11.9 / 17.6 / 22.3 m before, 11.4 / 16.7 / 21.0 m now; in a wave from 10 to 30 mph 12 brake requests in 8 minutes before, 11 now.
 - Between the points the distance in metres is linear, so it never gets shorter when the speed goes up. Under 31 mph the `T` of the planner stays, down to its 6 m (`stopnear2pnw` then stops nearer).
 - **Gap 1 is longer than Ford's from 51 mph.** With Ford's exact gap 1 the noise of the camera makes more brake requests: 1.28 per minute on 37 min of recordings, with this one 0.92, with the gap 1 of before 0.81

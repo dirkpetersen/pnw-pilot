@@ -174,12 +174,14 @@ def test_the_gaps_are_fords(gap):
     assert follow(PnwVehicle(lightning_cp()), gap, 1, v)[0] == gap_t(gap, v)
 
 
-def test_never_farther_than_before():
-  """The T of 23c5ea82a4: the owner wants no larger gap. Settings 3 and 4 only up to 40 mph: over that Ford's own is measured.
+def test_against_the_gaps_of_before():
+  """The T of 23c5ea82a4: the owner wants no larger gap with 1 and 2. 3 and 4 are the same, and not shorter, up to the speed from which Ford's own is measured.
   Settings 1 and 2 always react fast (T under Standard's 1.45 s)."""
   for v in np.arange(0.0, 40.0, 0.1):
     t = [gap_t(g, v) for g in (1, 2, 3, 4)]
-    assert all(now < before + 1e-9 for now, before in zip(t, (1.15, 1.25, 1.60, 2.10)[:4 if v <= 18 else 2], strict=False)) and t[1] < 1.45 < t[2], v
+    assert t[0] < 1.15 + 1e-9 and t[1] < 1.25 + 1e-9 and t[1] < 1.45 < t[2], v
+    assert v > 23 or 1.60 <= t[2] < 1.61, v
+    assert v > 18 or 2.10 <= t[3] < 2.11, v
 
 
 def test_smooth_over_the_speed_and_in_order():
@@ -585,7 +587,7 @@ def test_the_reaction_is_aggressive_with_1_and_2_and_the_personality_with_3_and_
 
 
 @pytest.mark.parametrize("cp,gap,expected", [
-  (lightning_cp(), 1, (1, True, 1.14)), (lightning_cp(), 3, (3, True, 1.53)), (lightning_cp(), None, (None, None, 1.53)),
+  (lightning_cp(), 1, (1, True, 1.14)), (lightning_cp(), 3, (3, True, 1.57)), (lightning_cp(), None, (None, None, 1.57)),
   (tesla_cp(), 3, (None, None, 1.25))])
 def test_telemetry_carries_the_setting_and_the_t(cp, gap, expected):
   pl, planner = plant(cp, 25.0, 50.0, gap=gap)
