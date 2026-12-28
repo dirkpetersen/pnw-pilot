@@ -227,6 +227,7 @@ def test_jetlink_has_one_row_with_its_status(monkeypatch):
   monkeypatch.setattr(type(gui_app), "texture", lambda self, *args, **kw: rl.Texture())
   layout = T.TogglesLayout()
   assert [p for p in layout._toggle_defs if "Jetlink" in p] == ["DisableJetlink"] and layout._toggle_defs["DisableJetlink"][0]() == "Disable Jetlink"
+  assert "\n\nStatus: " in layout._toggles["KeepSafeStopDistance"].description
   text = layout._toggles["DisableJetlink"].description
   assert text.count("will restart openpilot") == 1 and "Status: " in text
   assert text.startswith(T.DESCRIPTIONS["DisableJetlink"]), "the key that is translated"
@@ -468,10 +469,33 @@ def test_keep_safe_stop_distance_row(monkeypatch, car, op_long, want):
   assert me._grey_reason["KeepSafeStopDistance"] == (None if want else "F-150 Lightning with Alpha Long only")
   assert Params().get("KeepSafeStopDistance", return_default=True) is False
   text = T.DESCRIPTIONS["KeepSafeStopDistance"]
-  assert all(x in text for x in ("By default", "gap setting 1", "12 ft", "only in Experimental", "28 ft beyond a stop line", "crosswalk",
+  assert all(x in text for x in ("By default", "gap setting 1", "5 ft", "7, 9 and 11 ft", "only in Experimental", "33 ft beyond a stop line", "crosswalk",
                                  "person", "foot ready"))
   with open(T.__file__) as f:
     assert 'tr("Keep Very Safe Distance Behind Cars")' in f.read()   # the owner's exact name
+
+
+@pytest.mark.parametrize("data", [None, b"", b"x", b"1\n"])
+def test_keep_safe_stop_distance_status(monkeypatch, tmp_path, data):
+  """The planner does not stop nearer with a damaged file, and get_bool() shows the row as OFF = stops nearer"""
+  from openpilot.common.params import Params as real_params
+  monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
+  logs = []
+  monkeypatch.setattr(T.cloudlog, "exception", logs.append)
+  me = SimpleNamespace(_grey_reason={}, _keep_safe_read_at=-1e9, _keep_safe_text_v="", _params=real_params(), _ford_bit_text={},
+                       _toggle_defs={"KeepSafeStopDistance": (None, None, None, False)})
+  if data is not None:
+    with open(me._params.get_param_path("KeepSafeStopDistance"), "wb") as f:
+      f.write(data)
+  for _ in range(2):
+    me._keep_safe_read_at = -1e9
+    assert "error toggle file missing or damaged, the truck does not stop nearer" in T.TogglesLayout._keep_safe_suffix(me)
+  assert len(logs) == 1, "once"
+  for state, text in ((True, "on"), (False, "off, stops nearer")):
+    T.TogglesLayout._toggle_callback(me, state, "KeepSafeStopDistance")
+    assert T.TogglesLayout._keep_safe_suffix(me) == f"\n\nStatus: {text}", "the tap shows at once"
+  me._grey_reason["KeepSafeStopDistance"] = "another car"
+  assert T.TogglesLayout._keep_safe_suffix(me) == ""
 
 
 def test_auto_start_status(monkeypatch, tmp_path):

@@ -22,6 +22,7 @@ API = 4          # the jetlink.openpilot API this adapter is written to
 TOGGLE = "DisableJetlink"   # BOOL, opt-out
 
 USB_DEVICES = Path("/sys/bus/usb/devices")
+CHARGER = Path("/sys/class/power_supply/usb/real_type")
 # every USB id a panda shows: running and bootstub (panda.Panda.USB_VIDS x USB_PIDS), and the STM32 ROM's DFU
 PANDA_USB_IDS = frozenset({(v, p) for v in (0xbbaa, 0x3801) for p in (0xddee, 0xddcc)} | {(0x0483, 0xdf11)})
 
@@ -250,6 +251,14 @@ def no_computer() -> bool:
   Jetlink. Any error is raised: the mark is orange then, with one line in the log."""
   from jetlink.comma import gadget
   return gadget.cc_orientation() == 0
+
+
+def plain_charger() -> bool:
+  """For the mark: the comma's charger chip reads the shorted data lines of a plain charger. A USB PD charger reads as a computer can, so it is a no."""
+  try:
+    return CHARGER.read_text().strip() in ("USB_DCP", "USB_HVDCP", "USB_HVDCP_3")
+  except OSError:   # not known: then the mark stays orange, it hides nothing
+    return False
 
 
 def link_is_up() -> bool:
@@ -513,9 +522,11 @@ def _mark_without_link(params) -> str:
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
-  if not s.present or s.port == "empty" or not s.progress:   # no computer (`present` holds for 5 s), or it has not answered yet
+  if s.port == "empty" or not s.progress:   # no computer, or it has not answered yet
     return "no link"
-  return "ready" if s.progress.get("stage") in LOADS else "dropped"   # else it failed, or nobody knows what this is
+  if s.progress.get("stage") not in LOADS:   # it failed, or nobody knows what this is. Also when USB never came up (`present` False)
+    return "no link" if not s.present and plain_charger() else "dropped"
+  return "ready" if s.present else "no link"   # `present` holds for 5 s
 
 
 def ui_mark(params) -> str | None:

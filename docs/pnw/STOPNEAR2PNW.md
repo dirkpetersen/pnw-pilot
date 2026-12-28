@@ -5,6 +5,24 @@ status: on by default (owner 2026-12-27), never run in the truck
 
 # stopnear2pnw: stop near behind a standing car, by the truck's gap button
 
+**Changed 2026-12-27 evening (`stopnear5pnw`, first part). Where the text below differs, this is right:** the owner wants 5 / 7 / 9 / 11 ft between the bumpers
+at gap 1 / 2 / 3 / 4 (`dRel` 2.4 / 3.0 / 3.6 / 4.3 m). Simulation: 3.5 / 4.0 / 4.7 / 5.4 m at rest, about 9 / 10 / 12 / 15 ft; the drag is not corrected yet. Ford's object is not
+needed any more, it only ends the near stop when it is there and nearer (19:36:23 PT: missing, the truck stayed at 7.0 m). Camera lead up to 15 m, path end up to 8 m before the car at the start
+and 10 m while it runs, model's wish down to -2.0 and a fall of 0.6 m/s2 in 1 s. All 10 recorded stops behind a standing car start. Cost: the truck rolls over a line with a car up to about 10 m (33 ft)
+beyond it.
+
+**The car of a near stop that the camera loses (`NearCar`, after Neon's reviews).** Without a lead the MPC gets a free road, and auto start could drive into the car. So the car of a near stop is
+followed from the first tick of the near stop until the truck drives faster than 3 m/s again. While it is lost, the plan stays at a stop and auto start does not fire, by any of its paths. **Only the
+near stop starts this** (with the car at most 14 m away, where a departure can be judged), so there is none at a normal speed, and nothing is kept from one stop to the next. It ends only when the
+camera sees this car drive off (the limits of auto start), when Ford's object does and the camera has lost it (Ford's own value is 1 m larger, the way of the truck does not count), when the
+camera sees it turn off (0.8 m or more farther to the side of the truck than it was and off our path, in 3 frames), with the driver's gas, when
+openpilot is off, or above 3 m/s. **Chill, the blinker, the wheel and a lane change do not end it:** CES can go to Chill just because the car is lost, and the truck would roll into it. So a lane change
+at under 3 m/s around a lost car needs the gas. A lead is the same car again only within 1.5 m of the old distance and 0.7 m of our path; a car beside us ends nothing. An exception counts as a lost car. **When the car
+leaves and no sensor sees it, the truck stays until you press gas.** "Path clear for some seconds" does not end it: behind a seen standing car the model's path never ended beyond 30 m for more than 0.05 s
+(431 s at 2 to 10 m), but no recording has a lost car, and the lead and the path come from the same model. Log: `stopNear.hold` in ces_events, `near_car_hold` in the swaglog.
+**The near stop and auto start never run at the same time**, in both directions. The second lead ends the near stop when it is 0.3 m nearer or rolls towards us, Ford's object when it is 0.7 m
+nearer or nearer than the target.
+
 **Owner, 2026-12-27:** "Target 9 feet with the shortest distance that we can put in our gap switch." The big and the small model should behave the same. Later the same day, with the limits at stop lines and persons known: on by default, with an opt-out toggle.
 
 **What it does.** Lightning with openpilot longitudinal, **Experimental only**, **on by default**. Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Behind a car that surely

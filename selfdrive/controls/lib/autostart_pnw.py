@@ -2,7 +2,8 @@
 
 A GO replaces the model's stop for some seconds, so that a flicker of the model does not keep the truck standing. The MPC stays the ceiling. It starts by
   green / lead: the detector of the green light alert (GreenLightDetector) fires, also when the ding itself is held back by its cooldown;
-  greenPath:    the end of the model's path (modelV2, always the small model) opens from near to far, no lead: the model's stop may stay on for seconds;
+  greenPath:    the end of the model's path opens from near to far, no lead: the model's stop may stay on for seconds. While Jetlink's big model drives,
+                the nearer end of both models counts;
   ford:         Ford's own lead object (0x3D7) stood near us and drives off. The comma's camera is no condition here, only the ceiling through the MPC;
   cam:          the comma's camera lead stood near us and drives off: Ford's object is often missing at a stop. Ford is the judge when it has a car.
   fordRoll / camRoll: the same, but the car never stood: we stopped behind it while it rolled. Only while the model's path ends far away.
@@ -150,6 +151,7 @@ class AutoStart:
     self.cam = CamLead()
     self._ford_n = self._cam_n = 0  # the objects that a `ford` or `cam` GO started behind
     self.path_x = math.nan          # m, the end of the model's path
+    self.source = None              # which model's path that is, the last known one
     self.held_s = self.open_s = self.shut_s = 0.0
     self.far_s = self.short_s = 0.0   # for a car that never stood: the path ends far away, or nearer than PATH_HOLD_M, without a break
     self.clear_s = 0.0              # since the last reason against a GO
@@ -167,7 +169,12 @@ class AutoStart:
     self.held_s = self.open_s = self.far_s = self.no_car_s = 0.0
     self.pending = None
 
-  def event(self, dt, v_ego, gas, model_stop, end_x, lead) -> str | None:
+  def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=None) -> str | None:
+    """source: which model's path end_x is, None = a lost message: no open path now, and the last known source stays."""
+    # what one model sees after another one is no path that opens: the new one must show a closed one first
+    if source not in (None, self.source):
+      self.source, self.detector, self.pending = source, GreenLightDetector(), None
+      self.held_s = self.open_s = 0.0
     end_x = end_x if math.isfinite(end_x) else 0.0
     has = bool(lead.status)
     d, v = (lead.dRel, lead.vLead) if has and 0. <= lead.dRel < math.inf and math.isfinite(lead.vLead) else (0., 0.)   # no number = it stands here

@@ -33,6 +33,7 @@ def world(tmp_path, monkeypatch):
   monkeypatch.setattr(J, "REFUSED", tmp_path / "refused")
   (tmp_path / "usb").mkdir()
   monkeypatch.setattr(J, "USB_DEVICES", tmp_path / "usb")
+  monkeypatch.setattr(J, "CHARGER", tmp_path / "real_type")
   status = SimpleNamespace(reason=None, present=False, port=None, progress=None)
   monkeypatch.setattr(J, "_hooks", SimpleNamespace(status=lambda: status))
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
@@ -368,7 +369,10 @@ def test_each_state_of_the_driving_mode(world, monkeypatch, name, small):
 
 NO_LINK = [
   ({}, {"grey"}),
-  ({"progress": {"stage": "failed"}}, {"grey"}),   # nobody there
+  *(({"port": "empty", "present": present, "progress": {"stage": "failed"}}, {"grey"}) for present in (False, True)),   # nobody there
+  ({"port": "host", "progress": {"stage": "failed"}}, {"orange"}),   # something is there, but USB never came up, or jetlink_shadowd crashed
+  ({"progress": {"stage": "failed"}}, {"orange"}),   # the port cannot be read: as no_computer(), not "nobody there"
+  ({"port": "host", "progress": {"stage": "connect"}}, {"grey"}),   # it has not answered yet
   ({"progress": {"stage": "build"}}, {"grey"}),    # unplugged in the middle of it
   ({"present": True}, {"grey"}),
   ({"present": True, "port": "empty", "progress": {"stage": "connect"}}, {"grey"}),   # pulled out a second ago
@@ -390,6 +394,17 @@ def test_without_a_link_jetlinks_own_status_counts(world, monkeypatch, status, l
     J.READY.unlink()
   vars(world.status).update(status)
   assert set(seconds(world, monkeypatch, 3)) == look and world.lines == []
+
+
+@pytest.mark.parametrize("real_type, look", [("USB_DCP\n", "grey"), ("USB_HVDCP_3\n", "grey"), ("USB_PD\n", "orange"), ("USB\n", "orange"), ("", "orange")])
+def test_a_plain_charger_in_the_port_is_no_fault(world, monkeypatch, real_type, look):
+  J.READY.unlink()
+  J.CHARGER.write_text(real_type)
+  vars(world.status).update(port="host", progress={"stage": "failed"})
+  assert set(seconds(world, monkeypatch, 2)) == {look} and world.lines == []
+  world.status.present = True   # USB came up: that is no charger
+  seconds(world, monkeypatch, 1)
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"}
 
 
 def test_a_jetlink_that_does_not_load_is_orange(world, monkeypatch):
