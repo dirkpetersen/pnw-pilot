@@ -1,0 +1,86 @@
+---
+updated: 2026-12-27
+status: on by default, never run in the truck
+---
+
+# followgap2pnw: adjust the distance by easing off, brake only when it is necessary
+
+**Owner, 2026-12-27:** "My highest priority is the more gentle braking or the gentle removing from the gas, the non-braking to adjust the
+distance. That is the most annoying part right now."
+
+**What it does.** Lightning with openpilot longitudinal (`PnwVehicle.truck_gap`), **Experimental only**, above 40 mph (off again under 36), behind a
+car that is surely in our path. The truck holds the distance of its gap setting with small changes: it eases off early, not lower than
+-0.35 m/s2, and speeds up with at most 0.5 m/s2. On a flat road the brake bit (and with it the brake lamp request) comes at about -0.43 m/s2, so the motor alone does this.
+On by default. Opt-out toggle **Disable Steady Following** (`DisableSteadyFollowing`, default 0). Not readable = off, with a line in the log.
+
+**When the truck brakes as before.** The rule is simple: the slowing that a car makes necessary is more than what easing off gives. Then the plan of before (model and
+MPC) is used at once, in the same step (0.05 s).
+
+    necessary = closing^2 / (2 * (distance - 10 m - closing * 1 s))
+    closing   = our speed - the car's speed after 2 more seconds of its braking
+
+Limit: `need` = 0.35 m/s2, the same as easing off gives. After that the rule starts again under 0.25. A car nearer than 10 m or 0.5 s is also always "brake as before". Also the plan of before, always: a collision warning or `hardBrakePredicted`, a
+stop of the model (red light, stop sign), a model that wants less than -0.30 m/s2, a cap under our speed (set speed, curve, speed limit), gas or brake pressed, an input that is missing or not valid.
+
+To **start**, the rule also wants a sure lead (probability 0.9, less than 1.5 m beside our path) for 0.5 s. To stay on it does not: the old plan uses the same leads, `need` watches them, and going back
+and forth gave 10 of 24 brake requests in the test drives, each without a need. (for each of the two leads, the lowest wins, never over the set speed cap):
+
+    a = kd * (distance - 6 m - T * v, limited to -near_m .. far_m) + kv * (speed of the car + 0.35 - our speed)
+
+`T` is the T_FOLLOW of the truck's gap setting ([FORDGAP2PNW.md](FORDGAP2PNW.md)). The braking of the car ahead counts for `ahead_s` more seconds, so the easing off starts early. A gap that is much too
+short counts as `near_m` too short: a car that cuts in and is not slower gets its room over some seconds. Then a low pass (`tau`) and a limit of 0.6 m/s3. 0.35 m/s: the camera reads the
+speed of the car ahead that much too low (measured against Ford's radar). If the model wants less than about -0.1 m/s2, it takes away the speeding up, more and more.
+
+**Why the old plan surged.** The MPC wants 6 m + T * v + (v^2 - v_lead^2) / 5. At 30 m/s each 1 m/s of speed difference moves the wanted distance by 12 m, so the noise of the camera's speed becomes gas and
+brake. And the plan is min(model, MPC): the model slows a little, the gap opens, then the truck runs up again.
+
+## Numbers, before and now (simulation, not driven)
+
+| | Brake requests per minute | Surges (dips) per minute | Median gap / speed |
+|---|---|---|---|
+| Evening of 2026-12-27, 14 min over 40 mph, as recorded in the truck | 1.86 (26) | 7.4 | 1.7 to 2.0 s |
+| the same, simulated with the old plan | 1.64 (23) | 4.0 | 1.6 to 1.7 s |
+| the same, simulated with this rule | **0.57 (8)** | 3.6 | 1.5 to 1.6 s |
+| 37 min of older drives with the camera's real noise, not used for the choice of the constants: old plan | 1.81 | 5.2 | 1.79 s |
+| the same with this rule | **1.36** | 5.1 | 1.66 s |
+
+The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 6 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
+
+Real braking: 12 hard brakings and 86 cut-ins from recordings, both plans start from the same state. In the 43 where the old plan went under -1 m/s2, the new one gets there at most 0.10 s later
+(median 0.00 s) and never brakes less. The first light brake request comes later in some of them: 0.35 to 0.75 s in most, up to 2.8 s in one where the old plan first braked lightly. The smallest time to
+contact is up to 0.8 s smaller (7.8 s to 7.1 s; none of these under 6 s). After longer driving with this rule the truck follows nearer than before (median 0.13 s), so a hard braking starts from a smaller gap.
+
+## Values on the device
+
+`/data/pnw/followgap.json`, read once a second, no restart. Missing file = built-in values. A name that is not known, or a value out of its limits, is logged and the built-in value is used.
+
+| Name | Built-in | Limits | Meaning |
+|---|---|---|---|
+| `kv` | 0.25 | 0.1 to 0.8 | acceleration for each m/s of speed difference |
+| `kd` | 0.02 | 0.005 to 0.1 | acceleration for each m of gap error |
+| `near_m` | 8 | 2 to 20 | a gap that is too short counts at most as this |
+| `far_m` | 20 | 5 to 40 | the same for a gap that is too long |
+| `a_min` | -0.35 | -0.5 to -0.1 | the most that easing off slows |
+| `a_max` | 0.5 | 0.2 to 1.2 | the most that it speeds up |
+| `stop_m` | 6 | 3 to 8 | gap = this + T * speed |
+| `ahead_s` | 1.0 | 0 to 3 | s of further braking of the car ahead, so the easing off starts early |
+| `need` | 0.35 | 0.1 to 0.45 | necessary slowing over which the plan of before brakes |
+| `tau` | 0.5 | 0.05 to 2 | s, low pass |
+| `model_brakes` | -0.30 | -0.6 to -0.1 | a model that wants less than this decides |
+
+Too many brake requests: `need` up. Eases off too late: `ahead_s` up. Surges: `kv` and `kd` down.
+
+## Telemetry
+
+`follow` in the ces_events ticks: `on`, `why`, `a` (the plan of this rule), `need`. `why`: `toggle`, `toggleUnreadable`, `off` (not Experimental, not engaged, a stop, an input not valid), `speed`, `danger`, `need`,
+`modelBrakes`, `cap`, `noLead`, `notSure`, `far`, `wait` (all true for less than 0.5 s), `notFinite`, `error` (an exception, off for this drive). Event `follow_gap` in the log at each change.
+
+## What others do (read 2026-12-27)
+
+commaai `master` 8acf04083f, BluePilot `bp-dev` e689f92af1, sunnypilot 3a3173d94d: MPC and personalities only, no such hand-over. StarPilot 0b2061df `lead_follow_policy.py`:
+a softer brake floor (-0.32) for a lead with the same speed, and a limit on catching up: the same idea with more parts. Ours is one law in place of it.
+
+## Not proven
+
+Nothing was driven. The simulation has no hills and no other drivers who react. Downhill or with a head wind the brake bit can come at a smaller slowing. At what slowing the brake
+lamp itself comes on in manual driving is not known.
