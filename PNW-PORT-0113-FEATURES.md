@@ -2,7 +2,7 @@
 
 Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11.1) and what became of it in the port to `xnor-dev` 0.11.3. Each entry is shown twice with all details: by the date when it was first made, and by group and name.
 
-> **Nothing of the port has been in a car yet.** It was tested with automatic tests and with the replay of recorded drives. Times, speeds and distances in the entries come from the code. Where an entry tells of a drive, it was with the old version. **Driver monitoring** is the same as on 3devpnw, with the relaxed times of `/data/pnw/dm.json`.
+> **The port has been in use since 2026-12-28, with one short drive so far:** about 4 minutes in the Tesla, up to 37 mph. It has not driven in the Lightning yet. Before that it was tested with automatic tests and with the replay of recorded drives. Times, speeds and distances in the entries come from the code. Where an entry tells of a drive, it was with the old version (0.11.1). **Driver monitoring** is the same as on 3devpnw, with the relaxed times of `/data/pnw/dm.json`.
 
 - Base: `xnor-dev` commit `63f31ee3` (openpilot 0.11.3). Port: commit `be80fd2d0` (merge of the newest `3devpnw` changes into `port0113pnw`). Compared with `3devpnw` commit `0fcd8fb291`.
 - How it was checked: each entry was looked up in the code of the port, and a script compared the list with the 1400 own commits, the settings store, the settings pages and the documents ([results](#completeness)).
