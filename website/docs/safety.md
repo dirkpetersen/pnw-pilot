@@ -4,7 +4,7 @@
 
 ## Before you use it
 
-- **It is a personal project.** One person builds it for his own two cars, and shares the code. It is not a product, and it is not made or approved by comma.ai, Tesla or Ford.
+- **It is a personal project.** One person builds it for their own two cars, and shares the code. It is not a product, and it is not made or approved by comma.ai, Tesla or Ford.
 - **There is no warranty.** The [licence](https://github.com/dirkpetersen/pnw-pilot/blob/3devpnw/LICENSE) gives the software "as is", and openpilot calls itself [alpha quality software for research](https://github.com/commaai/openpilot#readme). You use it at your own risk.
 - **You follow the law** of the place where you drive.
 - **It changes often.** What worked yesterday can be different today.
