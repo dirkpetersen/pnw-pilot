@@ -513,12 +513,55 @@ def test_a_path_that_gets_shorter_in_a_curve_is_no_car_that_turns_off():
   assert not any(held) and all(follow_it([(5., GONE, NAN)], q)[1])
 
 
+def rolls(q, secs, v, a, ford, ld=None):
+  """The truck rolls, the car stands. ford: Ford's value at a time, ld: what the camera sees at a distance. -> hold in every tick."""
+  out, d = [], q.d
+  for i in range(round(secs / DT)):
+    d -= v * DT
+    out.append(q.step(False, v, ld(d) if ld else GONE, ford(i * DT, d), 0.))
+    v = max(v + a * DT, 0.)
+  return out
+
+
+@pytest.mark.parametrize("ford", [lambda t, d: 4.5, lambda t, d: 4.5 - .1 * t, lambda t, d: 4.5 + .3 * t])
+def test_ford_s_value_that_lags_while_the_truck_rolls_is_no_car_that_leaves(ford):
+  """Neon A: the camera loses the car at 4 m and 1.5 m/s, and Ford's value does not come down with the truck."""
+  q = NearCar(DT)
+  for i in range(60):
+    q.step(True, 5 / 3, lead(9. - i / 12), 9.5 - i / 12, 0.)
+  assert q.ford_n == q.ford.n and all(rolls(q, 2., 1.5, -.6, ford)) and q.d < 2.6
+
+
+def test_ford_ends_nothing_while_the_camera_sees_the_car():
+  """Neon B: the near stop is over, the camera sees the car stand, Ford's value moves from 0 to 1 m too far, or says that it leaves."""
+  for ford in (lambda t, d: d + min(t, 1.05), lambda t, d: 6.5 + 1.5 * t):
+    q = NearCar(DT)
+    for i in range(30):
+      q.step(True, 1.5, lead(8. - .075 * i), 8. - .075 * i, 0.)
+    assert q.ford.stood() and not any(rolls(q, 1.2, 1.5, -.5, ford, lead))
+    assert q.cam is not None and all(rolls(q, 5., .5, -.5, lambda t, d: NAN))
+
+
+@pytest.mark.parametrize("v", [0., 1.])
+def test_a_car_that_ford_alone_sees_leave_ends_the_hold(v):
+  q = behind(5.)
+  held = rolls(q, 1., 0., 0., lambda t, d: 5.3) + rolls(q, 3., v, 0., lambda t, d: 5.3 + (2. - v) * t)
+  assert all(held[:20]) and q.cam is None and not held[-1]
+
+
+def test_a_car_on_our_path_in_a_curve_does_not_turn_off():
+  """Neon: the truck turns towards the car, it goes to the side of the truck, but stays on the path."""
+  q, _ = follow_it([(DT, lead(12. - .1 * i, y=.03 * i), NAN, -.03 * i) for i in range(40)], near=.2, v=2.)
+  assert q.y > 1.1 and q.cam is not None and all(follow_it([(5., GONE, NAN)], q)[1])
+
+
+@pytest.mark.parametrize("since", [26, 15])   # 15: its speed was up for 0.3 s already
 @pytest.mark.parametrize("new, ends", [(True, True), (False, False)])
-def test_an_old_lead_message_again_is_no_car_that_leaves(new, ends):
+def test_an_old_lead_message_again_is_no_car_that_leaves(new, ends, since):
   """The truck rolls at 3 m/s and radard hangs: the same distance again looks like a car that drives off."""
   q = NearCar(DT)
   for i in range(30):
-    q.step(i < 5, 3., lead(12. - .14 * i, .5 if i > 26 else .2), NAN, 0.)
+    q.step(i < 5, 3., lead(12. - .14 * i, .5 if i > since else .2), NAN, 0.)
   for _ in range(10):
     q.step(False, 3., lead(7.94, .5), NAN, 0., new)
   assert (q.cam is None) is ends

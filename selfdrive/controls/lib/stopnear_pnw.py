@@ -149,18 +149,19 @@ class NearCar:
     if seen and ahead and self.cam.n != self.cam_n and abs(d - self.d) <= LEAD_JUMP:
       self.cam_n = self.cam.n
     seen = seen and self.cam.n == self.cam_n
-    ford_leaves = self.ford.update(ford, v_ego, self.dt) and self.ford.n == self.ford_n
+    # 0: only its own distance counts, without the way of the truck: that is no proof while the truck rolls and Ford's value lags. An old message does not grow
+    ford_leaves = self.ford.update(ford, 0., self.dt) and self.ford.n == self.ford_n
     if seen:
       self.d = min(d, self.d + 0.1)   # m a tick: a glide of the camera to the next car does not move it away
       self.side = min(self.side, abs(y))   # not from the path: that gets shorter in a curve
-      self.out = 0 if abs(y) - self.side < SIDE_M else self.out + new
+      self.out = 0 if ahead or abs(y) - self.side < SIDE_M else self.out + new
       if ahead:
         self.cam.met = self.ford.met = True   # it is the car that we stopped behind
         self.ford_n = self.ford.n if -NEARER_CAR <= ford - d <= FORD_MORE else None
     else:
       self.out = 0
     self.hold = not seen
-    return "cam" if seen and ahead and leaves else "side" if self.out >= SIDE_N else "ford" if ford_leaves else ""
+    return "cam" if seen and ahead and leaves and new else "side" if self.out >= SIDE_N else "ford" if ford_leaves and not seen else ""
 
   def step(self, near: bool, v_ego: float, lead, ford: float, path_y: float, new: bool = True) -> bool:
     """After StopNear.step. near: the near stop is on, only that starts it, and where the camera can judge a departure. lead: status False when

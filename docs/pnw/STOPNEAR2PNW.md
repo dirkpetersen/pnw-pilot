@@ -14,7 +14,8 @@ beyond it.
 **The car of a near stop that the camera loses (`NearCar`, after Neon's reviews).** Without a lead the MPC gets a free road, and auto start could drive into the car. So the car of a near stop is
 followed from the first tick of the near stop until the truck drives faster than 3 m/s again. While it is lost, the plan stays at a stop and auto start does not fire, by any of its paths. **Only the
 near stop starts this** (with the car at most 14 m away, where a departure can be judged), so there is none at a normal speed, and nothing is kept from one stop to the next. It ends only when the
-camera or Ford's object sees this car drive off (the limits of auto start), when the camera sees it turn off (0.8 m or more farther to the side of the truck than it was, in 3 frames), with the driver's gas, when
+camera sees this car drive off (the limits of auto start), when Ford's object does and the camera has lost it (Ford's own value is 1 m larger, the way of the truck does not count), when the
+camera sees it turn off (0.8 m or more farther to the side of the truck than it was and off our path, in 3 frames), with the driver's gas, when
 openpilot is off, or above 3 m/s. **Chill, the blinker, the wheel and a lane change do not end it:** CES can go to Chill just because the car is lost, and the truck would roll into it. So a lane change
 at under 3 m/s around a lost car needs the gas. A lead is the same car again only within 1.5 m of the old distance and 0.7 m of our path; a car beside us ends nothing. An exception counts as a lost car. **When the car
 leaves and no sensor sees it, the truck stays until you press gas.** "Path clear for some seconds" does not end it: behind a seen standing car the model's path never ended beyond 30 m for more than 0.05 s
