@@ -58,13 +58,8 @@ MIN_V = 0.3            # m/s: under it every stop is as before, and the truck ne
 LEAD_MIN_PROB = 0.9    # recorded 0.99 and more
 LEAD_MAX_Y = 0.7       # m from the model's path. Recorded at most 0.5
 LEAD_STILL_V = 0.5     # m/s: up to 0.4 is camera noise of a standing car
-LEAD_FASTER = 0.3      # m/s: rolls so much faster than the truck: it leaves, and the model has the brake
+CLOSER_V = 0.5         # m/s: a car that rolls: only while the truck is so much faster. Else it leaves, perhaps over a red light, and the model has the brake
 LEAD_BRAKE = 1.0       # m/s2: a car that rolls is taken to stop with this
-END_M = 1.0            # m: behind a car that rolls the truck brakes for this much after the end of the model's path (it can stop for a light)
-END_A = 0.7            # m/s2, at most so hard. Harder is for the model, that takes over with modelFalls or modelBrakes
-MOVED_M = 1.0          # m: only when the car ahead went so far on. A standing car can be read as 0.6 m/s
-END_RATE = 5.0         # m/s: the path end that counts comes nearer no faster (jumps), and goes on no faster than the car ahead
-END_ROLL_S = 1.0       # s of way, + 1 m: a shorter path is only the roll of the truck, and its end does not go on
 LEAD_BACK_V = -0.3     # m/s: it rolls back
 LEAD_JUMP = 1.5        # m from one tick to the next: another car
 LEAD_S = 0.5           # s: for so long all is true
@@ -158,8 +153,6 @@ class StopNear:
     self.d_near = math.nan          # m, the same, of the lead or of Ford's object if that is nearer
     self.nearer = 0.0               # m, for LongitudinalMpc.update()
     self.room = math.nan            # m, from here to where the truck shall stand
-    self.end = math.nan             # m, from here to the end of the model's path, without its jumps
-    self.moved = 0.0                # m, the way of the car ahead since then
     self.path_s = 0.0               # s, the path end is wrong
     self.a = 0.0                    # m/s2, the plan while on
     self.creep_i = 0.0              # m/s2, what LongControl's I part has of opendbc's braking
@@ -200,7 +193,7 @@ class StopNear:
     if lead.modelProb < LEAD_MIN_PROB or abs(lead.dRel - last) > LEAD_JUMP or not 0. < lead.dRel <= v["lead_max_d"]:
       return "notSure"
     self.close = self.close and lead.vLead <= LEAD_STILL_V
-    if not LEAD_BACK_V <= lead.vLead <= max(LEAD_STILL_V, v_ego + LEAD_FASTER) or lead2.present and lead2.vLead < LEAD_BACK_V:
+    if not LEAD_BACK_V <= lead.vLead <= max(LEAD_STILL_V, v_ego - CLOSER_V) or lead2.present and lead2.vLead < LEAD_BACK_V:
       return "leadMoves"
     if abs(lead.yRel + path_y) > LEAD_MAX_Y:
       return "side"
@@ -222,7 +215,6 @@ class StopNear:
     """Before the MPC. True: accel() plans. active: openpilot controls the speed in Experimental, straight on, every input is
     good. ford: m, Ford's own lead object, NaN = none, None = no message. danger: Ford's obstacle or any collision warning. path_y: m, the model's
     path beside the lead. ends: m, the end of the path of each model that must agree."""
-    last = self.d
     why = self._why(active, gap, v_ego, lead, lead2, ford, danger, path_y, ends, a_model)
     self.sure_s = 0.0 if why else self.sure_s + self.dt
     if self.wishes and not (active and MIN_V <= v_ego <= MAX_V):
@@ -230,14 +222,6 @@ class StopNear:
     was, self.on = self.on, not why and self.sure_s >= LEAD_S - 1e-6
     self.why = why or ("" if self.on else "wait")
     # off: at once. It only brakes more, and a slow end would hide a cut-in from the lead plan
-    if why:
-      self.end, self.moved = math.nan, 0.0
-    elif math.isnan(self.end):
-      self.end = min(ends)
-    else:
-      self.moved += self.d - last + v_ego * self.dt
-      old, on_by = self.end - v_ego * self.dt, max(lead.vLead, 0.) * self.dt if min(ends) > END_ROLL_S * v_ego + 1. else 0.
-      self.end = max(old - END_RATE * self.dt, min(old + on_by, *ends))
     if self.on:
       aim = 0. if self.close else STOP_DISTANCE - self.tuning.aim_m(gap)
       self.nearer += max(-RATE * self.dt, min(RATE * self.dt, aim - self.nearer))
@@ -257,8 +241,6 @@ class StopNear:
     room = self.room
     if lead.vLead > LEAD_STILL_V:
       room += lead.vLead**2 / (2 * LEAD_BRAKE)
-      if self.moved > MOVED_M:
-        room = min(room, max(self.end + END_M, v_ego**2 / (2 * END_A)))
     v = (np.arange(20) + .5) / 20 * v_ego
     least = lambda x: np.interp(x, END_V, (self.tuning.v["end_decel"], END_A3))  # noqa: E731
     a = np.linspace(3.5, .05, 70)

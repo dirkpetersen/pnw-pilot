@@ -48,15 +48,18 @@ the bumper. At gap 1 the car is then 3.94 m from the camera at rest = 1.52 m (5 
 model's path ends 1 to 8 m before the car (10 m while it runs; with the big model driving, both paths; a wrong path end for up to 0.25 s ends nothing); openpilot fully on, no pedal, no blinker, wheel under 45 deg. It ends at once when one of these is not true. **The
 model gets the brake back for the whole stop** when it wants more than -2.0 m/s2 or its wish falls by 0.6 in 1 s, and with a pedestrian or unknown object from Ford, or a collision warning.
 
-**A car that still rolls (since 2026-12-28, not driven yet).** The stop goes on and ends at the setting. The room is then the distance plus the way the car needs to stop with 1 m/s2. Before, the near stop ended at 0.5 m/s of the
-car ahead, and the model stopped far behind it. **It can roll on over the line of a red light.** So when it went on by more than 1 m, the truck also brakes for the end of
-the model's path + 1 m, with at most about 0.7 m/s2 (harder is for the model). That end goes on with the car ahead when the model follows it, but no faster than the car, and not when the path is only the roll of the truck
-(under 1 s of way + 1 m). At a recorded light or sign where the car ahead drove off, the path ends beyond the car, and the model has the brake all the time. In 135 simulated
-light stops with a car that rolls or drives over the line, the truck stopped at most 1.4 m after the model's place (1.3 m without this rule, 1.0 m before 2026-12-28), but it is more often about 1 m beyond, and then the
-model brakes late and hard (up to -3.2 m/s2). A car that drives off faster than the truck: the model has the brake. The truck does not creep on when it stands.
+**A car that still rolls (since 2026-12-28, not driven yet).** Above 0.5 m/s of the car ahead the near stop goes on only while the truck is more than 0.5 m/s faster. The room is then the distance plus the way the
+car needs to stop with 1 m/s2. A car that is not clearly slower than the truck leaves, perhaps over a red light, and the model has the brake at once. Before, the near stop ended at 0.5 m/s of the car ahead, and the
+model stopped far behind it. The truck does not creep on when it stands.
 
-Replay of 16 recorded stops with a car ahead (12-25 to 12-27), gap 1: 10 rest at 4 to 6 ft (they rested at 17 to 33 ft). The other 6: the car drove off at a light or sign (2), the model's path ended beyond the car (2), it ended
-well before a car that rolled on (1, 28 ft), the car was lost (1). Two of the 10 still have a slow end, 2.1 and 5.1 s under 1.2 m/s: there the model's path stays where it is while the car rolls on, just as at a light.
+**The red light the car ahead rolls over.** 1251 simulated light stops (soft, late and noisy models, a car that stands on the way): the truck always stops. Where it stops
+beyond the model's place, it is at most 1.6 m farther than without the near stop (the version of the day before: 1.5 m, there only after a car that stood). Behind a slow car close after the light the truck stands up to 3.6 m nearer to
+that car than without the near stop, and then up to 1.6 m beyond the model's place. The model gets the brake late in more of these stops, and then brakes with more than 2.5 m/s2 (up to 3.6).
+A model that brakes too softly for the light was not found in the recordings: in 17 of 18 stops without a car ahead, with openpilot, `v^2 / (2 * wish)` was within 1 m of the real place (median). The 18th had lost a car. The
+end of the path is less exact: median 1.7 m too far, in two stops over 30 m. So the end of the path is no measure for the place of the stop.
+
+Replay of 16 recorded stops with a car ahead (12-25 to 12-27), gap 1: 10 rest at 4 to 6 ft (they rested at 17 to 33 ft), at most 2 s under 1.2 m/s. The other 6: the car drove off at a light or sign (2), the model's path ended beyond
+the car (2), the car rolled on faster than the truck (1, 30 ft), the car was lost (1).
 
 **Limits.** The truck can roll over a stop line when a car stands up to about 10 m (33 ft) beyond it. A person between the cars: the model must brake harder or Ford must report him. Foot ready.
 
