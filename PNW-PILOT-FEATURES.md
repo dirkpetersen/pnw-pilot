@@ -16,6 +16,8 @@ is weakened). One physical comma 3X is moved between two cars; car-specific code
 (`pnw_vehicle.py`, never `carFingerprint` string checks) so it's inert on the other car, and the Tesla
 is never impaired by Ford work or vice-versa.
 
+The port to openpilot 0.11.3 has its own list, by date and by group: [`PNW-PORT-0113-FEATURES.md`](PNW-PORT-0113-FEATURES.md).
+
 > **Status legend:** ✅ deployed & in use · 🟡 deployed, behavior-neutral until enabled / not yet
 > road-proven · 🧪 shadow / staged, not acting. Param names in `code font` are the toggles in
 > `openpilot/common/params_keys.h`.

@@ -1,5 +1,5 @@
 ---
-updated: 2026-10-01          # git-derived; bump when you edit this file
+updated: 2026-12-27          # git-derived; bump when you edit this file
 status: current        # current | drifted | superseded | unreviewed
 ---
 
@@ -11,6 +11,7 @@ the deeper per-feature design/rationale docs.
 
 | Doc | Covers |
 |-----|--------|
+| [PNW-PORT-0113-FEATURES.md](../../PNW-PORT-0113-FEATURES.md) | All features and changes in the port to openpilot 0.11.3: by date, by group, all settings rows, what is different from `3devpnw` |
 | [CES_I90.md](CES_I90.md) | I-90/Snoqualmie curve-braking learnings; CES→Experimental over-brake fix; map-curve braking on by default |
 | [CURVESLOW2PNW.md](CURVESLOW2PNW.md) | Low-speed / city curve slowdown work |
 | [SHARPCURVE2PNW.md](SHARPCURVE2PNW.md) | Earlier/smoother blind-sharp-curve VTSC (full map lookahead, regen-coast, apex timing) |
