@@ -1,16 +1,16 @@
 ---
 updated: 2026-12-27
-status: branch stopnear3, never run in the truck, toggle OFF by default
+status: on by default (owner 2026-12-27), never run in the truck
 ---
 
 # stopnear2pnw: stop near behind a standing car, by the truck's gap button
 
-**Owner, 2026-12-27:** "Target 9 feet with the shortest distance that we can put in our gap switch." The big and the small model should behave the same.
+**Owner, 2026-12-27:** "Target 9 feet with the shortest distance that we can put in our gap switch." The big and the small model should behave the same. Later the same day, with the limits at stop lines and persons known: on by default, with an opt-out toggle.
 
-**What it does.** Lightning with openpilot longitudinal, **Experimental only**, toggle **Stop Closer Behind Cars** (`StopCloser`, default OFF, opt-in). Behind a car that surely
+**What it does.** Lightning with openpilot longitudinal, **Experimental only**, **on by default**. Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Behind a car that surely
 stands, the lead plan (MPC) stops the truck, nearer than its 6 m:
 
-| Setting | Between the bumpers (estimate) | Target (`dRel`) | Rest in simulation from 50 / 80 km/h, before | with the toggle | with the toggle, without extra drag |
+| Setting | Between the bumpers (estimate) | Target (`dRel`) | Rest in simulation from 50 / 80 km/h, before | now | now, without extra drag |
 |---|---|---|---|---|---|
 | 1 | 2.7 m = 9 ft | 3.6 m | 8.2 to 8.4 / 7.8 to 8.0 m | 4.6 / 4.5 m | 3.8 / 3.7 m |
 | 2 | 4.1 m = 13 ft | 5.0 m | as above | 7.6 / 7.3 m | 5.2 / 5.1 m |
@@ -20,7 +20,8 @@ stands, the lead plan (MPC) stops the truck, nearer than its 6 m:
 (up to 0.6 m/s2 more braking under 3 m/s). The recordings show that the truck has it, but not for a wish between -0.3 and 0.2 m/s2. An earlier version aimed 1.1 m nearer to make up for
 it: 3.6 m with the drag, but 2.9 m without. Do that again only with numbers from the road.
 
-The toggle is read once a second, also while driving. Not readable or damaged = off, with a line in the log. Off = the same plan number for number, and nothing is counted.
+The toggle is read once a second, also while driving. Not readable, missing or damaged = no near stop, with a line in the log
+and `why` = `toggleUnreadable`. Toggle ON (`why` = `toggle`) = the same plan as before number for number, and nothing is counted.
 Chill, stock ACC, the Tesla and every other car: unchanged; the row is greyed there.
 
 **The offset is an estimate.** `dRel` takes 1.52 m from the camera to the front bumper on every car. On this truck it is probably 0.8 to 1.1 m more.

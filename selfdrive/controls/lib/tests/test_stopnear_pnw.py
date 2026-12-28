@@ -331,33 +331,38 @@ def test_the_toggle_off_is_today_s():
 
 
 def planner(tmp_path, toggle):
-  q, f = lp.LongitudinalPlanner(lightning_cp()), tmp_path / "StopCloser"
+  q, f = lp.LongitudinalPlanner(lightning_cp()), tmp_path / "KeepSafeStopDistance"
   if toggle is not None:
     f.write_bytes(toggle)
   q._params = NS(get_param_path=lambda k: str(tmp_path / k))
   return q, f
 
 
-@pytest.mark.parametrize("toggle, want", [(b"1", True), (b"0", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])
-def test_the_toggle_is_opt_in_and_unreadable_is_off_and_logged(monkeypatch, tmp_path, toggle, want):
-  logs = []
+@pytest.mark.parametrize("toggle, want", [(b"0", True), (b"1", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])
+def test_the_toggle_is_opt_out_and_unreadable_is_off_and_logged(monkeypatch, tmp_path, toggle, want):
+  logs, events = [], []
   monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
+  monkeypatch.setattr(lp.cloudlog, "event", lambda x, *a, **k: events.append((x, k["on"], k["why"])))
   q, _ = planner(tmp_path, toggle)
   assert [q._stop_closer_on() for _ in range(3)] == [bool(want)] * 3 and q.stop_closer is want
-  assert sum("StopCloser unreadable" in x for x in logs) == (want is None)
+  assert sum("KeepSafeStopDistance unreadable" in x for x in logs) == (want is None)
   if not want:
     q.stopnear.on, q.stopnear.nearer, q.stopnear.sure_s, q.stopnear.held = True, 2., 1., "danger"
-    assert q._stopnear_step({}, 1., True) is False   # no message is read
+    why = "toggleUnreadable" if want is None else "toggle"
+    assert [q._stopnear_step({}, 1., True) for _ in range(3)] == [False] * 3   # no message is read
+    assert events == [("stop_near", False, why)]   # it was on: one closing event
     s = q.stopnear
-    assert (s.on, s.nearer, s.sure_s, s.held, s.why) == (False, 0., 0., "", "toggle")
+    assert (s.on, s.nearer, s.sure_s, s.held, s.why) == (False, 0., 0., "", why)
+    s.why = "speed"
+    assert q._stopnear_step({}, 1., True) is False and len(events) == 1   # it was not on: no event
 
 
 def test_the_toggle_is_read_once_a_second(monkeypatch, tmp_path):
-  q, f = planner(tmp_path, b"1")
+  q, f = planner(tmp_path, b"0")
   now = [100.]
   monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
   assert q._stop_closer_on()
-  f.write_bytes(b"0")
+  f.write_bytes(b"1")
   now[0] += .9
   assert q._stop_closer_on()
   now[0] += .2
@@ -365,7 +370,7 @@ def test_the_toggle_is_read_once_a_second(monkeypatch, tmp_path):
 
 
 def test_a_toggle_that_breaks_in_the_drive_is_off_and_logged_once_a_minute(monkeypatch, tmp_path):
-  q, f = planner(tmp_path, b"1")
+  q, f = planner(tmp_path, b"0")
   now, logs = [100.], []
   monkeypatch.setattr(lp.time, "monotonic", lambda: now[0])
   monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
