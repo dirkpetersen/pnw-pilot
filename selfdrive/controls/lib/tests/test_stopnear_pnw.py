@@ -430,12 +430,12 @@ def test_it_starts_behind_a_leaving_car_not_earlier_than_today():
 GONE, NAN = lead(0., status=False), math.nan
 
 
-def follow_it(seq, q=None, near=0., v=0., end=""):
-  """seq: (seconds, lead, Ford). near: s that the near stop is on at first. -> (NearCar, hold in every tick)."""
+def follow_it(seq, q=None, near=0., v=0.):
+  """seq: (seconds, lead, Ford, the path beside it). near: s that the near stop is on at first. -> (NearCar, hold in every tick)."""
   q, out = q or NearCar(DT), []
-  for secs, ld, f in seq:
+  for secs, ld, f, *y in seq:
     for _ in range(round(secs / DT)):
-      out.append(q.step(len(out) * DT < near, end, v, ld, f))
+      out.append(q.step(len(out) * DT < near, v, ld, f, *(y or [0.])))
   return q, out
 
 
@@ -463,13 +463,14 @@ def away(d, v=1.5, secs=2., ford=None, y=0.):
 def test_the_car_of_a_near_stop_that_is_lost_holds_the_truck(name, then):
   q, held = follow_it(then, behind())
   assert held[-1] and all(held[3:]), name
-  assert follow_it(then[:1], q, end="gas")[1][-1] is False and q.cam is None, "it ends at once"
+  q.end("gas")
   assert not any(follow_it([(1., lead(3.), 3.3)] + then, q)[1]), "only a near stop starts it"
 
 
 @pytest.mark.parametrize("name, then", [
   ("the camera sees it leave", away(3.)), ("Ford too, the camera has lost it", [(1., GONE, 3.3)] + away(0., ford=3.3)),
-  ("the camera has it back", [(1., GONE, NAN)] + away(4.2)), ("it turns off", away(3., v=.4, y=1.))])
+  ("the camera has it back", [(1., GONE, NAN)] + away(4.2)), ("it turns off", away(3., v=.4, y=1.)),
+  ("fast, and is out of sight after one frame at 1.05 m", [(DT, lead(3., y=.21 * i), NAN) for i in range(6)])])
 def test_a_car_that_is_seen_to_leave_holds_nothing(name, then):
   q, _ = follow_it(then, behind())
   assert q.cam is None and not any(follow_it([(5., GONE, NAN)], q)[1]), name
@@ -480,7 +481,31 @@ def test_the_place_is_dead_reckoned_and_an_exception_is_a_lost_car():
   assert q.d == pytest.approx(3.) and held[-1] and q.accel(2.) == pytest.approx(-2.) and q.accel(.3) == -.5
   assert behind().error() and not NearCar(DT).error()
   assert follow_it([(DT, lead(4.8), NAN), (1., GONE, NAN)], behind())[0].d == pytest.approx(3.1), "a glide of the camera does not move it away"
-  assert not q.step(False, "", 3.01, GONE, NAN) and q.cam is None
+  for v in (3., math.inf, NAN):
+    assert q.step(False, v, GONE, NAN, 0.) and q.accel(v) <= -.5
+  assert not q.step(False, 3.01, GONE, NAN, 0.) and q.cam is None
+
+
+@pytest.mark.parametrize("name, then", [
+  ("one frame beside us", [(DT, lead(3., y=1.05), NAN)]), ("two", [(2 * DT, lead(3., y=1.05), NAN)]), ("it stands at the side", [(3., lead(3., y=1.2), NAN)]),
+  ("it moves in our lane", [(DT, lead(3., y=.05 * i), NAN) for i in range(17)]),
+  ("in a curve", [(3., lead(3., y=-1.6), NAN, 1.6)]), ("the path comes in slowly", [(DT, lead(3., y=-1.4), NAN, 1.4 - .01 * i) for i in range(140)])])
+def test_a_car_that_only_seems_to_turn_off_still_holds(name, then):
+  q, held = follow_it(then, behind())
+  assert not any(held) and all(follow_it([(5., GONE, NAN)], q)[1]), name
+
+
+def test_it_starts_only_where_the_departure_can_be_seen():
+  assert follow_it([(1., lead(14.1), NAN)], near=1.)[0].cam is None
+  q, _ = follow_it([(1., lead(13.9), NAN)] + away(13.9, secs=3.), near=1.)
+  assert q.cam is None
+
+
+def test_the_log_has_pairs(monkeypatch):
+  logs = []
+  monkeypatch.setattr("openpilot.selfdrive.controls.lib.stopnear_pnw.cloudlog.event", lambda name, **k: logs.append(k["on"]))
+  q, _ = follow_it([(1., GONE, NAN), (1., lead(3.), 3.3), (1., GONE, 3.3), *away(0., ford=3.3)], behind())
+  assert logs == [True, False, True, False] and q.cam is None
 
 
 # as it rolls at 0.4 m/s or stands. Without the hold: contact at each of them, and at each of the next test
@@ -546,6 +571,9 @@ def test_an_exception_of_the_hold_is_logged_and_holds(monkeypatch):
   monkeypatch.setattr(NearCar, "_left", lambda self, *a: real(self, *a) if len(holds) < 60 else 1 / 0)
   drive(secs=5., look=lambda q: holds.append(q.near_car.hold))
   assert len([x for x in logs if "near car" in x]) == 1 and not any(holds[:60]) and all(holds[60:])
+  holds.clear()
+  drive(secs=5., look=lambda q: holds.append(q.near_car.hold), spoil=lambda sm, t: change('carState', 'gasPressed', t > 4.)(sm, t))
+  assert any(holds) and not any(holds[-15:])
 
 
 # ---------------------------------------------------------------- a whole drive on one planner: what was before must not count
@@ -604,10 +632,6 @@ def test_a_lost_car_holds_after_a_long_drive_with_many_leads():
 @pytest.mark.parametrize("name, parts", [
   ("(a) it turns off while we roll", [*ROLL, (1.5, lambda t: lead(3.5 + .3 * t, .4, 1.2 * t), .4, 3.), (3., NO_CAR, .4, 60.)]),
   ("(a) it turns off at a red light", STOP + [(1.5, lambda t: lead(3.5 + .4 * t, .4, 1.2 * t), 0., .3), (3., NO_CAR, 0., .3)]),
-  ("(b) blinker", [*ROLL, (3., NO_CAR, 1., 60., ('carState', 'leftBlinker', True))]),
-  ("(b) lane change", [*ROLL, (3., NO_CAR, 1., 60., ('modelV2', 'meta', {"laneChangeState": 'laneChangeStarting'}))]),
-  ("(b) steering", [*ROLL, (3., NO_CAR, 1., 60., ('carState', 'steeringAngleDeg', 60.))]),
-  ("Chill while it rolls", [*ROLL, (3., NO_CAR, 1., 60., ('selfdriveState', 'experimentalMode', False))]),
   ("(c) one frame", [(3., NO_CAR, 2.8, 60.), (.05, lambda t: lead(4., .2, .6, .52), 2.8, 60.), (3., NO_CAR, 2.8, 60.)]),
   ("gas", STOP + [(.2, NO_CAR, 0., 60., ('carState', 'gasPressed', True)), (3., NO_CAR, 1., 60.)]),
   ("openpilot off", STOP + [(.2, NO_CAR, 0., 60., ('controlsState', 'longControlState', 'off')), (3., NO_CAR, 1., 60.)])])
@@ -622,8 +646,13 @@ def test_no_hold_in_chill_or_with_the_toggle(k):
   assert not any(hold for p in whole_drive(BUSY + STOP + [OPEN], **k) for hold, *_ in p)
 
 
-def test_a_blinker_in_the_queue_does_not_start_the_truck():
-  assert all(hold for hold, *_ in whole_drive(STOP + [OPEN + (('carState', 'leftBlinker', True),)])[-1])
+@pytest.mark.parametrize("change", [('selfdriveState', 'experimentalMode', False), ('carState', 'leftBlinker', True), ('carState', 'steeringAngleDeg', 60.),
+                                    ('modelV2', 'meta', {"laneChangeState": 'laneChangeStarting'})], ids=lambda c: c[1])
+@pytest.mark.parametrize("v", [0., 1.9])
+def test_chill_or_a_turn_does_not_free_the_road(change, v):
+  """CES goes to Chill because the car is lost (Neon): the truck still rolls at it."""
+  o = whole_drive([*(STOP if v == 0. else ROLL), (3., NO_CAR, v, 60., change)])
+  assert all(hold and a <= -.4 for hold, _, a, _ in o[-1][5:])
 
 
 def test_no_near_stop_behind_the_next_car_while_ours_is_lost():

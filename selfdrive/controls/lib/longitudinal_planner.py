@@ -22,7 +22,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MIN_V as STOPNEAR_MIN_V, NearCar, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, NearCar, StopNear  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -313,17 +313,13 @@ class LongitudinalPlanner:
     """stopnear2pnw: True = the car of the near stop is lost, and nothing shows that it left: the plan may not go above a stop. After _stopnear_step."""
     if self.near_car is None:
       return False
-    if not active:   # not in the try below: this always ends it
-      self.near_car.end("off")
+    if not active or sm['carState'].gasPressed:   # not in the try below: this always ends it
+      self.near_car.end("gas" if active else "off")
       return False
     try:
       radar_ok, ford_ok = (sm.alive[s] and sm.valid[s] for s in ('radarState', 'carStatePnw'))
-      # at rest it only prevents a start, so the blinker or a wheel turned in the queue does not end it
-      rolls = v_ego >= STOPNEAR_MIN_V
-      end = ("gas" if sm['carState'].gasPressed else "turn" if rolls and self._turns(sm) else
-             "chill" if rolls and not sm['selfdriveState'].experimentalMode else "")
-      return self.near_car.step(near, end, v_ego, sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message(),
-                                sm['carStatePnw'].fordLeadDist if ford_ok else math.nan)
+      lead = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message()
+      return self.near_car.step(near, v_ego, lead, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan, self._path_y(sm, lead))
     except Exception:
       if time.monotonic() - self._near_car_err_t >= 60.:
         self._near_car_err_t = time.monotonic()
@@ -331,10 +327,10 @@ class LongitudinalPlanner:
       return self.near_car.error()
 
   @staticmethod
-  def _turns(sm) -> bool:
-    CS = sm['carState']
-    return bool(CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or
-                sm['modelV2'].meta.laneChangeState != log.LaneChangeState.off)
+  def _path_y(sm, lead) -> float:
+    """m, the model's path beside the lead."""
+    path = sm['modelV2'].position
+    return float(np.interp(lead.dRel + CAMERA_TO_FRONT, path.x, path.y)) if len(path.x) else math.nan
 
   def _stopnear_step(self, sm, v_ego, active) -> bool:
     """stopnear2pnw: True = only the MPC plans, self.stopnear.nearer m nearer. An exception is logged and means False for the rest of the drive."""
@@ -353,18 +349,18 @@ class LongitudinalPlanner:
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car
       # not while auto start runs: its floor would override the stop of this. Not behind the next car while its own car is lost
       active = active and (self.autostart is None or self.autostart.path is None) and not self.near_car.hold
-      driver = CS.gasPressed or CS.brakePressed or self._turns(sm)
+      turns = (CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or
+               model.meta.laneChangeState != log.LaneChangeState.off)
+      driver = CS.gasPressed or CS.brakePressed or turns
       ok = active and ss.experimentalMode and ss.state == log.SelfdriveState.OpenpilotState.enabled and not driver and all(
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       if ok and not ford_msg and not self._stopnear_logged:
         self._stopnear_logged = True
         cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
       ford, obstacle = (sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle) if ford_msg else (None, False)
-      x = model.position.x
-      path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, x, model.position.y)) if len(x) else math.nan
       danger = bool(obstacle or CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
-      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger, path_y,
-                                self._path_ends(sm), model.action.desiredAcceleration)
+      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger,
+                                self._path_y(sm, radar.leadOne), self._path_ends(sm), model.action.desiredAcceleration)
     except Exception:
       cloudlog.exception("stopnear2pnw: step FAILED, no near stop until the next drive")
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
