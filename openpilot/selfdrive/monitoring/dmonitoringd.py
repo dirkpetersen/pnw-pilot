@@ -42,9 +42,10 @@ def dmonitoringd_thread():
     dm.sleep_disabled = read_sleep_disabled(params)
     return dm, publish_sleep_status(params, dm, None)
 
-  DM, sleep_status = new_dm()
-  demo_mode=False
+  # read before new_dm(): manager clears DriverTooDistracted first, then IsOffroad, so a drive that starts right here still starts clean
   offroad = params.get_bool("IsOffroad")
+  DM, sleep_status = new_dm()
+  demo_mode = offroad and params.get_bool("IsDriverViewEnabled")
   sleep_log = None  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs (lazy import below)
   sleep_log_err = 0
 
@@ -54,6 +55,15 @@ def dmonitoringd_thread():
     if not sm.updated['driverStateV2']:
       # iterate when model has new output
       continue
+
+    if offroad and not params.get_bool("IsOffroad"):
+      # dmpreview2pnw: the camera preview kept this process alive over the start of the drive. Start clean before the first onroad
+      # frame, as a new process does: DriverTooDistracted says if a lockout still holds (manager clears it at ignition on, before
+      # it clears IsOffroad)
+      offroad = demo_mode = False
+      DM = None  # waits for a pending write of DriverTooDistracted, so that new_dm() reads it
+      DM, sleep_status = new_dm()
+      cloudlog.warning(f"dmpreview2pnw: onroad after a camera preview, driver monitoring starts clean, lockout={DM.too_distracted}")
 
     valid = sm.all_checks()
     ran = False
@@ -83,18 +93,14 @@ def dmonitoringd_thread():
 
     # load live always-on toggle
     if sm['driverStateV2'].frameId % 40 == 1:
-      was_offroad, offroad = offroad, params.get_bool("IsOffroad")
-      if was_offroad and not offroad:
-        # dmpreview2pnw: the camera preview kept this process alive over the start of the drive. Start clean, as a new process
-        # does: DriverTooDistracted says if a lockout still holds (manager clears it at ignition on, before it clears IsOffroad)
-        DM, sleep_status = new_dm()
+      offroad = offroad or params.get_bool("IsOffroad")  # only the clean start above ends it
       DM.always_on = params.get_bool("AlwaysOnDM")
       demo_mode = offroad and params.get_bool("IsDriverViewEnabled")  # in a drive the real monitoring goes on
       DM.sleep_disabled = read_sleep_disabled(params)
       sleep_status = publish_sleep_status(params, DM, sleep_status)
 
     # save rhd virtual toggle every 5 mins
-    if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and
+    if (sm['driverStateV2'].frameId % 6000 == 0 and not offroad and
      DM.wheelpos.prob_offseter.filtered_stat.n > DM.settings._WHEELPOS_FILTER_MIN_COUNT and
      DM.wheel_on_right == (DM.wheelpos.prob_offseter.filtered_stat.M > DM.settings._WHEELPOS_THRESHOLD)):
       params.put_bool("IsRhdDetected", DM.wheel_on_right)
