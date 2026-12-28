@@ -196,10 +196,11 @@ DESCRIPTIONS = {
   "DisableJetlink": tr_noop(
     "By default a big driving model on a computer at the comma's USB-C port steers and brakes when it is ready, within narrow limits around the " +
     "model on the comma. When its answers do not come or are too far off, the model on the comma drives again at once, and a sign and a tone say " +
-    "BIG MODEL LOST. Without a computer the model on the comma drives. The JL mark at the bottom right is bright green while the big model drives, and dark " +
-    "green when it is ready but the model on the comma drives for the moment: keep your hands on the wheel and your eyes on the road. Plug in the computer only when the status below says so, never before the car is started: " +
-    "the comma can lose power. While this is OFF, the USB-C port does not charge the comma and may not work for other devices until the comma is " +
-    "restarted. Turn this ON to disable Jetlink and to remove the mark. F-150 Lightning only, and it can be switched only in Park."
+    "BIG MODEL LOST. Without a computer the model on the comma drives. The JL mark at the bottom right is bright green while the big model drives, " +
+    "and dark green when it is ready but the model on the comma drives for the moment: keep your hands on the wheel and your eyes on the road. Plug " +
+    "in the computer only when the status below says so, never before the car is started: the comma can lose power. While this is OFF, the USB-C " +
+    "port does not charge the comma and may not work for other devices until the comma is restarted. Turn this ON to disable Jetlink and to remove " +
+    "the mark. F-150 Lightning only, and it can be switched only in Park."
   ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
