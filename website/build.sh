@@ -5,4 +5,5 @@ cd "$(dirname "$0")"
 python3 -m unittest test_website
 python3 generate.py
 zensical build --clean --strict
+python3 poster.py site/img/curve-database.svg
 python3 check_site.py site

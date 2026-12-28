@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 import generate
 
 BASE = "/pnw-pilot/"
-TEXT = {".html", ".json", ".xml", ".txt", ".js", ".css", ".md"}
+TEXT = {".html", ".json", ".xml", ".txt", ".js", ".css", ".md", ".svg"}
 PRIVATE = {
   "IP address": r"(?<![\d.])(?!127\.0\.0\.1(?!\d)|0\.0\.0\.0(?!\d))(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])",
   "VIN": r"1FT6|5YJS",

@@ -2,10 +2,12 @@
 """Tests of the generator and of the privacy check. Run: python3 -m unittest test_website (in this folder)."""
 import re
 import unittest
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 import check_site
 import generate
+import poster
 
 SOURCE = generate.SOURCE.read_text(encoding="utf-8")
 
@@ -68,6 +70,22 @@ class TestPrivacy(unittest.TestCase):
     for text in ("openpilot 0.11.3 and Tailscale 1.102.4", "127.0.0.1 and 0.0.0.0", "1.57 / 1.45 / 1.40 s", '<path d="M10.1234 20.1234 1.2.3.4z"/>',
                  "commit 3444894f, 2026-04-17"):
       self.assertEqual([], check_site.private_data(text), text)
+
+  def test_a_drawing_file_is_checked(self):
+    self.assertIn(".svg", check_site.TEXT)
+
+
+class TestPoster(unittest.TestCase):
+  def test_poster_stands_alone_and_shows_only_the_drawing(self):
+    svg = poster.poster()
+    root = ET.fromstring(svg)
+    self.assertEqual(len(poster.PANELS), len(root.findall("{*}svg")))
+    self.assertNotIn("var(", svg)
+    self.assertEqual([], check_site.private_data(svg))
+    self.assertNotIn("data-", svg)
+    self.assertNotIn("<!--", svg)
+    for e in root.iter():   # whole pixels: a position with decimals must not be in the drawing
+      self.assertNotIn(".", "".join(e.get(a, "") for a in ("d", "x", "y", "cx", "cy", "transform")))
 
 
 if __name__ == "__main__":

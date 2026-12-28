@@ -2,7 +2,31 @@
 
 <p class="lead">A map can only guess how fast a curve feels. A car that was there before can know it. PNW Pilot measures the curves on your drives and uses the result the next time.</p>
 
---8<-- "curve.html"
+## What real drives show
+
+The pictures come from the drives of the owner of this fork, in a Model S and an F-150 Lightning.
+
+<div class="curve-db">
+--8<-- "curve-db/map.html"
+--8<-- "curve-db/olympia.html"
+--8<-- "curve-db/portland.html"
+--8<-- "curve-db/passes.html"
+--8<-- "curve-db/many.html"
+--8<-- "curve-db/totals.html"
+</div>
+
+<a class="more" href="../img/curve-database.svg" download>Download the picture</a>
+
+| Curve, posted limit | Map alone | With the database | Why |
+|---|---|---|---|
+| I-5 at Olympia, northbound, 60 mph | 42 mph | 57 mph | The drives show a much milder curve than the map: 62 mph at the map's own side force. The database adds 15 mph to the map at most. |
+| I-5 in Portland, southbound, 50 mph | 44 mph | 50 mph | The map is nearly right. The Lightning allows 2.5 m/s² to the side, the map 2.0, and that gives 52 mph. |
+
+- The speeds are for the Lightning, with the cruise control set to the posted limit. They are calculated from the map and the table, not the speeds that were driven.
+- They follow from a side force. They are not a speed recommendation: the posted limits apply.
+- Of 55 highway curves that were compared, the map was within 5 mph on 39 and more than 5 mph too low on 11. On 5 the map often had no number, so they are not in the picture.
+- The table in the pictures is from October 2026: 70 days with drives, 21,947 road points with a learned value, about 964 km of road with each direction counted.
+- The coast and the rivers are from Natural Earth (public domain).
 
 ## What the driver sees
 
@@ -51,7 +75,7 @@ Your set speed is always the upper limit. A curve slowdown never makes the car f
 
 ## Limits
 
-- **The table is private.** It shows where somebody drives, so it is not in the repository and not on this website. A new installation has no table and uses the map and the camera.
+- **The table is private.** It shows where somebody drives, so it is not in the repository and not on this website, except for the few highway examples above. A new installation has no table and uses the map and the camera.
 - The database knows the curve, not the day. It does not see ice, gravel or a closed lane.
 - It works where the map program is sure which road the car is on. On a ramp, on an unknown road, or when the position is lost, the car goes back to the map and the camera.
 - The camera sees up to about 8 s ahead, the map up to 500 m. A sharp curve after a fast road can still need your brake.

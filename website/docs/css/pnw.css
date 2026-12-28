@@ -160,6 +160,7 @@ html .md-footer-meta.md-typeset a:not(:focus, :hover) { color: #f3eee0; }
 .diagram svg { display: block; width: 100%; height: auto; background: var(--surface); border-radius: .4rem; font-family: var(--md-text-font-family); }
 .md-typeset .diagram figcaption { font-size: .72rem; font-style: normal; color: var(--quiet); margin: .6em 0 0; max-width: none; text-align: left; }
 .diagram text { font-size: 15.5px; fill: var(--ink); }
+.diagram .d-read { font-size: 17px; }
 .diagram .d-mute { fill: var(--quiet); }
 .diagram .d-strong { font-weight: 700; fill: var(--strong); }
 .diagram .d-num text { font-family: var(--display); font-weight: 800; font-size: 20px; fill: var(--strong); }
@@ -180,6 +181,37 @@ html .md-footer-meta.md-typeset a:not(:focus, :hover) { color: #f3eee0; }
 .d-box .off { stroke-dasharray: 5 5; }
 .d-box .zone { fill: none; stroke: var(--rule); stroke-width: 2; }
 .diagram .d-inv { fill: var(--amber-ink); }
+
+/* ---- curve database pictures (poster.py takes this part too) ---- */
+.curve-db { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: .8rem; margin: 1.6rem 0 .6rem; }
+.cd { display: block; width: 100%; height: auto; font-family: "Source Sans 3", "Helvetica Neue", Arial, sans-serif; }
+.cd text { font-size: 15px; fill: var(--ink); }
+.cd .cd-h { font-family: var(--display); font-weight: 900; font-size: 22px; letter-spacing: -.3px; fill: var(--strong); }
+.cd .cd-big { font-family: var(--display); font-weight: 900; font-size: 46px; fill: var(--strong); }
+.cd .cd-m { font-size: 14px; fill: var(--quiet); }
+.cd .cd-s, .cd .cd-c { font-weight: 700; fill: var(--strong); }
+.cd .cd-n { font-family: var(--display); font-weight: 800; fill: var(--strong); }
+.cd .cd-w { font-style: italic; fill: var(--quiet); }
+.cd-bg { fill: var(--surface); }
+.cd-sea { fill: var(--rule); }
+.cd-land { fill: var(--paper); }
+.cd-river { fill: none; stroke: var(--rule); stroke-width: 3; }
+.cd-road { fill: none; stroke: var(--asphalt); stroke-width: 24; stroke-linecap: round; }
+.cd-thin { stroke-width: 14; }
+.cd-lane { fill: none; stroke: var(--lane); stroke-width: 1.2; stroke-dasharray: 8 8; opacity: .55; }
+.cd-need { fill: none; stroke: var(--route); stroke-width: 5; stroke-linecap: round; }
+.cd-dot { fill: var(--paper); stroke: var(--route); stroke-width: 3.5; }
+.cd-grid { fill: none; stroke: var(--rule); stroke-width: 1.2; }
+.cd-line { fill: none; stroke: var(--quiet); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cd-gap { fill: var(--route); opacity: .22; }
+.cd-map { fill: none; stroke: var(--pin); stroke-width: 2.5; stroke-dasharray: 6 4; }
+.cd-db, .cd-known { fill: none; stroke: var(--route); stroke-width: 4; stroke-linejoin: round; stroke-linecap: round; }
+.cd-pass { fill: none; stroke: var(--strong); stroke-width: 1; opacity: .6; }
+.cd-i5 { fill: none; stroke: var(--asphalt); stroke-width: 8; stroke-linejoin: round; stroke-linecap: round; }
+.cd-city { fill: var(--strong); }
+.cd-band { fill: var(--good); opacity: .14; }
+.cd-ok { fill: var(--good); }
+.cd-careful { fill: var(--route); stroke: var(--strong); stroke-width: 1; }
 
 /* ---- generated pages ---- */
 .chip { display: inline-block; font-size: .64rem; font-weight: 600; line-height: 1.3; padding: .15em .6em; border-radius: .2rem; background: var(--surface); color: var(--ink); white-space: nowrap; }

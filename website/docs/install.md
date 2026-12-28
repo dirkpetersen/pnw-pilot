@@ -44,7 +44,7 @@ To use another channel, put its name at the end of the address.
 
 ## What you do not get
 
-- The [curve table](features/curves.md) of the owner is private. Your car uses the map and the camera.
+- The [curve table](features/curves.md) of the owner is private; the website shows only a few highway examples from it. Your car uses the map and the camera.
 - There is no support. The [repository](https://github.com/dirkpetersen/pnw-pilot) has the code and the documents.
 
 ## Go back to openpilot

@@ -12,4 +12,7 @@ A new group also needs a line in `nav` in `zensical.toml`. Only a feature for th
 **Hide a feature:** `HIDDEN_GROUPS` and `HIDDEN_NUMBERS` in `generate.py` name what stays in that file but is not on the site (owner, 2026-12-28:
 driver monitoring). `check_site.py` stops the build when a hidden entry is on the site.
 
+**Pictures of the curve database:** `snippets/curve-db/` and `snippets/curve.html` are drawn from private drives by a script outside of this repository. Do not put its data here.
+`poster.py` puts the same pictures into one file for the download, `site/img/curve-database.svg`.
+
 **Private data:** the site is public. `check_site.py` stops the build when it finds an address, a VIN, coordinates or a key.
