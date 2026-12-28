@@ -43,6 +43,8 @@ def test_attentive_driver_has_no_event(sd):
 def test_lockout_blocks_engagement(sd, field):
   assert dm_events(sd, **{field: True}) == {EventName.tooDistracted}
   assert ET.NO_ENTRY in EVENTS[EventName.tooDistracted]
+  # as on 3devpnw: the param is cleared at ignition on, and selfdrived must not bring it back from a dmonitoringd that kept running
+  assert not sd.params.get_bool("DriverTooDistracted")
 
 
 def test_alerts_are_those_of_3devpnw():

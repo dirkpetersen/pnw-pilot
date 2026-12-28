@@ -39,6 +39,17 @@ cannot change our numbers or rules.
   then the same as before (`driverDistracted`), and the lead departure sound is not held back.
 - **Proof:** `test_dm_golden_pnw.py` runs random drives through the port and compares every frame with what the old code did
   (`dm_golden_0111.json`), for each `DmMode` and for good, missing and broken `dm.json` files.
+- **Lockout param:** `policy_pnw.py` writes `DriverTooDistracted` once, when the lockout starts, as `helpers.py` did. Upstream writes it in
+  `selfdrived`; taken out, because it brought a lockout from before the ignition cycle back (review of 0c8e9d527).
+- **Known, inherited** (same code in 9e057355b, kept on purpose):
+  - Highway mode: the last road verdict stays frozen while `DmMode` is not 1, so after a switch back on an unknown road the Highway
+    times can apply for up to 90 s (`_refresh_dm_mode`).
+  - Driver view: the preview can start a lockout, and `dmonitoringd` keeps it (or one from the last drive) over ignition on while the
+    preview stays open, until `dmonitoringd` stops (`_update_distraction_events`).
+  - A valid `driverStateV2` with empty face lists skips the frame: the last face result stays and nothing is logged (`_update_states`).
+    `dmonitoringmodeld` always fills the lists.
+  - `AlwaysOnDM`, not engaged: engagement is refused at the standard orange point (6/11 of the counter), which is before the first alert
+    of the Highway and Relaxed times (`_update_distraction_events`).
 - **Sounds:** the sound files and the rising volume of the red alert are those of 0.11.3 for every alert of openpilot.
 
 ## The tiers (strict in source; personal values external-only)

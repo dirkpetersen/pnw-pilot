@@ -40,8 +40,14 @@ POSE_DISTRACTED = make_msg(blink=1.)
 
 
 class _Params:
+  def __init__(self):
+    self.puts = []
+
   def get(self, k, return_default=False):
     return None
+
+  def put_bool(self, k, v):
+    self.puts.append((k, v))
 
 
 def _dm(regime):
@@ -218,7 +224,8 @@ def test_excessive_sleep_alerts_lock_out_until_ignition_cycle():
   ev = _run(dm, cycle)
   assert dm.too_distracted
   packet = dm.get_state_packet().driverMonitoringState
-  assert packet.lockout and packet.lockoutUntilRestart  # selfdrived puts DriverTooDistracted
+  assert packet.lockout and packet.lockoutUntilRestart
+  assert dm.params.puts == [("DriverTooDistracted", True)]  # once: a second put would undo the clear at ignition on
   assert EventName.tooDistracted in ev[-1]
 
 

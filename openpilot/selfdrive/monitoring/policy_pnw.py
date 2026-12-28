@@ -671,15 +671,17 @@ class PnwDriverMonitoring:
     self.current_events.add(SLEEP_ALERT[lvl])
 
   def _update_distraction_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed):
-    # selfdrived writes DriverTooDistracted when the message says lockout
     # sleep2pnw: ported from commaai ad0171a72, too many sleep alerts block engagement until the next ignition cycle
     if self.sleep_alert_1_cnt >= self.settings._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT:
       if not self.too_distracted:
+        self.params.put_bool("DriverTooDistracted", True)
         cloudlog.error(f"sleep2pnw: {self.sleep_alert_1_cnt} sleep alerts, engagement blocked until ignition cycle")
       self.too_distracted = True
     # Block engaging until ignition cycle after max number or time of distractions
     if self.terminal_alert_cnt >= self.settings._MAX_TERMINAL_ALERTS or \
        self.terminal_time >= self.settings._MAX_TERMINAL_DURATION:
+      if not self.too_distracted:
+        self.params.put_bool("DriverTooDistracted", True)
       self.too_distracted = True
 
     # Always-on distraction lockout is temporary

@@ -39,8 +39,10 @@ class FakeParams:
     assert k == "DriverTooDistracted"
     return self.locked
 
-  def put_bool_nonblocking(self, k, v):  # only the old code writes it
+  def put_bool(self, k, v):
+    assert k == "DriverTooDistracted"
     self.locked = v
+  put_bool_nonblocking = put_bool  # its name in 0.11.1
 
 
 # what the driver does: face, pitch, yaw, blink, phone, sleep, std
@@ -185,7 +187,8 @@ def run(new: bool, name: str, seed=0):
           events.append(f"driver{'Distracted' if m.activePolicy == dm_state.MonitoringPolicy.vision else 'Unresponsive'}{m.alertLevel.raw}")
         if m.visionPolicyState.uncertainOffroadAlertPercent >= 100 and not uncertain:
           uncertain.append("alert")
-        locked, decel = m.lockout, m.noResponseForceDecel
+        locked, decel = params.locked, m.noResponseForceDecel
+        assert m.lockout == locked
         attentive = m.activePolicy == dm_state.MonitoringPolicy.vision and m.visionPolicyState.faceDetected and not m.visionPolicyState.isDistracted
         assert not m.visionPolicyState.alwaysOnSleep.warning and m.lockoutUntilRestart == m.lockout
       else:
