@@ -23,6 +23,7 @@ from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStar
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -125,6 +126,7 @@ class LongitudinalPlanner:
     self._stopnear_logged = False
     self.stop_closer: bool | None = None   # not the opt-OUT toggle KeepSafeStopDistance, read at 1 Hz. None = not readable = off
     self._stop_closer_read_t = self._stop_closer_err_t = -1e9
+    self.follow = FollowGap(self.dt) if self.veh.truck_gap else None   # followgap2pnw: None on every other car
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -332,6 +334,24 @@ class LongitudinalPlanner:
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
       return False
 
+  def _follow_step(self, sm, v_ego, v_cruise, active, a_model) -> float | None:
+    """followgap2pnw: the plan in place of min(model, MPC), None = that plan. An exception is logged and means None for the rest of the drive."""
+    if self.follow is None or self.follow.why == "error":
+      return None
+    try:
+      on = self.follow.toggle_on(self._params)   # also when not active: the log shows the live state
+      CS, radar, model, ss = sm['carState'], sm['radarState'], sm['modelV2'], sm['selfdriveState']
+      active = active and ss.state == log.SelfdriveState.OpenpilotState.enabled and not (CS.gasPressed or CS.brakePressed) and all(
+        sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
+      danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
+      path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
+      return self.follow.step(on, active, danger, float(v_ego), float(v_cruise), (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model,
+                              float(self.output_a_target))
+    except Exception:
+      cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
+      self.follow.fail()
+      return None
+
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
     """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
     STOPGO_TELE_KEYS there, or it evaporates)."""
@@ -350,7 +370,8 @@ class LongitudinalPlanner:
         "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
-        "stopNear": None if self.stopnear is None else self.stopnear.status()})
+        "stopNear": None if self.stopnear is None else self.stopnear.status(),
+        "follow": None if self.follow is None else self.follow.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -595,6 +616,10 @@ class LongitudinalPlanner:
     a_e2e = output_a_target_e2e + lift if lift > 0. else output_a_target_e2e
     output_a_target, should_stop, e2e_binds = combine_stop_plan(experimental and not near, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    # followgap2pnw: the Lightning only
+    follow = self._follow_step(sm, v_ego, v_cruise, long_active and experimental and not (near or force_slow_decel), output_a_target_e2e)
+    if follow is not None:
+      output_a_target, e2e_binds = follow, False
     # autostart2pnw: the Lightning only
     floor = self._autostart_step(sm, v_ego, long_active and experimental, force_slow_decel, output_a_target_e2e, output_a_target_mpc, output_should_stop_mpc)
     if floor is not None:

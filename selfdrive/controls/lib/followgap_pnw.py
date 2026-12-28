@@ -1,0 +1,170 @@
+"""followgap2pnw: steady following at road speed, the Lightning with openpilot longitudinal in Experimental only (docs/pnw/FOLLOWGAP2PNW.md).
+
+Behind a moving car the driving model holds the truck back, and the lead plan (MPC) speeds up and brakes in turns: when the car ahead is 3 m/s slower it wants
+36 m more room at once. While this runs, a plain following rule makes the plan: the gap of the truck's own setting, with at most a_min of slowing, which the
+motor does alone. When a car ahead needs more than that, or the model really brakes, the plan is the one of before, in the same tick.
+"""
+import json
+import math
+import time
+
+from openpilot.common.realtime import DT_MDL
+from openpilot.common.swaglog import cloudlog
+
+TOGGLE = "DisableSteadyFollowing"
+TUNING_PATH = "/data/pnw/followgap.json"   # read at 1 Hz, no restart
+# name: (built-in value, lowest, highest)
+TUNING = {
+  "kv": (0.25, 0.1, 0.8),          # 1/s: acceleration for each m/s of speed difference
+  "kd": (0.02, 0.005, 0.1),        # 1/s2: acceleration for each m of gap error
+  "near_m": (8.0, 2.0, 20.0),      # m: a gap that is more than this too short counts as this. So a car that cuts in is given room slowly
+  "far_m": (20.0, 5.0, 40.0),      # m: the same for a gap that is too long. So the truck does not run up to the car
+  "a_min": (-0.35, -0.5, -0.1),    # m/s2. The brake bit comes at -0.43 on a flat road
+  "a_max": (0.5, 0.2, 1.2),        # m/s2
+  "stop_m": (6.0, 3.0, 8.0),       # m: gap = this + T x speed
+  "ahead_s": (1.0, 0.0, 3.0),      # s: the braking of the car ahead counts as if it went on this long. So the easing off starts early
+  "need": (0.35, 0.1, 0.45),        # m/s2: when a car needs more slowing than this, the plan of before brakes. Less than a_min gives
+  "tau": (0.5, 0.05, 2.0),         # s: low pass, the speed from the camera is noisy
+  "model_brakes": (-0.30, -0.6, -0.1),   # m/s2: a model that wants less than this decides itself
+}
+SPEED_LOW = 0.35      # m/s: the camera reads the speed of the car ahead this much too low. Against Ford's radar at 15 to 60 m 0.27 to 0.42, 2026-12-27 0.33
+ON_V, OFF_V = 18.0, 16.0   # m/s: 40 and 36 mph
+MAX_GAP_S = 3.5       # s
+MIN_PROB = 0.9
+MAX_Y = 1.5           # m from the model's path
+SURE_S = 0.5          # s that all must be true
+JERK = 0.6            # m/s3: how fast this rule changes the plan
+CAP_K = 0.35          # 1/s: toward the set speed
+MODEL_FADE = 0.2      # m/s2: from model_brakes to this over it the model holds back the speeding up, more and more
+# need(): the slowing that brings our speed to the car's at SAFE_M behind it, when its braking goes on for BRAKE_S and we react after REACT_S
+SAFE_M = 10.0         # m, dRel
+SAFE_S = 0.5          # s: nearer than this (or SAFE_M) is always for the plan of before
+BRAKE_S = 2.0         # s
+REACT_S = 1.0         # s
+NEED_BACK = 0.1       # m/s2 under "need" before the rule starts again
+
+
+def need(v_ego: float, lead) -> float:
+  """m/s2 of slowing that this car asks for."""
+  if lead.dRel <= max(SAFE_M, SAFE_S * v_ego):
+    return math.inf
+  closing = v_ego - max(lead.vLead + min(lead.aLeadK, 0.0) * BRAKE_S, 0.0)
+  if closing <= 0.0:
+    return 0.0
+  room = lead.dRel - SAFE_M - closing * REACT_S
+  return closing * closing / (2.0 * room) if room > 0.0 else math.inf
+
+
+class FollowGap:
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = dt
+    self.on = False
+    self.why = "off"                # why it is not on
+    self.sure_s = 0.0
+    self.a = 0.0
+    self.need = 0.0
+    self.enabled: bool | None = None   # not the opt-OUT toggle. None = not readable = off
+    self.tune = {k: v[0] for k, v in TUNING.items()}
+    self._read_t = self._err_t = -1e9
+    self._bad = ""
+
+  def toggle_on(self, params) -> bool:
+    """The toggle and the values, at 1 Hz. It drives nearer to a car, so unreadable = off. The bytes on disk: get_bool() reads a damaged file as False = run"""
+    now = time.monotonic()
+    if now - self._read_t >= 1.0:
+      self._read_t = now
+      try:
+        with open(params.get_param_path(TOGGLE), "rb") as f:
+          on = {b"0": True, b"1": False}[f.read(2)]
+        if on is not self.enabled:
+          cloudlog.warning(f"followgap2pnw: steady following on = {on}")
+        self.enabled = on
+      except Exception:
+        self.enabled = None
+        if now - self._err_t >= 60.:
+          self._err_t = now
+          cloudlog.exception(f"followgap2pnw: {TOGGLE} unreadable, no steady following until it can be read")
+      self._read_tuning()
+    return bool(self.enabled)
+
+  def _read_tuning(self) -> None:
+    tune, bad = {k: v[0] for k, v in TUNING.items()}, []
+    try:
+      with open(TUNING_PATH) as f:
+        raw = json.load(f)
+      for k, x in raw.items():
+        if k in TUNING and type(x) in (int, float) and TUNING[k][1] <= x <= TUNING[k][2]:
+          tune[k] = float(x)
+        else:
+          bad.append(f"{k}={x!r}")
+    except FileNotFoundError:
+      pass   # no file = the built-in values
+    except Exception as e:
+      bad.append(f"{type(e).__name__}: {e}")
+    text = ", ".join(bad)
+    if text and text != self._bad:
+      cloudlog.error(f"followgap2pnw: {TUNING_PATH}: the built-in value is used for: {text}"[:400])
+    self._bad = text
+    if tune != self.tune:
+      cloudlog.warning(f"followgap2pnw: values {tune}")
+      self.tune = tune
+
+  def fail(self) -> None:
+    self.on, self.why = False, "error"
+
+  def _why(self, active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model) -> str:
+    if not active:
+      return "off"
+    if danger:
+      return "danger"
+    if not all(map(math.isfinite, (v_ego, v_cruise, t_follow, a_model))):
+      return "notFinite"
+    if v_ego < (OFF_V if self.on else ON_V):
+      return "speed"
+    lead = leads[0]
+    if not lead.status:
+      return "noLead"
+    if not all(map(math.isfinite, [path_y, lead.yRel, lead.modelProb] + [x for q in leads if q.status for x in (q.dRel, q.vLead, q.aLeadK)])):
+      return "notFinite"
+    self.need = max(need(v_ego, q) for q in leads if q.status)
+    if self.need > self.tune["need"] - (0.0 if self.on else NEED_BACK):
+      return "need"
+    if a_model < self.tune["model_brakes"]:
+      return "modelBrakes"
+    if v_cruise < v_ego - 0.5:
+      return "cap"      # the set speed, a curve or a speed limit slows the truck
+    # only to start: the plan of before uses the same leads, and "need" watches them. Going back and forth gave brake requests without a need
+    if not self.on and (lead.modelProb < MIN_PROB or abs(lead.yRel + path_y) > MAX_Y):
+      return "notSure"
+    if lead.dRel > MAX_GAP_S * v_ego:
+      return "far"
+    return ""
+
+  def step(self, enabled, active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model, a_before) -> float | None:
+    """The plan (m/s2) in place of min(model, MPC), or None = that plan. active: openpilot controls the speed in Experimental and every input is good.
+    danger: any collision warning or a stop of the model. v_cruise: after every cap. path_y: m, the model's path beside the lead. a_before: the last plan."""
+    if enabled:
+      why = self._why(active, danger, v_ego, v_cruise, leads, path_y, t_follow, a_model)
+    else:
+      why = "toggleUnreadable" if self.enabled is None else "toggle"
+    self.sure_s = 0.0 if why else self.sure_s + self.dt
+    was, self.on = self.on, not why and (self.on or self.sure_s >= SURE_S - 1e-6)
+    self.why = why or ("" if self.on else "wait")
+    if self.on != was and why != "off":
+      cloudlog.event("follow_gap", on=self.on, why=self.why, v_ego=round(v_ego, 1), d=round(leads[0].dRel, 1), v_lead=round(leads[0].vLead, 1),
+                     need=round(min(self.need, 9.0), 2), a_model=round(a_model, 2))
+    if not self.on:
+      return None
+    q = self.tune
+    a = min(q["a_max"], CAP_K * (v_cruise - v_ego),
+            a_model + (a_model - q["model_brakes"]) / MODEL_FADE if a_model < q["model_brakes"] + MODEL_FADE else math.inf)
+    for lead in leads:
+      if lead.status:
+        error = max(-q["near_m"], min(q["far_m"], lead.dRel - q["stop_m"] - t_follow * v_ego))
+        a = min(a, q["kd"] * error + q["kv"] * (lead.vLead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
+    step = (max(a, q["a_min"]) - a_before) * self.dt / (q["tau"] + self.dt)
+    self.a = a_before + max(-JERK * self.dt, min(JERK * self.dt, step))
+    return self.a
+
+  def status(self) -> dict:
+    return {"on": self.on, "why": self.why, "a": round(self.a, 2) if self.on else None, "need": round(min(self.need, 9.0), 2)}

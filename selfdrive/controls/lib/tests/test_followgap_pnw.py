@@ -1,0 +1,248 @@
+"""followgap2pnw: steady following behind a moving car. The numbers are written out here on purpose, not taken from the module."""
+import json
+import math
+from types import SimpleNamespace as NS
+
+import pytest
+
+from cereal import custom, messaging
+from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib import followgap_pnw as fg
+from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
+from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap, need
+from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
+from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import DT, lightning_cp
+
+
+def lead(d=43.5, v=30., a=0., y=0., p=1., status=True):
+  return NS(status=status, dRel=d, vLead=v, aLeadK=a, yRel=y, modelProb=p)
+
+
+NONE = lead(status=False)
+GOOD = dict(enabled=True, active=True, danger=False, v_ego=30., v_cruise=33., leads=(lead(), NONE), path_y=0., t_follow=1.25, a_model=0., a_before=0.)
+
+
+def step(f, **k):
+  return f.step(**(GOOD | k))
+
+
+def on(**k):
+  f = FollowGap(DT)
+  got = [step(f, **k) is not None for _ in range(12)]
+  assert got == [False] * 9 + [True] * 3, "half a second first"
+  return f
+
+
+# ---------------------------------------------------------------- when
+
+@pytest.mark.parametrize("why, k", [
+  ("off", dict(active=False)), ("danger", dict(danger=True)),
+  ("speed", dict(v_ego=15.9)), ("need", dict(leads=(lead(15.), NONE))), ("noLead", dict(leads=(NONE, NONE))),
+  ("need", dict(leads=(lead(35., 24.), NONE))), ("need", dict(leads=(lead(), lead(35., 24.)))), ("need", dict(leads=(lead(9., 29.), NONE))),
+  ("need", dict(leads=(lead(35., 30., a=-3.), NONE))), ("modelBrakes", dict(a_model=-.31)), ("cap", dict(v_cruise=29.4)),
+  ("notSure", dict(leads=(lead(p=.89), NONE))), ("notSure", dict(leads=(lead(y=1.6), NONE))), ("notSure", dict(path_y=1.6)),
+  ("far", dict(leads=(lead(106.), NONE))),
+  *(("notFinite", k) for x in (math.nan, math.inf) for k in (
+    dict(v_ego=x), dict(v_cruise=x), dict(t_follow=x), dict(a_model=x), dict(path_y=x), dict(leads=(lead(x), NONE)), dict(leads=(lead(v=x), NONE)),
+    dict(leads=(lead(a=x), NONE)), dict(leads=(lead(y=x), NONE)), dict(leads=(lead(p=x), NONE)), dict(leads=(lead(), lead(x)))))])
+def test_when_the_old_plan_acts(why, k):
+  f = FollowGap(DT)
+  assert all(step(f, **k) is None for _ in range(40)) and f.why == why
+  f = on()
+  if why == "notSure":   # only to start: leaving here gave brake requests that nothing asked for
+    assert step(f, **k) is not None and f.on
+  else:
+    assert step(f, **k) is None and f.why == why, "at once"
+
+
+def test_toggle_and_speed_band():
+  f = FollowGap(DT)
+  assert step(f, enabled=False) is None and f.why == "toggleUnreadable"
+  f.enabled = False
+  assert step(f, enabled=False) is None and f.why == "toggle"
+  f = FollowGap(DT)
+  assert [step(f, v_ego=17.9, leads=(lead(28., 18.), NONE)) for _ in range(20)] == [None] * 20 and f.why == "speed"
+  assert step(on(), v_ego=16.1, leads=(lead(26., 16.), NONE)) is not None
+
+
+def test_need():
+  assert need(30., lead(60., 30.)) == need(30., lead(60., 35.)) == 0.
+  assert need(30., lead(60., 25.)) == pytest.approx(25. / (2 * 45.))    # 60 m - 10 m - 1 s of closing
+  assert need(30., lead(60., 30., a=-2.)) == pytest.approx(16. / (2 * 46.))   # its braking goes on for 2 s
+  assert need(30., lead(60., 30., a=2.)) == 0. and need(30., lead(16., 23.)) == need(30., lead(15., 31.)) == need(18., lead(10., 19.)) == math.inf
+  assert need(30., lead(15.1, 31.)) == 0.
+
+
+# ---------------------------------------------------------------- how hard
+
+def settled(f, **k):
+  a = 0.
+  for _ in range(400):
+    a = step(f, **(k | dict(a_before=a)))
+  return a
+
+
+def test_the_rule():
+  assert settled(on()) == pytest.approx(.25 * .35, abs=1e-3)                                     # right gap, right speed
+  assert settled(on(), leads=(lead(48.5, 30.), NONE)) == pytest.approx(.02 * 5 + .0875, abs=1e-3)
+  assert settled(on(), leads=(lead(100., 29.), NONE)) == pytest.approx(.02 * 20 + .25 * (-1 + .35), abs=1e-3)   # far: closes gently
+  assert settled(on(), leads=(lead(20., 30.35), NONE)) == pytest.approx(-.02 * 8 + .25 * .7, abs=1e-3)   # a car cut in: only 8 m count
+  assert settled(on(), leads=(lead(43.5, 30., a=-1.2), NONE)) == pytest.approx(.25 * (.35 - 1.2), abs=1e-3)   # it brakes a little: eases off early
+  assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=36.) == pytest.approx(.5, abs=1e-3)
+  assert settled(on(), leads=(lead(90., 34.), NONE), v_cruise=31.) == pytest.approx(.35, abs=1e-3)       # toward the set speed
+  assert settled(on(), leads=(lead(90., 34.), lead(43.5, 30.))) == pytest.approx(.0875, abs=1e-3)          # the nearer need of the two
+  assert settled(on(), leads=(lead(90., 34.), NONE), a_model=-.2) == pytest.approx(.3, abs=1e-3)      # the model holds back more and more
+
+
+def test_never_the_brakes_and_never_a_jump():
+  f = on()
+  a = settled(f, leads=(lead(48., 27.5), NONE))
+  assert a == pytest.approx(-.35, abs=1e-3), "above the level of the brake bit"
+  assert step(on(), a_before=.5, leads=(lead(48., 28.), NONE)) == pytest.approx(.5 - .6 * DT)
+  assert step(on(), a_before=-1.) == pytest.approx(-1. + .6 * DT)
+
+
+# ---------------------------------------------------------------- toggle and values on disk
+
+class P:
+  def __init__(self, path):
+    self.path = str(path)
+
+  def get_param_path(self, key):
+    assert key == "DisableSteadyFollowing"
+    return self.path
+
+
+@pytest.fixture
+def logs(monkeypatch, tmp_path):
+  out = []
+
+  def add(*a, **k):
+    out.append(str(a[0]))
+
+  monkeypatch.setattr(fg, "cloudlog", NS(error=add, warning=add, exception=add, event=add, info=add))
+  monkeypatch.setattr(fg, "TUNING_PATH", str(tmp_path / "followgap.json"))
+  monkeypatch.setattr(fg.time, "monotonic", lambda: logs_t[0])
+  logs_t = [100.]
+  return NS(out=out, t=logs_t, tuning=tmp_path / "followgap.json", toggle=tmp_path / "toggle")
+
+
+@pytest.mark.parametrize("raw, want", [(b"0", True), (b"1", False), (b"", None), (b"x", None), (b"00", None), (None, None)])
+def test_toggle_is_read_at_1_hz(logs, raw, want):
+  if raw is not None:
+    logs.toggle.write_bytes(raw)
+  f = FollowGap(DT)
+  assert f.toggle_on(P(logs.toggle)) is bool(want) and f.enabled is want and len(logs.out) == 1
+  logs.toggle.write_bytes(b"1" if want else b"0")
+  logs.t[0] += .9
+  assert f.toggle_on(P(logs.toggle)) is bool(want)
+  logs.t[0] += .2
+  assert f.toggle_on(P(logs.toggle)) is not bool(want)
+
+
+def test_values_from_the_file(logs):
+  logs.toggle.write_bytes(b"0")
+  f = FollowGap(DT)
+  f.toggle_on(P(logs.toggle))
+
+  def read(text):
+    logs.out.clear()
+    logs.t[0] += 1.
+    if text is None:
+      logs.tuning.unlink()
+    else:
+      logs.tuning.write_text(text)
+    f.toggle_on(P(logs.toggle))
+    return f.tune
+  built_in = dict(f.tune)
+  assert read(json.dumps({"a_min": -.45, "kv": 1})) == built_in | {"a_min": -.45} and "kv=1" in logs.out[0] and len(logs.out) == 2
+  assert read(json.dumps({"a_min": -.45, "kv": 1})) == built_in | {"a_min": -.45} and logs.out == []   # logged once
+  assert read('{"kd": NaN, "tau": true, "near_m": "5", "x": 1, "a_max": 0.5}') == built_in | {"a_max": .5}
+  assert all(k in logs.out[0] for k in ("kd", "tau", "near_m", "x"))
+  for bad in ("{", "[1]", "3"):
+    assert read(bad) == built_in and "built-in" in logs.out[0]
+  assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
+  assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
+
+
+# ---------------------------------------------------------------- in the planner
+
+class SM(dict):
+  def __init__(self, **k):
+    super().__init__(k)
+    self.valid, self.alive = dict.fromkeys(k, True), dict.fromkeys(k, True)
+    self.logMonoTime = dict.fromkeys(k, 0)
+
+
+def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., ld=(60., 30.), a_model=0., change=None):
+  """The real planner behind a car. Returns the planner and its plans."""
+  with open(Params().get_param_path("DisableSteadyFollowing"), "wb") as f:
+    f.write(off)
+  monkeypatch.setattr(lp.LongitudinalPlanner, "_read_truck_gap", lambda self, *a, **k: 1)
+  p = lp.LongitudinalPlanner(cp or lightning_cp(), init_v=v)
+  radar = messaging.new_message('radarState').radarState
+  radar.leadOne = dict(status=True, dRel=ld[0], vLead=ld[1], vLeadK=ld[1], vRel=ld[1] - v, aLeadK=0., aLeadTau=1.5, modelProb=.99)
+  cs = messaging.new_message('carState').carState
+  cs.vEgo, cs.vCruise = v, 33. * 3.6
+  ss = messaging.new_message('selfdriveState').selfdriveState
+  ss.enabled, ss.active, ss.experimentalMode, ss.personality, ss.state = True, True, experimental, 'aggressive', 'enabled'
+  ctl = messaging.new_message('controlsState').controlsState
+  ctl.longControlState = 'pid'
+  cc = messaging.new_message('carControl').carControl
+  cc.longActive, cc.orientationNED = True, [0., 0., 0.]
+  md = messaging.new_message('modelV2').modelV2
+  T = lp.ModelConstants.T_IDXS
+  md.position.x, md.position.y, md.velocity.x, md.acceleration.x = [v * t for t in T], [0.] * 33, [v] * 33, [0.] * 33
+  md.orientationRate.z = [0.] * 33
+  md.action.desiredAcceleration = a_model
+  md.meta.disengagePredictions = dict(gasPressProbs=[1.] * 6, brakeDisengageProbs=[0.] * 6, steerOverrideProbs=[0.] * 6)
+  sm = SM(radarState=radar, carState=cs, selfdriveState=ss, controlsState=ctl, carControl=cc, modelV2=md,
+          liveParameters=messaging.new_message('liveParameters').liveParameters, carStatePnw=custom.CarStatePnw.new_message(fordLeadDist=math.nan),
+          mapdOut=NS(suggestedSpeed=0.))
+  sm.valid['mapdOut'] = sm.alive['mapdOut'] = False
+  if change:
+    change(sm)
+  out = []
+  for k in range(int(seconds / DT)):
+    md.frameId = k
+    p.update(sm)
+    out.append(p.output_a_target)
+  return p, out
+
+
+def test_the_planner_follows_the_rule(monkeypatch):
+  p, a = drive(monkeypatch, a_model=-.1)
+  assert p.follow.on and p.follow.status()["why"] == "" and a[-1] == pytest.approx(p.follow.a) and a[-1] > .1, "the weak hold-back of the model is left out"
+  p, a = drive(monkeypatch, a_model=-.1, off=b"1")
+  assert not p.follow.on and p.follow.why == "toggle" and a[-1] <= -.09
+
+
+@pytest.mark.parametrize("why, k", [
+  ("off", dict(experimental=False)), ("modelBrakes", dict(a_model=-1.)), ("need", dict(ld=(30., 20.))), ("speed", dict(v=15., ld=(25., 15.)))])
+def test_the_old_plan_number_for_number(monkeypatch, why, k):
+  p, a = drive(monkeypatch, **k)
+  q, b = drive(monkeypatch, off=b"1", **k)
+  assert p.follow.why == why and q.follow.why == "toggle" and a == b
+
+
+@pytest.mark.parametrize("why, change", [
+  ("off", lambda sm: sm.valid.update(modelV2=False)), ("off", lambda sm: sm.alive.update(radarState=False)),
+  ("off", lambda sm: setattr(sm['carState'], 'gasPressed', True)), ("danger", lambda sm: setattr(sm['carState'], 'stockFcw', True)),
+  ("danger", lambda sm: setattr(sm['modelV2'].meta, 'hardBrakePredicted', True)), ("danger", lambda sm: setattr(sm['modelV2'].action, 'shouldStop', True)),
+  ("notSure", lambda sm: setattr(sm['modelV2'].position, 'y', [2.] * 33)), ("notFinite", lambda sm: setattr(sm['modelV2'].position, 'x', []))])
+def test_the_inputs(monkeypatch, why, change):
+  assert drive(monkeypatch, change=change, seconds=1.)[0].follow.why == why
+
+
+def test_a_fault_is_logged_and_ends_it(monkeypatch):
+  out = []
+  monkeypatch.setattr(lp.cloudlog, "exception", lambda *a, **k: out.append(a[0]))
+  monkeypatch.setattr(FollowGap, "step", lambda *a: 1 / 0)
+  p, a = drive(monkeypatch, a_model=-.1)
+  assert p.follow.why == "error" and [x for x in out if "followgap2pnw" in x] == ["followgap2pnw: step FAILED, no steady following until the next drive"]
+  assert a == drive(monkeypatch, a_model=-.1, off=b"1")[1]
+
+
+def test_no_other_car(monkeypatch):
+  p, _ = drive(monkeypatch, cp=tesla_cp())
+  assert p.follow is None

@@ -39,6 +39,7 @@ OPERABLE_ON = {
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableFordSmootherBrakeLights": set(),  # brakelamp2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableAutoStart": set(),  # autostart2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "DisableSteadyFollowing": set(),  # followgap2pnw: needs openpilot longitudinal too
   "KeepSafeStopDistance": set(),  # stopnear2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableJetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
@@ -135,7 +136,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
                  "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights", "DisableAutoStart", "DisableFordLaneChangeDisplay",
-                 "DisableJetlink", "KeepSafeStopDistance"):
+                 "DisableJetlink", "KeepSafeStopDistance", "DisableSteadyFollowing"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -444,6 +445,17 @@ def test_auto_start_row(monkeypatch, car, op_long, want):
   assert Params().get("DisableAutoStart", return_default=True) is False
   if not want:
     assert T.TogglesLayout._auto_start_suffix(me) == ""
+
+
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("lightning", True, True), ("lightning", False, False)])
+def test_disable_steady_following_row(monkeypatch, car, op_long, want):
+  """followgap2pnw: opt-out, default OFF = steady following, greyed with a reason elsewhere"""
+  from openpilot.common.params import Params
+  monkeypatch.setattr(ui_state, "sm", ui_sm())
+  me, params = run_update(monkeypatch, car, op_long=op_long)
+  assert me._toggles["DisableSteadyFollowing"].enabled is want and params.writes == []
+  assert me._grey_reason["DisableSteadyFollowing"] == (None if want else "F-150 Lightning with Alpha Long only")
+  assert Params().get("DisableSteadyFollowing", return_default=True) is False
 
 
 @pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("lightning", True, True), ("lightning", False, False)])
