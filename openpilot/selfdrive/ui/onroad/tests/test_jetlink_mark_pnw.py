@@ -40,9 +40,11 @@ def world(tmp_path, monkeypatch):
   monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
   monkeypatch.setattr(M, "cloudlog", SimpleNamespace(exception=lines.append))
   monkeypatch.setattr(ui_state, "params", params)
-  params.put_bool("Jetlink", True, block=True)
+  params.put_bool("DisableJetlink", False, block=True)
   set_car(params, LIGHTNING)
   J.beat(RUNS)
+  J.tell_refused("")
+  monkeypatch.setattr(J, "no_computer", lambda: False)
   return SimpleNamespace(params=params, now=now, lines=lines, status=status, mark=M.JetlinkMarkRenderer())
 
 
@@ -83,14 +85,12 @@ def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
   assert box_and_letters() == [M.BG, GREEN], "it only steers"
   J.READY.unlink()
   assert box_and_letters() == [M.BG, GREY]
-  world.params.put_bool("Jetlink", False, block=True)
+  world.params.put_bool("DisableJetlink", True, block=True)
   assert box_and_letters() == []
 
 
-@pytest.mark.parametrize("drive", [False, True])
-def test_the_mark_is_quick_while_the_big_model_may_drive(world, drive):
+def test_the_mark_is_quick(world):
   """Reviews C8, N7: for up to 1 s it said "drives" in a lane change."""
-  world.params.put_bool("JetlinkDrive", drive, block=True)
   J.tell_drives(True)
   color(world)
   J.tell_drives(False)
@@ -99,13 +99,11 @@ def test_the_mark_is_quick_while_the_big_model_may_drive(world, drive):
   assert world.mark._filled
   world.now[0] += .02
   world.mark._update_state()
-  assert world.mark._filled is not drive
+  assert world.mark._filled is False
 
 
-def test_a_refusal_is_orange_only_with_the_driving_mode_on(world):
+def test_a_refusal_is_orange(world):
   J.tell_refused("gave up: too many changes")
-  assert color(world) is GREEN
-  world.params.put_bool("JetlinkDrive", True, block=True)
   assert color(world) is ORANGE
   J.tell_refused("")
   assert color(world) is GREEN
@@ -114,10 +112,9 @@ def test_a_refusal_is_orange_only_with_the_driving_mode_on(world):
 @pytest.mark.parametrize("text", [None, "", "from an old version"])
 def test_the_mark_is_not_green_when_nobody_knows_if_the_big_model_may_drive(world, text):
   """Decision to Neon 3: a modeld that could not even write its refusal."""
+  J.REFUSED.unlink()
   if text is not None:
     J.REFUSED.write_text(text)
-  assert color(world) is GREEN, "the shadow alone needs none"
-  world.params.put_bool("JetlinkDrive", True, block=True)
   assert color(world) is ORANGE and world.lines == []
 
 
@@ -144,7 +141,7 @@ def test_toggle_off_another_car_or_no_car_yet_draws_nothing(world):
   assert color(world) is None
   set_car(world.params, LIGHTNING)
   assert color(world) is GREEN
-  world.params.put_bool("Jetlink", False, block=True)
+  world.params.put_bool("DisableJetlink", True, block=True)
   assert color(world) is None and world.lines == []
 
 
@@ -355,11 +352,11 @@ STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
 @pytest.mark.parametrize("name", STATES)
 def test_each_state_of_the_driving_mode(world, monkeypatch, name, small):
   text, refusal, but, look, blinks = STATES[name]
-  world.params.put_bool("JetlinkDrive", True)
   world.mark.small = small
   monkeypatch.setattr(J, "DRIVES_S", 60.)
   monkeypatch.setattr(J, "BEAT_S", 60.)
   J.beat(text)
+  J.REFUSED.unlink()
   if refusal is not None:
     J.tell_refused(refusal)
   if but is not None:
@@ -367,14 +364,6 @@ def test_each_state_of_the_driving_mode(world, monkeypatch, name, small):
   looks = seconds(world, monkeypatch, 5)
   assert set(looks) == ({look, f"{look} dim"} if blinks else {look}) and world.lines == []
   assert not blinks or flashes(looks) in (4, 5) and 45 <= sum("dim" in x for x in looks) <= 55, "1 Hz, half of the time"
-
-
-@pytest.mark.parametrize("text, look", [(RUNS, {"green"}), (READY, {"green", "green dim"}), (SLOW, {"orange", "orange dim"})])
-def test_the_shadow_alone_shows_them_too(world, monkeypatch, text, look):
-  """JetlinkDrive OFF: what modeld said in another drive does not count."""
-  J.beat(text)
-  J.tell_refused("gave up: too many changes")
-  assert set(seconds(world, monkeypatch, 3)) == look
 
 
 NO_LINK = [
@@ -419,7 +408,6 @@ def test_an_error_never_blinks(world, monkeypatch):
 
 def test_a_state_that_jumps_flashes_no_faster(world, monkeypatch):
   """5 reads a second with the driving mode, each another state."""
-  world.params.put_bool("JetlinkDrive", True)
   states = ["ready", "runs", "slow", "drives", "slow", "ready", "drives"]
   monkeypatch.setattr(J, "ui_mark", lambda params: states[int(world.now[0] * 5) % len(states)])
   looks = seconds(world, monkeypatch, 20)
@@ -428,7 +416,6 @@ def test_a_state_that_jumps_flashes_no_faster(world, monkeypatch):
 
 
 def test_when_it_drives_the_mark_is_bright_at_once(world, monkeypatch):
-  world.params.put_bool("JetlinkDrive", True)
   J.beat(READY)
   J.tell_refused("")
   assert any("dim" in seconds(world, monkeypatch, .05)[0] for _ in range(30)), "stops in the first dim frame"
@@ -445,8 +432,8 @@ LOADS = {"present": True, "progress": {"stage": "load"}}
   ("the choice between the models did not start", {"orange"}), ("dead", {"orange"}), ("garbage", {"orange"}), ("nothing yet", {"green", "green dim"})])
 def test_a_computer_that_loads_does_not_hide_a_modeld_that_will_not_drive(world, monkeypatch, told, look):
   """Neon 2. Nothing yet: the start of the first drive, modeld has written no file."""
-  world.params.put_bool("JetlinkDrive", True)
   J.READY.unlink()
+  J.REFUSED.unlink()
   vars(world.status).update(LOADS)
   if told == "dead":
     J.REFUSED.write_text("1 1\n")
@@ -457,19 +444,19 @@ def test_a_computer_that_loads_does_not_hide_a_modeld_that_will_not_drive(world,
   assert set(seconds(world, monkeypatch, 3)) == look
   world.status.present = False
   assert set(seconds(world, monkeypatch, 3)[25:]) == {"grey"}, "no computer is no fault"
-  world.params.put_bool("JetlinkDrive", False)
-  world.status.present = True
-  assert "green dim" in seconds(world, monkeypatch, 3), "the shadow alone does not ask modeld"
 
 
 @pytest.mark.parametrize("lock", ["adb", "panda", "unreadable"])
 @pytest.mark.parametrize("status", [{}, LOADS])
-def test_the_start_lock_is_orange(world, monkeypatch, lock, status):
-  """Neon 6: "plug it in" would be the wrong advice. The Status line says why."""
+@pytest.mark.parametrize("computer", [True, False])
+def test_the_start_lock_is_orange_only_when_a_computer_can_be_there(world, monkeypatch, lock, status, computer):
+  """Neon 6: "plug it in" would be the wrong advice. The Status line says why. jltoggle2pnw: Jetlink is on by default, so ADB on a truck without a
+  computer is no fault, and neither is a panda in the only port."""
+  monkeypatch.setattr(J, "no_computer", lambda: not computer)
   J.READY.unlink()
   vars(world.status).update(status)
   if lock == "adb":
-    world.params.put_bool("AdbEnabled", True)
+    world.params.put_bool("AdbEnabled", True, block=True)
   elif lock == "panda":
     d = J.USB_DEVICES / "1-1"
     d.mkdir()
@@ -477,7 +464,26 @@ def test_the_start_lock_is_orange(world, monkeypatch, lock, status):
     (d / "idProduct").write_text("ddcc\n")
   else:
     J.USB_DEVICES.rmdir()
-  assert set(seconds(world, monkeypatch, 2)) == {"orange"} and world.lines == []
+  assert set(seconds(world, monkeypatch, 2)) == {"orange" if computer and lock != "panda" else "grey"} and world.lines == []
+
+
+@pytest.mark.parametrize("pin, none", [("0", True), ("1", False), ("2", False), ("", False)])
+def test_only_an_empty_port_is_no_computer(monkeypatch, tmp_path, pin, none):
+  from jetlink.comma import gadget
+  monkeypatch.setattr(gadget, "CC_ORIENTATION", tmp_path / "cc")
+  if pin:   # else it cannot be read
+    (tmp_path / "cc").write_text(pin)
+  assert J.no_computer() is none
+
+
+def test_an_error_at_the_look_at_the_port_is_orange_but_a_panda_stays_grey(world, monkeypatch):
+  """Neon: any error, not only a Jetlink that is not there."""
+  monkeypatch.setattr(J, "no_computer", lambda: 1 / 0)
+  J.READY.unlink()
+  world.params.put_bool("AdbEnabled", True, block=True)
+  assert set(seconds(world, monkeypatch, 2)) == {"orange"} and len(world.lines) == 1
+  monkeypatch.setattr(J, "start_block", lambda *a: f"{J.PANDA_THERE} (3801:ddcc)")
+  assert set(seconds(world, monkeypatch, 2)[20:]) == {"grey"} and len(world.lines) == 1
 
 
 @pytest.mark.parametrize("record, look", [(None, "grey"), ({"stopping": True}, "grey"), ({"stopping": False}, "orange")])

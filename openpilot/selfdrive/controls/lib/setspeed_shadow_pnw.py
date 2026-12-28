@@ -58,7 +58,7 @@ CONF_RED = 0.2    # at or under it the ball is red
 CONF_RED_END = 0.25   # over it red has ended for the lift: a value that wanders around 0.2 must not pump it
 RED_FALL = LIFT_FALL  # m/s^3: how fast red alone ends the lift. All other reasons stay at LIFT_FALL or at once
 CONF_OFF = -0.5  # where the ball parks when openpilot is not engaged
-SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, only with JetlinkDrive. Not in INPUTS: it is checked by frameId
+SOURCE = 'customReserved6'   # jlball2pnw: modeld sends it right before each modelV2, unless Jetlink is disabled. Not in INPUTS: it is checked by frameId
 SOURCE_HOLD = 3   # frames in a row without the message of this modelV2 that do not end a lift by themselves
 INPUTS = ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState')   # dead or invalid: no lift on that frame
 HORIZON_MASK = np.asarray(ModelConstants.T_IDXS) <= HORIZON
@@ -140,7 +140,7 @@ class SetSpeedShadow:
     if conf is None:
       return None
     source, values, same = "small", [conf], True
-    if sm.seen[SOURCE]:   # else JetlinkDrive is off
+    if sm.seen[SOURCE]:   # else Jetlink is disabled
       s = sm[SOURCE]
       same = s.frameId == md.frameId
       if same:

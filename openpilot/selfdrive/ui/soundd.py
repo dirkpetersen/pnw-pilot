@@ -130,6 +130,7 @@ class Soundd:
     self.tone_id = 0                     # the last loss it was played for, or that was too old
     self.last_lost_check = 0.0
     try:
+      self.params = Params()   # before the sound: without it there is no tone
       with wave.open(BASEDIR + "/openpilot/selfdrive/assets/sounds/" + LOST_FILE, 'r') as wf:
         assert wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == SAMPLE_RATE
         self.tone_sound = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / (2**16/2)
@@ -148,10 +149,10 @@ class Soundd:
       if now - self.last_lost_check < LOST_CHECK_S:
         return
       self.last_lost_check = now
-      lost = jetlink.lost()
-      age = time.monotonic_ns() - lost[0] if lost is not None else -1   # after lost(): the file can come between two reads of the clock
-      if age >= 0 and lost[0] != self.tone_id:
-        self.tone_id = lost[0]
+      lost = jetlink.lost() if jetlink.enabled(self.params) else None
+      age = time.monotonic_ns() - lost if lost is not None else -1   # after lost(): the file can come between two reads of the clock
+      if age >= 0 and lost != self.tone_id:
+        self.tone_id = lost
         if age <= LOST_OLD_S * 1e9:
           self.tone_frame = 0
     except Exception:

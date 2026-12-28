@@ -28,7 +28,7 @@ LIGHTNING = car.CarParams.new_message(brand="ford", carFingerprint="FORD_F_150_L
 
 @pytest.fixture
 def on():
-  Params().put_bool("Jetlink", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
 
 
 def published(d) -> list[tuple[str, bytes]]:
@@ -51,8 +51,9 @@ def blink(d):
 
 @pytest.mark.parametrize("fault", ["none", "silent", "late", "close", "nan", "not_finite", "shadowd not there"])
 def test_modeld_publishes_the_same_bytes_with_any_link(monkeypatch, tmp_path, fault):
+  Params().put_bool("DisableJetlink", True, block=True)
   off = Drive(monkeypatch, frames=120, on_frame=blink).run()
-  Params().put_bool("Jetlink", True, block=True)
+  Params().put_bool("DisableJetlink", False, block=True)
   server = Server(fault=lambda frame_id, s: fault if s.frames > 20 and fault != "none" else None)
   if fault == "shadowd not there":
     monkeypatch.setattr(J, "READY", tmp_path / "missing")
@@ -76,14 +77,14 @@ def test_nothing_that_drives_reads_the_shadow_message():
                          capture_output=True, text=True, check=True).stdout.split()
   allowed = {f"openpilot/{f}" for f in (
     "cereal/log.capnp", "cereal/custom.capnp", "cereal/services.py", "system/jetlink_pnw/shadowd.py", "system/jetlink_pnw/tap.py",
-    "system/jetlink_pnw/measure_early.py", "system/jetlink_pnw/switch.py")}   # jlswitch2pnw: with JetlinkDrive only, see test_switch.py
+    "system/jetlink_pnw/measure_early.py", "system/jetlink_pnw/switch.py")}   # jlswitch2pnw: see test_switch.py
   assert "openpilot/cereal/log.capnp" in found and {f for f in found if "/jetlink_pnw/tests/" not in f} <= allowed
   # and what may come back to modeld is only tap.choose(), into the message (test_switch.py)
   assert re.findall(r"\btap\b.*", Path(M.__file__).read_text()) == [
     "tap import FrameTap", "tap = None if demo else jetlink_tap(CP)", "tap is not None:", "tap.arrived(meta_main.timestamp_eof)",
-    "tap is not None and model.nonfinite.settled:  # jlswitch2pnw: does nothing unless JetlinkSwitchTest or JetlinkDrive is on",
+    "tap is not None and model.nonfinite.settled:",
     "tap.before(model, inputs, meta_main.frame_id, v_ego, sm)",
-    "tap is not None:  # jlswitch2pnw: with JetlinkDrive the big model's values may come in here. prev_action stays the small model's own",
+    "tap is not None:  # jlswitch2pnw: the big model's values may come in here. prev_action stays the small model's own",
     "tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)",
     "tap is not None:  # last: this frame is out, and nothing comes back from here", "tap.send(model, inputs, meta_main.frame_id, v_ego, action)",
     "tap is not None:  # jlswitch2pnw: the big model ends here too", "tap.bad_frame(meta_main.frame_id, v_ego)"]
@@ -93,18 +94,25 @@ def test_the_frames_are_not_logged_and_the_answers_are():
   assert [SERVICE_LIST[f"customReserved{n}"].should_log for n in (7, 16, 15)] == [False, False, True]
 
 
-def test_off_imports_nothing(monkeypatch):
+@pytest.mark.parametrize("why", ["disabled", "another car"])
+def test_off_loads_no_tap(monkeypatch, why):
   import openpilot.system.jetlink_pnw as package
-  for name in ("adapter", "tap"):
-    monkeypatch.delitem(sys.modules, f"openpilot.system.jetlink_pnw.{name}")
+  for name in ("switch", "early", "tap"):
+    monkeypatch.delitem(sys.modules, f"openpilot.system.jetlink_pnw.{name}", raising=False)
     monkeypatch.delattr(package, name, raising=False)
-  threads = threading.active_count()
-  Drive(monkeypatch, frames=10).run()
-  assert not [n for n in ("adapter", "tap") if f"openpilot.system.jetlink_pnw.{n}" in sys.modules] and threading.active_count() == threads
+  Params().put_bool("DisableJetlink", why == "disabled", block=True)
+  threads, d = threading.active_count(), Drive(monkeypatch, frames=10)
+  if why == "another car":
+    Params().put("CarParams", car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").to_bytes(), block=True)
+  d.run()
+  assert not [n for n in ("switch", "early", "tap") if f"openpilot.system.jetlink_pnw.{n}" in sys.modules] and threading.active_count() == threads
 
 
 @pytest.mark.parametrize("why", ["package missing", "toggle unreadable"])
 def test_a_tap_that_cannot_start_does_not_stop_modeld(on, monkeypatch, why):
+  taps, lines, start = [], [], M.jetlink_tap
+  monkeypatch.setattr(M, "jetlink_tap", lambda CP: taps.append(start(CP)) or taps[-1])
+  monkeypatch.setattr(M.cloudlog, "exception", lines.append)
   if why == "package missing":
     monkeypatch.setitem(sys.modules, "openpilot.system.jetlink_pnw.tap", None)
   else:
@@ -114,10 +122,11 @@ def test_a_tap_that_cannot_start_does_not_stop_modeld(on, monkeypatch, why):
       def __getattr__(self, name):
         return getattr(real(), name)
 
-      def get_bool(self, key):
+      def get_param_path(self, key):
         raise RuntimeError(key)
     monkeypatch.setattr(M, "Params", Broken)
   assert [s for _, s, _ in Drive(monkeypatch, frames=10).run().sent] == STOCK_SERVICES * 10
+  assert taps == [None] and len(lines) == 1 and "the small model drives alone" in lines[0]
 
 
 def test_the_demo_has_no_tap(on, monkeypatch):
@@ -155,7 +164,7 @@ def frame_tap(monkeypatch, tmp_path):
   J.beat("test")
   clock, sent = Clock(), []
   monkeypatch.setattr(tap, "time", clock)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   t.sock = SimpleNamespace(send=sent.append)
   model = SimpleNamespace(input_queues={"new_img": Tensor(np.random.default_rng(0).integers(0, 256, FRAME, np.uint8), device="CPU").realize()})
   inputs = {"desire_pulse": np.zeros(8, np.float32), "traffic_convention": np.array([1., 0.]), "action_t": np.array([.3, .4], np.float32)}
@@ -379,7 +388,7 @@ def test_the_largest_frame_we_allow_is_one_msgq_takes(monkeypatch, tmp_path):
   for limit in ("LATE_S", "END_S", "COPY_S", "SEND_S"):
     monkeypatch.setattr(tap, limit, 10.)
   J.beat("test")
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   sock = messaging.sub_sock(tap.SERVICE, conflate=True, timeout=1000)
   model = SimpleNamespace(input_queues={"new_img": Tensor(np.zeros(SERVICE_LIST[tap.SERVICE].queue_size // 3 - 1024, np.uint8), device="CPU").realize()})
   t.arrived(time.monotonic_ns())
@@ -429,12 +438,12 @@ def test_no_copy_without_a_live_shadowd(frame_tap, monkeypatch):
 
 def test_no_tap_on_another_car(monkeypatch):
   monkeypatch.setattr(tap, "reserve_queue", lambda: pytest.fail("memory for a tap that never runs"))
-  assert tap.FrameTap(car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").as_reader()).sock is None
+  assert M.jetlink_tap(car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").as_reader()) is None
 
 
 def test_the_queue_has_its_memory_before_the_first_frame():
   """Finding 4: a full /dev/shm must be an error here, not a SIGBUS in modeld later."""
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   st = os.stat(f"/dev/shm/msgq_{os.environ['OPENPILOT_PREFIX']}/{tap.SERVICE}")
   assert t.sock is not None and st.st_blocks * 512 >= st.st_size > SERVICE_LIST[tap.SERVICE].queue_size
 
@@ -452,7 +461,7 @@ def test_a_reader_that_hangs_does_not_hold_the_copy(monkeypatch, tmp_path):
   monkeypatch.setattr(J, "BEAT_S", 60.)
   J.beat("test")
   sock = messaging.sub_sock(tap.SERVICE, conflate=True, timeout=100)
-  t = tap.FrameTap(LIGHTNING.as_reader())
+  t = tap.FrameTap()
   for limit in ("LATE_S", "END_S", "COPY_S", "SEND_S"):
     monkeypatch.setattr(tap, limit, 10.)
   model = SimpleNamespace(input_queues={"new_img": Tensor(np.zeros(FRAME, np.uint8), device="CPU").realize()})

@@ -1,22 +1,24 @@
 ---
-updated: 2026-12-25
+updated: 2026-12-27
 status: current
 ---
 
-# jetlink2pnw: the big driving model on a computer, shadow only
+# jetlink2pnw: the big driving model on a computer
 
-On `3devpnw` since 2026-12-25, toggle OFF by default. It runs on the Lightning, parked and in a first drive (see "The first
-runs on the comma"). The steps of the parked test below are not all done, and what has no measurement from the comma is tested on a laptop only.
+One toggle, "Disable Jetlink" (`DisableJetlink`), default OFF (owner, 2026-12-27, `jltoggle2pnw`): on a Lightning Jetlink works, and with a computer connected
+the big model drives when it is ready. What a Lightning without a computer pays: [below](#a-lightning-without-a-computer). The steps of the parked test are not
+all done, and what has no measurement from the comma is tested on a laptop only.
+
+The old toggles `Jetlink`, `JetlinkDrive` and `JetlinkSwitchTest` and the practice mode are gone. A value that a comma still has stored for them is not read by
+anything. Text and drive reports from before this date that say "`JetlinkDrive` OFF", "shadow only" or "dry run" are about modes that do not exist any more.
 
 [Jetlink](https://github.com/dirkpetersen/jetlink) (MIT, submodule `jetlink_repo`, tag v0.11.2) runs a large driving model on a
-computer on the comma's USB-C port. In this stage the big model is a **shadow**: it gets the frames, and its answer is only logged.
-The small model on the comma drives. Only with the separate toggle "Jetlink: Big Model Drives (Test)" (`JetlinkDrive`) does the big model steer and
-brake: see `JLSWITCH2PNW.md`. All on this page is about the shadow.
+computer on the comma's USB-C port. This page is about the link, the start lock and the port. Who drives, and when: `JLSWITCH2PNW.md`.
 
 ## How it works
 
-1. modeld runs the small model and publishes, as before. Then `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
-   frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work, no wait.
+1. modeld runs the small model. Before its answer is ready (the early hand-over, `JLSWITCH2PNW.md`), or after it has published, `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
+   frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work. The wait for the answer is in `switch.py`.
 2. `jetlink_shadowd` (`shadowd.py`), its own process on core 5 without real-time priority, takes the newest frame, sends it over
    the link, waits at most 2 s (`ANSWER_S`), and logs `customReserved15`. Jetlink's own limit of 0.2 s is for a model that drives: a computer that was
    idle takes 0.2 to 1.4 s for its first frame, so after one loss the shadow never came back (in the truck, 2026-12-25).
@@ -113,13 +115,13 @@ is smoothed over its own last value, the same as the small one's.
 
 ## The "JL" mark on the driving screen
 
-A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read once a second, with `JetlinkDrive` ON 5 times (`ui_mark()` in `adapter.py`, `selfdrive/ui/onroad/jetlink_mark.py`):
+A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second (`ui_mark()` in `adapter.py`, `selfdrive/ui/onroad/jetlink_mark.py`):
 
 | Look | Meaning | What to do |
 |------|---------|------------|
-| none | the toggle is off, the car has no Jetlink (Tesla), or the car is not identified yet | |
-| grey outline | no computer, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
-| orange outline, steady | something is wrong: port protection ("unplug it"), the start lock says no (ADB, a USB panda), `jetlinkd` is dead, Jetlink does not load, a computer is there but the link failed, no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
+| none | `DisableJetlink` is ON, the car has no Jetlink (Tesla), or the car is not identified yet | |
+| grey outline | no computer, also when ADB is on and the port is empty, a USB panda is on the bus, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
+| orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, a computer is there but the link failed, no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
 | green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
 | green outline, steady | the answers are in time. Also while the big model is not used: the two models differ, a lane change, the first 10 s after a drop, or it only steers | nothing |
@@ -133,9 +135,9 @@ After a restart of the camera or 10 s without late answers the count begins agai
 On: 20 or more of the last 200 frames (10 s, 10 %) are lost in this way, by at least 3 late answers, so one long stop is not enough. Off: 10 or fewer (5 %).
 Data: on 2026-12-26 99 % of the round trips took 33 ms or less, and in the rlogs the worst normal 10 s had 6 lost frames; on 2026-12-27, with a test suite on the laptop,
 25 % took over 35 ms and 17 % over 50. Replayed on the qlogs of these days (only every 5th answer, so an estimate) it is on for 86 % of that drive, and for about 2 % of the time on the day before.
-It also works with `JetlinkDrive` OFF. The Status line then says, for example, "the computer is too slow, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it".
+The Status line then says, for example, "the computer is too slow, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it".
 
-Without a heartbeat (`pnw_jetlink_shadow`) the mark asks the start lock and Jetlink's own `status()`. Only the known loading stages (`LOADS`) are green; any other is orange. With `JetlinkDrive` ON
+Without a heartbeat (`pnw_jetlink_shadow`) the mark asks the start lock and Jetlink's own `status()`. Only the known loading stages (`LOADS`) are green; any other is orange. There is
 no green and no blinking without the word of a living modeld (`pnw_jetlink_refused`). One exception: the file is not there at all (first drive after a restart of the comma) while the computer loads. In a later drive the file of
 the last modeld is still there, so the mark is steady orange until the new modeld has started. modeld gives no hint for the mark alone.
 The computer may be plugged in long after the start: a try with an empty port (CC pin) is no failure, so the mark is grey, then green, and `jetlink_shadowd` ends its pause (up to 60 s) within about 1 s
@@ -147,16 +149,39 @@ to the wheel button; then the boxes do not move.
 
 Steady green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 
-## Toggle OFF (default)
+## `DisableJetlink` ON
 
-No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change. modeld reads one param at its start and imports nothing.
+No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change, no JL mark, no sign and no tone. modeld asks `adapter.enabled()` and the car once at its start
+and loads neither the tap nor the choice; the same on a Tesla. `adapter.disabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
+Only a whole `0` on the disk means that Jetlink works. A file that is missing (manager writes the default at its start), damaged or not readable is as `DisableJetlink` ON,
+with one line in the log, and the Status line says "error toggle file missing or damaged ...". Repair: switch the toggle ON and OFF.
+Known limit: manager takes a file of 0 bytes for one that was never set and writes the default `0` at the next boot. Params writes are atomic, so only a broken disk makes such a file.
 
 The toggle restarts openpilot. Onroad it can be switched only in Park, at standstill, with openpilot and MADS off; the test is made again
 at the tap, and an unknown state is a no.
 
+## A Lightning without a computer
+
+The default is that Jetlink works, so this is each Lightning whose owner has no computer. From the code and a laptop; **CPU and memory are not measured on the comma**.
+
+| What | Cost or effect |
+|------|----------------|
+| Processes, only while the car is on | `jetlinkd` (looks at the port each 0.5 s, about 47 MB on a laptop) and `jetlink_shadowd` (asks for a link after 5 to 60 s, about 77 MB on a laptop) |
+| modeld | 2.3 MB in `/dev/shm`; the choice runs at each frame with no answer to choose, and logs `customReserved8` at 5 Hz. No frame is copied without a heartbeat |
+| Input current of the port | set to 0 once per boot of the comma, only when the port is empty and the comma does not get its own power there. **Until the comma restarts it does not charge from this port.** In the car it is supplied by the harness |
+| USB role | the comma is a USB device for a computer. **Another device on the port may not work until the comma restarts**, also a USB panda that is plugged in after the start |
+| A phone or a charger plugged in later | the comma does not charge a phone, and draws nothing from a charger. An Android phone that looks like a computer can give a steady orange mark |
+| Something in the port at the start | Jetlink does not start the link: orange mark, "unplug it". It cannot tell a phone from a computer |
+| ADB on | Jetlink does not run. Mark: grey with an empty port, orange with something in it |
+| USB panda at the start | Jetlink does not run, the port is not touched, mark grey |
+| Mark | grey with an empty port |
+| "BIG MODEL LOST" and its tone | never: they come only when the big model drove before |
+
+`DisableJetlink` ON and a restart of the comma take all of this away.
+
 ## The start lock
 
-The toggle is stored across cars, so it is not enough. `start_block()` also needs all of these, asked twice a second by manager for
+The toggle is stored across cars, and its default is that Jetlink works, so it is not enough. `start_block()` also needs all of these, asked twice a second by manager for
 both processes. If one is false or unknown, Jetlink does not run and the reason is in the log and under the toggle.
 
 1. The car is started and `CarParams` of this start is there. Offroad, the stored car can be the one before.
@@ -164,9 +189,9 @@ both processes. If one is false or unknown, Jetlink does not run and the reason 
 3. ADB is off (it uses the same port).
 4. No panda is on the USB bus, in any mode. A bus that cannot be read counts as a panda; a device that has just left does not.
 
-So a Tesla never starts it, also with the toggle stored ON. Jetlink prepares nothing while the comma is offroad, and there is no root
+So a Tesla never starts it, whatever is stored. Jetlink prepares nothing while the comma is offroad, and there is no root
 script at boot. An error in the lock, of any kind, is a reason not to run, logged once. It never gets out into manager, which asks this on
-every car, also with the toggle OFF.
+every car, also when it is disabled.
 
 ## The current limit, or: plug in last
 
@@ -181,13 +206,13 @@ its own power there. If that fails, there is no link, and the row says "do not p
 | Plugged in before the row says ready | The same refusal, until the port was empty once |
 | openpilot restarts, a new drive, `jetlinkd` crashes | The limit is still set (mark: `/dev/shm/pnw_jetlink_draw_cut`), so the link goes on |
 | Reboot | Limit and mark are both gone: the same as at boot |
-| Toggle OFF, car off, USB panda or ADB | Link closed and gadget removed, so no computer can connect. The limit stays, computer in or not |
+| `DisableJetlink` ON, car off, USB panda or ADB | Link closed and gadget removed, so no computer can connect. The limit stays, computer in or not |
 
 **The limit, a held port role and the USB settings are never given back while the comma runs.** An empty port can not be told from one that
 is changing its role, and a limit given back at that moment makes the comma draw from the computer. They are in memory only, the comma
 has its own supply from the harness, and it loses that supply when it moves to the other car.
 
-What this leaves wrong until **the comma restarts**, also after toggle OFF: it draws nothing from this port, also not from a charger, and a
+What this leaves wrong until **the comma restarts**, also after `DisableJetlink` ON: it draws nothing from this port, also not from a charger, and a
 USB panda or any other device on the port may not work. The row and the log say "Restart the comma before you use this USB-C port ...".
 Jetlink's own `port off` (at each start, on an empty port, on a port it cannot read) is switched off in `PnwOwner`.
 
@@ -201,7 +226,7 @@ Jetlink's own `port off` (at each start, on an empty port, on a port it cannot r
 - A process that fails waits 60 s before it ends, so manager does not restart it twice a second.
 - No computer: `jetlink_shadowd` asks again after 5, 10, 20, 40, then every 60 s, and logs each reason once.
   The row keeps the last reason, also when the computer answers and then fails at each frame.
-- No alert, ever. The state is under the toggle: the last round trip, frames missed, late and bad answers, or why there is no link.
+- No openpilot alert, ever. The state is under the toggle: the last round trip, frames missed, late and bad answers, or why there is no link.
 - Jetlink's memory settings for the whole system (`vm apply`) are not used: they move the memory use nearer to the low-memory alert.
 
 ## Downloads
@@ -309,20 +334,20 @@ before the link is up, and the Tesla's black panda. comma turned the switch on a
 Before: a passed review; the link by itself tested with the link-test kit; no Tesla panda on the comma. The computer has its own power, the
 Jetlink v0.11.2 server runs, the model is on it. **Its cable is out.** Read a state with `scripts/device-probe.sh`, never by hand.
 
-1. Start the truck, stay in Park, openpilot and MADS off. Leave the toggle OFF for 10 minutes. This is the reference drive log.
+1. Start the truck, stay in Park, openpilot and MADS off, `DisableJetlink` ON for 10 minutes. This is the reference drive log.
    Check: no `jetlinkd` and no `jetlink_shadowd` in `managerState`.
-2. Settings: `Jetlink` ON. openpilot restarts. Within a minute the row must say "ready: plug in the computer now". If it says something
+2. Settings: `DisableJetlink` OFF. openpilot restarts. Within a minute the row must say "ready: plug in the computer now". If it says something
    else, **stop, do not plug in**, and write down the text.
 3. `ls /dev/shm/pnw_jetlink_draw_cut` must show the file, and `/sys/class/power_supply/usb/present` must read 0.
-4. Plug in. The comma must stay on. Within about a minute the row must say "shadow, the small model drives: the big model runs, .. ms".
+4. Plug in. The comma must stay on. Within about a minute the row must say "... drives: the big model runs, .. ms".
    Leave it for 10 minutes.
 5. Pull the cable: one `link lost` message, `modelV2` goes on without a gap. Plug in again: back within about a minute.
 6. Kill `jetlink_shadowd` once: `modeldSkipped` and `modelV2` do not change, the row stops saying "runs" within 4 s, and it comes back.
-7. Toggle OFF with the cable in: the row says off and "Restart the comma ...", both processes end, `/sys/kernel/config/usb_gadget/jetlink`
+7. `DisableJetlink` ON with the cable in: the row says off and "Restart the comma ...", both processes end, `/sys/kernel/config/usb_gadget/jetlink`
    is gone, `/dev/shm/pnw_jetlink_draw_cut` is still there, no `commIssue`, and the comma stays on. Pull the cable.
 8. Only now, once, with the comma's data saved: cable in, reboot. The row must refuse until the cable was out. Note if the comma loses power.
 
-Compare the ON log with the reference log. **Pass** is all of these:
+Compare the log with Jetlink with the reference log. **Pass** is all of these:
 
 | What | Limit |
 |------|-------|
@@ -338,9 +363,9 @@ Compare the ON log with the reference log. **Pass** is all of these:
 If `modeldSkipped` is high, modeld or the copy is slower than in the first parked run. Do not raise the limits again: only 6 ms
 are left for the message before the next frame. Look at the times first.
 
-## First shadow drive
+## First drive
 
-Only after the parked test passed. The small model drives, so nothing about the truck may feel different.
+Only after the parked test passed, and with the road test of `JLSWITCH2PNW.md`: the big model drives. The shadow drives of 2026-12 were made with a mode that is gone.
 
 1. Start the truck, cable out, wait for "ready: plug in the computer now", plug in, wait for "the big model runs". Then leave Park.
 2. A known road, dry, daylight, 20 to 30 minutes, with a stop, a curve and a part at freeway speed. A second person watches the computer.

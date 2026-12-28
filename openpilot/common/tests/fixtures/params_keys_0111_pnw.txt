@@ -171,9 +171,7 @@ BattStatus JSON CLEAR_ON_MANAGER_START -
 DisableEverDrive BOOL PERSISTENT "0"
 AllowFordLkaFallback BOOL PERSISTENT "0"
 DisableFordLaneChangeDisplay BOOL PERSISTENT "0"
-Jetlink BOOL PERSISTENT "0"
-JetlinkSwitchTest BOOL PERSISTENT "0"
-JetlinkDrive BOOL PERSISTENT "0"
+DisableJetlink BOOL PERSISTENT "0"
 JetlinkProgress JSON CLEAR_ON_MANAGER_START -
 JetlinkSpec JSON PERSISTENT -
 DisableFordConvenience BOOL PERSISTENT "0"
