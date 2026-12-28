@@ -2,6 +2,12 @@
 
 <p class="lead">You need a comma 3X and one of the two cars. Read this page to the end before you start: this is one person's daily build, not a product.</p>
 
+!!! warning "Is this the right version for your car?"
+    **PNW Pilot only makes sense if you have a Ford F-150 Lightning or an older Tesla Model S (Raven, hardware 3).** It is made and tested for these two cars only. For any other car, use the project that supports it:
+
+    - **A regular Tesla:** go to [xnor](https://github.com/xnor-tech/openpilot). Get your software and your support there.
+    - **Another Ford:** go to [BluePilot](https://docs.bluepilot.dev). Get your software and your support there.
+
 ## Which channel?
 
 A channel is a branch of the repository. The device follows it and loads updates by itself.
