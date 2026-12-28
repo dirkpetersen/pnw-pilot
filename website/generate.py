@@ -135,7 +135,7 @@ def inline(text, links):
 
 
 def chips(e):
-  return (f'<span class="chip chip-{CAR_KEY[e["car"]]}">{CARS[e["car"]]}</span>'
+  return (f'<span class="chip chip-{CAR_KEY[e["car"]]}">{CARS[e["car"]]}</span>' +
           f'<span class="chip chip-state chip-{e["state"]}">{STATES[e["state"]][0]}</span>')
 
 
@@ -170,7 +170,7 @@ def build(entries, groups, settings):
   for g in groups:
     mine = [e for e in entries if e["group"] == g]
     now, gone = [e for e in mine if e["state"] not in GONE], [e for e in mine if e["state"] in GONE]
-    text = [f"# {g}\n", f'<p class="lead">{len(now)} features in this version{f", {len(gone)} that are gone" if gone else ""}. '
+    text = [f"# {g}\n", f'<p class="lead">{len(now)} features in this version{f", {len(gone)} that are gone" if gone else ""}. ' +
             '<a href="index.md">All groups, with a filter</a></p>\n']
     text += [entry_html(e, 2, links("")) for e in now]
     if gone:
@@ -180,18 +180,18 @@ def build(entries, groups, settings):
   # one list with a filter; the search has the group pages, so this one and the timeline stay out of it
   rows = []
   for e in entries:
-    rows.append(f'<li data-car="{CAR_KEY[e["car"]]}" data-group="{slug(e["group"])}" data-state="{e["state"]}">'
+    rows.append(f'<li data-car="{CAR_KEY[e["car"]]}" data-group="{slug(e["group"])}" data-state="{e["state"]}">' +
                 f'<a href="{group_of[e["n"]]}.md#f{e["n"]}">{escape(e["name"])}</a> {chips(e)}<p>{inline(e["text"], links(""))}</p></li>')
   options = "".join(f'<option value="{slug(g)}">{escape(g)}</option>' for g in groups)
   states = "".join(f'<option value="{s}">{t}: {why}</option>' for s, (t, why) in STATES.items())
   snippets["features.html"] = (
-    '<div class="filter" data-filter="feature-list" hidden>\n'
-    '<label>Text<input type="search" name="text" placeholder="for example: charger" autocomplete="off"></label>\n'
-    '<label>Car<select name="car"><option value="">All</option><option value="lightning">F-150 Lightning</option>'
-    '<option value="tesla">Tesla Model S</option></select></label>\n'
-    f'<label>Group<select name="group"><option value="">All groups</option>{options}</select></label>\n'
-    f'<label>State<select name="state"><option value="">All states</option>{states}</select></label>\n'
-    f'<p class="count" role="status">{len(entries)} entries</p>\n</div>\n'
+    '<div class="filter" data-filter="feature-list" hidden>\n' +
+    '<label>Text<input type="search" name="text" placeholder="for example: charger" autocomplete="off"></label>\n' +
+    '<label>Car<select name="car"><option value="">All</option><option value="lightning">F-150 Lightning</option>' +
+    '<option value="tesla">Tesla Model S</option></select></label>\n' +
+    f'<label>Group<select name="group"><option value="">All groups</option>{options}</select></label>\n' +
+    f'<label>State<select name="state"><option value="">All states</option>{states}</select></label>\n' +
+    f'<p class="count" role="status">{len(entries)} entries</p>\n</div>\n' +
     '<ul class="feature-list" id="feature-list">\n' + "\n".join(rows) + "\n</ul>\n")
   snippets["groups.html"] = '<ul class="group-list">\n' + "\n".join(
     f'<li><a href="{slug(g)}.md">{escape(g)}</a> <span>{sum(e["group"] == g for e in entries)}</span></li>' for g in groups) + "\n</ul>\n"
@@ -219,10 +219,10 @@ def build(entries, groups, settings):
     for row, _, param, default, car, refs in (r for r in settings if r[1] == page):
       feats = ", ".join(f'<a href="{links("list/")(a)}">{escape(title[a[1:]])}</a>' for a in re.findall(r"\(#(f\d+)\)", refs))
       need(feats and car in CARS, f"settings row not understood: {row}")
-      rows.append(f'<tr><th scope="row">{escape(row)}</th><td>{escape(default)}</td><td>{CARS[car]}</td>'
+      rows.append(f'<tr><th scope="row">{escape(row)}</th><td>{escape(default)}</td><td>{CARS[car]}</td>' +
                   f'<td>{inline(param, links("list/"))}</td><td>{feats}</td></tr>')
-    text.append(f'## {head}\n\n<div class="wide" tabindex="0" role="region" aria-label="{head}"><table class="settings"><thead><tr><th>Row</th><th>Default</th>'
-                f'<th>Car</th><th>Parameter</th><th>Feature</th></tr></thead><tbody>\n' + "\n".join(rows) + "\n</tbody></table></div>\n")
+    text.append(f'## {head}\n\n<div class="wide" tabindex="0" role="region" aria-label="{head}"><table class="settings"><thead><tr><th>Row</th>' +
+                '<th>Default</th><th>Car</th><th>Parameter</th><th>Feature</th></tr></thead><tbody>\n' + "\n".join(rows) + "\n</tbody></table></div>\n")
   snippets["settings.md"] = "\n".join(text)
   return pages, snippets
 
