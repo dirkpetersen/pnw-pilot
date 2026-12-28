@@ -104,6 +104,7 @@ class SetSpeedShadow:
     self.red = True   # the ball is red, with CONF_RED_END
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
     self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
+    self.cut_small = math.nan   # m/s^2, the small model's in this frame, when the big one's is cut at the rail over it (jlmerge2pnw)
     self.missed = 0    # frames in a row without the message of this modelV2
     self.misses = 0    # count: all of them, for the log
     self.t = 0.
@@ -120,6 +121,7 @@ class SetSpeedShadow:
     self.why = why
     self.active = False
     self.lift = self.add = self.floor = self.fade = self.gain = self.a_model = self.set_gap = 0.
+    self.cut_small = math.nan
     self.e2e = -math.inf  # nothing to rise from yet: the next frame starts at the model's
     if why == "invalid":
       self.conf.x = min(self.conf.x, 0.)   # unknown: the ball has to leave red again first
@@ -139,14 +141,16 @@ class SetSpeedShadow:
     conf = model_confidence(md.meta.disengagePredictions)   # the small model's. Not a probability: modelV2 is bad, whoever drives
     if conf is None:
       return None
-    source, values, same = "small", [conf], True
+    source, values, same, was_cut, self.cut_small = "small", [conf], True, not math.isnan(self.cut_small), math.nan
     if sm.seen[SOURCE]:   # else Jetlink is disabled
       s = sm[SOURCE]
       same = s.frameId == md.frameId
       if same:
         self.missed, self.big_conf = 0, s.confidence
         if s.big:
-          source, values = "big", [s.confidence]
+          self.cut_small = s.cutSmall
+          # cut at the rail: that is as much the small model's decision, so its red counts too
+          source, values = "big", [s.confidence] if math.isnan(s.cutSmall) else [s.confidence, conf]
       else:   # missed or shifted: who drives is not known, so the lowest of all values counts
         self.missed, self.misses = self.missed + 1, self.misses + 1
         source = self.source
@@ -160,7 +164,8 @@ class SetSpeedShadow:
     changed, self.source = source != self.source, source
     if source == "unknown":
       return None
-    if changed or not same:   # the filter still has the other model's value: never over what the more careful model allows
+    # the filter still has the other model's value: never over what the more careful model allows. The same when a cut begins
+    if changed or not same or not (was_cut or math.isnan(self.cut_small)):
       self.conf.x = min(self.conf.x, *values)
     return min(values)
 
@@ -253,7 +258,9 @@ class SetSpeedShadow:
     if has_lead and lead.vRel < 0.:
       lead_drop = -lead.vRel * float(np.interp(max(lead.dRel, 0.) / -lead.vRel, LEAD_TTC_BP, [1., 0.]))
     at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
-    g_model = float(np.interp(a_model, GAIN_BP, [0., 1.]))
+    # an acceleration that the rail has cut is not what a model decided: then the small model's counts, or a slowdown would get a lift on top of the rail.
+    # It can only take from the lift. min() keeps a_model when cut_small is NaN
+    g_model = float(np.interp(min(a_model, self.cut_small), GAIN_BP, [0., 1.]))
     g_plan = float(np.interp((float(np.min(vel[HORIZON_MASK])) - v_ego) / HORIZON, GAIN_BP, [0., 1.]))
     g_lead = float(np.interp(-lead_drop / HORIZON, GAIN_BP, [0., 1.]))
     self.gain = min(g_model, g_plan, g_lead) * at_speed
