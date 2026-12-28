@@ -41,6 +41,8 @@ FADE_JERK = 3.0         # m/s3, for the acceleration too, which also goes up no 
 # The rails: how far the big model may go from the small model's value for the same frame. One frame's values, m/s2
 RAIL_LAT = 0.5          # lateral, curvature x v^2, to both sides. A lane change needs about 1, so a wrong answer is felt and can be corrected by hand.
                         # Not cut: the car steers with the action and with the path, which must fit together. Outside, the small model drives at once
+RAIL_LAT_SLOW = 1.0     # the same up to SLOW_V, then it falls to RAIL_LAT at FAST_V. side_limit(). In 52 slow curves that the driver steered, where the two
+SLOW_V, FAST_V = 9.0, 11.2   # m/s, 20 and 25 mph. were 0.5 to 1.0 apart, the big one was nearer to him in 48 (2026-12-28, docs/pnw/JLSWITCH2PNW.md)
 RAIL_SPEED = 5.0        # m/s: under this the room is as at this speed (0.02 1/m); by v^2 alone there would be no rail at a stop
 RAIL_GAS = 0.3          # more acceleration than the small model: a wrong "go" is a slow creep
 MERGE_GAS = 1.0         # it may want so much more and drive on, cut at RAIL_GAS, while the small model itself does not slow down. On-ramps, 2026-12-27: 0.36 to
@@ -153,7 +155,7 @@ def rails(big: Values, small: Values, v_ego: float, path: float = 0.0) -> tuple[
   room = lateral_room(v_ego)
   hardest = min(small[1], max(small[1] - RAIL_BRAKE, ACCEL_MIN))
   acceleration = min(max(big[1], hardest), small[1] + RAIL_GAS)
-  outside = not (abs(big[0] - small[0]) <= room and path <= RAIL_LAT)
+  outside = not (abs(big[0] - small[0]) <= room and path <= side_limit(v_ego))
   held = " and ".join(name for name, rail in (("lateral", outside), ("acceleration", acceleration != big[1])) if rail)
   if small[1] < (SMALL_BRAKES if v_ego >= RAIL_SPEED else 0.0) or small[2]:
     acceleration = min(acceleration, small[1])
@@ -175,12 +177,17 @@ def path_difference(big: Sequence[float], small: Sequence[float], v_ego: float) 
   return max(abs(a - b) for a, b in zip(big, small, strict=True)) * max(RAIL_SPEED, v_ego) if math.isfinite(v_ego) else math.inf
 
 
+def side_limit(v_ego: float) -> float:
+  """m/s2: the rail to the side, for the action, the path and the fade. NaN for a speed that is not known, and nothing is inside that."""
+  return RAIL_LAT + (RAIL_LAT_SLOW - RAIL_LAT) * min(max((FAST_V - v_ego) / (FAST_V - SLOW_V), 0.0), 1.0)
+
+
 def lateral_room(v_ego: float) -> float:
-  return RAIL_LAT / max(RAIL_SPEED, v_ego) ** 2 if math.isfinite(v_ego) else 0.0
+  return side_limit(v_ego) / max(RAIL_SPEED, v_ego) ** 2 if math.isfinite(v_ego) else 0.0
 
 
 def to_the_rail(values: Values, small: Values, v_ego: float) -> Values:
-  """The 11 values to the side, the curvature and near_rate(), not farther from the small model's than RAIL_LAT."""
+  """The 11 values to the side, the curvature and near_rate(), not farther from the small model's than side_limit()."""
   room = lateral_room(v_ego)
   turn = room * max(RAIL_SPEED, v_ego)   # near_rate() is curvature x speed
   return (min(max(values[0], small[0] - room), small[0] + room), *values[1:3],
@@ -480,7 +487,8 @@ class Choice:
     """The output of this frame. After a change: from the model that drove before to the source, always between the two.
     other: the values of the model that does not drive now, None when it has no usable ones for this frame.
     To the side: `source` and `old` are always inside the rail around the small model of now, so each mix of them is too. The difference that is left is then
-    at most 1 m/s2 (2 x RAIL_LAT), FADE_JERK never makes this fade longer, and it is over in FADE_S whatever the small model does."""
+    at most side_limit() on the way to the small model, so FADE_JERK never makes that fade longer, and it is over in FADE_S whatever the small model does.
+    Only on the way to the big one the ends can be 2 x side_limit() apart (old values at the other rail): under FAST_V that takes up to 0.7 s."""
     last, v2 = self.out, max(1.0, v_ego) ** 2
     if small is None:   # the last output is sent again
       self.stale |= changed or self.fading

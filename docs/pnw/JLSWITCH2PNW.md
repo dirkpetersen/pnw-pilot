@@ -91,7 +91,7 @@ At a change the output is `new + w x (old - new)`, and w goes from 1 to 0. So it
   below both for a moment, and the limit goes on until the driving model's value is reached.
 - To the side there are 11 values, the curvature and the 10 near points of the path. They are one set: the same `w`, the same `old`, the same start after an outage of the small model.
 - To the side `old` is moved into the rail around the small model of **this frame** before it is mixed, and it stays where the rail put it. So the output is always inside the rail, and the fade
-  goes on when the small model turns away. The two ends are then at most 1 m/s2 apart, so 3 m/s3 never makes this fade longer. **A loss is over to the side in 0.5 s: from the 10th frame
+  goes on when the small model turns away. On the way to the small model the two ends are then at most 1 m/s2 apart, so 3 m/s3 never makes this fade longer. (On the way to the big one, under 25 mph, they can be up to 2 m/s2 apart: 0.7 s.) **A loss is over to the side in 0.5 s: from the 10th frame
   with small model values on, the output is the small model's**, whatever that does. A new change in this time starts a new 0.5 s.
 - When the speed is not a finite number, the small model's values go out unchanged, without a fade, and no answer to that frame counts for the way back.
 
@@ -162,7 +162,7 @@ the mark is orange and the Status line of "Disable Jetlink" says why. So a truck
 | `answerWaitMs`, `waitEndMs`, `waits`, `waitPossible` | the wait for the answer, the longest since the message before; its latest end after the camera's end of frame; `waits` false: it ended too late too often. `waitPossible` with 0 ms: each answer was there already |
 | `reused`, `heldByAge` | how many frames used the last answer again, and how old it was: 1, 2, 3 or 4 frames |
 | `gapFrames`, `gapOpen`, `gapReason` | every gap in the answers: length and cause (frame not handed over early, answer late, link) |
-| `pathLatAccel` | how far the two models' paths are apart to the side in the first 0.8 s, m/s2. Over 0.5: the small model drives. It belongs to `held` of the same message; NaN: nothing was compared |
+| `pathLatAccel` | how far the two models' paths are apart to the side in the first 0.8 s, m/s2. Over the rail to the side (0.5, or 1.0 under 20 mph): the small model drives. It belongs to `held` of the same message; NaN: nothing was compared |
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
@@ -314,8 +314,8 @@ with the small model's leads would give a wrong lead speed. And lane lines, `vel
 centering, road edges, VTSC speed, `allow_throttle` and the planner get exactly what they get without Jetlink. The price: less of the big model arrives (see [How much](#how-much-of-its-steering-arrives)).
 Read on 2026-12-26 after a fetch: `commaai` master (`modeld` last changed in `be1122d0cb`), BluePilot `bp-dev` `ee70bc08a8`, zoompilot `10c075371`: nothing newer speaks against this.
 
-There is a joint in `orientationRate.z` after the 10th point. Its step is at most the lateral rail, 0.5 m/s2. The Ford steering reads 0.33 s ahead at most (0.7 s for a log value), so never over the joint.
-VTSC, CES and the set speed logic take `|z|` x speed or the curvature over the whole length: they see at most 0.5 m/s2 of difference in the first 0.79 s. The sharp turn alert (3 to 15 m/s) can
+There is a joint in `orientationRate.z` after the 10th point. Its step is at most the lateral rail, 0.5 m/s2 (1.0 under 20 mph). The Ford steering reads 0.33 s ahead at most (0.7 s for a log value), so never over the joint.
+VTSC, CES and the set speed logic take `|z|` x speed or the curvature over the whole length: they see at most this much difference in the first 0.79 s. The sharp turn alert (3 to 15 m/s) can
 begin or end by it at the lowest speeds; it only shows something. Set Speed Assist only makes its lift shorter by it.
 
 Every number must be finite and there must be exactly 10 points, else there is no answer: the small model drives. Without the big model, `modelV2` is the small model's to the last byte. An error while writing gives
@@ -327,7 +327,7 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 
 | Rail | Value | Why |
 |---|---|---|
-| lateral acceleration | 0.5 m/s2 to each side, for the curvature of the action **and** for `orientationRate` x speed at every point of the first 0.79 s; under 5 m/s the room of 5 m/s | a lane change needs about 1, so a wrong answer can be corrected by hand. The car steers with both (Ford reads the path at most 0.3 s ahead) |
+| lateral acceleration | 0.5 m/s2 to each side, **under 20 mph (9 m/s) 1.0**, between 20 and 25 mph (11.2 m/s) on a straight line between them ([why](#slow-turns-jlhandover2pnw)), for the curvature of the action **and** for `orientationRate` x speed at every point of the first 0.79 s; under 5 m/s the room of 5 m/s | a lane change needs about 1, so a wrong answer can be corrected by hand. The car steers with both (Ford reads the path at most 0.3 s ahead) |
 | more acceleration | +0.3 m/s2 | a wrong "go" is a slow creep |
 | harder braking | 1.5 m/s2 more, never under -3.5 | a wrong stop is firm, not an emergency stop |
 | the small model brakes harder than -1.0, or says stop; under 5 m/s: brakes at all | the harder of the two, and stop | the big model can never take real braking away |
@@ -340,6 +340,34 @@ At 5 m/s or faster this is a loss ("too far"), but not while a turn signal is on
 One exception, [merging](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw): the big model already drives, the small one does not slow down (0 or more, no `shouldStop`), and the big one wants at most 1.0 m/s2 more (`MERGE_GAS`). Then it drives on, cut at +0.3, for as long as that lasts.
 Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
 drives, and in the first frame after the small model was out. See [The fade](#the-fade).
+
+### Slow turns (jlhandover2pnw)
+
+Since 2026-12-28 the rail to the side is 1.0 m/s2 under 20 mph (`side_limit()`; it was 0.5). Four parts use it: the action, the path, the values that a fade keeps, and the check of an answer on
+the way back. At 11:14:50 and 11:14:57 on that day (15 mph) the two models were 0.54 and 0.52 apart, and the small model took over for 6.1 and 10.5 s.
+
+Which one was right? The driver had his hand on the wheel at the first moment and 0.1 s after the second one. What he then steered, 1/m:
+
+| | Big | Small | Driven 0.4 s later | 0.6 to 1 s later |
+|---|---|---|---|---|
+| 11:14:50 | -0.0220 | -0.0347 | -0.0203 | -0.022 to -0.026 |
+| 11:14:57 | -0.0233 | -0.0356 | -0.0106 | -0.013 to -0.017 |
+
+Both times the big model was nearer; at the second one both wanted more than was driven. Two moments prove little, so the same in all recorded Impala drives (19 drives, 12-26 to 12-28, 5 to 20 mph, only
+moments where the driver steered: hand on the wheel or openpilot's steering off). Curvature driven 0.4 s after the frame, which is where both models fit best:
+
+| The two are apart by | Curves (radius under 83 m) | Big nearer in | Mean error big / small, m/s2 |
+|---|---|---|---|
+| 0.5 to 1.0 | 52 | **48** | 0.18 / 0.58 (5 to 11 mph), 0.34 / 0.78 (11 to 20 mph) |
+| over 1.0 | 7 | 7 | 0.21 / 0.91, 0.24 / 1.51 |
+| 0.5 to 1.0, nearly straight | 5 | 5 | 0.33 / 0.88 |
+
+- With 0.6 s it is 46 of 52. In 130 whole turns the big model is 0.12 (openpilot off) and 0.17 m/s2 (hand on the wheel) nearer to the driver.
+- **It does not turn too wide in slow turns:** it is 0.08 to 0.10 m/s2 wider than the driver, the small model 0.16 to 0.22. In the 11 turns where the two were 0.5 to 1.0 apart and the big one was the wider one, it was
+  nearer in all 11 (0.4 s) and in 9 of 12 (0.6 s).
+- Where it was wrong, it mostly wanted **more** curvature than the driver, in parking turns at 5 to 9 mph with the wheel far over.
+- From 20 to 25 mph there are only 2 such moments, so the limit goes back to 0.5 there.
+- **Limits:** the driver, not a map, is the measure. Without his hand on the wheel the two were never over 0.5 apart in this data. Every 4th frame only. One driver, one truck.
 
 ### The start from a standstill
 

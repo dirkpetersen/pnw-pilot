@@ -1370,9 +1370,10 @@ def test_an_answer_without_its_whole_path_is_none(path):
   assert not t.choice.big and t.choice.reason == S.NOT_WHOLE and not t.dead
 
 
-@pytest.mark.parametrize("v, rate, big", [(20., .024, True), (20., .026, False), (20., -.026, False), (2., .09, True), (2., .11, False)])
+@pytest.mark.parametrize("v, rate, big", [(20., .024, True), (20., .026, False), (20., -.026, False), (2., .19, True), (2., .21, False), (8.9, .11, True),
+                                          (8.9, .114, False), (10.1, .073, True), (10.1, .076, False), (11.2, .044, True), (11.2, .045, False)])
 def test_the_path_that_the_car_steers_with_has_the_same_rail(v, rate, big):
-  """0.5 m/s2, at 5 m/s under it. Nothing is cut: outside, the small model's at that frame."""
+  """0.5 m/s2, up to 9 m/s 1.0, at 5 m/s under it. Nothing is cut: outside, the small model's at that frame."""
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, v=v)
   answer(pm, 61, path=[rate] * S.PATH_POINTS)
@@ -1408,11 +1409,21 @@ def test_a_path_that_is_far_does_not_come_back_before_2_s_inside():
   assert t.choice.big
 
 
+def test_the_slow_turns_of_2026_12_28_stay_with_the_big_model():
+  """11:14:50 and 11:14:57, 15 mph, 0.54 and 0.52 m/s2 apart: the big one was nearer to what the driver did. The same at 25 mph is too far."""
+  for big, small in ((-.0220, -.0347), (-.0233, -.0356)):
+    r = Told(v=6.6, big=(small, 0., False), small=(small, 0., False)).to_big()
+    r.big = (big, 0., False)
+    assert r.go(100).c.big and r.c.held == "" and r.c.out[0] == big and r.told == []
+    r.v = S.FAST_V
+    assert not r.go().c.big and r.c.reason == S.TOO_FAR
+
+
 @pytest.mark.parametrize("v, loss", [(4.99, False), (5., True)])
 def test_too_far_to_the_side_at_low_speed_is_no_loss(v, loss):
   """In the recorded drive most of them were at a stop or in a slow turn."""
   r = Told(v=v).to_big()
-  r.big = (.021, 0., False)
+  r.big = (.041, 0., False)
   assert not r.go().c.big and r.c.changes == loss and r.c.reason == (S.TOO_FAR if loss else S.SLOW_FAR)
   r.go(200)
   assert bool(r.told) is loss
@@ -1427,7 +1438,7 @@ def test_a_speed_around_5_ms_does_not_make_it_flicker(inside):
   last, big, steps = r.c.out[0], [], []
   for i in range(1200):
     r.v = 5. + .3 * math.sin(i / 3)
-    r.big = (.01 + (.017 if inside and i % 90 > 10 else .0205), 0., False)
+    r.big = (.01 + (.0355 if inside and i % 90 > 10 else .0405), 0., False)
     r.go()
     steps.append(abs(r.c.out[0] - last) * r.v ** 2)
     last = r.c.out[0]
@@ -1435,7 +1446,7 @@ def test_a_speed_around_5_ms_does_not_make_it_flicker(inside):
   changes = np.flatnonzero(np.diff(big))
   assert (len(changes) > 10) is inside
   assert all(b - a >= S.GOOD_FRAMES for a, b in zip(changes, changes[1:], strict=False) if big[b + 1])
-  jump = .0035 * 5.3 ** 2   # the big model's own step in this test
+  jump = .005 * 5.3 ** 2   # the big model's own step in this test
   assert max(steps) <= S.FADE_JERK * DT_MDL + jump + 1e-6 and not any(big[:S.GOOD_FRAMES])
   assert inside or r.c.changes <= 1
 
@@ -1455,9 +1466,9 @@ def test_low_speed_too_far_in_the_log_and_the_mark(monkeypatch):
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, v=4.)
   assert J.drives()
-  frames(t, pm, 1, 61, v=4., bigCurvature=.03)
+  frames(t, pm, 1, 61, v=4., bigCurvature=.05)
   assert got[-1].reason == S.SLOW_FAR and not got[-1].big and got[-1].held == "lateral" and not J.drives()
-  frames(t, pm, 200, 62, v=4., bigCurvature=.03)
+  frames(t, pm, 200, 62, v=4., bigCurvature=.05)
   assert not J.drives() and J.lost() is None and t.choice.changes == 0
 
 
@@ -1944,7 +1955,7 @@ def test_a_signal_goes_with_its_own_frame(monkeypatch):
   """Neon 2: slow and with the signal on, and at the next frame neither, but no new answer."""
   w = driving(monkeypatch)
   w.v, w.cs["carState"].leftBlinker = S.RAIL_SPEED - .1, True
-  assert w.go(ms=42., bigCurvature=.03).t.choice.reason == S.LANE_CHANGE
+  assert w.go(ms=42., bigCurvature=.05).t.choice.reason == S.LANE_CHANGE
   w.v, w.cs["carState"].leftBlinker = S.RAIL_SPEED + .1, False
   assert w.go(ms=42.).t.choice.reason == S.LANE_CHANGE and w.t.choice.held == "lateral"
   assert w.go(ms=42.).t.choice.reason == S.COMING_BACK
@@ -2298,6 +2309,7 @@ def test_the_message_for_a_lost_link_has_no_path(monkeypatch, tmp_path):
 
 def test_the_numbers_of_the_rails():
   """Changing one is a decision of its own."""
+  assert (S.RAIL_LAT_SLOW, S.SLOW_V, S.FAST_V) == (1., 9., 11.2)
   assert (S.RAIL_LAT, S.RAIL_SPEED, S.RAIL_GAS, S.RAIL_BRAKE, S.SMALL_BRAKES, S.FAR_FRAMES * DT_MDL, S.ACCEL_MIN) == (.5, 5., .3, 1.5, -1., 1., -3.5)
   assert S.RETRY_FRAMES > S.GIVE_UP_FRAMES and (S.TURN_LAT, S.TURN_CURVATURE) == (1., .01)
   assert (S.WAIT_UNTIL_S, S.WAIT_LATE_S, S.WAIT_LATE_MAX) == (.046, .047, 5)
@@ -2307,7 +2319,14 @@ def test_the_numbers_of_the_rails():
   (20., (.0, .2, False), (.0, .1, False), (.0, .2, False), ""),
   (20., (.002, .1, False), (.0, .1, False), (.002, .1, False), "lateral"),
   (20., (-.002, .1, False), (.0, .1, False), (-.002, .1, False), "lateral"),
-  (0., (.021, .1, False), (.0, .1, False), (.021, .1, False), "lateral"),            # a stop is no free play for the wheel
+  (0., (.041, .1, False), (.0, .1, False), (.041, .1, False), "lateral"),            # a stop is no free play for the wheel
+  (0., (.039, .1, False), (.0, .1, False), (.039, .1, False), ""),
+  (9., (.0122, .1, False), (.0, .1, False), (.0122, .1, False), ""),                # 1.0 m/s2 to 20 mph
+  (9., (.0125, .1, False), (.0, .1, False), (.0125, .1, False), "lateral"),
+  (10.1, (.0073, .1, False), (.0, .1, False), (.0073, .1, False), ""),              # 0.75 in the middle of the ramp
+  (10.1, (.0074, .1, False), (.0, .1, False), (.0074, .1, False), "lateral"),
+  (11.2, (.0039, .1, False), (.0, .1, False), (.0039, .1, False), ""),              # 0.5 from 25 mph on
+  (11.2, (.0041, .1, False), (.0, .1, False), (.0041, .1, False), "lateral"),
   (20., (.0, .9, False), (.0, .1, False), (.0, .4, False), "acceleration"),
   (20., (.0, -1.3, False), (.0, .1, False), (.0, -1.3, False), ""),                 # harder braking is allowed ...
   (20., (.0, -3., True), (.0, .1, False), (.0, -1.4, False), "acceleration"),       # ... to 1.5 more, and only the small one stops the car at speed
@@ -2351,7 +2370,7 @@ def test_the_published_values_never_leave_the_rails():
     used += r.c.big
     if r.c.big:
       (lat, accel, stop), small = r.c.out, r.small
-      assert abs(lat - small[0]) * max(r.v, 5)**2 <= S.RAIL_LAT + 1e-9
+      assert abs(lat - small[0]) * max(r.v, 5)**2 <= S.side_limit(r.v) + 1e-9
       assert accel <= small[1] + S.RAIL_GAS + 1e-9 and (accel <= small[1] or small[1] >= S.SMALL_BRAKES and not small[2])
       assert small[2] if r.v > S.STOP_SPEED and stop else stop or not small[2]
       # the fade never holds braking back, but it may brake on for a moment: then the last value was in its own rails
@@ -2820,7 +2839,7 @@ def test_too_far_while_it_is_out_is_told_at_once():
 
 
 def test_too_far_with_the_turn_signal_on_is_no_loss():
-  for v, big in ((20., (.002, 0., False)), (20., (0., -2., False)), (3., (.03, 0., False))):
+  for v, big in ((20., (.002, 0., False)), (20., (0., -2., False)), (3., (.05, 0., False))):
     r = Told(v=v).to_big().go(S.PROVING_FRAMES)
     r.signal = True
     assert r.go(200).c.big and not r.c.reason, "the signal alone changes nothing"
@@ -3076,7 +3095,7 @@ def test_a_lane_change_stops_the_clock_of_a_loss_and_does_not_set_it_back(pause)
       r.go(30)
       r.blocked = False
     else:
-      r.v, r.big = 3., (.03, 0., False)
+      r.v, r.big = 3., (.05, 0., False)
       r.go(30)
       r.v, r.big = 20., (0., 0., False)
   assert len(r.told) == 1 and told_after * DT_MDL <= S.OUT_S + 41 * DT_MDL
@@ -3088,7 +3107,7 @@ def test_a_long_lane_change_alone_is_no_loss(pause):
   if pause == "lane change":
     r.blocked = True
   else:
-    r.v, r.big = 3., (.03, 0., False)
+    r.v, r.big = 3., (.05, 0., False)
   assert r.go(1000).told == [] and not r.c.big
 
 
@@ -3383,7 +3402,7 @@ class Drives:
   @staticmethod
   def sides(a, b, kv):
     """The 11 values to the side of both, and the rail of each."""
-    return [(a[0], b[0], S.RAIL_LAT / kv ** 2)] + [(x, y, S.RAIL_LAT / kv) for x, y in zip(a[3:], b[3:], strict=True)]
+    return [(a[0], b[0], S.side_limit(kv) / kv ** 2)] + [(x, y, S.side_limit(kv) / kv) for x, y in zip(a[3:], b[3:], strict=True)]
 
   @classmethod
   def inside(cls, held, small, kv):
@@ -3408,8 +3427,9 @@ class Drives:
     source = big if is_big else small
     seen["fades"] += count < self.FADE
     seen["held"] += is_big and not t.choice.new
-    if count >= self.FADE:
-      seen["ends"] += count == self.FADE
+    # to the small model always 0.5 s. To the big one the old values can be at the other rail, 2 m/s2 away under 20 mph: 0.7 s at 3 m/s3
+    if count >= (math.ceil(2 * S.RAIL_LAT_SLOW / S.FADE_JERK / DT_MDL) if is_big else self.FADE):
+      seen["ends"] += count in (self.FADE, 14)
       assert is_big or (out[0], *out[3:]) == (small[0], *small[3:]), "exactly: a rest of 1e-16 is a fade that goes on"
       assert all(abs(o - x) <= eps for o, x, _ in self.sides(out, source, kv)), ("the fade is not over", count)
     if twin:

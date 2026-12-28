@@ -2173,7 +2173,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 84b50fa0 b39a3c15 d7535bba 09ce895e. Code `switch.py:MINUTE`. Tags jlswitch2pnw.
 
 - **F16 Jetlink safety limits and soft change between the models** (ported, Lightning, Driving model and Jetlink)  
-  The big model may not differ from the small one by more than 0.5 m/s2 in a turn, 0.3 m/s2 of gas and 1.5 m/s2 of brake. A change takes 0.5 s and has a jerk limit of 3 m/s3. When the small model brakes harder than 1 m/s2 or wants to stop, the harder of the two wins. In a turn above 1.0 m/s2, with the turn signal on or in a lane change the small model drives.  
+  The big model may not differ from the small one by more than 0.5 m/s2 in a turn (1.0 under 20 mph), 0.3 m/s2 of gas and 1.5 m/s2 of brake. A change takes 0.5 s and has a jerk limit of 3 m/s3. When the small model brakes harder than 1 m/s2 or wants to stop, the harder of the two wins. In a turn above 1.0 m/s2, with the turn signal on or in a lane change the small model drives.  
   Commits 84b50fa0 b39a3c15 0de99f61 b57e6935 2e2ac45e. Code `switch.py:RAIL_LAT`. Tags jlswitch2pnw.
 
 - **F20 Jetlink uses its own processor core** (ported, Lightning, Driving model and Jetlink)  
@@ -2491,7 +2491,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25. Code `process_config.py:JetlinkProcess`.
 
 - <a id="f16"></a>**F16 Jetlink safety limits and soft change between the models** (ported, Lightning)  
-  The big model may not differ from the small one by more than 0.5 m/s2 in a turn, 0.3 m/s2 of gas and 1.5 m/s2 of brake. A change takes 0.5 s and has a jerk limit of 3 m/s3. When the small model brakes harder than 1 m/s2 or wants to stop, the harder of the two wins. In a turn above 1.0 m/s2, with the turn signal on or in a lane change the small model drives.  
+  The big model may not differ from the small one by more than 0.5 m/s2 in a turn (1.0 under 20 mph), 0.3 m/s2 of gas and 1.5 m/s2 of brake. A change takes 0.5 s and has a jerk limit of 3 m/s3. When the small model brakes harder than 1 m/s2 or wants to stop, the harder of the two wins. In a turn above 1.0 m/s2, with the turn signal on or in a lane change the small model drives.  
   2026-12-26. Code `switch.py:RAIL_LAT`.
 
 - <a id="f17"></a>**F17 Jetlink start lock and USB port owner** (ported, Lightning)  

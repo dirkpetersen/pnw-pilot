@@ -29,7 +29,7 @@ ready all the time.
 
 ## What decides
 
-The big model may differ from the small one by 0.5 m/s² to the side, 0.3 m/s² of gas and 1.5 m/s² of brake. More gas than that is cut. When the small model brakes harder or wants to stop, the harder of the
+The big model may differ from the small one by 0.5 m/s² to the side (1.0 below 20 mph), 0.3 m/s² of gas and 1.5 m/s² of brake. More gas than that is cut. When the small model brakes harder or wants to stop, the harder of the
 two wins. A change between the models takes half a second.
 
 After 5 losses in 5 minutes the small model drives for 10 minutes. The panda works the same with both models.
