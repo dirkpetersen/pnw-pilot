@@ -121,7 +121,7 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second
 |------|---------|------------|
 | none | `DisableJetlink` is ON, the car has no Jetlink (Tesla), or the car is not identified yet | |
 | grey outline | no computer, also when ADB is on and the port is empty, a USB panda is on the bus, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
-| orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, a computer is there but the link failed, no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
+| orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, something is in the port but the link failed (also when USB never came up, so also a charger), no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
 | green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
 | green outline, steady | the answers are in time. Also while the big model is not used: the two models differ, a lane change, the first 10 s after a drop, or it only steers | nothing |

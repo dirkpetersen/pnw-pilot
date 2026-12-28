@@ -501,9 +501,11 @@ def _mark_without_link(params) -> str:
   s = hooks().status()
   if s is None or s.reason:   # Jetlink does not load, "unplug it", jetlinkd is dead
     return "dropped"
-  if not s.present or s.port == "empty" or not s.progress:   # no computer (`present` holds for 5 s), or it has not answered yet
+  if s.port == "empty" or not s.progress:   # no computer, or it has not answered yet
     return "no link"
-  return "ready" if s.progress.get("stage") in LOADS else "dropped"   # else it failed, or nobody knows what this is
+  if s.progress.get("stage") not in LOADS:   # it failed, or nobody knows what this is. Also when USB never came up (`present` False)
+    return "dropped"
+  return "ready" if s.present else "no link"   # `present` holds for 5 s
 
 
 def ui_mark(params) -> str | None:

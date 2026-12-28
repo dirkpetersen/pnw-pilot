@@ -368,7 +368,10 @@ def test_each_state_of_the_driving_mode(world, monkeypatch, name, small):
 
 NO_LINK = [
   ({}, {"grey"}),
-  ({"progress": {"stage": "failed"}}, {"grey"}),   # nobody there
+  *(({"port": "empty", "present": present, "progress": {"stage": "failed"}}, {"grey"}) for present in (False, True)),   # nobody there
+  ({"port": "host", "progress": {"stage": "failed"}}, {"orange"}),   # something is there, but USB never came up, or jetlink_shadowd crashed
+  ({"progress": {"stage": "failed"}}, {"orange"}),   # the port cannot be read: as no_computer(), not "nobody there"
+  ({"port": "host", "progress": {"stage": "connect"}}, {"grey"}),   # it has not answered yet
   ({"progress": {"stage": "build"}}, {"grey"}),    # unplugged in the middle of it
   ({"present": True}, {"grey"}),
   ({"present": True, "port": "empty", "progress": {"stage": "connect"}}, {"grey"}),   # pulled out a second ago
