@@ -2,6 +2,15 @@
 
 <p class="lead">A map can only guess how fast a curve feels. A car that was there before can know it. PNW Pilot measures the curves on your drives and uses the result the next time.</p>
 
+## Why it is needed
+
+At higher speeds the car must know about a curve early, so that it can slow down gently. The two usual sources are not always good enough for that:
+
+- **The camera sees the curve late.** The faster the car drives, the less time is left after the driving model understands how sharp the curve is. This is true at least for the smaller model that runs on the comma itself.
+- **The map is not exact.** The curve speed is calculated from the shape of the road in OpenStreetMap. That shape is often drawn with only a few points, so a mild curve can look sharp, or a sharp one mild.
+
+The curve database fills this gap. The car already knows how sharp the curve really is before the camera can see it. So it comes to the curve in a more stable way at higher speed: it starts to slow down early where that is needed, and it does not brake for a curve that only looks sharp on the map.
+
 ## What real drives show
 
 The pictures come from the drives of the owner of this fork, in a Model S and an F-150 Lightning.
