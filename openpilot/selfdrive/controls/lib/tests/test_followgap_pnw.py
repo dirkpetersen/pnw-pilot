@@ -426,12 +426,15 @@ def test_the_inputs(monkeypatch, why, change):
 
 @pytest.mark.parametrize("cut, k", [
   (True, {}), (False, dict(frames_old=1)), (False, dict(gone="alive")), (False, dict(gone="valid")), (False, dict(small=math.nan)),
-  (False, dict(small=-math.inf))])
+  (False, dict(small=-math.inf)), (False, dict(big=False)), (False, dict(gone="message"))])
 def test_a_cut_big_model_counts_as_the_small_one(monkeypatch, cut, k):
   """Neon: the big model wants 0.20, the small one -0.45, so modelV2 has -0.15. That is not under model_brakes, but the small one is"""
   def change(sm):
-    sm['customReserved6'].big, sm['customReserved6'].cutSmall = True, k.get("small", -.45)
-    if "gone" in k:
+    sm['customReserved6'].big, sm['customReserved6'].cutSmall = k.get("big", True), k.get("small", -.45)
+    if k.get("gone") == "message":   # as in a test harness that does not have it
+      del sm['customReserved6']
+      sm.alive['customReserved6'] = False
+    elif "gone" in k:
       getattr(sm, k["gone"])['customReserved6'] = False
   p, a = drive(monkeypatch, a_model=-.15, change=change, frames_old=k.get("frames_old", 0))
   old = drive(monkeypatch, a_model=-.15, off=b"1")[1]
