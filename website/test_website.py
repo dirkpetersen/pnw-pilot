@@ -34,7 +34,7 @@ class TestGenerate(unittest.TestCase):
     source = SOURCE.replace(linked, linked + "See [the times](#f180). ")
     entries, groups, settings = generate.parse(source)
     hide = generate.hidden(entries, groups)
-    self.assertEqual({str(n) for n in (2, 3, 4, 169, *range(178, 187), 326, 459)}, hide)
+    self.assertEqual({str(n) for n in (2, 3, 4, 169, *range(178, 187), 233, 326, 459)}, hide)
     pages, snippets = generate.build(entries, groups, settings)
     self.assertNotIn("driver-monitoring.md", pages)
     everything = "\n".join([*pages.values(), *snippets.values()])
