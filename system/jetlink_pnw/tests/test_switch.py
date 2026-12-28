@@ -139,6 +139,30 @@ def test_a_link_that_is_always_one_frame_late_never_drives():
   assert not r.go(200, age=1).c.big and r.c.changes == 1, "and one that drives is out"
 
 
+@pytest.mark.parametrize("age", [1, 2, 3, 4])
+def test_answers_in_a_row_that_are_late_but_young_drive_until_80(age):
+  """2026-12-27: one stall of the laptop, then each answer is late for 5 to 17 frames. 37 of 96 losses, and in nearly all the answer was usable."""
+  r = Road().to_big().go(S.PROVING_FRAMES)
+  assert r.go(S.HOLDS_MAX // age, age=age).c.big and r.c.gap == S.HOLDS_MAX // age and r.c.changes == 0
+  assert not r.go(age=age).c.big and r.c.reason == S.TOO_MANY_HELD
+
+
+def test_the_stall_of_the_truck_is_no_loss_and_a_dead_link_after_late_answers_is():
+  """04d0, 12:00:16: the answers in hand are 1, 2, 2, 1, 1, 1 frames old, then in time."""
+  r = Told().to_big().go(S.PROVING_FRAMES)
+  for age in (1, 2, 2, 1, 1, 1):
+    assert r.go(age=age).c.big and not r.c.missing
+  assert r.go(60).c.big and r.c.changes == 0 and r.told == []
+  r.go(10, age=1)   # the last one is 1 frame old already, so 3 more frames may use it
+  assert r.go(S.HOLDS - 1, age=None).c.big and not r.go(age=None).c.big and r.c.reason == S.LATE and r.c.changes == 1
+
+
+def test_a_late_answer_on_a_rail_is_still_a_loss_in_a_long_row():
+  r = Road().to_big().go(S.PROVING_FRAMES).go(8, age=1)
+  r.big = (.01, 0., False)
+  assert not r.go(age=1).c.big and r.c.reason == S.TOO_FAR
+
+
 @pytest.mark.parametrize("gap", [1, 4])
 def test_jetlinks_rule_four_frames_may_use_the_last_answer(gap):
   r = Told().to_big().go(S.PROVING_FRAMES - 1)
@@ -193,6 +217,10 @@ def test_two_in_a_row_are_held_right_after_the_change_and_three_are_a_loss(befor
   r = Road().to_big().go(before)
   for _ in range(5):
     assert r.go(2, age=None).c.big and r.go().c.big
+
+
+def test_after_the_frames_of_proof_three_in_a_row_are_held():
+  assert Road().to_big().go(S.PROVING_FRAMES - 3).go(3, age=None).c.big
 
 
 def test_a_held_answer_right_after_the_change_has_the_rails_of_now_too():
@@ -1548,7 +1576,7 @@ def test_the_camera_skips_frames(monkeypatch, skipped, big):
   last = w.frame
   w.frame, w.eof = w.frame + skipped, w.eof + skipped * .05
   w.go(ms=30., frameId=last, of=.05 * (skipped + 1))
-  assert w.t.choice.big is big and (big or w.t.choice.reason == (S.OLD_FRAME if skipped == 4 else S.LATE))
+  assert w.t.choice.big is big and (big or w.t.choice.reason == S.LATE)
   assert not big or w.t.choice.held_by_age == [skipped == n for n in range(4)]
 
 
@@ -2993,7 +3021,7 @@ def test_the_scripts_own_changes_are_no_losses_in_park(monkeypatch, gear, planne
   w.cs["carState"].gearShifter = getattr(car.CarState.GearShifter, gear)
   for _ in range(S.GIVE_UP + 1):
     w.tap.early.off = True
-    w.go(60, ms=47., early=False)
+    w.go(100, ms=47., early=False)   # each answer is 1 frame old: a loss after 80
     assert not w.t.choice.big
     w.tap.early.off = False
     w.go(60)

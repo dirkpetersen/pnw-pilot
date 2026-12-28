@@ -17,8 +17,8 @@ The dry run with practice faults (`JetlinkSwitchTest`) and the toggle `JetlinkDr
 2. When everything for `modelV2` is ready, modeld waits for the big model's answer (`customReserved7`) to **this** frame, at most until 46 ms after the camera's end of
    frame. It sleeps in steps of 0.5 ms, because driver monitoring uses the same core. It waits only when the big model drives or is ready to, and not when the wait is known to be
    useless: frame not handed over early, turn signal, link lost. When it waited, the messages get a new stamp right before they go out.
-3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. The 5th in a row is a loss, and so are more than 80 of them in 10 s (one that is 2, 3 or 4 frames old counts as 2, 3 or 4), or one that is 3 frames old in the
-   first 20 frames after a change to the big model. Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
+3. An answer that is late: the last one is used again, when its frame number is at most 4 before the present one. An older one is a loss (so with no answer at all the 5th frame), and so are more than 80 held ones in 10 s (one that is 2, 3 or 4 frames old counts as 2, 3 or 4), or one that is 3 frames old in the
+   first 20 frames after a change to the big model. How many answers in a row are late does not matter while it drives (`jlkeep2pnw`, [below](#late-in-a-row-is-no-loss-jlkeep2pnw)). Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
    in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
 4. The big model starts to drive with a good answer to the current frame, after a count of 40 good ones (2 s): finite, inside plain limits, with a history of 100 frames.
@@ -51,6 +51,36 @@ Any error, or 20 frames in one minute where the choice takes over 2 ms, ends the
 The wait ends later than 47 ms after the camera more than 5 times in a minute, or the early hand-over ends for this drive: then no answer can come in time any more. The switch ends
 for the drive too, with the fade and one line in the log. The orange mark and the Status line tell the driver, and the sign and the tone when the big model drove.
 
+### Late in a row is no loss (jlkeep2pnw)
+
+Until 2026-12-27 the 5th frame in a row without an answer in 46 ms was a loss (Jetlink's rule; `bp-jetlink` `7c27266` and zoompilot `f90e949` have it still, comma has no such rule).
+That was 37 of 96 losses. One stall of 100 ms in the laptop makes a queue: the next 5 to 17 answers are late, but each is only 1 or 2 frames old. Now only the age counts.
+
+Replay of the recordings with every answer (12-26 and 12-27, 66 min engaged; the old rule gives 68.8 % there, the log says 68.4 %):
+
+| | Old rule | New rule | New rule and `GOOD_FRAMES` 20 |
+|---|---|---|---|
+| Impala drives | 68.8 % | **75.8 %** | 77.5 % |
+| Losses, all | 49 | **40** | 48 |
+| late / over 80 held | 25 / 0 | **8 / 2** | 14 / 2 |
+| lost again within 5 s | 15 | **7** | 11 |
+| Pause of 10 minutes | 3.5 min | **0** | 0 |
+
+`GOOD_FRAMES` stays 40: with 20 there are more changes back and forth. The 80 held ones in 10 s are the next limit in 2 cases, both in bad spells of a slow laptop.
+Is an old answer good enough? Compared at the same 55970 moments over 2 m/s, m/s2:
+
+| Age, frames | To its own answer of now, side 95 / 99 % | the same, acceleration 95 / 99 % | Error to the driver who steers | who uses the pedals |
+|---|---|---|---|---|
+| 0 | 0 | 0 | 0.093 | 0.338 |
+| 1 | 0.04 / 0.07 | 0.04 / 0.09 | 0.092 | 0.341 |
+| 2 | 0.06 / 0.11 | 0.07 / 0.18 | 0.091 | 0.345 |
+| 3 | 0.08 / 0.14 | 0.10 / 0.26 | 0.092 | 0.348 |
+| 4 | 0.09 / 0.18 | 0.13 / 0.33 | 0.093 | 0.352 |
+| small model of now | | | 0.147 | 0.340 |
+
+So to the side an answer 4 frames old is still better than the small model, and in speed it is about equal. The longest row at 3 or 4 frames was 5 frames. No further limit:
+80 in 10 s ends 4 frames old after 20 frames, and the rails are those of the small model of now.
+
 ### The fade
 
 At a change the output is `new + w x (old - new)`, and w goes from 1 to 0. So it is always between the two models.
@@ -72,7 +102,7 @@ Read on 2026-12-25 after a fetch:
 | Part | From | What |
 |---|---|---|
 | wait for the answer, `drivingModelData` made from the message that drives, small model on any error | `commaai/openpilot` master `8acf04083f`, `selfdrive/modeld/modeld.py`, `run()` and the publish part | used, with the differences below |
-| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used, but 80 in 10 s, and 2 in a row are held in the frames of proof |
+| wait until 46 ms, hold the last answer, 5 in a row, 20 in 10 s, 20 frames of proof | Jetlink, `jetlink/openpilot/model_state.py` (`HOLD_FRAME` to `PROVING_FRAMES`, `_note_hold()`), our pin `c4261f1`; zoompilot and BluePilot have the same code | used, but 80 in 10 s, and 2 in a row are held in the frames of proof. Since 2026-12-27 not "5 in a row": the age of the answer counts |
 
 Where we differ from comma, and why:
 
