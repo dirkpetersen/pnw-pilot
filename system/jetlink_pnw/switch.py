@@ -112,6 +112,7 @@ class Answer(NamedTuple):
   rates: Sequence[float] = ()   # near_rate()
   confidence: float = math.nan   # of the big model in itself. Nothing here chooses by it
   raw: float = math.nan   # the acceleration before modeld's smoothing. NaN: not known
+  path_end: float = math.nan   # m, only told to plannerd (stopnear2pnw)
 
 
 def in_time(a: Answer, frame_id: int, now_ns: int) -> bool:
@@ -638,7 +639,7 @@ class ModeldSwitch:
       s = msg.init(SOURCE)
       s.frameId, s.big = frame_id, big
       if self.answer is not None:   # also while the small model drives: who misses the next message must know what may come
-        s.confidence = self.answer.confidence
+        s.confidence, s.pathEnd = self.answer.confidence, self.answer.path_end
       self.source_pub.send(msg.to_bytes())
       return True
     except Exception:
@@ -701,7 +702,7 @@ class ModeldSwitch:
       if rates and self.asked is not None and self.asked[0] == r.frameId:
         path = path_difference(rates, *self.asked[1:])
       self.answer = Answer(r.frameId, event.logMonoTime, drop, r.history, practice, r.bigCurvature, r.bigAcceleration, r.bigShouldStop,
-                           r.timestampEof, path, rates, r.bigConfidence, r.bigAccelerationRaw)
+                           r.timestampEof, path, rates, r.bigConfidence, r.bigAccelerationRaw, both.pathEnd)
       self.fresh.append(self.answer)
 
   def step(self, frame_id: int, v_ego: float, small, lane_change: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:
