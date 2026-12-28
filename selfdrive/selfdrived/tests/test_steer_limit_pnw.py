@@ -438,7 +438,7 @@ def test_selfdrived_feed_dropout_not_silenced_by_the_input_log(monkeypatch):
 
 def _stub(value, send=None):
   sent = []
-  return SimpleNamespace(pm=SimpleNamespace(send=send or (lambda name, msg: sent.append((name, msg)))), _cspnw_err=0,
+  return SimpleNamespace(pm=SimpleNamespace(send=send or (lambda name, msg: sent.append((name, msg)))), _dial_gap=False, _cspnw_err=0,
                          _pscmlim_err=0, _pscmlim=SimpleNamespace(value=value),
                          CI=SimpleNamespace(CS=SimpleNamespace(lead_object_dist=12.5, lead_obstacle=True))), sent
 

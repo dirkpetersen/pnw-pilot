@@ -460,7 +460,7 @@ CONFIGS = [
   ProcessConfig(
     proc_name="card",
     pubs=["pandaStates", "carControl", "onroadEvents", "onroadEventsPnw", "can"],  # onroadEventsPnw: capnpfork2pnw
-    # pscmtakecontrol2pnw: NOT carStatePnw -- card publishes it only on the Lightning, and test_processes requires every
+    # pscmtakecontrol2pnw: NOT carStatePnw -- card publishes it only on the Lightning and the Tesla HW3, and test_processes requires every
     # sub on every segment (Carbon 0149c694 #6)
     subs=["sendcan", "carState", "carParams", "carOutput", "liveTracks"],
     ignore=["logMonoTime", "carState.cumLagMs"],

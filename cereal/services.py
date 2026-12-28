@@ -109,7 +109,7 @@ _services: dict[str, tuple] = {
   # accompanies, so a qlog holds them wherever it holds onroadEvents / pandaStates.
   "onroadEventsPnw": (True, 1., 1),
   "pandaStatesPnw": (True, 10., 1),
-  "carStatePnw": (True, 100., 10),  # pscmtakecontrol2pnw: card, beside carState (Lightning only)
+  "carStatePnw": (True, 100., 10),  # pscmtakecontrol2pnw: card, beside carState (Lightning, and Tesla with openpilot longitudinal)
   "customReserved15": (True, 5., 5),  # jetlink2pnw: jetlink_shadowd, every 4th answer of the big model, only while the link is up
   "customReserved8": (True, 5., 1),  # jlswitch2pnw: modeld, which model drives; only on a car with Jetlink, and not when it is disabled
   "customReserved7": (False, 20.),  # jlswitch2pnw: jetlink_shadowd's answers for modeld, never logged

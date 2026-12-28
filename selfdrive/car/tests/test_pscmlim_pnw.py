@@ -181,7 +181,7 @@ class _StepCar(_StubCar):
   """card's REAL step() with the CAN/publish plumbing stubbed out, to pin the pscmlim call site."""
   step = Car.step
 
-  def __init__(self, pscmlim, auto_start=False):
+  def __init__(self, pscmlim, auto_start=False, dial_gap=False):
     super().__init__(SimpleNamespace(passive=True), None)
     self.sm = _Seen(carControl=structs.CarControl(), onroadEvents=[])
     self._cs = structs.CarState()
@@ -189,6 +189,7 @@ class _StepCar(_StubCar):
     self._epsref = None   # teslastalk2pnw: card.step now also ticks the Raven-only EPS-refusal logger
     self._pscmlim = pscmlim
     self._auto_start = auto_start
+    self._dial_gap = dial_gap
     self.calls: list = []
     self.sent: list = []
     self.CI = SimpleNamespace(CS=SimpleNamespace(lead_object_dist=float("nan"), lead_obstacle=False))   # autostart2pnw
@@ -208,10 +209,14 @@ def test_card_step_ticks_the_logger_with_this_ticks_carstate_and_skips_it_when_a
   car.step()
   assert len(lg.calls) == 1 and lg.calls[0][0] is car._cs and lg.calls[0][1] is car.sm["carControl"]
   assert car.sent == ["carStatePnw"] and car._pscmlim_err == 0   # pscmtakecontrol2pnw: published beside it
-  car = _StepCar(None)                                      # the Tesla: no logger, and step never calls into one
+  car = _StepCar(None)                                      # another car: no logger, and step never calls into one
   car._log_pscm_limit = lambda CS: (_ for _ in ()).throw(AssertionError("called with no logger"))
   car.step()
   assert car.sent == []                                     # and publishes no carStatePnw
+  car = _StepCar(None, dial_gap=True)                       # tesladial2pnw: the Tesla has only its distance dial
+  car.CI = SimpleNamespace(CS=SimpleNamespace(gap_setting=5))
+  car.step()
+  assert car.sent == ["carStatePnw"] and car._cspnw_err == 0
   car = _StepCar(None, auto_start=True)                     # autostart2pnw: the logger failed, Ford's lead object is still sent
   car.step()
   assert car.sent == ["carStatePnw"] and car._cspnw_err == 0

@@ -47,6 +47,12 @@ DESCRIPTIONS = {
     "This setting does not change the distance. It only changes how smoothly openpilot uses the gas and brake with 3 or 4 bars: " +
     "Aggressive reacts faster, Standard and Relaxed are smoother. With 1 or 2 bars openpilot always reacts fast."
   ),
+  # tesladial2pnw: the same where the distance dial of the stalk does it (PnwVehicle.dial_gap)
+  "LongitudinalPersonalityDialGap": tr_noop(
+    "On this car the distance dial on the cruise stalk (1 to 7) sets the following distance. This setting does not change the distance. " +
+    "It only changes how smoothly openpilot uses the gas and brake from position 3 on: Aggressive reacts faster, Standard and Relaxed " +
+    "are smoother. At 1 or 2 openpilot always reacts fast. When the car gives no dial position, this setting sets the distance too."
+  ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
     "without a turn signal activated while driving over 31 mph (50 km/h)."
@@ -846,10 +852,10 @@ class TogglesLayout(Widget):
       ),
     }
 
-    self._truck_gap = False   # fordgap2pnw: set in _update_toggles
+    self._personality_text = "LongitudinalPersonality"   # fordgap2pnw, tesladial2pnw: set in _update_toggles
     self._long_personality_setting = multiple_button_item(
       lambda: tr("Driving Personality"),
-      lambda: tr(DESCRIPTIONS["LongitudinalPersonalityTruckGap" if self._truck_gap else "LongitudinalPersonality"]),
+      lambda: tr(DESCRIPTIONS[self._personality_text]),
       buttons=[lambda: tr("Aggressive"), lambda: tr("Standard"), lambda: tr("Relaxed")],
       button_width=255,
       callback=self._set_longitudinal_personality,
@@ -1244,7 +1250,7 @@ class TogglesLayout(Widget):
     # op-long, or ICBM via stock-ACC buttons (capability view, not fingerprint checks — pnw_vehicle).
     # live_op_long: persistent CP lags a session behind the Alpha Long toggle (see pnw_vehicle)
     veh = PnwVehicle(ui_state.CP, live_op_long=ui_state.has_longitudinal_control)
-    self._truck_gap = veh.truck_gap
+    self._personality_text = "LongitudinalPersonality" + ("TruckGap" if veh.truck_gap else "DialGap" if veh.dial_gap else "")
     if "CESMode" in self._toggles:
       self._toggles["CESMode"].action_item.set_enabled(ces_long_ok or veh.ces_shadow)
     # speedadjust2pnw: acts via the longitudinal planner cap, so it only has EFFECT under op-long

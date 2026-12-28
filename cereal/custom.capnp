@@ -228,6 +228,7 @@ struct CarStatePnw @0xb057204d7deadf3f {
   pscmLatCtlLimSeen @1 :Bool;   # false until the first Lane_Assist_Data3_FD1 frame of this card session, and when it was not decoded in this tick
   fordLeadDist @2 :Float32 = nan;   # autostart2pnw: m, Steer_Assist_Data (0x3D7), Ford's own lead object. NaN: no object or no message. For starts only
   fordObstacle @3 :Bool;   # autostart2pnw: 0x3D7 has a pedestrian, bicycle or unknown object at most 14 m in front. false: none or no message
+  gapSetting @4 :UInt8;   # tesladial2pnw: 1 to 7, the distance dial of the Tesla's stalk. 0: no valid value, or another car (the Lightning's is in FordLatStatus)
 }
 
 # jetlink2pnw, shadow only: what the big model would have done with a frame, beside what the small model did. Every 4th answer (5 Hz),

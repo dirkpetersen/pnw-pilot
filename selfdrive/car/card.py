@@ -255,6 +255,7 @@ class Car:
     self._pscmlim = self._pscm_limit_logger()
     self._pscmlim_err = 0
     self._auto_start = PnwVehicle(self.CP).auto_start   # autostart2pnw: carStatePnw is needed without the logger too
+    self._dial_gap = PnwVehicle(self.CP).dial_gap       # tesladial2pnw: and for the Tesla's distance dial
     self._cspnw_err = 0   # pscmtakecontrol2pnw: carStatePnw send failures (its own counter, so neither log hides the other)
 
     # teslastalk2pnw: LOGGING ONLY -- one ces_events record per change of the Raven's EPS-refusal verdict (epsref_pnw.py).
@@ -586,7 +587,7 @@ class Car:
       self._accdrop_sends = []
 
     # pscmlimlog2pnw: also after sendcan. None on every car PnwVehicle names no message for (the Tesla).
-    if self._pscmlim is not None or self._auto_start:
+    if self._pscmlim is not None or self._auto_start or self._dial_gap:
       self._send_car_state_pnw(CS, self._pscmlim is not None and self._log_pscm_limit(CS))
 
     # teslastalk2pnw: after sendcan, like the loggers above. None on every car but the Raven.
@@ -614,7 +615,7 @@ class Car:
 
   def _send_car_state_pnw(self, CS, fresh: bool) -> None:
     """pscmtakecontrol2pnw: publish the PSCM's lateral-limit report for selfdrived's Take Control check, every tick on a
-    car with the logger or auto start (the Lightning). valid is False when carState is not valid. pscmLatCtlLimSeen is False
+    car with the logger or auto start (the Lightning), and on the Tesla its distance dial. valid is False when carState is not valid. pscmLatCtlLimSeen is False
     when the decode did not run this tick (fresh False) or there is no logger, so a stale or frozen value is never published
     as live (Carbon 0149c694 #4), and Ford's lead object does not depend on it; selfdrived needs both and logs it."""
     try:
@@ -622,14 +623,17 @@ class Car:
       val = self._pscmlim.value if fresh else None
       msg.carStatePnw.pscmLatCtlLimSeen = val is not None
       msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
-      msg.carStatePnw.fordLeadDist = self.CI.CS.lead_object_dist   # autostart2pnw
-      msg.carStatePnw.fordObstacle = self.CI.CS.lead_obstacle
+      if self._dial_gap:
+        msg.carStatePnw.gapSetting = self.CI.CS.gap_setting or 0
+      else:
+        msg.carStatePnw.fordLeadDist = self.CI.CS.lead_object_dist   # autostart2pnw
+        msg.carStatePnw.fordObstacle = self.CI.CS.lead_obstacle
       self.pm.send('carStatePnw', msg)
     except Exception:
       # never into card; selfdrived logs the dead service too (its Take Control check goes dark)
       self._cspnw_err += 1
       if self._cspnw_err == 1 or self._cspnw_err % 6000 == 0:
-        cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._cspnw_err} ticks) -- PSCM-limit Take Control is DARK")
+        cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._cspnw_err} ticks) -- PSCM-limit Take Control and the distance dial are DARK")
 
   def _log_pscm_limit(self, CS) -> bool:
     """pscmlimlog2pnw: one logger tick; True if it ran. An exception is logged (first, then every 6000 ticks) and never

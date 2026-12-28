@@ -768,13 +768,12 @@ def test_set_speed_assist_row_follows_a_switched_alpha_long(monkeypatch):
   assert "ui_state.update_params()" in inspect.getsource(T.TogglesLayout._update_toggles)
 
 
-@pytest.mark.parametrize("car,op_long,truck_gap", [("lightning", True, True), ("lightning", False, False), ("tesla", True, False)])
-def test_personality_text_says_that_the_trucks_gap_button_sets_the_distance(monkeypatch, car, op_long, truck_gap):
-  """fordgap2pnw: on the Lightning with Alpha Long the personality no longer sets the following distance."""
+@pytest.mark.parametrize("car,op_long,owner", [("lightning", True, "TruckGap"), ("lightning", False, ""), ("tesla", True, "DialGap")])
+def test_personality_text_says_that_the_cars_gap_setting_sets_the_distance(monkeypatch, car, op_long, owner):
+  """fordgap2pnw, tesladial2pnw: on the Lightning with Alpha Long and on the Tesla the personality no longer sets the following distance."""
   monkeypatch.setattr(ui_state, "sm", ui_sm())
   me, _ = run_update(monkeypatch, car, op_long=op_long)
-  assert me._truck_gap is truck_gap
+  assert me._personality_text == "LongitudinalPersonality" + owner
   src = inspect.getsource(T.TogglesLayout.__init__)
-  assert 'DESCRIPTIONS["LongitudinalPersonalityTruckGap" if self._truck_gap else "LongitudinalPersonality"]' in src
-  assert "self._truck_gap = False" in src and src.index("self._truck_gap = False") < src.index("LongitudinalPersonalityTruckGap")
-  assert "does not change the distance" in T.DESCRIPTIONS["LongitudinalPersonalityTruckGap"]
+  assert src.index('self._personality_text = "LongitudinalPersonality"') < src.index("DESCRIPTIONS[self._personality_text]")
+  assert not owner or "does not change the distance" in T.DESCRIPTIONS[me._personality_text]

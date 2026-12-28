@@ -1078,6 +1078,8 @@ class PnwVehicle:
     # fordgap2pnw: with openpilot longitudinal the truck's own gap setting (1 to 4) is the following distance, and the gap
     # button steps nothing in openpilot. Mirrors opendbc/car/pnw_vehicle.py truck_gap.
     self.truck_gap: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
+    # tesladial2pnw: the distance dial of the stalk (1 to 7) is the time gap. Not truck_gap, which turns on more. Mirrors opendbc/car/pnw_vehicle.py.
+    self.dial_gap: bool = fp == "TESLA_MODEL_S_HW3" and self.op_long
     # wheelnoise2pnw: longcontrol smooths the P term here (toggle DisableSmoothSpeedControl). Measured on this truck: the ripple of
     # its aEgo reaches the brakes through P.
     self.smooth_long_p: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
