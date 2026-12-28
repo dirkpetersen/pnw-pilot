@@ -44,7 +44,7 @@ Simulation with the real `CarController`, camera noise as recorded, 4.5 to 0 m/s
 **The distance is only as good as the camera offset.** `dRel` counts from a point 1.52 m in front of the camera, and the code takes the front bumper 0.9 m (`camera_offset`) before that point: 2.42 m from the camera to
 the bumper. At gap 1 the car is then 3.94 m from the camera at rest = 1.52 m (5 ft) between the bumpers. If the real camera to bumper distance is 2.4 m: 1.54 m (5.1 ft); if it is 1.9 m: 2.04 m (6.7 ft). Not measured.
 
-**When.** From 4.5 down to 0.3 m/s, for 0.5 s: a camera lead at most 20 m ahead that stands, or rolls at most 0.3 m/s faster than the truck, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
+**When.** From 4.5 down to 0.3 m/s, for 0.5 s: a camera lead at most 20 m ahead that stands, or rolls while the truck is more than 0.5 m/s faster, probability 0.9, at most 0.7 m beside the model's path; no nearer car (Ford's object, second lead); the
 model's path ends 1 to 8 m before the car (10 m while it runs; with the big model driving, both paths; a wrong path end for up to 0.25 s ends nothing); openpilot fully on, no pedal, no blinker, wheel under 45 deg. It ends at once when one of these is not true. **The
 model gets the brake back for the whole stop** when it wants more than -2.0 m/s2 or its wish falls by 0.6 in 1 s, and with a pedestrian or unknown object from Ford, or a collision warning.
 
