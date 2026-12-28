@@ -1,0 +1,6 @@
+/site/
+/.cache/
+/snippets/generated/
+/docs/list/*
+!/docs/list/index.md
+!/docs/list/timeline.md
