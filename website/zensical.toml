@@ -1,0 +1,116 @@
+# The public website of pnw-pilot. How to build it: README.md in this folder.
+[project]
+site_name = "PNW Pilot"
+site_url = "https://dirkpetersen.github.io/pnw-pilot/"
+site_description = "openpilot for the Pacific Northwest: a personal build for a Tesla Model S (Raven) and a Ford F-150 Lightning."
+docs_dir = "docs"
+site_dir = "site"
+copyright = "PNW Pilot is a personal project. It is driver assistance: the driver watches the road and is responsible at all times. No warranty."
+extra_css = [
+  "https://fonts.googleapis.com/css2?family=Overpass:wght@600;800;900&display=swap",
+  "css/pnw.css",
+]
+extra_javascript = ["js/filter.js"]
+nav = [
+  { "Home" = "index.md" },
+  { "Features" = [
+    { "Overview" = "features/index.md" },
+    { "On the road" = [
+      { "Curve database" = "features/curves.md" },
+      { "Police ahead" = "features/police.md" },
+      { "Chargers and rest areas" = "features/chargers.md" },
+      { "Speed limits" = "features/speed-limits.md" },
+      { "Experimental when needed" = "features/ces.md" },
+      { "Following, stopping, starting" = "features/following.md" },
+      { "Steering" = "features/steering.md" },
+      { "Steering-only mode" = "features/steering-only.md" },
+      { "Driver monitoring" = "features/driver-monitoring.md" },
+    ] },
+    { "Around the car" = [
+      { "Big model on a laptop" = "features/jetlink.md" },
+      { "Network and uploads" = "features/network.md" },
+    ] },
+  ] },
+  { "All features" = [
+    { "Find a feature" = "list/index.md" },
+    { "By date" = "list/timeline.md" },
+    { "Driving model and Jetlink" = "list/driving-model-and-jetlink.md" },
+    { "Speed control, following and stopping" = "list/speed-control-following-and-stopping.md" },
+    { "Curves" = "list/curves.md" },
+    { "Speed limits" = "list/speed-limits.md" },
+    { "Steering and lane changes" = "list/steering-and-lane-changes.md" },
+    { "Steering-only mode (MADS)" = "list/steering-only-mode-mads.md" },
+    { "Driver monitoring" = "list/driver-monitoring.md" },
+    { "Police alerts" = "list/police-alerts.md" },
+    { "Chargers and rest areas" = "list/chargers-and-rest-areas.md" },
+    { "Maps and location" = "list/maps-and-location.md" },
+    { "Ford F-150 Lightning" = "list/ford-f-150-lightning.md" },
+    { "Tesla Model S (Raven)" = "list/tesla-model-s-raven.md" },
+    { "Car detection and panda safety" = "list/car-detection-and-panda-safety.md" },
+    { "Screen and alerts" = "list/screen-and-alerts.md" },
+    { "Sound" = "list/sound.md" },
+    { "Wi-Fi, LTE and remote access" = "list/wi-fi-lte-and-remote-access.md" },
+    { "Uploads and recording" = "list/uploads-and-recording.md" },
+    { "Updates, start and system" = "list/updates-start-and-system.md" },
+    { "Logs and measurement" = "list/logs-and-measurement.md" },
+    { "Tests and developer tools" = "list/tests-and-developer-tools.md" },
+    { "Documentation" = "list/documentation.md" },
+  ] },
+  { "Cars" = "cars.md" },
+  { "Settings" = "settings.md" },
+  { "Install" = "install.md" },
+  { "Safety" = "safety.md" },
+  { "Credits" = "credits.md" },
+]
+
+[project.theme]
+language = "en"
+favicon = "img/favicon.webp"
+features = [
+  "navigation.tabs",
+  "navigation.top",
+  "navigation.footer",
+  "toc.follow",
+  "search.highlight",
+]
+
+[project.theme.icon]
+logo = "lucide/mountain"
+
+[project.theme.font]
+text = "Source Sans 3"
+code = "Overpass Mono"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/moon"
+toggle.name = "Change to the dark page"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+toggle.icon = "lucide/sun"
+toggle.name = "Change to the light page"
+
+# not repo_url: with it, the browser of each visitor asks api.github.com
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/dirkpetersen/pnw-pilot"
+name = "The code on GitHub"
+
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.tables]
+[project.markdown_extensions.toc]
+permalink = true
+[project.markdown_extensions.pymdownx.details]
+[project.markdown_extensions.pymdownx.superfences]
+[project.markdown_extensions.pymdownx.snippets]
+base_path = ["snippets"]
+check_paths = true
