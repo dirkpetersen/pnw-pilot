@@ -276,9 +276,10 @@ class Choice:
     self.asked, self.pending = (frame_id, eof_ns, v_ego, small), pending
     if fresh:
       self.seen = fresh[-1]
-    # Jetlink's rule, but right after a change PROVING_HOLDS are allowed: by then the fade has not ended and the rails are the same
-    age = 0 if a is None else max(0, frame_id - a.frame_id)   # not `gap`: four late answers in a row can each be one frame old
-    late = self.gap > (HOLDS if self.big else 0) or self.big and self.drives < PROVING_FRAMES and age > PROVING_HOLDS or \
+    # Right after a change PROVING_HOLDS are allowed (Jetlink: none): by then the fade has not ended and the rails are the same
+    age = 0 if a is None else max(0, frame_id - a.frame_id)
+    # While it drives not by `gap`, as Jetlink does: one stall makes many answers in a row late, each 1 or 2 frames old. HOLDS_MAX ends that
+    late = (age > (HOLDS if self.drives >= PROVING_FRAMES else PROVING_HOLDS) if self.big else self.gap > 0) or \
            a is not None and not in_time(a, frame_id, now_ns)
     why, big, self.held, self.path = refuse(a, frame_id, late, v_ego), small, "", math.nan
     if why in ("", LATE):
