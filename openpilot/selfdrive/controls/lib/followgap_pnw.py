@@ -6,6 +6,8 @@ motor does alone. When a car ahead needs more than that, or the model really bra
 """
 import json
 import math
+import os
+import stat
 import time
 
 from openpilot.common.realtime import DT_MDL
@@ -15,6 +17,7 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAP_V, TRUCK_GAPS
 
 TOGGLE = "DisableSteadyFollowing"
 TUNING_PATH = "/data/pnw/followgap.json"   # read at 1 Hz, no restart
+MAX_BYTES = 10000
 # name: (built-in value, lowest, highest)
 TUNING = {
   "kv": (0.25, 0.1, 0.8),          # 1/s: acceleration for each m/s of speed difference
@@ -138,8 +141,13 @@ class FollowGap:
   def _read_tuning(self) -> None:
     tune, gaps, bad = {k: v[0] for k, v in TUNING.items()}, TRUCK_GAPS, []
     try:
+      st = os.stat(TUNING_PATH)
+      if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
+        raise ValueError(f"not a regular file, or more than {MAX_BYTES} bytes")
       with open(TUNING_PATH) as f:
         raw = json.load(f)
+      if not isinstance(raw, dict):
+        raise ValueError("not an object")
       mine = TRUCK_GAPS | {n: raw.pop(f"gap{n}") for n in TRUCK_GAPS if f"gap{n}" in raw}
       if wrong := bad_gaps(mine):
         bad.append(f"all four gaps: {wrong}")
@@ -155,8 +163,12 @@ class FollowGap:
         tune = {k: v[0] for k, v in TUNING.items()}
     except FileNotFoundError:
       pass   # no file = the built-in values
-    except Exception as e:
-      bad.append(f"{type(e).__name__}: {e}")
+    except Exception as e:   # a slip of the pen, or a file that is being written, must not change the gap
+      text = f"{type(e).__name__}: {e}"
+      if text != self._bad:
+        cloudlog.error(f"followgap2pnw: {TUNING_PATH} not used, the values of before count: {text}"[:400])
+      self._bad = text
+      return
     text = ", ".join(bad)
     if text and text != self._bad:
       cloudlog.error(f"followgap2pnw: {TUNING_PATH}: the built-in value is used for: {text}"[:400])

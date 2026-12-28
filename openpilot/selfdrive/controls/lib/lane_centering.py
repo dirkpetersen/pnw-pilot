@@ -333,7 +333,7 @@ class LaneCenteringController:
 
     # Write-path convenience only: make sure /data/pnw/ exists so a driver (or a future settings
     # UI) that wants to drop a tuning file there doesn't have to create the directory by hand first.
-    # Guarded and best-effort — the READ path (_refresh_tuning, via os.path.getmtime's OSError catch)
+    # Guarded and best-effort — the READ path (_refresh_tuning, which never raises)
     # does NOT depend on this succeeding; if /data/pnw can't be created (read-only rootfs, race with
     # another process, whatever) we simply keep running on DEFAULT_TUNING like any other
     # missing-file case.
@@ -433,18 +433,9 @@ class LaneCenteringController:
 
     try:
       mtime = os.path.getmtime(self._path)
-    except OSError:
-      # File doesn't exist (yet, or ever) or /data/pnw isn't there — that's a completely normal
-      # state (nobody has tuned this feature), not an error worth logging every second.
-      if self._tuning_mtime is not None:
-        cloudlog.warning(f"lane_centering: {self._path} is gone, back to the built-in values")
-        self._tuning, self._tuning_mtime = dict(self._defaults), None
-      return
-
-    if mtime == self._tuning_mtime:
-      return  # unchanged since our last successful parse; nothing to do
-
-    try:
+      if mtime == self._tuning_mtime:
+        self._last_load_error = None
+        return  # unchanged since our last successful parse; nothing to do
       with open(self._path) as f:
         raw = json.load(f)
       if not isinstance(raw, dict):
@@ -452,8 +443,15 @@ class LaneCenteringController:
       self._tuning = _sanitize_tuning(raw, self._defaults)
       self._tuning_mtime = mtime
       self._last_load_error = None
+    except FileNotFoundError:
+      # File doesn't exist (yet, or ever) or /data/pnw isn't there — that's a completely normal
+      # state (nobody has tuned this feature), not an error worth logging every second.
+      if self._tuning_mtime is not None:
+        cloudlog.warning(f"lane_centering: {self._path} is gone, back to the built-in values")
+        self._tuning, self._tuning_mtime = dict(self._defaults), None
+      self._last_load_error = None  # a new file with the same fault is logged again
     except Exception as e:
-      # Malformed JSON, wrong shape, permission error, anything — keep the last-good tuning (or
+      # Malformed JSON, wrong shape, permission or I/O error, anything — keep the last-good tuning (or
       # DEFAULT_TUNING if we've never had a good one) and move on. Log only when the error is new,
       # so a broken file doesn't spam the log for an entire drive.
       msg = f"{type(e).__name__}: {e}"

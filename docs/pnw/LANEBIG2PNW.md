@@ -39,7 +39,7 @@ The small model also cuts curves: 0.34 m right of the centre in right curves, 0.
   parked cars and cyclists; the small trim that was there before is gone too. The hard limits (`_CLAMPS`) are unchanged.
 - **A tuning file still wins**, key by key. The Lightning reads `/data/pnw/lanecenter_tuning.lightning.json`, every other car `/data/pnw/lanecenter_tuning.json`, chosen by the detected car
   (`PnwVehicle.lane_centering_file`). So nobody has to change a file when the comma moves. A deleted file now goes back to the built-in values within a second. Before, the old values stayed until the
-  next start.
+  next start. Only a missing file counts as deleted: with any other error the last good values stay, and the log has it.
 - **Not in use, see above: when the big model steers** (`customReserved6.big`), the error is the truck's place in the lane plus its course against the lane, one look-ahead further. The small model's
   path does not count. When the small model steers, the error is the same as before.
 

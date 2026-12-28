@@ -536,6 +536,8 @@ class TogglesLayout(Widget):
     self._auto_start_text_v = ""
     self._keep_safe_read_at = -1e9  # stopnear2pnw: the same
     self._keep_safe_text_v = ""
+    self._steady_read_at = -1e9  # followgap2pnw: the same
+    self._steady_text_v = ""
     self._jetlink_read_at = -1e9  # jetlink2pnw: throttle for the status line
     self._jetlink_text_v = ""
     self._grey_reason: dict[str, str | None] = {}   # toggles2pnw: param -> why it is greyed on this car (None = operable)
@@ -1011,6 +1013,9 @@ class TogglesLayout(Widget):
       if param == "KeepSafeStopDistance":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._keep_safe_suffix() + self._grey_suffix("KeepSafeStopDistance"))
 
+      if param == "DisableSteadyFollowing":
+        toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + self._steady_suffix() + self._grey_suffix("DisableSteadyFollowing"))
+
       # lkafwd2pnw: live state, as the panda has it for the running drive (Carbon round 2: applied only at car init)
       if param == "AllowFordLkaFallback":
         toggle.set_description(lambda og_desc=toggle.description: tr(og_desc) + "\n\nStatus: " + self._lka_fallback_text()
@@ -1166,6 +1171,23 @@ class TogglesLayout(Widget):
           cloudlog.exception("toggles: no status for KeepSafeStopDistance")
         self._keep_safe_text_v = text
     return "\n\nStatus: " + self._keep_safe_text_v
+
+  def _steady_suffix(self) -> str:
+    """Status under Disable Steady Following, re-read at most every 2 s. A greyed row has no status."""
+    if self._grey_reason.get("DisableSteadyFollowing"):
+      return ""
+    now = time.monotonic()
+    if now - self._steady_read_at > 2.0:
+      self._steady_read_at = now
+      try:
+        self._steady_text_v = "on, no steady following" if strict_param_bool(self._params, "DisableSteadyFollowing", "no steady following") else \
+                              "off, steady following"
+      except Exception as e:  # the status line must not take the UI down
+        text = f"error {e}"
+        if text != self._steady_text_v:
+          cloudlog.exception("toggles: no status for DisableSteadyFollowing")
+        self._steady_text_v = text
+    return "\n\nStatus: " + self._steady_text_v
 
   def _jetlink_text(self) -> str:
     """Status under the Jetlink toggle, re-read at most every 2 s."""
@@ -1373,6 +1395,7 @@ class TogglesLayout(Widget):
     self._brake_lamp_read_at = -1e9  # brakelamp2pnw: the same
     self._auto_start_read_at = -1e9  # autostart2pnw: the same
     self._keep_safe_read_at = -1e9  # stopnear2pnw: the same
+    self._steady_read_at = -1e9  # followgap2pnw: the same
     self._jetlink_read_at = -1e9  # jltoggle2pnw: the same
     # angleenable / toggles-invert2pnw: NoFordAngleSteering is the driver-facing opt-out toggle, but
     # the actual behavioral gate lives in the opendbc submodule (opendbc_repo/opendbc/car/pnw_vehicle.py,

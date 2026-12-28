@@ -413,6 +413,38 @@ def test_the_file_wins_and_a_deleted_file_goes_back_live(tmp_path, monkeypatch):
   assert ctl._tuning == DEFAULT_TUNING | LIGHTNING and len(logs) == 1
 
 
+def test_only_a_missing_file_is_a_deleted_file(tmp_path, monkeypatch):
+  now, errors = [100.0], []
+  monkeypatch.setattr(lc.time, "monotonic", lambda: now[0])
+  monkeypatch.setattr(lc.cloudlog, "error", lambda text, *a, **k: errors.append(text))
+  path, real = tmp_path / "lanecenter_tuning.json", lc.os.path.getmtime
+  ctl = _ctl(tmp_path, monkeypatch, {"max_gain": 0.2})
+
+  def refresh(times=2):
+    for _ in range(times):
+      now[0] += 1.1
+      ctl._refresh_tuning()
+    return ctl._tuning["max_gain"]
+
+  def broken(_):
+    raise PermissionError(13, "no")
+
+  assert refresh() == 0.2 and errors == []
+  for n in (1, 2):   # the second fault is logged too: the file was good in between
+    monkeypatch.setattr(lc.os.path, "getmtime", broken)
+    assert refresh() == 0.2 and len(errors) == n
+    monkeypatch.setattr(lc.os.path, "getmtime", real)
+    assert refresh() == 0.2
+  errors.clear()
+  for n in (1, 2):   # the same fault in a new file
+    path.write_text("")
+    lc.os.utime(path, (n, n))
+    refresh()
+    assert len(errors) == n
+    path.unlink()
+    assert refresh() == DEFAULT_TUNING["max_gain"]
+
+
 @pytest.mark.parametrize("fingerprint, brand, mine", [("FORD_F_150_LIGHTNING_MK1", "ford", "lanecenter_tuning.lightning.json"),
                                                       ("TESLA_MODEL_S_HW3", "tesla", "lanecenter_tuning.json")])
 def test_each_car_reads_only_its_own_file(tmp_path, monkeypatch, fingerprint, brand, mine):

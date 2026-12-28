@@ -1,6 +1,7 @@
 """followgap2pnw: steady following behind a moving car. The numbers are written out here on purpose, not taken from the module."""
 import json
 import math
+import os
 from types import SimpleNamespace as NS
 
 import pytest
@@ -333,8 +334,6 @@ def test_values_from_the_file(logs):
   assert read(json.dumps({"a_min": -.45, "kv": 1})) == built_in | {"a_min": -.45} and logs.out == []   # logged once
   assert read('{"kd": NaN, "tau": true, "near_m": "5", "x": 1, "a_max": 0.5}') == built_in | {"a_max": .5}
   assert all(k in logs.out[0] for k in ("kd", "tau", "near_m", "x"))
-  for bad in ("{", "[1]", "3"):
-    assert read(bad) == built_in and "built-in" in logs.out[0]
   assert read('{"kd": 0.01}') == built_in and "creep" in logs.out[0], "the truck would creep up to a car"
   assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
   assert read('{"near_m": 2}') == built_in and "creep" in logs.out[0]
@@ -349,6 +348,38 @@ def test_values_from_the_file(logs):
     assert read(json.dumps({"gap1": bad, "a_max": .6})) == built_in | {"a_max": .6} and f.gaps == TRUCK_GAPS and why in logs.out[0], bad
   assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
   assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
+
+
+def test_a_file_that_cannot_be_read_keeps_the_last_good_values(logs, monkeypatch):
+  logs.toggle.write_bytes(b"0")
+  f, gap1 = FollowGap(DT), [2.2] * 5
+  tune, gaps = f.tune | {"lead_s": 2.}, TRUCK_GAPS | dict.fromkeys(TRUCK_GAPS, gap1)
+  good = json.dumps({"lead_s": 2.0} | {f"gap{n}": gap1 for n in TRUCK_GAPS})
+
+  def read():
+    logs.t[0] += 1.
+    f.read(P(logs.toggle))
+
+  def fifo():
+    logs.tuning.unlink()
+    os.mkfifo(logs.tuning)   # open() would wait for ever
+
+  for bad in ("", good[:-5], "[1]", "3", "[" * 9000, good + " " * fg.MAX_BYTES, fifo):
+    logs.tuning.write_text(good)
+    read()
+    assert (f.tune, f.gaps) == (tune, gaps)
+    logs.out.clear()
+    bad() if callable(bad) else logs.tuning.write_text(bad)
+    read()
+    read()
+    assert (f.tune, f.gaps) == (tune, gaps) and len(logs.out) == 1 and "values of before" in logs.out[0], bad
+    logs.tuning.unlink()
+  logs.tuning.write_text(good)
+  read()
+  with monkeypatch.context() as m:
+    m.setattr(fg, "TUNING_PATH", f"{logs.tuning}/x")   # NotADirectoryError
+    read()
+  assert (f.tune, f.gaps) == (tune, gaps), "an error is not a deleted file"
 
 
 # ---------------------------------------------------------------- in the planner
@@ -415,7 +446,8 @@ def test_the_old_plan_number_for_number(monkeypatch, why, k):
 
 
 @pytest.mark.parametrize("why, change", [
-  ("off", lambda sm: sm.valid.update(modelV2=False)), ("off", lambda sm: sm.valid.update(selfdriveStatePnw=False)), ("off", lambda sm: sm.alive.update(radarState=False)),
+  ("off", lambda sm: sm.valid.update(modelV2=False)), ("off", lambda sm: sm.valid.update(selfdriveStatePnw=False)),
+  ("off", lambda sm: sm.alive.update(radarState=False)),
   ("off", lambda sm: setattr(sm['carState'], 'gasPressed', True)), ("danger", lambda sm: setattr(sm['carState'], 'stockFcw', True)),
   ("danger", lambda sm: setattr(sm['modelV2'].meta, 'hardBrakePredicted', True)), ("danger", lambda sm: setattr(sm['modelV2'].action, 'shouldStop', True)),
   ("notSure", lambda sm: setattr(sm['modelV2'].position, 'y', [2.] * 33)), ("notFinite", lambda sm: setattr(sm['modelV2'].position, 'x', []))])

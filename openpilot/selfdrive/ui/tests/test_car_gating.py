@@ -227,7 +227,7 @@ def test_jetlink_has_one_row_with_its_status(monkeypatch):
   monkeypatch.setattr(type(gui_app), "texture", lambda self, *args, **kw: rl.Texture())
   layout = T.TogglesLayout()
   assert [p for p in layout._toggle_defs if "Jetlink" in p] == ["DisableJetlink"] and layout._toggle_defs["DisableJetlink"][0]() == "Disable Jetlink"
-  assert "\n\nStatus: " in layout._toggles["KeepSafeStopDistance"].description
+  assert all("\n\nStatus: " in layout._toggles[p].description for p in ("KeepSafeStopDistance", "DisableSteadyFollowing"))
   text = layout._toggles["DisableJetlink"].description
   assert text.count("will restart openpilot") == 1 and "Status: " in text
   assert text.startswith(T.DESCRIPTIONS["DisableJetlink"]), "the key that is translated"
@@ -496,6 +496,29 @@ def test_keep_safe_stop_distance_status(monkeypatch, tmp_path, data):
     assert T.TogglesLayout._keep_safe_suffix(me) == f"\n\nStatus: {text}", "the tap shows at once"
   me._grey_reason["KeepSafeStopDistance"] = "another car"
   assert T.TogglesLayout._keep_safe_suffix(me) == ""
+
+
+@pytest.mark.parametrize("data", [None, b"", b"x", b"0\n"])
+def test_steady_following_status(monkeypatch, tmp_path, data):
+  """The planner has no steady following with a damaged file, and get_bool() shows the row as OFF = steady following"""
+  from openpilot.common.params import Params as real_params
+  monkeypatch.setenv("PARAMS_ROOT", str(tmp_path))
+  logs = []
+  monkeypatch.setattr(T.cloudlog, "exception", logs.append)
+  me = SimpleNamespace(_grey_reason={}, _steady_read_at=-1e9, _steady_text_v="", _params=real_params(), _ford_bit_text={},
+                       _toggle_defs={"DisableSteadyFollowing": (None, None, None, False)})
+  if data is not None:
+    with open(me._params.get_param_path("DisableSteadyFollowing"), "wb") as f:
+      f.write(data)
+  for _ in range(2):
+    me._steady_read_at = -1e9
+    assert "error toggle file missing or damaged, no steady following" in T.TogglesLayout._steady_suffix(me)
+  assert len(logs) == 1, "once"
+  for state, text in ((True, "on, no steady following"), (False, "off, steady following")):
+    T.TogglesLayout._toggle_callback(me, state, "DisableSteadyFollowing")
+    assert T.TogglesLayout._steady_suffix(me) == f"\n\nStatus: {text}", "the tap shows at once"
+  me._grey_reason["DisableSteadyFollowing"] = "another car"
+  assert T.TogglesLayout._steady_suffix(me) == ""
 
 
 def test_auto_start_status(monkeypatch, tmp_path):

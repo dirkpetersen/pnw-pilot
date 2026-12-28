@@ -11,7 +11,7 @@ distance. That is the most annoying part right now."
 **What it does.** Lightning with openpilot longitudinal (`PnwVehicle.truck_gap`), **Experimental only**, above 40 mph (off again under 36), behind a
 car that is surely in our path. The truck holds the distance of its gap setting with small changes: it eases off early, not lower than
 -0.35 m/s2, and speeds up with at most 0.5 m/s2. On a flat road the brake bit (and with it the brake lamp request) comes at about -0.43 m/s2, so the motor alone does this.
-On by default. Opt-out toggle **Disable Steady Following** (`DisableSteadyFollowing`, default 0). Not readable = off, with a line in the log.
+On by default. Opt-out toggle **Disable Steady Following** (`DisableSteadyFollowing`, default 0). Not readable = off, with a line in the log and in the status under the toggle.
 
 **When the truck brakes as before.** The rule is simple: the slowing that a car makes necessary is more than what easing off gives. Then the plan of before (model and
 MPC) is used at once, in the same step (0.05 s).
@@ -72,6 +72,7 @@ In none of the 98 events the rule takes over in the middle of a braking (7 of 98
 ## Values on the device
 
 `/data/pnw/followgap.json`, read once a second, no restart. Missing file = built-in values. A name that is not known, or a value out of its limits, is logged and the built-in value is used.
+A file that cannot be read (a typo, a file that is only half written, no regular file, more than 10000 bytes) is logged and the values of before count.
 
 | Name | Built-in | Limits | Meaning |
 |---|---|---|---|
