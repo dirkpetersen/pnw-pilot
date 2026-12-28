@@ -225,6 +225,10 @@ class PnwDriverMonitoring(DriverMonitoring):
     if self.sleep_disabled:
       self.always_on_sleep_filter.reset()
     always_on_valid = self.always_on and not wrong_gear
+    if self.demo:  # dmpreview2pnw: the camera preview counts nothing and locks nothing, but a lockout still shows
+      self.alert_level = AlertLevel.none
+      self._update_sleep(driver_engaged, op_engaged, lowspeed, always_on_valid)
+      return
     if self.active_policy == MonitoringPolicy.vision:
       self._update_vision_events(driver_engaged, op_engaged, lowspeed, always_on_valid)
     else:

@@ -38,6 +38,7 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
   confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
   pathEnd @3 :Float32 = nan;        # stopnear2pnw: m, the end of the big model's path (T_IDXS[-1]) in that answer. NaN: no answer
+  cutSmall @4 :Float32 = nan;       # jlmerge2pnw: m/s2, the small model's acceleration when the big model wants more than the rail over it. NaN: not cut
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model

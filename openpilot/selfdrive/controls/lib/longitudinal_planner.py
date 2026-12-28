@@ -24,7 +24,8 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, NearCar, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear, Tuning  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -66,6 +67,7 @@ LEADLOSS_ERR_LOG_S = 60.0
 # stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
 STOPGO_ERR_LOG_S = 60.0
 FORD_DEAD_S = 5.0   # autostart2pnw: s of a dead or invalid carStatePnw before the log line
+START_RAMP = 2.0   # m/s3, stopnear2pnw
 STOPNEAR_MAX_STEER = 45.   # deg, stopnear2pnw: a curve of about 80 m, 0.6 m to the side in 10 m. The model's path often ends before the car
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
 TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
@@ -131,12 +133,14 @@ class LongitudinalPlanner:
     self._autostart_err_t = -1e9
     self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
     self._ford_dead_s = 0.0
-    self.stopnear = StopNear(self.dt) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
+    self.stopnear_tuning = Tuning()   # /data/pnw/stopnear.json
+    self.stopnear = StopNear(self.dt, self.stopnear_tuning) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
     self._stopnear_logged = False
-    self.near_car = None if self.stopnear is None else NearCar(self.dt)   # not behind the toggle: it only stops the truck
+    self.near_car = None if self.stopnear is None else NearCar(self.dt)
     self._near_car_err_t = -math.inf
     self.stop_closer: bool | None = None   # not the opt-OUT toggle KeepSafeStopDistance, read at 1 Hz. None = not readable = off
     self._stop_closer_read_t = self._stop_closer_err_t = -1e9
+    self.follow = FollowGap(self.dt) if self.veh.truck_gap else None   # followgap2pnw: None on every other car
     self.ssa = SetSpeedShadow(self.dt)   # Set Speed Assist: logs on every car, lifts only where openpilot controls the speed
     self.ssa_on: bool | None = None   # ssaactive2pnw: opt-OUT toggle DisableSetSpeedAssist, re-read at 1 Hz (no restart). None = not readable = no lift
     self._ssa_read_t = -1e9
@@ -179,7 +183,7 @@ class LongitudinalPlanner:
         cloudlog.warning("port0113: selfdriveStatePnw usable again")
       else:
         cloudlog.error("port0113: selfdriveStatePnw dead or invalid, Chill or Experimental not known: the plan keeps the model's limits, " +
-                       "no Set Speed Assist, no auto start, no near stop")
+                       "no Set Speed Assist, no auto start, no near stop, no steady following")
     return bool(sm['selfdriveStatePnw'].experimentalMode) if known else True, known
 
   def _leadloss_shadow_step(self, sm, v_ego):
@@ -273,8 +277,10 @@ class LongitudinalPlanner:
       stale = not math.isfinite(v_ego) or not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
       event = None
       if not stale:
-        end_x = float(np.min(self._path_ends(sm)))   # one that is not known (NaN) = no open path
-        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
+        ends = self._path_ends(sm)
+        end_x = float(np.min(ends))   # one that is not known (NaN) = no open path
+        event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead,
+                                     source=None if math.isnan(end_x) else len(ends))
       ford, obstacle = math.nan, False
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
       if ford_msg:
@@ -312,21 +318,30 @@ class LongitudinalPlanner:
           cloudlog.exception("stopnear2pnw: KeepSafeStopDistance unreadable, no near stop until it can be read")
     return bool(self.stop_closer)
 
-  def _near_car_step(self, sm, v_ego, active) -> bool:
-    """stopnear2pnw: True = a car that stood close ahead is lost, and nothing shows that it left: the plan may not go above a stop."""
+  def _near_car_step(self, sm, v_ego, active, near) -> bool:
+    """stopnear2pnw: True = the car of the near stop is lost, and nothing shows that it left: the plan may not go above a stop. After _stopnear_step."""
     if self.near_car is None:
+      return False
+    fast = STOPNEAR_MAX_V < v_ego < math.inf
+    if not active or sm['carState'].gasPressed or fast:   # not in the try below: this always ends it
+      self.near_car.end("off" if not active else "speed" if fast else "gas")
       return False
     try:
       radar_ok, ford_ok = (sm.alive[s] and sm.valid[s] for s in ('radarState', 'carStatePnw'))
-      lead, path = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message(), sm['modelV2'].position
-      path_y = float(np.interp(lead.dRel + CAMERA_TO_FRONT, path.x, path.y)) if len(path.x) else 0.
-      return self.near_car.step(active, v_ego, bool(sm['carState'].gasPressed), lead, path_y, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan)
+      lead = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message()
+      return self.near_car.step(near, v_ego, lead, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan, self._path_y(sm, lead),
+                                bool(sm.updated['radarState']))
     except Exception:
-      self.near_car = NearCar(self.dt)
       if time.monotonic() - self._near_car_err_t >= 60.:
         self._near_car_err_t = time.monotonic()
-        cloudlog.exception("stopnear2pnw: near car step FAILED, a lost car is not held this tick")
-      return False
+        cloudlog.exception("stopnear2pnw: near car step FAILED, the car of a near stop counts as lost")
+      return self.near_car.error()
+
+  @staticmethod
+  def _path_y(sm, lead) -> float:
+    """m, the model's path beside the lead."""
+    path = sm['modelV2'].position
+    return float(np.interp(lead.dRel + CAMERA_TO_FRONT, path.x, path.y)) if len(path.x) else math.nan
 
   def _stopnear_step(self, sm, v_ego, active) -> bool:
     """stopnear2pnw: True = only the MPC plans, self.stopnear.nearer m nearer. An exception is logged and means False for the rest of the drive."""
@@ -337,31 +352,47 @@ class LongitudinalPlanner:
       if self.stopnear.why != why:
         if self.stopnear.on:
           cloudlog.event("stop_near", on=False, why=why, v_ego=round(v_ego, 2))
-        self.stopnear = StopNear(self.dt)   # nothing is kept
+        self.stopnear = StopNear(self.dt, self.stopnear_tuning)   # nothing is kept
         self.stopnear.why = why
       return False
     try:
       CS, radar, model = sm['carState'], sm['radarState'], sm['modelV2']
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car
-      turn = CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or model.meta.laneChangeState != log.LaneChangeState.off
-      # not while auto start runs: its floor would override the stop of this
-      active = active and (self.autostart is None or self.autostart.path is None)
-      enabled = sm['selfdriveState'].state == log.SelfdriveState.OpenpilotState.enabled
-      ok = active and enabled and not (CS.gasPressed or CS.brakePressed or turn) and all(
+      # not while auto start runs: its floor would override the stop of this. Not behind the next car while its own car is lost
+      active = active and (self.autostart is None or self.autostart.path is None) and not self.near_car.hold
+      turns = (CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or
+               model.meta.laneChangeState != log.LaneChangeState.off)
+      driver = CS.gasPressed or CS.brakePressed or turns
+      ok = active and sm['selfdriveState'].state == log.SelfdriveState.OpenpilotState.enabled and not driver and all(
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       if ok and not ford_msg and not self._stopnear_logged:
         self._stopnear_logged = True
         cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
       ford, obstacle = (sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle) if ford_msg else (None, False)
-      x = model.position.x
-      path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, x, model.position.y)) if len(x) else math.nan
       danger = bool(obstacle or CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
-      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger, path_y,
-                                self._path_ends(sm), model.action.desiredAcceleration)
+      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger,
+                                self._path_y(sm, radar.leadOne), self._path_ends(sm), model.action.desiredAcceleration)
     except Exception:
       cloudlog.exception("stopnear2pnw: step FAILED, no near stop until the next drive")
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
       return False
+
+  def _follow_step(self, sm, v_ego, v_cruise, capped, active, a_model, a_old) -> float | None:
+    """followgap2pnw: the plan in place of min(model, MPC), None = that plan. An exception is logged and means None for the rest of the drive."""
+    if self.follow is None or self.follow.why == "error":
+      return None
+    try:
+      CS, radar, model, ss = sm['carState'], sm['radarState'], sm['modelV2'], sm['selfdriveState']
+      active = active and ss.state == log.SelfdriveState.OpenpilotState.enabled and not (CS.gasPressed or CS.brakePressed) and all(
+        sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
+      danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
+      path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
+      return self.follow.step(bool(self.follow.enabled), active, danger, float(v_ego), float(v_cruise), capped,
+                              (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
+    except Exception:
+      cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
+      self.follow.fail()
+      return None
 
   def _stopgo_publish(self, sm, mpc_a, mpc_stop, e2e_stop):
     """Per-tick forensics for ces_events (ces_pnw cherry-picks these keys from the StopGoStatus mem-param -- add a key here, add it to
@@ -381,7 +412,8 @@ class LongitudinalPlanner:
         "auto": None if self.autostart is None else self.autostart.status() | {"on": self.autostart_on, "mono": now},
         "ssa": self.ssa.status(), "gapSet": self.truck_gap.last, "gapOk": self.truck_gap_ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
-        "stopNear": None if self.stopnear is None else self.stopnear.status() | {"hold": self.near_car.hold}})
+        "stopNear": None if self.stopnear is None else self.stopnear.status() | {"hold": self.near_car.hold},
+        "follow": None if self.follow is None else self.follow.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
 
@@ -514,7 +546,10 @@ class LongitudinalPlanner:
     # departing lead is a soft ramp, not a ~2.0 m/s^2 lurch (the red-light "lurch forward" fix). REDUCE-
     # ONLY on the ceiling (min) so it can never raise the accel limit / speed the car up; braking bound
     # accel_clip[0] is untouched. Lightning-only — the Tesla path returns +inf (min leaves it unchanged).
-    accel_clip[1] = min(accel_clip[1], self.veh.gentle_launch_accel(v_ego))
+    if self.stopnear is not None:
+      self.stopnear_tuning.read(time.monotonic())
+    start_accel = self.stopnear_tuning.v["start_accel"]
+    accel_clip[1] = min(accel_clip[1], self.veh.gentle_launch_accel(v_ego, start_accel))
 
     if reset_state:
       self.v_desired_filter.x = v_ego
@@ -552,10 +587,6 @@ class LongitudinalPlanner:
       self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
     else:   # upstream 0d57eadd7: with stock ACC the plan starts at the measured motion
       self.mpc.set_cur_state(v_ego, sm['carState'].aEgo)
-    # tightfollow2pnw v2: None on every car/personality except the Lightning's Aggressive — see
-    # PnwVehicle.aggressive_t_follow (capability-gated, the shared upstream T_FOLLOW is untouched).
-    # v2 is lead-stability-gated and slewed, so it needs the live lead + v_ego + the personality's
-    # own baseline each tick. leadOne is the lead the MPC itself follows.
     personality = sm['selfdriveState'].personality
     # fordgap2pnw: on the Lightning with openpilot longitudinal the truck's gap setting gives the T for every personality.
     enabled = bool(sm['selfdriveState'].enabled)
@@ -563,26 +594,22 @@ class LongitudinalPlanner:
     just_set = enabled and not self._truck_gap_enabled
     self._truck_gap_enabled = enabled
     parked = sm.alive['carState'] and sm['carState'].gearShifter == car.CarState.GearShifter.park
+    if self.follow is not None:
+      self.follow.read(self._params)   # before its gaps are used, and also after an error of the rule
     t_follow_override = self.veh.truck_gap_t_follow(
-      self._read_truck_gap(enabled, parked, at_once=just_set), personality,
-      # Fable review (LOW): SubMaster CONFLATES, so a hung radard leaves the last (possibly calm)
-      # lead frozen in place and the gate would hold the tightened target on stale data until the
-      # process watchdog ends the drive. Hand in None instead -> the calm clock zeroes and the
-      # override slews back to baseline within ~2 s.
-      lead=sm['radarState'].leadOne if sm.alive['radarState'] else None,
-      v_ego=sm['carState'].vEgo,
-      baseline=get_T_FOLLOW(personality),
+      self._read_truck_gap(enabled, parked, at_once=just_set), v_ego,
       dt=self.dt,
       # enabled, not longActive: a short gas press must not let a new setting jump
       active=enabled and not just_set,
+      gaps=self.follow.gaps if self.follow is not None else None,
     )
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
-    hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state)
     experimental, mode_known = self._experimental(sm)
     near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))
+    hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state, near)
     # near: the cost on a change of its acceleration would keep the braking until the truck stands, 1 to 3 m too early
     self.mpc.set_weights(prev_accel_constraint and not near, personality=log.LongitudinalPersonality.aggressive if fast else personality)
     # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
@@ -639,15 +666,24 @@ class LongitudinalPlanner:
     a_e2e = a_e2e_curve + lift if lift > 0. else a_e2e_curve
     output_a_target, plan_stop, e2e_binds = combine_stop_plan(experimental and not near, handoff, a_e2e,
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
+    # followgap2pnw: the Lightning only
+    capped = v_cruise < v_cruise_set - 0.1
+    follow = self._follow_step(sm, v_ego, v_cruise, capped, long_active and experimental and mode_known and not (near or hold or force_slow_decel),
+                               output_a_target_e2e, output_a_target)
+    if follow is not None:
+      output_a_target, e2e_binds = follow, False
+      # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
+      self.v_desired_filter.x, self.a_desired = float(v_ego), follow
     # autostart2pnw: the Lightning only
     floor = self._autostart_step(sm, v_ego, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
                                  output_a_target_mpc, output_should_stop_mpc, near or hold)
     if floor is not None:
+      floor = max(floor, start_accel)
       output_a_target, plan_stop, e2e_binds = go_plan(floor, a_e2e, output_a_target_mpc, bool(output_should_stop_mpc))
     if hold:
       a_hold = self.near_car.accel(v_ego)
       e2e_binds = e2e_binds and output_a_target <= a_hold
-      # under v_ego_stopping only: LongControl's stopping state brakes with a slow ramp
+      # under vEgoStopping only: LongControl's stopping state brakes with a slow ramp
       output_a_target, plan_stop = min(output_a_target, a_hold), plan_stop or v_ego < self.veh.long_tuning.v_ego_stopping
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(plan_stop)
@@ -656,6 +692,10 @@ class LongitudinalPlanner:
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
+    launch = self.veh.gentle_launch_accel(v_ego)
+    # the ramp begins when the truck is let go: LongControl holds it until Ford's stop mode ends, some ticks after our go
+    held = sm['controlsState'].longControlState in (LongCtrlState.off, LongCtrlState.stopping)
+    ramp = launch if held else max(launch, self.output_a_target + START_RAMP * self.dt)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     # standstillsoft2pnw: the accel_clip[1] jerk-limiter (±0.05/cycle, loop above) lags during a ROLLING
     # near-stop -> launch — the truck crawls to ~1-2 mph and op-long launches before the ceiling has
@@ -664,7 +704,8 @@ class LongitudinalPlanner:
     # cap on accel_clip[1] only bites from a *dead* stop (where it converged to launch_accel). Re-apply
     # the gentle launch ceiling DIRECTLY on the output so it binds on the first cycle. Reduce-only (min);
     # the ceiling is always >= launch_accel (0.6) so braking is never touched; Tesla path returns +inf.
-    self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego))
+    # stopnear2pnw: up to start_accel, but above the old ceiling only by START_RAMP a tick, so that the start is quicker and not a step
+    self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego, start_accel), ramp)
     self.prev_accel_clip = accel_clip
 
     # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back into this plan

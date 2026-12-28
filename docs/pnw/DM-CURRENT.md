@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-20          # git-derived; bump when you edit this file
+updated: 2026-12-27          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
@@ -97,6 +97,10 @@ red 11 s (`_DISTRACTED_TIME`). The relaxed tiers never stretch it.
   with AlwaysOnDM (`helpers.py` `_update_distraction_events`), so an orange/red pose or phone alert while MADS steers
   alone does not block RES/SET or the auto-resume.
 - Driver View (demo mode) does not run the sleep counter: no lockout and no telemetry from a parked preview.
+- Driver View counts nothing at all since 2026-12-27 (`dmpreview2pnw`): before, 30 s of red in the preview, or a lockout of the last
+  drive, could block engagement for the whole next drive, because `dmonitoringd` stays alive when the preview closes at the start of a
+  drive. Now it starts clean when the device goes onroad and reads `DriverTooDistracted` again (cleared at ignition on), so a real
+  lockout stays until the next ignition cycle. The demo mode runs only offroad; in a drive the normal monitoring goes on.
 - 15 sleep green alerts (one count per 20 s at most, commaai `ad0171a72`) set `DriverTooDistracted`: no engagement
   until the next ignition cycle.
 - It shows as the normal `preDriverDistracted` / `promptDriverDistracted` / `driverDistracted` alert when it is more

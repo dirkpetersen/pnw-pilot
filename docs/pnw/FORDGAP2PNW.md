@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-25
+updated: 2026-12-28
 status: branch fordgap2pnw, not pushed, never run in the truck
 ---
 
@@ -15,20 +15,32 @@ Before this change openpilot stepped its own 3 personalities at the same time an
 
 ## The four gaps
 
-The planner keeps `T x speed + 6 m`. The gaps are from the simulation (`test_fordgap_pnw.py`) and agree with this formula within 0.05 s.
+Distance to the car ahead divided by the speed, behind a steady car (`TRUCK_GAPS` in `pnw_vehicle.py`). Since 2026-12-28 this is Ford's own curve over the speed, not one `T` for all speeds.
 
-| Setting | T | Gap at 45 / 62 / 74 mph | Ford stock ACC (measured, median) |
-|---|---|---|---|
-| 1 | 1.25 s, slowly to 1.15 s behind a calm lead (today's Aggressive) | 1.45 / 1.37 / 1.33 s | 1.28 s, 1.03 s above 63 mph |
-| 2 | 1.25 s | 1.55 / 1.47 / 1.43 s | 1.39 s |
-| 3 | 1.60 s | 1.90 / 1.82 / 1.78 s | 1.76 s |
-| 4 | 2.10 s | 2.40 / 2.32 / 2.28 s | 2.30 s |
+| Setting | 31 mph | 40 | 51 | 60 | 76 and more | Ford stock ACC (measured, median) |
+|---|---|---|---|---|---|---|
+| 1 | 1.57 s | 1.45 s | 1.40 s | 1.36 s | 1.30 s | 1.83 / 1.43 / 1.38 / 1.28 / 1.03 s |
+| 2 | 1.67 s | 1.55 s | 1.44 s | 1.39 s | 1.39 s | 1.39 s from 51 mph |
+| 3 | 2.03 s | 1.94 s | 1.87 s | 1.76 s | 1.76 s | 1.76 s from 60 mph |
+| 4 | 2.53 s | 2.44 s | 2.30 s | 2.30 s | 2.30 s | 2.30 s from 51 mph |
 
-- **Setting 2 is 1.25 s and not 1.20 s.** Setting 1 is 1.25 s until the lead was calm for 5 s. With 1.20 s setting 2 would be shorter than
-  setting 1 in that time. 1.25 s is the upper end of setting 1, so setting 2 is never shorter, and it is the nearest to Ford's value that holds
-  this. While the lead is not calm, settings 1 and 2 are the same.
+- Gaps 2, 3 and 4 were never seen in our recordings under the speeds in the last column. Gap 2 there is an estimate, 3 and 4 are as before.
+- **Gaps 3 and 4 are as before where Ford's was not measured** (T 1.60 and 2.10 s). A shorter gap 3 left 0.2 m and not 1.1 m to a car that brakes with 5 m/s2 from 45 mph.
+- **At 31 mph and slower no gap is longer than before** (T 1.14 / 1.24 / 1.60 / 2.10 s). Ford keeps 1.83 s with gap 1 at 31 mph, 3.6 m more, and the owner wants no larger gap in slow traffic.
+  Simulation behind one car with camera noise, gap 1 at 10 / 20 / 30 mph: 11.9 / 17.6 / 22.3 m before, 11.4 / 16.7 / 21.0 m now; in a wave from 10 to 30 mph 12 brake requests in 8 minutes before, 11 now.
+- Between the points the distance in metres is linear, so it never gets shorter when the speed goes up. Under 31 mph the `T` of the planner stays, down to its 6 m (`stopnear2pnw` then stops nearer).
+- **Gap 1 is longer than Ford's from 51 mph.** With Ford's exact gap 1 the noise of the camera makes more brake requests: 1.28 per minute on 37 min of recordings, with this one 0.92, with the gap 1 of before 0.81
+  (simulation). Few brake lights come first (owner). Gap 2 gives 0.84, gap 3 0.69, gap 4 0.61.
+
+**Change it live** in `/data/pnw/followgap.json` (read once per second, no restart). One list per gap, at 31, 40, 51, 60 and 76 mph. Ford's gap 1 from 40 mph on:
+
+    {"gap1": [1.57, 1.45, 1.38, 1.28, 1.03]}
+
+`gap2`, `gap3` and `gap4` work the same way, together with the other values of that file. All four gaps go back to the built-in values, with a line in the log, when one is not 5 numbers, is under 0.8 s + 6 m or over 4 s, has fewer
+metres at a higher speed, or when a higher gap is shorter than a lower one. So Ford's 1.83 s at 31 mph for gap 1 needs a `gap2` of at least 1.83 s there too. This works also with "Disable Steady Following" on.
+
 - While openpilot is engaged, a new setting comes in at 0.2 s per second. From 1 to 4 takes about 5 seconds. Simulation at 45, 62 and
-  74 mph: 1 to 4 brakes with at most 0.30 m/s2, 4 to 1 accelerates with at most 0.36 m/s2, 4 to 2 with at most 0.34 m/s2; largest jerk 0.16 m/s3,
+  74 mph: 1 to 4 brakes with at most 0.30 m/s2, 4 to 1 accelerates with at most 0.36 m/s2, 4 to 2 with at most 0.35 m/s2; largest jerk 0.16 m/s3,
   also at 1.45 s, where the reaction changes.
 - While openpilot is not engaged, the new setting counts at once. SET reads the setting again at that moment, so it never
   starts with the shorter gap of before, also when the button was pressed just before. A short gas press while
@@ -42,16 +54,19 @@ ended about 2 m closer behind a hard-braking lead than today's Aggressive. The t
 
 ## Hard braking (simulation, not the road)
 
-The lead brakes with 3.5 m/s2 to a stop; openpilot may also use 3.5 at most. Smallest distance at 45 / 62 / 74 mph, slowest personality:
+The lead brakes to a stop; openpilot may use 3.5 m/s2 at most. Smallest distance at 45 / 62 / 74 mph, brakes act after 0.4 s:
 
-| Setting | Brakes act at once | Brakes act after 0.4 s |
+| Setting | Lead brakes with 3.0 m/s2 | Lead brakes with 3.5 m/s2 |
 |---|---|---|
-| 1 (the same as today's Aggressive) | 3.9 / 3.4 / 2.7 m | 1.2 m / contact / contact |
-| 2 | 4.2 / 3.8 / 3.3 m | 2.6 m / contact / contact |
-| 3 | 4.6 / 4.2 / 4.1 m | 5.2 / 4.1 / 1.8 m |
-| 4 | 5.3 / 5.2 / 5.2 m | 8.3 / 8.5 / 8.6 m |
+| 1 | 5.7 / 6.9 / 7.4 m | 0.5 m / contact / contact |
+| 1, Ford's exact values | 5.7 / 5.6 / 3.1 m | 0.3 m / contact / contact |
+| 2 | 6.4 / 7.3 / 7.8 m | 1.7 m / contact / contact |
+| 3 | 7.9 / 7.7 / 7.3 m | 6.3 / 5.1 / 4.2 m |
+| 4 | 7.3 / 7.1 / 7.4 m | 7.9 / 7.5 / 7.4 m |
 
-So with setting 1 or 2 at highway speed the driver must brake for a hard stop in front. This is not new: today's gap gives the same result.
+With brakes that act at once, 3.5 m/s2 is no contact with any setting (gap 1: 2.0 m at 74 mph), but Ford's exact gap 1 touches at 74 mph.
+
+So with setting 1 or 2 at highway speed the driver must brake for a hard stop in front. This is not new.
 
 ## How it works
 
@@ -59,7 +74,7 @@ So with setting 1 or 2 at highway speed the driver must brake for a hard stop in
    invalid because of it.
 2. `ford/carcontroller.py` publishes it as `gap` in the memory param `FordLatStatus`, 4 times per second
    and at once when it changes. The time stamp is `mono` (`time.monotonic`); `ts` is wall time and stays for the other readers. No new param key, no capnp change.
-3. `longitudinal_planner.py` reads it 5 times per second; `PnwVehicle.truck_gap_t_follow` gives the T.
+3. `longitudinal_planner.py` reads it 5 times per second; `PnwVehicle.truck_gap_t_follow` gives the T. It is the gap of the table minus the 6 m of the planner.
 4. `fordcan.py` / `fordcan_pnw.py` keep the camera's `AccTGap_D_Dsply` and `AccTGap_B_Dsply`. Nothing else in the frame depends on them: the
    checksum `HaDsply_No_Cs` covers only the counter and the TJA warning. The frame goes out at once when the camera's gap or bars change.
 5. `selfdrived.py` does not step the personality. The comma shows short texts without sound, only while engaged (the existing personality alert):
@@ -102,6 +117,7 @@ Tesla, there `gapSet` is null). opendbc logs an invalid raw value with its numbe
 
 ## Not checked
 
+- The new gaps of 2026-12-28 on the road, only in simulation.
 - The real gap on the road. On 2026-12-24 it was longer than the formula in a few short stretches.
 - Whether the camera also follows the button while driving fast with Alpha Long. The proof is from standing in Drive.
   If it does not, the comma shows `Gap Button: No Change`.
