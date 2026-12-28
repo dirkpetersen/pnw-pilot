@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-20          # git-derived; bump when you edit this file
+updated: 2026-12-27          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
@@ -15,6 +15,31 @@ device-local **`/data/pnw/dm.json`** via the **`dm` CLI**. Canonical design doc:
 This doc resolves the ambiguity between `DMON.md` / `DMON2XNOR.md` (superseded values, a gate that
 no longer exists) and `DMROAD2PNW.md` (the `DmMode` selector — **its 900/1800 s + 3 h/1 h magnitudes
 are superseded in part** by dm-variable). When in doubt, trust this file and the code.
+
+## On openpilot 0.11.3 (port0113, owner decision 2026-12-27)
+
+The driver monitoring is the one of `3devpnw` 0.11.1, not upstream's new one. `openpilot/selfdrive/monitoring/policy_pnw.py` is the
+old `helpers.py` (9e057355b) with a new output, so where this file or another one says `helpers.py`, read `policy_pnw.py`.
+Upstream's `policy.py` stays in the tree unchanged and does not run. `policy_pnw.py` does not build on it, so a merge of upstream
+cannot change our numbers or rules.
+
+- **Camera model:** the old file `dmonitoring_model.onnx` (LFS `3e7b31df`, 7494962 bytes), because the thresholds belong to it.
+  Upstream has `107163fb` ("Super Leicht 2"). Inputs, outputs, `dmonitoringmodeld.py`, the compile flags and the tinygrad version are
+  the same, so no other code was needed. **A merge of upstream may bring its model back:** `test_dm_golden_pnw.py` then fails.
+- **Lockout:** 10 red alerts, or 30 s of red alerts in total, or 15 sleep alerts: no engagement until the next ignition cycle.
+  Upstream's lockout of 1/5/15/30 minutes and its `DriverLockoutCount` are not used.
+- **Forced slow down:** as soon as a counter is below zero (red alert), as before. Upstream waits 5 s.
+- **Not used from upstream:** alerts off below 2.8 m/s (ours: standstill), the always-on sleep warning (`sleepWarning`), the sound of
+  alert 1, the "minutes left" text.
+- **Message:** 0.11.3 has no events in `driverMonitoringState`. `selfdrived` makes them from `alertLevel`, `activePolicy`, `lockout`
+  and `alwaysOnLockout`. New names: `preDriverDistracted` is `driverDistracted1`, `promptDriverDistracted` is `driverDistracted2`,
+  `driverDistracted` is `driverDistracted3`, the same for `driverUnresponsive`. `awarenessStatus < 0` is `noResponseForceDecel`,
+  `isActiveMode` is `activePolicy == vision`.
+- **A sleep alert while the wheel touch rules are active** is sent as `activePolicy = vision` with `isDistracted = true`: the event is
+  then the same as before (`driverDistracted`), and the lead departure sound is not held back.
+- **Proof:** `test_dm_golden_pnw.py` runs random drives through the port and compares every frame with what the old code did
+  (`dm_golden_0111.json`), for each `DmMode` and for good, missing and broken `dm.json` files.
+- **Sounds:** the sound files and the rising volume of the red alert are those of 0.11.3 for every alert of openpilot.
 
 ## The tiers (strict in source; personal values external-only)
 

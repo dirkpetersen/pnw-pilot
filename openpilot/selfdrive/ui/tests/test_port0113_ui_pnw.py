@@ -135,14 +135,11 @@ def test_a_car_name_that_fails_is_logged_once_and_shows_online(monkeypatch):
 
 def test_the_driver_monitoring_text_tells_the_real_lockout():
   from openpilot.common.realtime import DT_DMON
-  from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring
+  from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitorSettings
   from openpilot.selfdrive.ui.layouts.settings.toggles import DESCRIPTIONS
-  s = PnwDriverMonitoring().settings
-  assert (s._MAX_ALERT_3, s._MAX_NO_RESPONSE, s._NO_RESPONSE_TIMEOUT) == (2, 1, 5.)
-  assert [round(t * DT_DMON / 60) for t in s._LOCKOUT_TIMES] == [1, 5, 15, 30]
-  text = DESCRIPTIONS["DmMode"]
-  assert "two red alerts, or one that stays red for 5 s, block engagement for 1 minute" in text
-  assert "the next blocks last 5, 15 and then 30 minutes, until the next ignition cycle" in text
+  s = PnwDriverMonitorSettings()
+  assert (s._MAX_TERMINAL_ALERTS, s._MAX_TERMINAL_DURATION * DT_DMON) == (10, 30.)
+  assert "10 red alerts, or 30 s of red alerts in total, block engagement until the next ignition cycle" in DESCRIPTIONS["DmMode"]
 
 
 ALERTS = '''

@@ -7,14 +7,15 @@ import pytest
 
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_DMON
+from openpilot.selfdrive.controls.lib.ces_pnw.green_light import attentive_now
 from openpilot.selfdrive.monitoring import policy_pnw
-from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring, PnwDriverMonitorSettings
+from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring, PnwDriverMonitorSettings, DistractedType
 
 EventName = log.OnroadEvent.EventName
 S = PnwDriverMonitorSettings()
-SLEEP_TO_GREEN, SLEEP_TO_ORANGE, SLEEP_TO_RED = 3., 5., 11.
-ALERTS = {1: EventName.driverDistracted1, 2: EventName.driverDistracted2, 3: EventName.driverDistracted3}
-WHEEL_ALERTS = {1: EventName.driverUnresponsive1, 2: EventName.driverUnresponsive2, 3: EventName.driverUnresponsive3}
+SLEEP_TO_GREEN = S._DISTRACTED_TIME - S._DISTRACTED_PRE_TIME_TILL_TERMINAL      # 3 s
+SLEEP_TO_ORANGE = S._DISTRACTED_TIME - S._DISTRACTED_PROMPT_TIME_TILL_TERMINAL  # 5 s
+SLEEP_TO_RED = S._DISTRACTED_TIME                                               # 11 s
 LONG = 3600.  # a personal relaxed value as it could be in /data/pnw/dm.json
 
 
@@ -44,7 +45,7 @@ class _Params:
 
 
 def _dm(regime):
-  dm = PnwDriverMonitoring()
+  dm = PnwDriverMonitoring(settings=PnwDriverMonitorSettings())
   dm.params = _Params()
   dm._dm_tier = None
   dm._dm_highway_t = (LONG, LONG)
@@ -61,13 +62,17 @@ def _dm(regime):
   return dm
 
 
+ALERTS = {"vision": (EventName.driverDistracted1, EventName.driverDistracted2, EventName.driverDistracted3),
+          "wheeltouch": (EventName.driverUnresponsive1, EventName.driverUnresponsive2, EventName.driverUnresponsive3)}
+
+
 def _names(dm):
-  # the events selfdrived makes from this packet (tests of selfdrived itself: selfdrived/tests/test_dm_events_pnw.py)
+  """The events selfdrived makes from the message (selfdrived itself: selfdrived/tests/test_dm_events_pnw.py)."""
   m = dm.get_state_packet().driverMonitoringState
   names = [EventName.tooDistracted] if m.lockout or m.alwaysOnLockout else []
   if m.alertLevel.raw:
-    vision = m.activePolicy == log.DriverMonitoringState.MonitoringPolicy.vision
-    names.append((ALERTS if vision else WHEEL_ALERTS)[m.alertLevel.raw])
+    names.append(ALERTS[str(m.activePolicy)][m.alertLevel.raw - 1])
+  assert sorted(names) == sorted(dm.current_events.names)
   return names
 
 
@@ -79,7 +84,7 @@ def _run(dm, msgs, touch=None, standstill=None, steer=None, engaged=True):
   events = []
   for i in range(n):
     dm._update_states(msgs[i], [0, 0, 0], 20., engaged, standstill[i], steering_angle_deg=steer[i])
-    dm._update_events(touch[i], engaged, standstill[i], False)
+    dm._update_events(touch[i], engaged, standstill[i], False, 20.)
     events.append(_names(dm))
   return events
 
@@ -99,7 +104,7 @@ def test_sleep_uses_strict_timers_in_every_dm_mode(regime):
   assert ev[at(SLEEP_TO_GREEN + 0.3)] == [EventName.driverDistracted1]
   assert ev[at(SLEEP_TO_ORANGE + 0.3)] == [EventName.driverDistracted2]
   assert ev[at(SLEEP_TO_RED + 0.3)] == [EventName.driverDistracted3]
-  assert dm.alert_3_cnt == 1
+  assert dm.terminal_alert_cnt == 1
 
 
 @pytest.mark.parametrize("regime", ["highway", "relaxed", "json_relaxed"])
@@ -108,7 +113,7 @@ def test_relaxed_pose_timer_is_not_shortened_by_the_sleep_counter(regime):
   dm = _dm(regime)
   ev = _run(dm, [POSE_DISTRACTED] * at(20))
   assert all(e == [] for e in ev)
-  assert dm.sleep_counter.awareness == 1.
+  assert dm.awareness_sleep == 1.
 
 
 def test_wheel_touch_does_not_clear_sleep_while_asleep():
@@ -127,26 +132,26 @@ def test_wheel_touch_clears_sleep_only_after_2s_awake():
   ev = _run(dm, msgs, touch=touch)
   assert ev[at(t0 + 1.5)] == [EventName.driverDistracted2]  # touch + 1.5 s awake: not yet
   assert ev[-1] == []
-  assert dm.sleep_counter.awareness == 1.
+  assert dm.awareness_sleep == 1.
 
 
 def test_sleep_red_does_not_clear_by_itself():
   # pose red clears after 2 s attention (fork rule); sleep red stays until a touch while awake or a disengage
   dm = _dm("off")
   ev = _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1) + [AWAKE] * at(10))
-  assert EventName.driverDistracted3 in ev[-1]
+  assert ev[-1] == [EventName.driverDistracted3]
 
 
 def test_sleep_recovers_gradually_not_by_snap_back():
   dm = _dm("off")
   _run(dm, [ASLEEP] * at(SLEEP_TO_ORANGE + 0.5))
-  a0 = dm.sleep_counter.awareness
+  a0 = dm.awareness_sleep
   _run(dm, [AWAKE] * at(1.9))
-  assert dm.sleep_counter.awareness == a0  # held during the 2 s awake debounce
+  assert dm.awareness_sleep == a0  # held during the 2 s awake debounce
   _run(dm, [AWAKE] * 4)
-  assert a0 < dm.sleep_counter.awareness < 1.
+  assert a0 < dm.awareness_sleep < 1.
   _run(dm, [AWAKE] * at(5))
-  assert dm.sleep_counter.awareness == 1.
+  assert dm.awareness_sleep == 1.
 
 
 def test_sleep_at_standstill_holds_at_green_like_commaai():
@@ -174,7 +179,7 @@ def test_turning_allows_head_yaw_toward_the_turn_only(steer, expect_distracted):
   # head yaw (driver frame) that is distracted when going straight; steer -90 deg shifts the allowance by min(60 deg * 0.15, 0.39) rad
   msg = make_msg(yaw=-0.55)
   _run(dm, [msg], steer=[steer])
-  assert (dm.distracted_types['pose']) == expect_distracted
+  assert (DistractedType.DISTRACTED_POSE in dm.distracted_types) == expect_distracted
   assert dm.pose.steer_yaw_offset == pytest.approx(math.radians(max(abs(steer) - 30., 0.)) * -math.copysign(1., steer) * 0.15
                                                    if steer else 0.)
 
@@ -193,13 +198,13 @@ def test_invalid_sleep_prob_counts_as_asleep_and_is_logged(bad, monkeypatch):
   ev = _run(dm, [make_msg(sleep=bad)] * at(SLEEP_TO_ORANGE + 0.5))
   assert ev[-1] == [EventName.driverDistracted2]
   assert errors and "invalid sleepProb" in errors[0]
-  assert dm.distracted_types['sleep']
+  assert DistractedType.DISTRACTED_SLEEP in dm.distracted_types
 
 
 def test_awake_real_values_are_not_sleep():
   dm = _dm("off")
   _run(dm, [make_msg(sleep=0.025)] * at(20))  # max awake sleepProb seen in 10 laptop log segments
-  assert dm.sleep_counter.awareness == 1.
+  assert dm.awareness_sleep == 1.
   assert dm.sleep_alert_1_cnt == 0
 
 
@@ -209,9 +214,9 @@ def test_excessive_sleep_alerts_lock_out_until_ignition_cycle():
   for _ in range(S._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT - 1):
     _run(dm, cycle)
   assert dm.sleep_alert_1_cnt == S._EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT - 1
-  assert not dm.lockout_active
+  assert not dm.too_distracted
   ev = _run(dm, cycle)
-  assert dm.lockout_active
+  assert dm.too_distracted
   packet = dm.get_state_packet().driverMonitoringState
   assert packet.lockout and packet.lockoutUntilRestart  # selfdrived puts DriverTooDistracted
   assert EventName.tooDistracted in ev[-1]
@@ -228,7 +233,7 @@ def test_passive_mode_orange_goes_away_at_a_stop():
   # wheel-touch (passive) path, stock single counter: commaai 19d56f685
   no_face = make_msg()
   no_face.leftDriverData.faceProb = 0.
-  to_orange = S._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT + 1
+  to_orange = S._AWARENESS_TIME - S._AWARENESS_PROMPT_TIME_TILL_TERMINAL + 1
   # the 30 s face-loss grace comes first: a face must be seen once, then lost for the grace plus the wheel-touch timeline
   t_stop = S._FACE_LOST_GRACE_TIME * DT_DMON + to_orange
   msgs = [AWAKE] + [no_face] * at(t_stop + 5)
@@ -282,7 +287,7 @@ def test_sleep_prob_flicker_still_goes_red(duty):
 def test_just_at_or_under_threshold_is_awake(p):
   dm = _dm("off")
   _run(dm, [make_msg(sleep=p)] * at(15))
-  assert dm.sleep_counter.awareness == 1. and dm.sleep_lvl == 0
+  assert dm.awareness_sleep == 1. and dm.sleep_lvl == 0
 
 
 def test_just_over_threshold_is_asleep():
@@ -309,14 +314,11 @@ def test_face_lost_before_green_holds_not_decays():
   dm = _dm("relaxed")
   ev = _run(dm, [ASLEEP] * at(1) + [NO_FACE] * at(20))
   assert all(not (set(e) & {EventName.driverDistracted2, EventName.driverDistracted3}) for e in ev[:at(20)])
-  assert dm.sleep_lvl == 0 and dm.sleep_counter.awareness < 1.
-
-
-LEVEL = {e: lvl for d in (ALERTS, WHEEL_ALERTS) for lvl, e in d.items()}
+  assert dm.sleep_lvl == 0 and dm.awareness_sleep < 1.
 
 
 def DM_lvl(names):
-  return max((LEVEL.get(n, 0) for n in names), default=0)
+  return max((policy_pnw.DM_ALERT_LEVEL.get(n, 0) for n in names), default=0)
 
 
 def test_touch_held_with_one_awake_frame_every_2_5s_still_alerts():
@@ -341,7 +343,7 @@ def test_red_then_face_lost_frame_with_wheel_pressed_stays_red():
   _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
   ev = _run(dm, [NO_FACE] * at(3), touch=[True] * at(3))
   assert all(EventName.driverDistracted3 in e for e in ev)
-  assert dm.sleep_counter.awareness <= 0.
+  assert dm.awareness_sleep <= 0.
 
 
 def test_all_nan_model_output_counts_as_asleep(monkeypatch):
@@ -372,7 +374,7 @@ def test_disengaged_without_always_on_is_quiet_and_resets():
   dm = _dm("relaxed")
   _run(dm, [ASLEEP] * at(SLEEP_TO_ORANGE + 1))
   ev = _run(dm, [ASLEEP] * at(10), engaged=False)
-  assert all(e == [] for e in ev) and dm.sleep_counter.awareness == 1.
+  assert all(e == [] for e in ev) and dm.awareness_sleep == 1.
 
 
 def test_stop_does_not_lift_red_pose_or_red_sleep():
@@ -392,23 +394,27 @@ def test_phone_orange_goes_away_at_a_stop():
   assert ev[at(stop + 0.5)] == []
 
 
-def test_distracted_red_slows_down_at_once():
-  phone = make_msg()
-  phone.leftDriverData.phoneProb = 1.
-  dm = _dm("off")
-  for _ in range(at(60)):
-    _run(dm, [phone])
-    state = dm.get_state_packet().driverMonitoringState
-    assert state.noResponseForceDecel == (state.alertLevel == "three")   # 3devpnw: awarenessStatus < 0
-    if state.alertLevel == "three":
-      return
-  raise AssertionError("never red")
-
-
-def test_sleep_red_slows_down_at_once():
+def test_awareness_status_carries_sleep_red():
   dm = _dm("off")
   _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
-  assert dm.get_state_packet().driverMonitoringState.noResponseForceDecel  # controlsd forceDecel, at once
+  assert dm.get_state_packet().driverMonitoringState.noResponseForceDecel  # controlsd forceDecel
+
+
+def test_a_sleep_alert_under_the_wheel_touch_rules_is_never_an_attentive_driver():
+  dm = _dm("relaxed")
+  _run(dm, [ASLEEP] * at(SLEEP_TO_ORANGE + 0.3))
+  dm.active_monitoring_mode, dm.driver_distracted = False, False   # low sun or an unclear pose in this very frame
+  assert _names(dm) == [EventName.driverDistracted2]
+  m = dm.get_state_packet().driverMonitoringState
+  assert m.visionPolicyState.faceDetected and not attentive_now(m)
+
+
+@pytest.mark.parametrize("counter", ["awareness", "awareness_sleep"])
+@pytest.mark.parametrize("value, decel", [(0., False), (-0.01, True)])
+def test_slow_down_starts_below_zero(counter, value, decel):
+  dm = _dm("off")
+  setattr(dm, counter, value)
+  assert dm.get_state_packet().driverMonitoringState.noResponseForceDecel is decel   # 3devpnw: awarenessStatus < 0
 
 
 class _SM(dict):
@@ -577,10 +583,10 @@ def test_always_on_disengage_from_sleep_red_clears_it():
   dm.always_on = True
   _run(dm, [ASLEEP] * at(SLEEP_TO_RED + 1))
   assert dm.sleep_lvl == 3
-  before = dm.alert_3_cnt, dm.cnt_since_alert_3
+  t_before = dm.terminal_time
   ev = _run(dm, [AWAKE] * at(3), engaged=False)
-  assert all(DM_lvl(e) < 3 for e in ev) and dm.sleep_counter.awareness == 1.
-  assert (dm.alert_3_cnt, dm.cnt_since_alert_3) == before
+  assert all(DM_lvl(e) < 3 for e in ev) and dm.awareness_sleep == 1.
+  assert dm.terminal_time == t_before
 
 
 def test_always_on_orange_sleep_blocks_engagement():
@@ -598,14 +604,14 @@ def test_driver_view_demo_does_not_run_the_sleep_counter():
   dm = _dm("relaxed")
   for _ in range(at(45)):
     dm.run_step(_sm(ASLEEP, False, False), demo=True)
-  assert not dm.sleep_active and dm.sleep_counter.awareness == 1.
-  assert dm.sleep_alert_1_cnt == 0 and dm.alert_3_cnt == 0 and not dm.lockout_active
+  assert not dm.sleep_active and dm.awareness_sleep == 1.
+  assert dm.sleep_alert_1_cnt == 0 and dm.terminal_time == 0 and not dm.too_distracted
 
 
 # ---- Carbon round 3 (wt-merge review): MADS steering alone, DisableSleepDetection, spMax only from face frames ----
 
 def _no_entry(dm):
-  # engageable = not NO_ENTRY; madsresume2pnw refuses on it (gate noEntry)
+  # what selfdrived does with the DM events: engageable = not NO_ENTRY; madsresume2pnw refuses on it (gate noEntry)
   from openpilot.selfdrive.selfdrived.events import ET, Events
   ev = Events()
   for name in _names(dm):
@@ -635,11 +641,11 @@ def test_disable_sleep_detection_no_alert_no_decel_no_lockout_and_no_counting():
   for _ in range(at(SLEEP_TO_RED + 5)):
     dm.run_step(_sm(ASLEEP, False, True))
     assert _names(dm) == [] and not _no_entry(dm)
-    assert not dm.get_state_packet().driverMonitoringState.noResponseForceDecel
-  assert not dm.lockout_active and dm.alert_3_cnt == 0
-  assert dm.sleep_lvl == 0 and dm.sleep_counter.awareness == 1. and dm.sleep_alert_1_cnt == 0  # nothing to fire later
+    assert not dm.get_state_packet().driverMonitoringState.noResponseForceDecel  # no forceDecel
+  assert not dm.too_distracted and dm.terminal_time == 0
+  assert dm.sleep_lvl == 0 and dm.awareness_sleep == 1. and dm.sleep_alert_1_cnt == 0  # nothing to fire later
   assert dm.sleep_active  # the dmSleep telemetry still runs
-  assert not dm.distracted_types['sleep'] and not dm.driver_distracted
+  assert DistractedType.DISTRACTED_SLEEP not in dm.distracted_types and not dm.driver_distracted
 
 
 def test_turning_sleep_detection_back_on_starts_fresh():
@@ -671,7 +677,7 @@ def test_mads_brake_and_awake_clears_sleep_red_before_the_lockout():
   dm = _dm("relaxed")
   names = _red_then(dm, [(AWAKE, True)] * at(2.5) + [(AWAKE, False)] * at(1))
   assert EventName.driverDistracted3 not in names[-1] and dm.sleep_lvl == 0
-  assert not dm.lockout_active and dm.no_response_cnt == 0
+  assert not dm.too_distracted and dm.terminal_time < S._MAX_TERMINAL_DURATION
 
 
 def test_mads_brake_tap_then_awake_clears_sleep_red():
@@ -703,7 +709,7 @@ def test_sleep_status_text():
   assert dm.sleep_status() == "on, 0 of 15 sleep alerts this drive"
   dm.sleep_disabled = True
   assert dm.sleep_status() == "off, sleep is only logged"
-  dm.lockout_active = True  # a lockout from any cause, also after a dmonitoringd restart (count back at 0)
+  dm.too_distracted = True  # a lockout from any cause, also after a dmonitoringd restart (count back at 0)
   assert dm.sleep_status().startswith("off, engagement blocked")
   dm.sleep_disabled = False
   assert dm.sleep_status().startswith("on, engagement blocked")
