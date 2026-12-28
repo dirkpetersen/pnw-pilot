@@ -69,7 +69,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value
 
 # Live, hot-reloaded tuning file. Deliberately OUTSIDE the git tree (see module docstring) so an
 # auto-update's `git clean` cannot delete it out from under a driver who has tuned it.
-TUNING_PATH = "/data/pnw/lanecenter_tuning.json"
+TUNING_PATH = "/data/pnw/lanecenter_tuning.json"   # a car with its own values has its own file: PnwVehicle.lane_centering_file
 
 # How often (seconds) we're willing to even stat() the tuning file. This is a control-loop hygiene
 # limit, not a safety limit — its only job is to keep a 100 Hz loop from doing disk I/O 100x/sec.
@@ -309,8 +309,10 @@ class LaneCenteringController:
   any gate, by construction. Treat it as write-only from this class's own perspective.
   """
 
-  def __init__(self, car_tuning: dict | None = None) -> None:
-    """car_tuning: this car's own built-in values (PnwVehicle.lane_centering_tuning), over DEFAULT_TUNING. A key in the tuning file wins."""
+  def __init__(self, car_tuning: dict | None = None, path: str | None = None) -> None:
+    """car_tuning: this car's own built-in values (PnwVehicle.lane_centering_tuning), over DEFAULT_TUNING. A key in the tuning file wins.
+    path: this car's own tuning file (PnwVehicle.lane_centering_file), None = TUNING_PATH."""
+    self._path = path or TUNING_PATH
     self._defaults = _sanitize_tuning(dict(car_tuning or {}))
     self._correction = 0.0
     # Telemetry-only (see `status` below): how many ticks the correction_roc cap has actually
@@ -335,7 +337,7 @@ class LaneCenteringController:
     # another process, whatever) we simply keep running on DEFAULT_TUNING like any other
     # missing-file case.
     try:
-      os.makedirs(os.path.dirname(TUNING_PATH), exist_ok=True)
+      os.makedirs(os.path.dirname(self._path), exist_ok=True)
     except OSError:
       pass
 
@@ -412,7 +414,7 @@ class LaneCenteringController:
 
   def _refresh_tuning(self) -> None:
     """
-    Reload `self._tuning` from TUNING_PATH if (a) enough wall-clock time has passed since the last
+    Reload `self._tuning` from this car's tuning file if (a) enough wall-clock time has passed since the last
     check, and (b) the file's mtime has actually changed since the last successful load. Never
     raises: any failure leaves `self._tuning` exactly as it was (last-good, or DEFAULT_TUNING if
     nothing has ever loaded).
@@ -423,12 +425,12 @@ class LaneCenteringController:
     self._last_check_mono = now
 
     try:
-      mtime = os.path.getmtime(TUNING_PATH)
+      mtime = os.path.getmtime(self._path)
     except OSError:
       # File doesn't exist (yet, or ever) or /data/pnw isn't there — that's a completely normal
       # state (nobody has tuned this feature), not an error worth logging every second.
       if self._tuning_mtime is not None:
-        cloudlog.warning(f"lane_centering: {TUNING_PATH} is gone, back to the built-in values")
+        cloudlog.warning(f"lane_centering: {self._path} is gone, back to the built-in values")
         self._tuning, self._tuning_mtime = dict(self._defaults), None
       return
 
@@ -436,7 +438,7 @@ class LaneCenteringController:
       return  # unchanged since our last successful parse; nothing to do
 
     try:
-      with open(TUNING_PATH) as f:
+      with open(self._path) as f:
         raw = json.load(f)
       if not isinstance(raw, dict):
         raise ValueError(f"tuning file root must be a JSON object, got {type(raw).__name__}")
@@ -449,7 +451,7 @@ class LaneCenteringController:
       # so a broken file doesn't spam the log for an entire drive.
       msg = f"{type(e).__name__}: {e}"
       if msg != self._last_load_error:
-        cloudlog.error(f"lane_centering: failed to load {TUNING_PATH}, keeping last-good tuning ({msg})")
+        cloudlog.error(f"lane_centering: failed to load {self._path}, keeping last-good tuning ({msg})")
         self._last_load_error = msg
       # Deliberately do NOT update self._tuning_mtime here: if the file gets fixed (same mtime as
       # some earlier broken write is astronomically unlikely, but if it doesn't change we'd want to

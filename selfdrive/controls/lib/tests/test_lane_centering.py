@@ -404,6 +404,27 @@ def test_the_file_wins_and_a_deleted_file_goes_back_live(tmp_path, monkeypatch):
   assert ctl._tuning == DEFAULT_TUNING | LIGHTNING and len(logs) == 1
 
 
+@pytest.mark.parametrize("fingerprint, brand, mine", [("FORD_F_150_LIGHTNING_MK1", "ford", "lanecenter_tuning.lightning.json"),
+                                                      ("TESLA_MODEL_S_HW3", "tesla", "lanecenter_tuning.json")])
+def test_each_car_reads_only_its_own_file(tmp_path, monkeypatch, fingerprint, brand, mine):
+  from opendbc.car import structs
+  from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+  veh = PnwVehicle(structs.CarParams(brand=brand, carFingerprint=fingerprint))
+  now = [100.0]
+  monkeypatch.setattr(lc.time, "monotonic", lambda: now[0])
+  ctl = LaneCenteringController(veh.lane_centering_tuning, veh.lane_centering_file)
+  assert ctl._path == "/data/pnw/" + mine
+  ctl._path = str(tmp_path / mine)
+  for name in ("lanecenter_tuning.json", "lanecenter_tuning.lightning.json"):
+    (tmp_path / name).write_text(json.dumps({"max_gain": 0.2 if name == mine else 0.1}))
+  ctl._refresh_tuning()
+  assert ctl._tuning["max_gain"] == 0.2
+  (tmp_path / mine).unlink()
+  now[0] += 1.1
+  ctl._refresh_tuning()
+  assert ctl._tuning == ctl._defaults, "the file of the other car is still there"
+
+
 @pytest.mark.parametrize("k, err", [
   (dict(offset=0.4), -0.32), (dict(offset=-0.4), 0.32), (dict(offset=0.4, curvature=0.0018), -0.32), (dict(offset=-0.4, curvature=-0.0018), 0.32),
   (dict(offset=0.4, course=-0.016), 0.0), (dict(offset=0.0, course=0.016), -0.24), (dict(offset=0.05, curvature=0.0018), 0.0)])

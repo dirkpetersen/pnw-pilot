@@ -118,7 +118,8 @@ class Controls:
     # selfdrive/controls/lib/lane_centering.py for the full design + safety-envelope contract.
     # Enabled BY DEFAULT (see the "DisableLaneCentering" read below in state_control) — the escape
     # hatch is the UI toggle, not this constructor. Tuning is a hot-reloaded JSON file, not Params.
-    self.lane_centering = LaneCenteringController(PnwVehicle(self.CP).lane_centering_tuning)
+    veh = PnwVehicle(self.CP)
+    self.lane_centering = LaneCenteringController(veh.lane_centering_tuning, veh.lane_centering_file)
     # DisableLaneCentering is read at ~1 Hz, not every 100 Hz control tick (see
     # _read_lane_centering_enabled below) — a Params() disk read on every frame is unnecessary
     # here since a toggle flip only needs to take effect within about a second.
@@ -143,7 +144,6 @@ class Controls:
     # Tesla carcontroller's own limiter measures in. The module always runs (its cp* telemetry is the
     # shadow log); its offset reaches actuators.steeringAngleDeg unless the DisableCoopSteer toggle is on
     # (opt-out, default off = nudge ON; read at ~1 Hz; unreadable = no nudge) -- see _coop_apply.
-    veh = PnwVehicle(self.CP)
     # latcar2pnw: which per-car entry of lataccel_limits.json clip_curvature uses (None = the shared schedule)
     self._lat_accel_platform = veh.curve_override_platform
     lat_accel_report_platform(self._lat_accel_platform)   # says once whether this car has its own schedule entry

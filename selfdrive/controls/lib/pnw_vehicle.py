@@ -864,6 +864,8 @@ class PnwVehicle:
     self.lane_centering_tuning: dict[str, float] = {
       "e2e_authority": 0.5, "min_lane_width": 2.3, "max_raw_correction": 0.0025, "authority_ramp_start": 16.0, "authority_ramp_full": 20.0,
     } if fp == "FORD_F_150_LIGHTNING_MK1" else {}
+    # The comma moves between the cars, so a tuning file must not follow it into the other one. None = the file of all other cars.
+    self.lane_centering_file: str | None = "/data/pnw/lanecenter_tuning.lightning.json" if fp == "FORD_F_150_LIGHTNING_MK1" else None
 
     # uimax2pnw (display only): the comma screen's MAX SPEED shows the driver's own latched ICBM ceiling while a
     # slowdown lowers the truck's stock set. Exactly the cars whose set speed ICBM steers by button taps.

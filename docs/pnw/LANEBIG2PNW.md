@@ -24,8 +24,9 @@ The small model also cuts curves: 0.34 m right of the centre in right curves, 0.
 - **The Lightning's own built-in values** (`PnwVehicle.lane_centering_tuning`): `e2e_authority` 0.5, `min_lane_width` 2.3, `max_raw_correction` 0.0025,
   `authority_ramp_start` / `full` 16 / 20 m/s. Every other car keeps `DEFAULT_TUNING`. Below 36 mph the model alone decides, so that it stays free to go around
   parked cars and cyclists; the small trim that was there before is gone too. The hard limits (`_CLAMPS`) are unchanged.
-- **`/data/pnw/lanecenter_tuning.json` still wins**, key by key. A deleted file now goes back to the built-in values within a second. Before, the old values stayed until the
-  next start. The file counts for both cars: with these built-in values it is not needed any more, delete it before the comma goes into the Tesla.
+- **A tuning file still wins**, key by key. The Lightning reads `/data/pnw/lanecenter_tuning.lightning.json`, every other car `/data/pnw/lanecenter_tuning.json`, chosen by the detected car
+  (`PnwVehicle.lane_centering_file`). So nobody has to change a file when the comma moves. A deleted file now goes back to the built-in values within a second. Before, the old values stayed until the
+  next start.
 - **When the big model steers** (`customReserved6.big`), the error is the truck's place in the lane plus its course against the lane, one look-ahead further. The small model's
   path does not count. When the small model steers, the error is the same as before.
 
