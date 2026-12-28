@@ -79,7 +79,7 @@ the deeper per-feature design/rationale docs.
 | [CHANGELOG-2026-09-15.md](CHANGELOG-2026-09-15.md) | PNW changelog 09-15 — the nine-install night (incl. `behindrun2pnw`, which is what preempts the 09-16 abort rule) |
 | [CHANGELOG-2026-09-14.md](CHANGELOG-2026-09-14.md) | PNW changelog 09-14 overnight (arbiter active-change logging, accdrop STALE_ROUTE_S; in progress: unreadable-read hold, behind-curve gate, police misses, Ford gear unknown, lead-loss review) — updated as items ship |
 | [CHANGELOG-2026-09-13.md](CHANGELOG-2026-09-13.md) | PNW changelog 09-13 (ICBM restore cap, speed-limit zone no-restore, curve-with-lead, MADS quiet chimes, WiFi cost ladder + manual pick, metered updates + backoff + keep-staged, no recording in Park, mapd pin 2.3.1 + logging, ACC dropout diagnostics, lat-accel cap 5.0<50mph) |
-| [LANEBIG2PNW.md](LANEBIG2PNW.md) | Lightning: lane centering values of its own, and the error from the place of the truck when the big model steers, 2026-12-27 |
+| [LANEBIG2PNW.md](LANEBIG2PNW.md) | Lightning: lane centering values of its own, and a tuning file per car. The error from the place of the truck when the big model steers is not in use, 2026-12-28 |
 | [STOPNEAR2PNW.md](STOPNEAR2PNW.md) | Lightning: near stop behind a standing car, by the gap setting, on by default, opt-out toggle, 2026-12-27 |
 | [FOLLOWGAP2PNW.md](FOLLOWGAP2PNW.md) | Lightning: adjusts the distance to a moving car by easing off, brakes only when it is necessary, on by default, opt-out toggle, 2026-12-27 |
 | [op-long-features.md](op-long-features.md) | **Capability matrix**: every feature x Tesla / Lightning+AlphaLong-ON / Lightning+AlphaLong-OFF, per-car pros/cons, which-mode-to-drive guidance (Fable-written 2026-07-18) |

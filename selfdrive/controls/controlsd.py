@@ -88,11 +88,8 @@ class Controls:
     # BEFORE selfdriveState every frame, so polling on selfdriveState always finds it already queued.
     self.sm = messaging.SubMaster(['liveDelay', 'liveParameters', 'liveTorqueParameters', 'modelV2', 'selfdriveState',
                                    'liveCalibration', 'livePose', 'longitudinalPlan', 'carState', 'carOutput',
-                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance', 'madsState',
-                                   'customReserved6'],  # lanebig2pnw: does the big model steer. For lane centering only, no check waits for it
-                                  poll='selfdriveState', ignore_alive=['customReserved6'], ignore_avg_freq=['customReserved6'],
-                                  ignore_valid=['customReserved6'])
-    self.big_model = False
+                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance', 'madsState'],
+                                  poll='selfdriveState')
     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
 
     self.steer_limited_by_safety = False
@@ -264,16 +261,6 @@ class Controls:
       device_pose = Pose.from_live_pose(self.sm['livePose'])
       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_pose)
 
-  def _big_model_steers(self, frame_id: int) -> bool:
-    """lanebig2pnw: is modelV2's curvature from the big model (Jetlink)? modeld says so for each frame, right before modelV2. The two messages can be
-    one frame apart in here: then the last answer stays. No message, never or not any more: the small model."""
-    source = self.sm['customReserved6']
-    if not (self.sm.alive['customReserved6'] and self.sm.valid['customReserved6']):
-      self.big_model = False
-    elif source.frameId == frame_id:
-      self.big_model = source.big
-    return self.big_model
-
   def _read_lane_centering_enabled(self) -> None:
     """
     lanecenter2pnw: refresh the lane-centering master-enable flag at ~1 Hz, not every 100 Hz control
@@ -444,7 +431,6 @@ class Controls:
       CC.latActive,
       self.sm.all_checks(['modelV2']),
       bool(CS.leftBlinker or CS.rightBlinker),
-      self._big_model_steers(model_v2.frameId),
     )
     # Defense-in-depth: only accept the trimmed curvature if it is finite. A NaN/inf here would flow
     # into self.desired_curvature and then serve as the rate-limit anchor for the NEXT tick, latching

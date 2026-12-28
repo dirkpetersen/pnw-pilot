@@ -472,6 +472,7 @@ class LaneCenteringController:
       turn_signal_active: whether either turn signal is currently on.
       other_model: model_curvature is from another model than the path in model_v2 (the big model over Jetlink).
         That path does not say where the truck goes, so its place and course in the lane are used instead.
+        OFF: controlsd does not pass it until findings 1, 3 and 4 of the review are fixed (LANEBIG2PNW.md, "Not in use").
 
     Every early-return path below either returns the correction smoothly decaying toward zero, or
     calls reset() and returns the correction as exactly zero — never a discontinuous jump. This
