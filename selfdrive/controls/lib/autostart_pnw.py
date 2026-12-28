@@ -169,8 +169,9 @@ class AutoStart:
     self.held_s = self.open_s = self.far_s = self.no_car_s = 0.0
     self.pending = None
 
-  def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=None) -> str | None:
-    """source: which model's path end_x is, None = a lost message: no open path now, and the last known source stays."""
+  def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=1) -> str | None:
+    """source: which model's path end_x is, None = a lost message: no open and no closed path now, and the last known source stays."""
+    model_stop = model_stop and source is not None
     # what one model sees after another one is no path that opens: the new one must show a closed one first
     if source not in (None, self.source):
       self.source, self.detector, self.pending = source, GreenLightDetector(), None

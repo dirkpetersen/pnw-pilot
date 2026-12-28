@@ -549,6 +549,30 @@ def test_a_car_that_ford_alone_sees_leave_ends_the_hold(v):
   assert all(held[:20]) and q.cam is None and not held[-1]
 
 
+@pytest.mark.parametrize("lost", [6., 4., 3.5])   # m, dRel
+def test_after_a_real_approach_ford_s_metre_is_enough_too(lost):
+  """Neon: Ford's value was 10 m at first, and the hold stayed until the car was as far away again."""
+  q, d = NearCar(DT), 10.
+  while d > 3.5:
+    d -= .05
+    held = q.step(True, 1., lead(d) if d > lost else GONE, d + .5, 0.)
+  assert held or lost == 3.5
+  assert all(rolls(q, 5., 0., 0., lambda t, _: 4.)), "it stands"
+  held = rolls(q, 2., 0., 0., lambda t, _: 4. + 2. * t)
+  assert held.index(False) * DT * 2. <= 1.2 and q.cam is None
+
+
+@pytest.mark.parametrize("creep", [True, False])
+def test_the_truck_starts_again_when_only_ford_sees_the_lost_car_leave(creep):
+  """Closed loop: a real near stop, the camera loses the car, it drives off 8 s later, and auto start follows. The camera sees it again after 3 s."""
+  got = []
+  o = drive(secs=30., creep=creep, seen=lambda t: t < 12. or t > 23., blind=True, auto=True, v_lead=lambda t: min(3., 1.5 * max(t - 20., 0.)),
+            look=lambda q: got.append((q.stopnear.on, q.near_car.hold, q.autostart.last)))
+  t, (near, hold, _) = o[:, 0], map(np.array, zip(*got, strict=True))
+  assert near.any() and hold[(t > 13.) & (t < 20.)].all() and not hold[t > 22.5].any()
+  assert (o[(t > 13.) & (t < 20.), 2] == 0.).all() and got[-1][2] is not None and o[t > 24., 2].min() > .3 and o[:, 1].min() > 2.
+
+
 def test_a_car_on_our_path_in_a_curve_does_not_turn_off():
   """Neon: the truck turns towards the car, it goes to the side of the truck, but stays on the path."""
   q, _ = follow_it([(DT, lead(12. - .1 * i, y=.03 * i), NAN, -.03 * i) for i in range(40)], near=.2, v=2.)

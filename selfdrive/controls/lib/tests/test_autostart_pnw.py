@@ -807,6 +807,14 @@ def test_no_start_when_another_model_takes_over(lp, monkeypatch, tmp_path, befor
   assert not any(_run(p, STANDS * 2, x=12., big=after, **NO_CAR)) and any(_run(p, STANDS, x=56., big=after, stop=stop, **NO_CAR)), "closed, then open"
 
 
+def test_a_stop_of_a_model_that_is_not_known_is_no_red_light(lp, monkeypatch, tmp_path):  # noqa: F811
+  """Neon: the small model saw no red light, only the lost messages had a stop."""
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  for big, stop in ((OFF, False), (LOST, True), (OFF, False)):
+    assert not any(_run(p, STANDS * 3, x=56., big=big, stop=stop, **NO_CAR))
+
+
 @pytest.mark.parametrize("red, green", [((56., RED), (56., OPEN)), ((12., OFF), (56., OFF))])   # (small model's path, Jetlink's message)
 @pytest.mark.parametrize("lost", [1, 20])
 @pytest.mark.parametrize("stop, wait", [(True, au.PATH_GO_S), (False, .3)])

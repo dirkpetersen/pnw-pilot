@@ -150,6 +150,7 @@ class NearCar:
       self.cam_n = self.cam.n
     seen = seen and self.cam.n == self.cam_n
     # 0: only its own distance counts, without the way of the truck: that is no proof while the truck rolls and Ford's value lags. An old message does not grow
+    self.ford.top = -math.inf   # its largest value is from the approach, and would mean "it came back" until the car is as far away as then
     ford_leaves = self.ford.update(ford, 0., self.dt) and self.ford.n == self.ford_n
     if seen:
       self.d = min(d, self.d + 0.1)   # m a tick: a glide of the camera to the next car does not move it away
