@@ -41,7 +41,7 @@ brake. And the plan is min(model, MPC): the model slows a little, the gap opens,
 **Short drop-outs.** After a drop-out under 0.5 s, only because of a `need` of less than twice the limit (a model that brakes or a cap at the same moment = no) and with the same car (distance step up to 8 m), the rule goes on at once. In the older drives
 11 of 51 brake requests came in that wait without a need. After every other reason it waits its 0.5 s.
 
-**Not in the middle of a braking.** While the plan of before brakes with more than 0.5 m/s2, the rule does not start, also not by the quick way. Before, the noise of the camera's speed made `need` small for 0.5 s
+**Not in the middle of a braking.** While the plan of before brakes with more than 0.5 m/s2, the rule does not start, also not by the quick way (the plan of the last step and of this step count). Then all must be true for 0.5 s again. Before, the noise of the camera's speed made `need` small for 0.5 s
 while the MPC still braked with 1.2 m/s2. The rule took over and let go of the brakes for up to 1.4 s, then the MPC had to brake again.
 
 **Too near.** With a gap that is more than 3 m too short the truck never speeds up. Under 1 s the pull back grows, 100 m for each second. So a camera that reads the car ahead up to 1.5 m/s too fast cannot let the truck
@@ -59,12 +59,12 @@ the MPC takes over from where the truck is.
 | the same, simulated with this rule | **0.43 (6)** | 3.4 | 1.5 to 1.6 s |
 | 37 min of older drives with the camera's real noise, not used for the choice of the constants: old plan | 1.81 | 5.2 | 1.79 s |
 | the same with this rule, the lead's braking for 2 s at once | 1.27 | 4.8 | 1.66 s |
-| the same with this rule as it is now | **0.78** | 4.6 | 1.65 s |
+| the same with this rule as it is now | **0.81** | 4.6 | 1.65 s |
 
 The "wobble" stretch (first 5.9 min of the evening): 13 recorded, 12 with the old plan, 4 now. In the evening data the lead has one sample per second, so the camera's noise is missing there; the older drives have it.
 
 Real braking: 12 hard brakings and 86 cut-ins from recordings, the rule on for 10 s before. In the 43 where the old plan went under -1 m/s2, the new one gets there 0.00 s later (median) and 0.30 s at most.
-The lowest plan is weaker in three of the cut-ins (by 0.07, 0.10 and 0.22 m/s2, at -1.7 to -3.2) and in none harder by more than 0.2. The first light brake request is more than 0.5 s later in 10 of the 43, up to 2.85 s.
+The lowest plan is weaker in three of the cut-ins (by 0.07, 0.10 and 0.22 m/s2, at -1.7 to -3.2) and in none harder by more than 0.2. The first light brake request is more than 0.5 s later in 9 of the 43, up to 2.2 s.
 The smallest time to contact is smaller: 11.6 to 8.8 s, 10.7 to 9.6 s. None goes from over 5 s to under it. The truck follows about 0.1 to 0.2 s nearer than before.
 
 In none of the 98 events the rule takes over in the middle of a braking (7 of 98 in the version without the check at -0.5 m/s2).
@@ -104,7 +104,7 @@ a softer brake floor (-0.32) for a lead with the same speed, and a limit on catc
 ## Not proven
 
 The braking of the car ahead that the camera reads was the cause of most requests: -1.4 m/s2 in the middle, but 1 to 2 s later the car had really slowed by at least half of that in only 2 of 34 cases. Three forms were tried on
-the 37 min (requests per min): counts longer while it lasts **0.76** (built, 0.78 in its final form), counts only when the speed really fell 1.19, the fading of the MPC (`aLeadTau`, also in commaai and BluePilot) 1.05.
+the 37 min (requests per min): counts longer while it lasts **0.76** (built, 0.81 in its final form), counts only when the speed really fell 1.19, the fading of the MPC (`aLeadTau`, also in commaai and BluePilot) 1.05.
 
 Nothing was driven. The simulation has no hills and no other drivers who react. Downhill or with a head wind the brake bit can come at a smaller slowing. At what slowing the brake
 lamp itself comes on in manual driving is not known.

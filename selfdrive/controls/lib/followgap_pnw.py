@@ -152,7 +152,7 @@ class FollowGap:
     now = []
     for q in leads:
       t = max((t for d, t in self.braking if abs(d - q.dRel) <= SAME_CAR_M), default=0.0) if q.status else 0.0
-      now.append((q.dRel if q.status else math.inf, min(t + self.dt, top) if q.aLeadK < BRAKE_ON else max(t - self.dt, 0.0)))
+      now.append((q.dRel if q.status else math.inf, min(t + self.dt, top) if q.status and q.aLeadK < BRAKE_ON else max(t - self.dt, 0.0)))
     self.braking = now
 
   def _why(self, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> str:
@@ -184,21 +184,23 @@ class FollowGap:
       return "need"
     return ""
 
-  def step(self, enabled, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> float | None:
+  def step(self, enabled, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before, a_old) -> float | None:
     """The plan (m/s2) in place of min(model, MPC), or None = that plan. active: openpilot controls the speed in Experimental and every input is good.
     danger: any collision warning or a stop of the model. v_cruise: after every cap. capped: that is under the set speed.
-    path_y: m, the model's path beside the lead. a_before: the last plan."""
+    path_y: m, the model's path beside the lead. a_before: the last plan. a_old: the plan of before for this step."""
     self._count_braking(leads)
     if enabled:
       why = self._why(active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before)
     else:
       why = "toggleUnreadable" if self.enabled is None else "toggle"
-    self.sure_s = 0.0 if why else self.sure_s + self.dt
-    same = (not why or why == "need" and self.need <= 2.0 * self.tune["need"]) and abs(leads[0].dRel - self._d) <= SAME_CAR_M
-    self.quick_s = 0.0 if not same else QUICK_S if self.on else self.quick_s - self.dt
+    braking = not min(a_old, a_before) >= TAKE_OVER   # also when a_old is not a number
+    # braking ends both times, so one step with less braking does not start the rule, and _why() asks for a sure lead again
+    self.sure_s = 0.0 if why or braking else self.sure_s + self.dt
+    same = not braking and (not why or why == "need" and self.need <= 2.0 * self.tune["need"]) and abs(leads[0].dRel - self._d) <= SAME_CAR_M
+    self.quick_s = 0.0 if not same else QUICK_S if self.on else max(self.quick_s - self.dt, 0.0)
     self._d = leads[0].dRel
-    was, self.on = self.on, not why and (self.on or a_before >= TAKE_OVER and (self.quick_s > 1e-6 or self.sure_s >= SURE_S - 1e-6))
-    self.why = why or ("" if self.on else "braking" if a_before < TAKE_OVER else "wait")
+    was, self.on = self.on, not why and (self.on or not braking and (self.quick_s > 1e-6 or self.sure_s >= SURE_S - 1e-6))
+    self.why = why or ("" if self.on else "braking" if braking else "wait")
     if self.on != was and why != "off":
       cloudlog.event("follow_gap", on=self.on, why=self.why, v_ego=round(v_ego, 1), d=round(leads[0].dRel, 1), v_lead=round(leads[0].vLead, 1),
                      need=round(min(self.need, 9.0), 2), a_model=round(a_model, 2))

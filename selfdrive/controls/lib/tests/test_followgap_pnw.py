@@ -20,7 +20,7 @@ def lead(d=43.5, v=30., a=0., y=0., p=1., status=True):
 
 NONE = lead(status=False)
 GOOD = dict(enabled=True, active=True, danger=False, v_ego=30., v_cruise=33., capped=False, leads=(lead(), NONE), path_y=0.,
-            t_follow=1.25, a_model=0., a_before=0.)
+            t_follow=1.25, a_model=0., a_before=0., a_old=0.)
 
 
 def step(f, **k):
@@ -111,7 +111,7 @@ def test_new_braking_counts_more_the_longer_it_lasts(ld, tick):
   if tick:
     f = on()
     for _ in range(5):    # read for less than that and then not for as long, again and again: never
-      assert all(step(f, leads=(ld, NONE)) is not None for _ in range(tick)) and all(step(f) is not None for _ in range(tick))
+      assert all(step(f, leads=(ld, NONE)) is not None for _ in range(tick)) and all(step(f, leads=(lead(34.), NONE)) is not None for _ in range(tick))
 
 
 def handoff(gap_every, lead_s, v=30., d=35., a=-1.6):
@@ -152,11 +152,35 @@ def test_the_rule_does_not_take_over_in_the_middle_of_a_real_braking():
 
 def test_it_does_not_start_while_the_plan_of_before_brakes():
   f = FollowGap(DT)
-  assert all(step(f, a_before=-.51) is None for _ in range(40)) and f.why == "braking"
-  assert step(f, a_before=-.49) is not None, "the lead is sure since long"
-  assert step(f, a_before=-.8) is not None, "it stays by its own rules"
+  for k in (dict(a_before=-.51), dict(a_old=-.51), dict(a_old=math.nan)):   # the last step or this one
+    for _ in range(3):
+      assert all(step(f, **k) is None for _ in range(20)) and f.why == "braking"
+      assert step(f, a_before=-.49, a_old=-.49) is None and f.why == "wait", "one step is not enough"
+  assert [step(f, a_before=-.49, a_old=-.49) is not None for _ in range(9)] == [False] * 8 + [True], "and one before"
+  assert step(f, a_before=-.8, a_old=-.8) is not None, "it stays by its own rules"
+  for k in (dict(a_before=-.51), dict(a_old=-.51)):
+    f = on()
+    step(f, **FLASH)
+    assert step(f, **k) is None and f.why == "braking", "also not the quick way back"
+    assert step(f) is None and f.why == "wait"
+
+
+def test_a_lead_that_is_not_sure_is_never_credited():
+  unsure = dict(leads=(lead(p=.6, y=2.5), NONE))
+  f = on()
   step(f, **FLASH)
-  assert step(f, a_before=-.51) is None and f.why == "braking", "also not the quick way back"
+  for _ in range(9):
+    assert step(f, a_before=-.8, **unsure) is None and f.sure_s == 0.
+  assert step(f) is None
+
+
+def test_the_planner_gives_the_plan_of_this_step(monkeypatch):
+  given, plans = [], []
+  real, combine = FollowGap.step, lp.combine_stop_plan
+  monkeypatch.setattr(FollowGap, "step", lambda self, *a: (given.append(a[-1]), real(self, *a))[1])
+  monkeypatch.setattr(lp, "combine_stop_plan", lambda *a: (plans.append(combine(*a)), plans[-1])[1])
+  drive(monkeypatch, ld=(40., 24.), seconds=1.)
+  assert given == [float(p[0]) for p in plans] and min(given) < -.5
 
 
 def test_the_time_goes_with_the_car():

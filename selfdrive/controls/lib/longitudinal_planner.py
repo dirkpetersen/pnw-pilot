@@ -372,7 +372,7 @@ class LongitudinalPlanner:
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
       return False
 
-  def _follow_step(self, sm, v_ego, v_cruise, capped, active, a_model) -> float | None:
+  def _follow_step(self, sm, v_ego, v_cruise, capped, active, a_model, a_old) -> float | None:
     """followgap2pnw: the plan in place of min(model, MPC), None = that plan. An exception is logged and means None for the rest of the drive."""
     if self.follow is None or self.follow.why == "error":
       return None
@@ -384,7 +384,7 @@ class LongitudinalPlanner:
       danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
       return self.follow.step(on, active, danger, float(v_ego), float(v_cruise), capped, (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model,
-                              float(self.output_a_target))
+                              float(self.output_a_target), float(a_old))
     except Exception:
       cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
       self.follow.fail()
@@ -657,7 +657,8 @@ class LongitudinalPlanner:
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
     # followgap2pnw: the Lightning only
     capped = v_cruise < v_cruise_set - 0.1
-    follow = self._follow_step(sm, v_ego, v_cruise, capped, long_active and experimental and not (near or hold or force_slow_decel), output_a_target_e2e)
+    follow = self._follow_step(sm, v_ego, v_cruise, capped, long_active and experimental and not (near or hold or force_slow_decel), output_a_target_e2e,
+                               output_a_target)
     if follow is not None:
       output_a_target, e2e_binds = follow, False
       # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
