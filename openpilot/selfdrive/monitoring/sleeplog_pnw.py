@@ -72,8 +72,8 @@ class SleepLogger:
     rec = {"t": round(time.time(), 1), "ev": EV_NAME, "v": 1,  # noqa: TID251 -- wall-clock log stamp
            "spMax": round(self._sp_max, 4) if self._sp_max is not None else None, "spN": self._sp_n, "spBad": self._sp_bad,
            "asleepN": self._asleep, "drop": self.dropped,
-           "face": self._face, "aw": round(dm.sleep_counter.awareness, 3), "lvl": dm.sleep_lvl, "n1": dm.sleep_alert_1_cnt,
-           "lock": bool(dm.lockout_active), "off": bool(dm.sleep_disabled)}
+           "face": self._face, "aw": round(dm.awareness_sleep, 3), "lvl": dm.sleep_lvl, "n1": dm.sleep_alert_1_cnt,
+           "lock": bool(dm.too_distracted), "off": bool(dm.sleep_disabled)}
     self._reset(now)
     if self._threaded:
       if self._writer is None:

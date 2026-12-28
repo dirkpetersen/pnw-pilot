@@ -66,8 +66,7 @@ DESCRIPTIONS = {
     "alert until you drive off, and there is a 30 s grace after the camera loses your face. " +
     "Highway = only while a highway is detected, timeouts loosen further " +
     f"(attention {_DM_HWY_POSE_S:.0f} s, phone {_DM_HWY_PHONE_S:.0f} s); on all other roads it stays " +
-    "at Default. In both modes, two red alerts, or one that stays red for 5 s, block engagement for 1 minute; the next " +
-    "blocks last 5, 15 and then 30 minutes, until the next ignition cycle resets them. " +
+    "at Default. In both modes, 10 red alerts, or 30 s of red alerts in total, block engagement until the next ignition cycle. " +
     "Monitoring is never disabled and your attention is required at all times."
   ),
   # rain2pnw: driver-selected wet-weather curve margin. Numbers pulled from the source defaults above.

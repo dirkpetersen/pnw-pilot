@@ -3,8 +3,7 @@ values as an UNKNOWN road: hold the last verdict for the 90 s window, then fall 
 'freeway' values kept the relaxed Highway timeouts on forever, even on city streets.)"""
 import pytest
 
-from openpilot.common.realtime import DT_DMON
-from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring
+from openpilot.selfdrive.monitoring.policy_pnw import PnwDriverMonitoring, PnwDriverMonitorSettings
 
 
 class _Mem:
@@ -16,7 +15,7 @@ class _Mem:
 
 
 def _dm(mem):
-  dm = PnwDriverMonitoring()
+  dm = PnwDriverMonitoring(settings=PnwDriverMonitorSettings())
   dm._dm_tier = None
   dm._dm_mode = 1                       # Highway
   dm.mem_params = mem
@@ -35,15 +34,15 @@ def test_cleared_road_values_fall_strict_after_the_hold_while_latched_ones_never
   dm = _dm(mem)
   _refresh(dm, 3)
   assert dm._road_relaxed, "fixture: a live freeway is relaxed"
-  strict = 11.
+  strict = dm.settings._DISTRACTED_TIME
   # latched (what a dead mapd used to leave): relaxed forever
   _refresh(dm, dm._ROAD_HOLD_FRAMES // dm._DM_REFRESH_FRAMES + 5)
-  assert dm._road_relaxed and dm.pose_counter.step != pytest.approx(DT_DMON / strict)
+  assert dm._road_relaxed and dm._pose_step != pytest.approx(dm.settings._DT_DMON / strict)
   # cleared by mapd_configd: held, then strict
   mem.d.update(RoadContext="", MapOneWay="0", MapLanes="0")
   _refresh(dm, 2)
   assert dm._road_relaxed, "the 90 s hold still applies"
   _refresh(dm, dm._ROAD_HOLD_FRAMES // dm._DM_REFRESH_FRAMES + 2)
   assert not dm._road_relaxed
-  assert dm.pose_counter.step == pytest.approx(DT_DMON / strict)
-  assert dm.phone_counter.step == pytest.approx(DT_DMON / strict)
+  assert dm._pose_step == pytest.approx(dm.settings._DT_DMON / strict)
+  assert dm._phone_step == pytest.approx(dm.settings._DT_DMON / strict)
