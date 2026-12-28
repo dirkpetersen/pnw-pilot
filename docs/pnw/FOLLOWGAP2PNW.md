@@ -19,7 +19,7 @@ MPC) is used at once, in the same step (0.05 s).
     necessary = closing^2 / (2 * (distance - safe - closing * 1 s))      safe = 10 m or 0.5 s, the larger
     closing   = our speed - the car's speed after some more time of its braking
 
-**How much of its braking counts.** The camera often reads braking that is not there. So new braking (more than 0.5 m/s2) counts for 0.5 s, and one second more for each second that it lasts, up to 2 s. Braking of
+**How much of its braking counts.** The camera often reads braking that is not there. So new braking (more than 0.5 m/s2) counts for `lead_s` (0.5 s), and one second more for each second that it lasts, up to 2 s. Braking of
 2.5 m/s2 or more, or a gap under 1 s, counts for the full 2 s at once. A short time to contact by speed alone (under 6 s) is always over the limit. The MPC keeps its own values.
 
 Limit: `need` = 0.45 m/s2 (owner: 0.35 was too careful). After that the rule starts again under 0.35. A car nearer than 10 m or 0.5 s is also always "brake as before". Also the plan of before, always: a collision warning or `hardBrakePredicted`, a
@@ -80,10 +80,11 @@ had 3.5 s with the old plan has 3.1 s. So the truck brakes later and then a litt
 | `stop_m` | 6 | 3 to 8 | gap = this + T * speed |
 | `ahead_s` | 1.0 | 0 to 3 | s of further braking of the car ahead, so the easing off starts early |
 | `need` | 0.45 | 0.1 to 0.6 | necessary slowing over which the plan of before brakes |
+| `lead_s` | 0.5 | 0.3 to 2.0 | s for which new braking of the car ahead counts at first |
 | `tau` | 0.5 | 0.05 to 2 | s, low pass |
 | `model_brakes` | -0.30 | -0.6 to -0.1 | a model that wants less than this decides |
 
-Too many brake requests: `need` up. Eases off too late: `ahead_s` up. Surges: `kv` down first, then `kd` (a set with `kd` too small for `kv` is refused).
+Too many brake requests: `need` up. Brakes too late or too hard: `lead_s` up (2.0 = the braking of the car ahead counts in full at once, as in the first version). Eases off too late: `ahead_s` up. Surges: `kv` down first, then `kd` (a set with `kd` too small for `kv` is refused).
 
 ## Telemetry
 
