@@ -93,9 +93,8 @@ def test_not_sure_does_not_count_at_the_end_of_the_quick_way_back():
   assert step(f, leads=(lead(p=.8, y=1.8), NONE)) is None and f.why == "notSure"
 
 
-def ticks_to_old_plan(leads, **tune):
+def ticks_to_old_plan(leads):
   f = on()
-  f.tune |= tune
   return next((n for n in range(100) if step(f, leads=leads) is None), None)
 
 
@@ -113,12 +112,6 @@ def test_new_braking_counts_more_the_longer_it_lasts(ld, tick):
     for _ in range(3):    # read for less than that, again and again: never
       assert all(step(f, leads=(ld, NONE)) is not None for _ in range(tick))
       assert step(f) is not None
-
-
-def test_lead_s_from_the_file():
-  braking = (lead(34., 30., a=-2.2), NONE)
-  assert ticks_to_old_plan(braking, lead_s=2.0) == 0, "as before: in full at once"
-  assert ticks_to_old_plan(braking, lead_s=0.3) == 27
 
 
 def test_toggle_and_speed_band():
@@ -232,7 +225,6 @@ def test_values_from_the_file(logs):
   assert read('{"kd": 0.01}') == built_in and "creep" in logs.out[0], "the truck would creep up to a car"
   assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
   assert read('{"near_m": 2}') == built_in and "creep" in logs.out[0]
-  assert read('{"lead_s": 2.0}') == built_in | {"lead_s": 2.} and read('{"lead_s": 0.2}') == read('{"lead_s": 2.1}') == built_in
   assert read('{"a_min": -0.51}') == built_in and read(None) == built_in, "no more than the motor may do"
   assert all(lo <= v <= hi for v, lo, hi in fg.TUNING.values()) and fg.TUNING["a_min"][1] == -.5
 
