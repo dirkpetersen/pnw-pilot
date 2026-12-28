@@ -174,8 +174,8 @@ DESCRIPTIONS = {
   ),
   # stopnear2pnw: runs by default, read by plannerd; this is the opt-OUT toggle (name: owner 2026-12-27).
   "KeepSafeStopDistance": tr_noop(
-    "By default, with the truck's gap setting 1, the truck stops about 12 ft behind a car that stands, often a few feet more, only in " +
-    "Experimental mode and not at each stop. Setting 2 is farther, 3 and 4 change nothing. When a car stands up to about 28 ft beyond a stop line, a " +
+    "By default, with the truck's gap setting 1, the truck aims to stop about 5 ft behind a car that stands, often a few feet more, only in " +
+    "Experimental mode. Settings 2, 3 and 4 aim at 7, 9 and 11 ft. When a car stands up to about 33 ft beyond a stop line, a " +
     "crosswalk or a person, the truck can roll slowly over the line or toward the person: watch the road and keep your foot ready at the brake. " +
     "Turn this ON if you do not want that: the truck then keeps the longer distance as before. It changes within about a second, also " +
     "while driving. F-150 Lightning with Alpha Long only."

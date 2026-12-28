@@ -14,13 +14,13 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 
 CAMERA_OFFSET = 0.9    # m: the real gap between the bumpers is this much smaller than dRel, which takes 1.52 m from the camera to the bumper on every
                        # car. Estimate 0.8 to 1.1, NOT measured: put the tape's value here (camera to front bumper minus 1.52)
-REAL_GAP = {1: 2.7, 2: 4.1}   # m, bumper to bumper, 9 ft at 1. 3, 4 and an unknown setting stay as before: 5.5 at 3 would win nothing
-STOP_M = {gap: real + CAMERA_OFFSET for gap, real in REAL_GAP.items()}   # m, dRel: 3.6 / 5.0, the lead plan's own stop distance, so never nearer
+REAL_GAP = {1: 1.52, 2: 2.13, 3: 2.74, 4: 3.35}   # m, bumper to bumper: 5 / 7 / 9 / 11 ft (owner 2026-12-27). An unknown setting stays as before
+STOP_M = {gap: real + CAMERA_OFFSET for gap, real in REAL_GAP.items()}   # m, dRel: 2.4 / 3.0 / 3.6 / 4.3, the lead plan's own stop distance
 RATE = 5.0             # m/s, how fast the lead plan's stop distance changes. Slower: it brakes to under 0.5 m/s at first, and then the truck stops there
 
 MAX_V = 3.0            # m/s. With 2.5 the lead plan has too little room, and brakes on to a stop: up to 1.1 m farther in the recorded stops
 MIN_V = 0.3            # m/s: under it every stop is as before, and the truck never moves off for this
-LEAD_MAX_D = 12.0      # m
+LEAD_MAX_D = 15.0      # m
 LEAD_MIN_PROB = 0.9    # recorded 0.99 and more
 LEAD_MAX_Y = 0.7       # m from the model's path. Recorded at most 0.5
 LEAD_STILL_V = 0.5     # m/s: up to 0.4 is camera noise of a standing car
@@ -28,15 +28,14 @@ LEAD_BACK_V = -0.3     # m/s: it rolls back
 LEAD_JUMP = 1.5        # m from one tick to the next: another car
 LEAD_S = 0.5           # s: for so long all is true
 NEARER_CAR = 1.0       # m: the second lead or Ford's own lead object is this much nearer: another car. Ford: recorded 0.6 m nearer to 2.1 m farther
-FORD_FAR = 3.0         # m: Ford's object is this much farther: it does not see this car
-# m from the end of the model's path to the car. Recorded 4.4 to 8.4 at the start. More: it stops for something before the car (a line, a person). Less: not
+# m from the end of the model's path to the car. Recorded 5.0 to 7.6 at the start. More: it stops for something before the car (a line, a person). Less: not
 # for this car. The table in the doc has what other limits cost
-MODEL_NEAR, MODEL_SHORT = 1.0, 7.0
-MODEL_ROLL = 9.5       # m, while it runs: a truck that rolls slowly has a path of 0.5 to 2 m whatever it stops for
+MODEL_NEAR, MODEL_SHORT = 1.0, 8.0
+MODEL_ROLL = 10.0      # m, while it runs: a truck that rolls slowly has a path of 0.5 to 2 m whatever it stops for
 CAMERA_TO_FRONT = 1.52   # m: RADAR_TO_CAMERA, the path starts at the camera
-# The model keeps the brake. Recorded: its wish fell by at most 0.36 in 1 s
-MODEL_FALL, MODEL_FALL_S = 0.45, 1.0   # m/s2, s
-MODEL_HARD = -1.25     # m/s2. With -1.2 half of the recorded near stops are lost
+# The model keeps the brake. With these limits all 10 recorded stops behind a standing car start
+MODEL_FALL, MODEL_FALL_S = 0.6, 1.0   # m/s2, s
+MODEL_HARD = -2.0      # m/s2. A plain stop had -1.6 (12-27 19:36:23)
 
 
 class StopNear:
@@ -76,18 +75,14 @@ class StopNear:
       return "notFinite"
     if ford is None:
       return "noFordMsg"
-    if not math.isfinite(ford):
-      return "noFord"   # it saw the car in every recorded stop with openpilot on
     if lead.modelProb < LEAD_MIN_PROB or abs(lead.dRel - last) > LEAD_JUMP or not 0. < lead.dRel <= LEAD_MAX_D:
       return "notSure"
     if not LEAD_BACK_V <= lead.vLead <= LEAD_STILL_V:
       return "leadMoves"
     if abs(lead.yRel + path_y) > LEAD_MAX_Y:
       return "side"
-    if min(ford, lead2.dRel if lead2.present else math.inf) < lead.dRel - NEARER_CAR:
+    if min(ford if math.isfinite(ford) else math.inf, lead2.dRel if lead2.present else math.inf) < lead.dRel - NEARER_CAR:
       return "nearerCar"
-    if ford > lead.dRel + FORD_FAR:
-      return "fordFar"
     if lead.dRel < STOP_M[gap] - 0.3:   # that is the noise of a good stop
       return "near"
     short = MODEL_ROLL if self.on else MODEL_SHORT

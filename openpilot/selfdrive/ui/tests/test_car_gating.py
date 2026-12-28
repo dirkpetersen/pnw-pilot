@@ -457,7 +457,7 @@ def test_keep_safe_stop_distance_row(monkeypatch, car, op_long, want):
   assert me._grey_reason["KeepSafeStopDistance"] == (None if want else "F-150 Lightning with Alpha Long only")
   assert Params().get("KeepSafeStopDistance", return_default=True) is False
   text = T.DESCRIPTIONS["KeepSafeStopDistance"]
-  assert all(x in text for x in ("By default", "gap setting 1", "12 ft", "only in Experimental", "28 ft beyond a stop line", "crosswalk",
+  assert all(x in text for x in ("By default", "gap setting 1", "5 ft", "7, 9 and 11 ft", "only in Experimental", "33 ft beyond a stop line", "crosswalk",
                                  "person", "foot ready"))
   with open(T.__file__) as f:
     assert 'tr("Keep Very Safe Distance Behind Cars")' in f.read()   # the owner's exact name
