@@ -254,7 +254,7 @@ DESCRIPTIONS = {
     "Lane Centering nudges steering toward the middle of the lane when both lane lines are clearly " +
     "visible. It is ON by default, applies a small bounded correction, and fades off if lane lines " +
     "become uncertain, you signal a turn, or a lane change starts. Turn this ON to disable it — a " +
-    "quick escape hatch if steering ever feels off. Advanced tuning: /data/pnw/lanecenter_tuning.json."
+    "quick escape hatch if steering ever feels off. Advanced tuning: /data/pnw/lanecenter_tuning.json, on the Lightning lanecenter_tuning.lightning.json."
   ),
   # handsready2pnw: ON by default on the Lightning; this is the opt-OUT toggle.
   "DisableSharpTurnHandsAlert": tr_noop(
