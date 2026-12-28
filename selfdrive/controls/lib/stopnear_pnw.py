@@ -27,11 +27,21 @@ LEAD_STILL_V = 0.5     # m/s: up to 0.4 is camera noise of a standing car
 LEAD_BACK_V = -0.3     # m/s: it rolls back
 LEAD_JUMP = 1.5        # m from one tick to the next: another car
 LEAD_S = 0.5           # s: for so long all is true
-NEARER_CAR = 1.0       # m: the second lead or Ford's own lead object is this much nearer: another car. Ford: recorded 0.6 m nearer to 2.1 m farther
+NEARER_CAR = 0.7       # m: Ford's own lead object is this much nearer: another car. Recorded 0.6 m nearer to 2.1 m farther
+NEARER_LEAD2 = 0.3     # m: the same for the second lead, which is the same car at every recorded stop, at most 0.02 m nearer
 # m from the end of the model's path to the car. Recorded 5.0 to 7.6 at the start. More: it stops for something before the car (a line, a person). Less: not
 # for this car. The table in the doc has what other limits cost
 MODEL_NEAR, MODEL_SHORT = 1.0, 8.0
 MODEL_ROLL = 10.0      # m, while it runs: a truck that rolls slowly has a path of 0.5 to 2 m whatever it stops for
+# NearCar
+CLOSE_M = 8.0          # m: it remembers a car that stands this near. At gap 4 the truck can rest at 6.6 m
+SIDE_M = 1.5           # m from the path: as MAX_YREL of stopgo_pnw
+SAME_CAR = 3.0         # m: a lead that is farther than this behind the last place is the next car in the queue
+GONE_M = 1.0           # m: it moved this far away: it left (FORD_GAIN of autostart_pnw)
+FORD_MORE = 3.5        # m: Ford's object of the same car says at most this much more than the camera
+FORD_JUMP = 2.0        # m from one value to the next: another object
+FORD_DRIFT = 0.1       # m/s: Ford's object of a standing car drifts away, 0.7 m in 12 s
+HOLD_M, HOLD_A = 2.0, -0.5   # m (dRel), m/s2: the hold stops the truck here, and brakes at least this much
 CAMERA_TO_FRONT = 1.52   # m: RADAR_TO_CAMERA, the path starts at the camera
 # The model keeps the brake. With these limits all 10 recorded stops behind a standing car start
 MODEL_FALL, MODEL_FALL_S = 0.6, 1.0   # m/s2, s
@@ -75,15 +85,17 @@ class StopNear:
       return "notFinite"
     if ford is None:
       return "noFordMsg"
+    if math.isinf(ford) or lead2.status and not math.isfinite(lead2.vLead):
+      return "notFinite"
     if lead.modelProb < LEAD_MIN_PROB or abs(lead.dRel - last) > LEAD_JUMP or not 0. < lead.dRel <= LEAD_MAX_D:
       return "notSure"
-    if not LEAD_BACK_V <= lead.vLead <= LEAD_STILL_V:
+    if not LEAD_BACK_V <= lead.vLead <= LEAD_STILL_V or lead2.status and lead2.vLead < LEAD_BACK_V:
       return "leadMoves"
     if abs(lead.yRel + path_y) > LEAD_MAX_Y:
       return "side"
-    if min(ford if math.isfinite(ford) else math.inf, lead2.dRel if lead2.status else math.inf) < lead.dRel - NEARER_CAR:
+    if ford < lead.dRel - NEARER_CAR or lead2.status and lead2.dRel < lead.dRel - NEARER_LEAD2:   # ford NaN: no
       return "nearerCar"
-    if lead.dRel < STOP_M[gap] - 0.3:   # that is the noise of a good stop
+    if lead.dRel < STOP_M[gap] - 0.3 or ford < STOP_M[gap] - 0.3:   # that is the noise of a good stop
       return "near"
     short = MODEL_ROLL if self.on else MODEL_SHORT
     return "" if all(MODEL_NEAR <= lead.dRel + CAMERA_TO_FRONT - x <= short for x in ends) else "path"
@@ -111,3 +123,51 @@ class StopNear:
 
   def status(self) -> dict:
     return {"on": self.on, "nearer": round(self.nearer, 1), "why": self.why}
+
+
+class NearCar:
+  """A car that stood close ahead, remembered until something shows that it left. The camera can lose it at 2 to 4 m, and then the lead plan and auto
+  start have a free road: hold is True, the truck stops and stays. The driver's gas ends it too. A car that leaves unseen by both sensors needs the gas."""
+  def __init__(self, dt: float = DT_MDL):
+    self.dt = dt
+    self.hold = False
+    self._forget()
+
+  def _forget(self):
+    # m from us now, dead reckoned: its nearest place, its last place, and both for Ford's object of it. NaN = none
+    self.d = self.last = self.ford = self.ford_last = math.nan
+
+  def step(self, active: bool, v_ego: float, gas: bool, lead, path_y: float, ford: float) -> bool:
+    """active: openpilot controls the speed. lead: status False when radarState is bad. path_y, ford: as in StopNear.step, no message = NaN."""
+    seen = False
+    if not active or gas:
+      self._forget()
+    else:
+      way = v_ego * self.dt if math.isfinite(v_ego) else 0.
+      self.d, self.last, self.ford, self.ford_last = self.d - way, self.last - way, self.ford - way + FORD_DRIFT * self.dt, self.ford_last - way
+      side = abs(lead.yRel + (path_y if math.isfinite(path_y) else 0.))
+      seen = lead.status and 0. < lead.dRel < math.inf and side <= SIDE_M and not lead.dRel > self.last + SAME_CAR
+      same_ford = abs(ford - self.ford_last) <= FORD_JUMP
+      if seen:
+        self.last = lead.dRel
+        if math.isfinite(self.d):
+          self.d = min(self.d, lead.dRel)
+        elif lead.dRel <= CLOSE_M and lead.vLead <= LEAD_STILL_V and side <= LEAD_MAX_Y and v_ego <= MAX_V:
+          self.d = lead.dRel
+        if -NEARER_CAR <= ford - lead.dRel <= FORD_MORE:
+          self.ford, self.ford_last = min(ford, self.ford) if same_ford else ford, ford
+      elif same_ford:
+        self.ford, self.ford_last = min(ford, self.ford), ford
+      elif math.isfinite(ford):
+        self.ford = self.ford_last = math.nan   # another object: Ford cannot say any more that the car left
+      if seen and lead.vLead > LEAD_STILL_V and lead.dRel - self.d >= GONE_M or not seen and same_ford and ford - self.ford >= GONE_M:
+        self._forget()
+    was, self.hold = self.hold, math.isfinite(self.d) and not seen
+    if self.hold != was:
+      cloudlog.event("near_car_hold", on=self.hold, d=round(self.d, 1), v_ego=round(v_ego, 2), gas=gas, lead=round(lead.dRel, 1) if lead.status else None,
+                     ford=ford)
+    return self.hold
+
+  def accel(self, v_ego: float) -> float:
+    """m/s2, the most that the plan may ask for while hold is True."""
+    return min(HOLD_A, -v_ego**2 / (2 * max(self.d - HOLD_M, 0.3)))

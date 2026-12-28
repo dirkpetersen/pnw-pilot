@@ -11,6 +11,14 @@ needed any more, it only ends the near stop when it is there and nearer (19:36:2
 and 10 m while it runs, model's wish down to -2.0 and a fall of 0.6 m/s2 in 1 s. All 10 recorded stops behind a standing car start. Cost: the truck rolls over a line with a car up to about 10 m (33 ft)
 beyond it.
 
+**A close car that the camera loses (`NearCar`, second part, after Neon's review).** Without a lead the MPC gets a free road, and auto start could drive into the car. So a car that
+stood at most 8 m ahead is remembered (its place is dead reckoned). While it is lost, the plan may not go above a stop and auto start does not fire, by any of its paths. It ends when the camera or
+Ford's object shows that this car moved 1 m away, with the driver's gas, or when openpilot is off. A lead more than 3 m behind the last place is the next car in the queue, not this one. **When
+the car leaves and no sensor sees it, the truck stays until you press gas.** RESUME does not end it: the planner runs at 20 Hz and misses most button presses. Recorded: no wrong hold in the
+engaged drives (12 departures from up to 15 m). It runs with the toggle on too, as it only stops the truck. Log: `stopNear.hold` in ces_events, `near_car_hold` in the swaglog.
+**The near stop and auto start never run at the same time**, in both directions. The second lead ends the near stop when it is 0.3 m nearer or rolls towards us, Ford's object when it is 0.7 m
+nearer or nearer than the target.
+
 **Owner, 2026-12-27:** "Target 9 feet with the shortest distance that we can put in our gap switch." The big and the small model should behave the same. Later the same day, with the limits at stop lines and persons known: on by default, with an opt-out toggle.
 
 **What it does.** Lightning with openpilot longitudinal, **Experimental only**, **on by default**. Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Behind a car that surely
