@@ -61,6 +61,8 @@ panda revokes first and openpilot would otherwise never notice: stock cruise re-
 without openpilot engaging with it. See the preamble of `update()`.
 """
 from openpilot.cereal import log
+from opendbc.car.structs import car
+from opendbc.car.tesla.values import TeslaSafetyFlags
 
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
@@ -160,16 +162,24 @@ MADS_BRAKE_GRACE_FRAMES = 45
 MADS_BRAKE_PANDA_GRACE_FRAMES = 75
 
 
-def panda_lateral_view(panda_states, ignored_safety_models) -> bool | None:
-  """PURE. madsbrake2pnw: the panda's own answer to "is lateral permitted?", or None if it has none.
+def _gates_steering(safety_config) -> bool:
+  """False only for the Raven's external powertrain panda: its safety mode has no steering frame (0x488) and never runs MADS
+  (opendbc safety.h set_safety_hooks), so its lateral answer is just controlsAllowed and goes False on every brake press."""
+  return not (safety_config.safetyModel == car.CarParams.SafetyModel.teslaLegacy and
+              safety_config.safetyParam & TeslaSafetyFlags.FLAG_EXTERNAL_PANDA)
 
-  Same panda filter as selfdrived's madsControlsMismatchLateral detector. Pandas in a silent safety
-  mode are ignored. A panda whose health_t layout is not this build's (healthPacketMismatch) cannot
-  report the field, so it is skipped rather than read as False. If no panda reports the field, the
-  answer is None ("unknown"), which is never permission.
+
+def panda_lateral_view(panda_states, safety_configs, ignored_safety_models) -> bool | None:
+  """PURE. madsbrake2pnw: the pandas' own answer to "is lateral permitted?", or None if they have none.
+
+  selfdrived uses it both to arm (step) and for the madsControlsMismatchLateral detector (data_sample). Only pandas that gate
+  the steering frame count. Pandas in a silent safety mode, or with another health_t layout (healthPacketMismatch), are skipped.
+  None ("unknown") is never permission. safety_configs is CarParams.safetyConfigs, in the order of pandaStates. A panda
+  without a config is held to its answer.
   """
-  reporting = [ps for ps in panda_states
-               if ps.safetyModel not in ignored_safety_models and not ps.healthPacketMismatch]
+  reporting = [ps for i, ps in enumerate(panda_states)
+               if ps.safetyModel not in ignored_safety_models and not ps.healthPacketMismatch and
+               (i >= len(safety_configs) or _gates_steering(safety_configs[i]))]
   if not reporting:
     return None
   return all(ps.controlsAllowedLateral for ps in reporting)

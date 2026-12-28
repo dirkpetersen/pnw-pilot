@@ -340,7 +340,8 @@ the weaker, correct claim.
 `(controls_allowed || controls_allowed_lateral)` — exactly the expression every lateral tx gate in
 `opendbc/safety/lateral.h` evaluates. It reaches openpilot as `PandaState.controlsAllowedLateral`
 (`log.capnp @38`), and `selfdrived` counts a `lateral_mismatch_counter` over it, mirroring
-`mismatch_counter`, raising `madsControlsMismatchLateral` after 2 s. That event carries
+`mismatch_counter`, raising `madsControlsMismatchLateral` after 2 s. Only pandas that gate the steering
+frame count (`mads_pnw.panda_lateral_view`): the Raven's external panda never runs MADS. That event carries
 **`ET.IMMEDIATE_DISABLE` *and* `ET.PERMANENT`**, and the second one is load-bearing: in the
 lateral-only state openpilot's own state machine sits in `disabled`, whose `current_alert_types`
 is `[ET.PERMANENT]` **only**, so an `IMMEDIATE_DISABLE`/`NO_ENTRY`-only event would produce no
