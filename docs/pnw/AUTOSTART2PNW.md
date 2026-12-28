@@ -38,8 +38,9 @@ needs a drive over 3 m/s, the gas, or openpilot off and on. So in a slow queue t
 **Which path.** `modelV2.position` is always the small model's. While the big model of Jetlink drives, its path end (`customReserved6.pathEnd`) counts too, and
 the nearer of the two is taken, for `green`, `greenPath` and `fordRoll` / `camRoll` and for their end. So a red light that only the big model sees holds the truck. When that
 message is lost, not valid or of another frame, nobody knows who drives: no open path, so only `ford`, `cam` and `lead` behind a car that stood can start.
-**When the driving model changes, or its message is lost, nothing that was seen before counts:** `green` and `greenPath` need a closed path and then an open one from the new source. Before, a blinker
-at a red light (the big model goes off) could start the truck: the big model saw the closed path, and the small one was open all the time.
+**When the driving model changes, nothing that was seen before counts:** `green` and `greenPath` need a closed path and then an open one from the new source. Before, a blinker
+at a red light (the big model goes off) could start the truck: the big model saw the closed path, and the small one was open all the time. A lost message is no open path in that tick; the model before it
+and the one after it are compared, so it hides no change, and costs no start when both are the same.
 
 **Known risk.** Nothing looks at the colour of the lamp: a path that opens on red starts the truck. A person in front of the truck at green: the model's stop
 flag alone does not stop a running GO, only an accel below -0.3 or a path under 10 m does. Below 1.3 m/s the driver must watch.

@@ -153,7 +153,7 @@ def test_a_go_reaches_the_plan_of_the_truck(monkeypatch):
     p._stopgo_mem = None
     p._auto_start_on = lambda: True
     for i in range(20):
-      p.autostart.event = lambda *a, i=i, event=event: event if i == 15 else None
+      p.autostart.event = lambda *a, i=i, event=event, **k: event if i == 15 else None
       sm = build_sm(v_ego=0., a_model=-0.1, should_stop=True, plan_v=0.)
       sm["carStatePnw"] = messaging.new_message("carStatePnw").carStatePnw
       sm.alive = sm.alive | {"carStatePnw": True}

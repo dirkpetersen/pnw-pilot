@@ -273,7 +273,7 @@ class LongitudinalPlanner:
         ends = self._path_ends(sm)
         end_x = float(np.min(ends))   # one that is not known (NaN) = no open path
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead,
-                                     source=(len(ends), math.isnan(end_x)))
+                                     source=None if math.isnan(end_x) else len(ends))
       ford, obstacle = math.nan, False
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
       if ford_msg:

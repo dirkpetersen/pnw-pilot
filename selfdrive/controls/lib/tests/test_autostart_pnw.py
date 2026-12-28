@@ -790,20 +790,34 @@ def test_the_model_that_drives_must_see_the_way_too(lp, monkeypatch, tmp_path, b
   assert any(_run(p, STANDS, ford=lambda d: math.nan, x=56., big=big, dead=dead)) is goes and p.autostart.last == ("greenPath" if goes else None)
 
 
-RED, OFF = {"pathEnd": 12.}, {"big": False}
+RED, OPEN, OFF, LOST = {"pathEnd": 12.}, {"pathEnd": 56.}, {"big": False}, {"frameId": 6}
+NO_CAR = dict(ford=lambda d: math.nan)
 
 
-@pytest.mark.parametrize("before, x, after", [
-  (RED, 56., OFF), (RED, 56., {"frameId": 6}), (OFF, 12., {"frameId": 6}),   # Neon: the driving model changes at a red light, a blinker is enough
-  (RED, 56., None), ({"frameId": 6}, 56., OFF)])
+@pytest.mark.parametrize("before, x, after", [(RED, 56., OFF), (RED, 56., None), (OFF, 12., OPEN)])
+@pytest.mark.parametrize("lost", [0, 1, 20])
 @pytest.mark.parametrize("stop", [True, False])   # greenPath and green
-def test_no_start_when_another_model_takes_over(lp, monkeypatch, tmp_path, before, x, after, stop):  # noqa: F811
+def test_no_start_when_another_model_takes_over(lp, monkeypatch, tmp_path, before, x, after, lost, stop):  # noqa: F811
+  """Neon: the driving model changes at a red light, a blinker is enough. Messages that are lost in between hide nothing."""
   p = _planner(lp, monkeypatch, tmp_path)
   monkeypatch.setitem(globals(), "lead", lambda **k: NO)
-  no_car = dict(ford=lambda d: math.nan)
-  assert not any(_run(p, STANDS * 2, x=x, big=before, **no_car))
-  assert not any(_run(p, STANDS * 2, x=56., big=after, stop=stop, **no_car))
-  assert not any(_run(p, STANDS * 2, x=12., big=OFF, **no_car)) and any(_run(p, STANDS, x=56., big=OFF, stop=stop, **no_car)), "a closed path, then an open one"
+  assert not any(_run(p, STANDS * 2, x=x, big=before, **NO_CAR))
+  assert not any(_run(p, STANDS[:1] * lost, x=56., big=LOST, stop=stop, **NO_CAR))
+  assert not any(_run(p, STANDS * 2, x=56., big=after, stop=stop, **NO_CAR))
+  assert not any(_run(p, STANDS * 2, x=12., big=after, **NO_CAR)) and any(_run(p, STANDS, x=56., big=after, stop=stop, **NO_CAR)), "closed, then open"
+
+
+@pytest.mark.parametrize("red, green", [((56., RED), (56., OPEN)), ((12., OFF), (56., OFF))])   # (small model's path, Jetlink's message)
+@pytest.mark.parametrize("lost", [1, 20])
+@pytest.mark.parametrize("stop, wait", [(True, au.PATH_GO_S), (False, .3)])
+def test_lost_messages_of_the_same_model_only_delay_the_start(lp, monkeypatch, tmp_path, red, green, lost, stop, wait):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  k = dict(stop=stop, **NO_CAR)
+  _run(p, STANDS * 2, x=red[0], big=red[1], **NO_CAR)
+  assert not any(_run(p, STANDS[:1] * 4, x=green[0], big=green[1], **k)) and not any(_run(p, STANDS[:1] * lost, x=56., big=LOST, **k))
+  out = _run(p, STANDS, x=green[0], big=green[1], **k)
+  assert out.index(au.GO_ACCEL) + 1 == round(wait / DT), "all of the open time counts after the lost ones"
 
 
 def test_a_red_light_that_only_the_big_model_sees_ends_a_roll_start(lp, monkeypatch, tmp_path):  # noqa: F811

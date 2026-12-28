@@ -471,6 +471,7 @@ def test_the_car_of_a_near_stop_that_is_lost_holds_the_truck(name, then):
   ("the camera sees it leave", away(3.)), ("Ford too, the camera has lost it", [(1., GONE, 3.3)] + away(0., ford=3.3)),
   ("the camera has it back", [(1., GONE, NAN)] + away(4.2)), ("it turns off", away(3., v=.4, y=1.)),
   ("fast, and is out of sight at 1.5 m", [(DT, lead(3., y=.25 * i), NAN) for i in range(7)]),
+  ("from one side to the other", [(DT, lead(3., y=.6 - .2 * i), NAN) for i in range(11)]),
   ("in a curve", [(DT, lead(3. + 1.5 * i * DT, 1.5, y=-.6), NAN, .6) for i in range(40)])])
 def test_a_car_that_is_seen_to_leave_holds_nothing(name, then):
   q, _ = follow_it(then, behind())
@@ -491,7 +492,8 @@ BESIDE = [(DT, lead(3.5 + .15 * i, 3., y=1.2), NAN) for i in range(40)]   # the 
 
 @pytest.mark.parametrize("name, then", [
   ("one frame beside us", [(DT, lead(3., y=1.05), NAN)]), ("two", [(2 * DT, lead(3., y=1.05), NAN)]), ("it stands at the side", [(3., lead(3., y=1.2), NAN)]),
-  ("slowly to 0.75 m", [(DT, lead(3., y=.05 * i), NAN) for i in range(16)]), ("two noisy frames", [(DT, lead(3., y=y), NAN) for y in (.3, .6, .9, .9, .5)]),
+  ("slowly to 0.75 m", [(DT, lead(3., y=min(.75, .05 * i)), NAN) for i in range(40)]),
+  ("two noisy frames", [(DT, lead(3., y=y), NAN) for y in (.3, .6, .9, .9, .5, .9, .5)]),
   ("a car beside us while it is seen", BESIDE), ("... and after it was lost", [(.4, GONE, NAN)] + BESIDE),
   ("one at 1 m after a short hole", [(.2, GONE, NAN), (2., lead(3., y=.95), NAN)]),
   ("something nearer", [(.4, GONE, NAN), (2., lead(1.3), NAN)]),
@@ -501,9 +503,13 @@ def test_a_car_that_only_seems_to_leave_still_holds(name, then):
   assert all(follow_it([(5., GONE, NAN)], q)[1]), name
 
 
+def test_something_nearer_is_not_our_car():
+  assert all(follow_it([(.4, GONE, NAN), (2., lead(1.3), NAN)], behind())[1][8:])
+
+
 def test_a_path_that_gets_shorter_in_a_curve_is_no_car_that_turns_off():
   """Neon: 80 m, the path beside the car goes from 0.63 to 0.06 m while the truck slows."""
-  q, held = follow_it([(DT, lead(12., y=-1.14), NAN, max(.05, .63 - .04 * i)) for i in range(60)], near=.2)
+  q, held = follow_it([(DT, lead(12., y=-1.3), NAN, max(.05, 1.3 - .04 * i)) for i in range(60)], near=.2)
   assert not any(held) and all(follow_it([(5., GONE, NAN)], q)[1])
 
 
@@ -531,6 +537,18 @@ def test_above_3_mps_it_ends_also_when_the_step_throws(monkeypatch, broken):
     alive = valid = updated = dict.fromkeys(msg, True)
   assert p._near_car_step(Msgs(msg), 3., True, False) and p._near_car_step(Msgs(msg), math.inf, True, False)
   assert not p._near_car_step(Msgs(msg), 3.01, True, False) and p.near_car.cam is None
+
+
+def test_the_planner_says_if_the_lead_message_is_new(monkeypatch):
+  seen = []
+  monkeypatch.setattr(NearCar, "step", lambda self, near, v, ld, ford, path_y, new=True: seen.append(new))
+
+  def hangs(sm, t):
+    sm = Sm(sm, "valid", "other")
+    sm.updated = sm.valid | {"radarState": t < 1.}
+    return sm
+  drive(secs=2., spoil=hangs)
+  assert seen[0] is True and seen[-1] is False
 
 
 def test_it_starts_only_where_the_departure_can_be_seen():

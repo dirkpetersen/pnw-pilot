@@ -151,7 +151,7 @@ class AutoStart:
     self.cam = CamLead()
     self._ford_n = self._cam_n = 0  # the objects that a `ford` or `cam` GO started behind
     self.path_x = math.nan          # m, the end of the model's path
-    self.source = None              # which model's path that is
+    self.source = None              # which model's path that is, the last known one
     self.held_s = self.open_s = self.shut_s = 0.0
     self.far_s = self.short_s = 0.0   # for a car that never stood: the path ends far away, or nearer than PATH_HOLD_M, without a break
     self.clear_s = 0.0              # since the last reason against a GO
@@ -170,7 +170,9 @@ class AutoStart:
     self.pending = None
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=None) -> str | None:
-    if source != self.source:   # what one model sees after another one is no path that opens: the new one must show a closed one first
+    """source: which model's path end_x is, None = a lost message: no open path now, and the last known source stays."""
+    # what one model sees after another one is no path that opens: the new one must show a closed one first
+    if source not in (None, self.source):
       self.source, self.detector, self.pending = source, GreenLightDetector(), None
       self.held_s = self.open_s = 0.0
     end_x = end_x if math.isfinite(end_x) else 0.0
