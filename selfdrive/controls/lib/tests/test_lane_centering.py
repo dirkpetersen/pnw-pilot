@@ -361,3 +361,110 @@ def test_speed_authority_is_published_for_telemetry(tmp_path, monkeypatch):
   ctl = _ctl(tmp_path, monkeypatch)
   ctl.update(0.0, _Model(lane_center=0.3), 12.0, True, True, True, False)
   assert ctl.status["spdA"] == pytest.approx(0.5, abs=1e-3), "spdA does not reflect the ramp"
+
+
+# --- lanebig2pnw: values of one car, a deleted file, and the big model -------------------------
+
+LIGHTNING = {"e2e_authority": 0.5, "min_lane_width": 2.3, "max_raw_correction": 0.0025, "authority_ramp_start": 16.0, "authority_ramp_full": 20.0}
+
+
+def _bend(offset, course=0.0, curvature=0.0, width=2.9, path_y=0.0):
+  """The truck `offset` m right of the centre, at `course` rad to the right, in a bend (+ = right). The small model's path has its own idea."""
+  m = _Model(width=width, path_std=0.05)
+  for i, side in ((1, -0.5), (2, 0.5)):
+    x = m.laneLines[i].x
+    m.laneLines[i].y = side * width - offset - course * x + curvature * x ** 2 / 2
+  m.position.y = np.full(40, path_y)
+  return m
+
+
+def test_only_the_lightning_has_its_own_values():
+  from opendbc.car import structs
+  from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
+  assert PnwVehicle(structs.CarParams(brand="ford", carFingerprint="FORD_F_150_LIGHTNING_MK1")).lane_centering_tuning == LIGHTNING
+  for other in (structs.CarParams(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3"), structs.CarParams(brand="ford", carFingerprint="FORD_F_150_MK14"), None):
+    assert PnwVehicle(other).lane_centering_tuning == {}
+  assert LaneCenteringController({})._tuning == LaneCenteringController()._tuning == DEFAULT_TUNING
+  assert LaneCenteringController(LIGHTNING)._tuning == DEFAULT_TUNING | LIGHTNING, "inside the envelope"
+
+
+def test_the_file_wins_and_a_deleted_file_goes_back_live(tmp_path, monkeypatch):
+  now = [100.0]
+  monkeypatch.setattr(lc.time, "monotonic", lambda: now[0])
+  ctl = _ctl(tmp_path, monkeypatch, {"e2e_authority": 0.0, "max_gain": 0.2})
+  ctl._defaults = ctl._tuning = DEFAULT_TUNING | LIGHTNING
+  ctl._refresh_tuning()
+  assert ctl._tuning == DEFAULT_TUNING | LIGHTNING | {"e2e_authority": 0.0, "max_gain": 0.2}
+  (tmp_path / "lanecenter_tuning.json").unlink()
+  logs = []
+  monkeypatch.setattr(lc.cloudlog, "warning", lambda text, *a, **k: logs.append(text))
+  for _ in range(3):
+    now[0] += 1.1
+    ctl._refresh_tuning()
+  assert ctl._tuning == DEFAULT_TUNING | LIGHTNING and len(logs) == 1
+
+
+@pytest.mark.parametrize("k, err", [
+  (dict(offset=0.4), -0.32), (dict(offset=-0.4), 0.32), (dict(offset=0.4, curvature=0.0018), -0.32), (dict(offset=-0.4, curvature=-0.0018), 0.32),
+  (dict(offset=0.4, course=-0.016), 0.0), (dict(offset=0.0, course=0.016), -0.24), (dict(offset=0.05, curvature=0.0018), 0.0)])
+def test_with_the_big_model_the_error_is_place_and_course(tmp_path, monkeypatch, k, err):
+  """20 m/s: 20 m ahead. m, + = the centre is right of where the truck goes, less 0.08 m deadband. The small model's path does not count."""
+  ctl = _ctl(tmp_path, monkeypatch, {"e2e_authority": 0.0})
+  for path_y in (0.0, 1.0, -1.0):
+    ctl.update(0.001, _bend(path_y=path_y, **k), V_EGO, True, True, True, False, True)
+    assert ctl.status["gate"] == "ok" and ctl.status["err"] == pytest.approx(err, abs=1e-6)
+
+
+def test_the_small_model_alone_is_as_before(tmp_path, monkeypatch):
+  ctl = _ctl(tmp_path, monkeypatch, {"e2e_authority": 0.0})
+  a = ctl.update(0.001, _bend(0.4, path_y=-0.4), V_EGO, True, True, True, False)
+  assert a == 0.001 and ctl.status["err"] == 0.0, "its path goes to the centre"
+  ctl.update(0.001, _bend(0.4), V_EGO, True, True, True, False, False)
+  assert ctl.status["err"] == pytest.approx(-0.32)
+
+
+def test_lines_that_do_not_reach_the_truck_give_no_error(tmp_path, monkeypatch):
+  m = _bend(0.4)
+  for line in m.laneLines[1:3]:
+    line.x, line.y = line.x[1:], line.y[1:]
+  ctl = _ctl(tmp_path, monkeypatch)
+  ctl.update(0.001, m, V_EGO, True, True, True, False)
+  assert ctl.status["gate"] == "ok"
+  ctl.update(0.001, m, V_EGO, True, True, True, False, True)
+  assert ctl.status["gate"] == "lowconf"
+
+
+def _drive(tuning, big, bend, wish, seconds=45.0, v=26.0, pull=6e-4, truck_lag=0.7, delay=0.25):
+  """A model that cuts a bend (3 to 28 s) to `wish` m from the centre and pulls the truck there. Returns the times and the truck's place, + = right.
+  truck_lag + delay = 0.95 s: a truck that answers slowly."""
+  ctl = LaneCenteringController(tuning)
+  y = course = k = 0.0
+  queue, out, x = [0.0] * int(delay / DT_CTRL), [], np.arange(40.0)
+  m = _bend(0.0)
+  for i in range(int(seconds / DT_CTRL)):
+    t = i * DT_CTRL
+    part = float(np.clip((t - 3) / 2, 0, 1) * np.clip((28 - t) / 2, 0, 1))
+    if i % 5 == 0:
+      m = _bend(y, course)
+      m.position.y = -0.4 * course * x - 0.17 * y * np.clip(x / v, 0, 1)   # as recorded: follows 0.4 of the course, comes back 17 % of the offset
+    ahead = course + v * (k - bend * part) * 0.3
+    want = bend * part - pull * (y + v * course * 0.3 - wish * part) - 0.048 * ahead
+    queue.append(ctl.update(want, m, v, True, True, True, False, big))
+    k += (queue.pop(0) - k) * DT_CTRL / truck_lag
+    course += v * (k - bend * part) * DT_CTRL
+    y += v * course * DT_CTRL
+    out.append((t, y))
+  return np.array(out).T
+
+
+@pytest.mark.parametrize("bend, wish", [(0.00175, 0.78), (-0.0016, -0.5)])
+def test_closed_loop_slow_truck(monkeypatch, tmp_path, bend, wish):
+  """It must hold the truck nearer to the centre in the bend, and not swing more after it than before this change."""
+  monkeypatch.setattr(lc, "TUNING_PATH", str(tmp_path / "none"))
+  side = np.sign(bend)
+  t, old = _drive({}, False, bend, wish)
+  t, new = _drive(LIGHTNING, True, bend, wish)
+  in_bend = (t > 15) & (t < 27)
+  assert np.mean(side * new[in_bend]) < 0.9 * np.mean(side * old[in_bend])
+  assert np.abs(new).max() < 0.9 * np.abs(old).max() and np.max(-side * new[t > 28]) < 0.15, "farthest from the centre, and past it after the bend"
+  assert np.ptp(new[t > 40]) < 0.05, "it settles"
