@@ -22,7 +22,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, NearCar, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MIN_V as STOPNEAR_MIN_V, NearCar, StopNear  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
@@ -123,7 +123,7 @@ class LongitudinalPlanner:
     self._ford_dead_s = 0.0
     self.stopnear = StopNear(self.dt) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
     self._stopnear_logged = False
-    self.near_car = None if self.stopnear is None else NearCar(self.dt)   # not behind the toggle: it only stops the truck
+    self.near_car = None if self.stopnear is None else NearCar(self.dt)
     self._near_car_err_t = -math.inf
     self.stop_closer: bool | None = None   # not the opt-OUT toggle KeepSafeStopDistance, read at 1 Hz. None = not readable = off
     self._stop_closer_read_t = self._stop_closer_err_t = -1e9
@@ -299,21 +299,32 @@ class LongitudinalPlanner:
           cloudlog.exception("stopnear2pnw: KeepSafeStopDistance unreadable, no near stop until it can be read")
     return bool(self.stop_closer)
 
-  def _near_car_step(self, sm, v_ego, active) -> bool:
-    """stopnear2pnw: True = a car that stood close ahead is lost, and nothing shows that it left: the plan may not go above a stop."""
+  def _near_car_step(self, sm, v_ego, active, near) -> bool:
+    """stopnear2pnw: True = the car of the near stop is lost, and nothing shows that it left: the plan may not go above a stop. After _stopnear_step."""
     if self.near_car is None:
+      return False
+    if not active:   # not in the try below: this always ends it
+      self.near_car.end("off")
       return False
     try:
       radar_ok, ford_ok = (sm.alive[s] and sm.valid[s] for s in ('radarState', 'carStatePnw'))
-      lead, path = sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message(), sm['modelV2'].position
-      path_y = float(np.interp(lead.dRel + CAMERA_TO_FRONT, path.x, path.y)) if len(path.x) else 0.
-      return self.near_car.step(active, v_ego, bool(sm['carState'].gasPressed), lead, path_y, sm['carStatePnw'].fordLeadDist if ford_ok else math.nan)
+      # at rest it only prevents a start, so the blinker or a wheel turned in the queue does not end it
+      rolls = v_ego >= STOPNEAR_MIN_V
+      end = ("gas" if sm['carState'].gasPressed else "turn" if rolls and self._turns(sm) else
+             "chill" if rolls and not sm['selfdriveState'].experimentalMode else "")
+      return self.near_car.step(near, end, v_ego, sm['radarState'].leadOne if radar_ok else log.RadarState.LeadData.new_message(),
+                                sm['carStatePnw'].fordLeadDist if ford_ok else math.nan)
     except Exception:
-      self.near_car = NearCar(self.dt)
       if time.monotonic() - self._near_car_err_t >= 60.:
         self._near_car_err_t = time.monotonic()
-        cloudlog.exception("stopnear2pnw: near car step FAILED, a lost car is not held this tick")
-      return False
+        cloudlog.exception("stopnear2pnw: near car step FAILED, the car of a near stop counts as lost")
+      return self.near_car.error()
+
+  @staticmethod
+  def _turns(sm) -> bool:
+    CS = sm['carState']
+    return bool(CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or
+                sm['modelV2'].meta.laneChangeState != log.LaneChangeState.off)
 
   def _stopnear_step(self, sm, v_ego, active) -> bool:
     """stopnear2pnw: True = only the MPC plans, self.stopnear.nearer m nearer. An exception is logged and means False for the rest of the drive."""
@@ -330,10 +341,10 @@ class LongitudinalPlanner:
     try:
       CS, radar, model, ss = sm['carState'], sm['radarState'], sm['modelV2'], sm['selfdriveState']
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car
-      turn = CS.leftBlinker or CS.rightBlinker or not abs(CS.steeringAngleDeg) <= STOPNEAR_MAX_STEER or model.meta.laneChangeState != log.LaneChangeState.off
-      # not while auto start runs: its floor would override the stop of this
-      active = active and (self.autostart is None or self.autostart.path is None)
-      ok = active and ss.experimentalMode and ss.state == log.SelfdriveState.OpenpilotState.enabled and not (CS.gasPressed or CS.brakePressed or turn) and all(
+      # not while auto start runs: its floor would override the stop of this. Not behind the next car while its own car is lost
+      active = active and (self.autostart is None or self.autostart.path is None) and not self.near_car.hold
+      driver = CS.gasPressed or CS.brakePressed or self._turns(sm)
+      ok = active and ss.experimentalMode and ss.state == log.SelfdriveState.OpenpilotState.enabled and not driver and all(
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       if ok and not ford_msg and not self._stopnear_logged:
         self._stopnear_logged = True
@@ -565,8 +576,8 @@ class LongitudinalPlanner:
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
     # reaction ended 2 m closer behind a hard-braking lead than today. No other car has such a T without Aggressive.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
-    hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state)
     near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not (reset_state or force_slow_decel))
+    hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state, near)
     # near: the cost on a change of its acceleration would keep the braking until the truck stands, 1 to 3 m too early
     self.mpc.set_weights(prev_accel_constraint and not near, personality=log.LongitudinalPersonality.aggressive if fast else personality)
     # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).

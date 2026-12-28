@@ -10,6 +10,7 @@ from collections import deque
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.autostart_pnw import CamLead, FordLead
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_DISTANCE
 
 CAMERA_OFFSET = 0.9    # m: the real gap between the bumpers is this much smaller than dRel, which takes 1.52 m from the camera to the bumper on every
@@ -34,13 +35,8 @@ NEARER_LEAD2 = 0.3     # m: the same for the second lead, which is the same car 
 MODEL_NEAR, MODEL_SHORT = 1.0, 8.0
 MODEL_ROLL = 10.0      # m, while it runs: a truck that rolls slowly has a path of 0.5 to 2 m whatever it stops for
 # NearCar
-CLOSE_M = 8.0          # m: it remembers a car that stands this near. At gap 4 the truck can rest at 6.6 m
-SIDE_M = 1.5           # m from the path: as MAX_YREL of stopgo_pnw
-SAME_CAR = 3.0         # m: a lead that is farther than this behind the last place is the next car in the queue
-GONE_M = 1.0           # m: it moved this far away: it left (FORD_GAIN of autostart_pnw)
+SIDE_M, SIDE_S = 1.0, 0.2   # m, s: the car is this far to the side: it turns off. A standing one was at most 0.5
 FORD_MORE = 3.5        # m: Ford's object of the same car says at most this much more than the camera
-FORD_JUMP = 2.0        # m from one value to the next: another object
-FORD_DRIFT = 0.1       # m/s: Ford's object of a standing car drifts away, 0.7 m in 12 s
 HOLD_M, HOLD_A = 2.0, -0.5   # m (dRel), m/s2: the hold stops the truck here, and brakes at least this much
 CAMERA_TO_FRONT = 1.52   # m: RADAR_TO_CAMERA, the path starts at the camera
 # The model keeps the brake. With these limits all 10 recorded stops behind a standing car start
@@ -126,46 +122,57 @@ class StopNear:
 
 
 class NearCar:
-  """A car that stood close ahead, remembered until something shows that it left. The camera can lose it at 2 to 4 m, and then the lead plan and auto
-  start have a free road: hold is True, the truck stops and stays. The driver's gas ends it too. A car that leaves unseen by both sensors needs the gas."""
+  """The car of a near stop, from its first tick until the truck drives again. The camera can lose it at 2 to 4 m, and then the lead plan and auto start
+  have a free road. While it is lost and nothing showed that it left, hold is True: the truck stops and stays, until the driver's gas."""
   def __init__(self, dt: float = DT_MDL):
     self.dt = dt
     self.hold = False
-    self._forget()
+    self.end("")
 
-  def _forget(self):
-    # m from us now, dead reckoned: its nearest place, its last place, and both for Ford's object of it. NaN = none
-    self.d = self.last = self.ford = self.ford_last = math.nan
+  def end(self, why: str) -> None:
+    if self.hold:
+      cloudlog.event("near_car_hold", on=False, why=why)
+    self.hold, self.cam, self.ford = False, None, None   # nothing is kept from one stop to the next
 
-  def step(self, active: bool, v_ego: float, gas: bool, lead, path_y: float, ford: float) -> bool:
-    """active: openpilot controls the speed. lead: status False when radarState is bad. path_y, ford: as in StopNear.step, no message = NaN."""
-    seen = False
-    if not active or gas:
-      self._forget()
-    else:
-      way = v_ego * self.dt if math.isfinite(v_ego) else 0.
-      self.d, self.last, self.ford, self.ford_last = self.d - way, self.last - way, self.ford - way + FORD_DRIFT * self.dt, self.ford_last - way
-      side = abs(lead.yRel + (path_y if math.isfinite(path_y) else 0.))
-      seen = lead.status and 0. < lead.dRel < math.inf and side <= SIDE_M and not lead.dRel > self.last + SAME_CAR
-      same_ford = abs(ford - self.ford_last) <= FORD_JUMP
-      if seen:
-        self.last = lead.dRel
-        if math.isfinite(self.d):
-          self.d = min(self.d, lead.dRel)
-        elif lead.dRel <= CLOSE_M and lead.vLead <= LEAD_STILL_V and side <= LEAD_MAX_Y and v_ego <= MAX_V:
-          self.d = lead.dRel
-        if -NEARER_CAR <= ford - lead.dRel <= FORD_MORE:
-          self.ford, self.ford_last = min(ford, self.ford) if same_ford else ford, ford
-      elif same_ford:
-        self.ford, self.ford_last = min(ford, self.ford), ford
-      elif math.isfinite(ford):
-        self.ford = self.ford_last = math.nan   # another object: Ford cannot say any more that the car left
-      if seen and lead.vLead > LEAD_STILL_V and lead.dRel - self.d >= GONE_M or not seen and same_ford and ford - self.ford >= GONE_M:
-        self._forget()
-    was, self.hold = self.hold, math.isfinite(self.d) and not seen
-    if self.hold != was:
-      cloudlog.event("near_car_hold", on=self.hold, d=round(self.d, 1), v_ego=round(v_ego, 2), gas=gas, lead=round(lead.dRel, 1) if lead.status else None,
-                     ford=ford)
+  def _left(self, v_ego, lead, ford) -> str:
+    """Follows the car. -> how it was seen to leave. Sets hold."""
+    self.d -= v_ego * self.dt
+    d, y = (lead.dRel, lead.yRel) if lead.status else (math.nan, math.nan)
+    leaves = self.cam.update(d, v_ego, self.dt, lead.vLead, y, True)
+    seen = self.cam.dist is not None
+    if seen and self.cam.n != self.cam_n and d - self.d <= LEAD_JUMP:   # it is back. The next car in the queue is at least 3 m farther
+      self.cam_n = self.cam.n
+    seen = seen and self.cam.n == self.cam_n
+    ford_leaves = self.ford.update(ford, v_ego, self.dt) and self.ford.n == self.ford_n
+    if seen:
+      self.d = min(d, self.d + 0.1)   # m a tick: a glide of the camera to the next car does not move it away
+      self.cam.met = self.ford.met = True   # it is the car that we stopped behind
+      self.ford_n = self.ford.n if -NEARER_CAR <= ford - d <= FORD_MORE else None
+    self.side_s = self.side_s + self.dt if seen and abs(y) > SIDE_M else 0.
+    self.hold = not seen
+    return "cam" if seen and leaves else "side" if self.side_s >= SIDE_S - 1e-6 else "ford" if ford_leaves else ""
+
+  def step(self, near: bool, end: str, v_ego: float, lead, ford: float) -> bool:
+    """After StopNear.step. near: the near stop is on, only that starts it. end: why it must end now. lead: status False when radarState is bad. ford: m,
+    NaN = none."""
+    if end or v_ego > MAX_V:
+      self.end(end or "speed")
+    elif near and self.cam is None:
+      self.cam, self.ford, self.d, self.side_s = CamLead(), FordLead(), lead.dRel, 0.
+      self.cam_n = self.ford_n = None
+    if self.cam is None:
+      return False
+    was = self.hold
+    left = self._left(v_ego if math.isfinite(v_ego) else 0., lead, ford)
+    if self.hold and not was:
+      cloudlog.event("near_car_hold", on=True, d=round(self.d, 1), v_ego=round(v_ego, 2), lead=round(lead.dRel, 1) if lead.status else None, ford=ford)
+    if left:
+      self.end(left)
+    return self.hold
+
+  def error(self) -> bool:
+    """An exception in this tick: as if the car was lost."""
+    self.hold = self.cam is not None
     return self.hold
 
   def accel(self, v_ego: float) -> float:

@@ -177,7 +177,7 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
   q._stop_closer_on = lambda: toggle
   q._auto_start_on = lambda: auto
   if old:
-    q.stopnear = None
+    q.stopnear = q.near_car = None
   c, sent, out = NS(v=v0, a=0., d=d0, t=0., m=wish(v0, d0, 0., big)), collections.deque([0.] * 15, maxlen=16), []
   prob = FirstOrderFilter(1., .2, DT)   # as radard
 
@@ -427,52 +427,60 @@ def test_it_starts_behind_a_leaving_car_not_earlier_than_today():
 
 # ---------------------------------------------------------------- a car that stood close is lost
 
-def near(seq, q=None, **k):
-  """seq: (seconds, lead, Ford) -> hold in every tick."""
-  q = q or NearCar(DT)
-  o = dict(active=True, v_ego=0., gas=False, path_y=0.) | k
-  return q, [q.step(lead=ld, ford=f, **o) for secs, ld, f in seq for _ in range(round(secs / DT))]
-
-
 GONE, NAN = lead(0., status=False), math.nan
 
 
-def away(d, v=1.5, secs=2., ford=None):
-  return [(DT, GONE if ford else lead(d + v * i * DT, v), ford + v * i * DT if ford else NAN) for i in range(round(secs / DT))]
+def follow_it(seq, q=None, near=0., v=0., end=""):
+  """seq: (seconds, lead, Ford). near: s that the near stop is on at first. -> (NearCar, hold in every tick)."""
+  q, out = q or NearCar(DT), []
+  for secs, ld, f in seq:
+    for _ in range(round(secs / DT)):
+      out.append(q.step(len(out) * DT < near, end, v, ld, f))
+  return q, out
+
+
+def behind(d=3.):
+  q, held = follow_it([(3., lead(d), d + .3)], near=.5)
+  assert not any(held)
+  return q
+
+
+def away(d, v=1.5, secs=2., ford=None, y=0.):
+  """It drives off, y: m/s to the side."""
+  return [(DT, GONE if ford else lead(d + v * i * DT, v, y * i * DT), ford + v * i * DT if ford else NAN) for i in range(round(secs / DT))]
 
 
 @pytest.mark.parametrize("name, then", [
   ("lost", [(60., GONE, NAN)]), ("Ford still has it", [(60., GONE, 3.3)]), ("Ford's object drifts", [(DT, GONE, 3.3 + .0029 * i) for i in range(480)]),
-  ("the next car", [(9., lead(7.5), NAN)]), ("it drives off", away(8.5)), ("after a hole", [(1., GONE, NAN)] + away(6.2)),
-  ("Ford jumps to it and it drives off", [(1., GONE, 3.3)] + away(0., ford=8.)), ("on the lane beside", away(3., secs=.05) + [(9., lead(4.5, 3., y=2.), NAN)]),
+  ("Ford's value has one step up", [(1., GONE, 3.3), (DT, GONE, 4.5), (1., GONE, 3.3), (9., GONE, NAN)]),
+  ("and one down", [(1., GONE, 3.3), (DT, GONE, 2.2), (9., GONE, 3.3)]), ("the camera's too", [(DT, lead(2.), NAN), (DT, lead(3., .6), NAN), (9., GONE, NAN)]),
+  ("the next car", [(9., lead(7.5), NAN)]), ("it drives off", [(9., lead(7.5), NAN)] + away(7.5)), ("after a hole", [(1., GONE, NAN)] + away(6.2)),
+  ("the camera glides to it", [(DT, lead(5.5), NAN), (3., lead(8.), NAN)] + away(8.)),
+  ("slower", [(DT, lead(4.8), NAN), (DT, lead(6.6), NAN), (3., lead(8.), NAN)] + away(8.)),
+  ("Ford jumps to it and it drives off", [(1., GONE, 3.3), (2., GONE, 8.)] + away(0., ford=8.)),
+  ("a car beside us", away(3., secs=.05) + [(9., lead(4.5, 3., y=2.), NAN)]),
   ("not a number", [(1., lead(NAN), NAN), (1., lead(y=NAN), NAN)])])
-def test_a_close_car_that_is_lost_holds_the_truck(name, then):
-  q, seen = near([(3., lead(3.), 3.3)])
-  assert not any(seen)
-  q, held = near(then, q)
-  assert held[-1] and all(held[2:]), name
-  assert near([(DT, GONE, NAN)], q, gas=True)[1] == [False] and not any(near(then[:1], q)[1]), "the gas ends it"
-  near([(1., lead(3.), NAN)], q)
-  assert not any(near([(1., GONE, NAN)], q, active=False)[1])
+def test_the_car_of_a_near_stop_that_is_lost_holds_the_truck(name, then):
+  q, held = follow_it(then, behind())
+  assert held[-1] and all(held[3:]), name
+  assert follow_it(then[:1], q, end="gas")[1][-1] is False and q.cam is None, "it ends at once"
+  assert not any(follow_it([(1., lead(3.), 3.3)] + then, q)[1]), "only a near stop starts it"
 
 
 @pytest.mark.parametrize("name, then", [
-  ("the camera sees it leave", away(3.) + [(5., GONE, NAN)]), ("Ford too, the camera has lost it", [(1., GONE, 3.3)] + away(0., ford=3.3) + [(5., GONE, NAN)]),
-  ("the camera has it back when it left", [(1., GONE, NAN)] + away(4.2) + [(5., GONE, NAN)])])
+  ("the camera sees it leave", away(3.)), ("Ford too, the camera has lost it", [(1., GONE, 3.3)] + away(0., ford=3.3)),
+  ("the camera has it back", [(1., GONE, NAN)] + away(4.2)), ("it turns off", away(3., v=.4, y=1.))])
 def test_a_car_that_is_seen_to_leave_holds_nothing(name, then):
-  q, _ = near([(3., lead(3.), 3.3)])
-  assert not near(then, q)[1][-1], name
+  q, _ = follow_it(then, behind())
+  assert q.cam is None and not any(follow_it([(5., GONE, NAN)], q)[1]), name
 
 
-@pytest.mark.parametrize("ld, k", [(lead(8.1), {}), (lead(5., .6), {}), (lead(5., y=.8), {}), (lead(5.), dict(path_y=.8)), (lead(5.), dict(v_ego=3.1))])
-def test_only_a_standing_car_close_ahead_is_remembered(ld, k):
-  assert not any(near([(DT, ld, NAN), (1., GONE, NAN)], **k)[1])
-
-
-@pytest.mark.parametrize("vl", [0., .4])
-def test_the_place_is_dead_reckoned(vl):
-  q, _ = near([(DT, lead(5., vl), NAN), (2., GONE, NAN)], v_ego=1.)
-  assert q.d == pytest.approx(3.) and q.accel(1.) == -.5 and q.accel(2.) == pytest.approx(-2.)
+def test_the_place_is_dead_reckoned_and_an_exception_is_a_lost_car():
+  q, held = follow_it([(DT, lead(5.), NAN), (2., GONE, NAN)], near=DT, v=1.)
+  assert q.d == pytest.approx(3.) and held[-1] and q.accel(2.) == pytest.approx(-2.) and q.accel(.3) == -.5
+  assert behind().error() and not NearCar(DT).error()
+  assert follow_it([(DT, lead(4.8), NAN), (1., GONE, NAN)], behind())[0].d == pytest.approx(3.1), "a glide of the camera does not move it away"
+  assert not q.step(False, "", 3.01, GONE, NAN) and q.cam is None
 
 
 # as it rolls at 0.4 m/s or stands. Without the hold: contact at each of them, and at each of the next test
@@ -531,9 +539,93 @@ def test_auto_start_and_the_near_stop_never_run_together():
   assert len(seen) > 100 and not any(seen)
 
 
-def test_an_exception_of_the_hold_is_logged(monkeypatch):
-  logs = []
+def test_an_exception_of_the_hold_is_logged_and_holds(monkeypatch):
+  logs, holds = [], []
   monkeypatch.setattr(lp.cloudlog, "exception", lambda x, *a, **k: logs.append(x))
-  monkeypatch.setattr(NearCar, "step", lambda self, *a: 1 / 0)
-  drive(secs=1.)
-  assert len([x for x in logs if "near car" in x]) == 1
+  real = NearCar._left
+  monkeypatch.setattr(NearCar, "_left", lambda self, *a: real(self, *a) if len(holds) < 60 else 1 / 0)
+  drive(secs=5., look=lambda q: holds.append(q.near_car.hold))
+  assert len([x for x in logs if "near car" in x]) == 1 and not any(holds[:60]) and all(holds[60:])
+
+
+# ---------------------------------------------------------------- a whole drive on one planner: what was before must not count
+
+def whole_drive(parts, **k):
+  """parts: (seconds, lead(t), speed, model's end of path, field changes), t from the start of the part. The truck does what the part says.
+  -> per part: (hold, near, plan, auto start's path) in every tick."""
+  q = lp.LongitudinalPlanner(lightning_cp(), init_v=8.)
+  q._stopgo_mem, q._stop_closer_on, q._auto_start_on = Mem(gap=1), lambda: k.get("toggle", True), lambda: True
+  pl, out = Plant(lead_relevancy=True, speed=8., distance_lead=30., e2e=True, radar_track=True), []
+
+  class Hook:
+    output_a_target, output_should_stop, fcw = 0., False, False
+
+    def update(self, sm):
+      ld = part[1](t)
+      for x in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
+        x.status, x.modelProb, x.dRel, x.vLead, x.yRel = ld.status, ld.modelProb, ld.dRel, ld.vLead, ld.yRel
+      sm['carState'].vEgo, sm['carState'].standstill = part[2], part[2] == 0.
+      sm['modelV2'].action.desiredAcceleration, sm['modelV2'].action.shouldStop = (1., False) if part[3] > 30. else (-.6, part[2] < .5)
+      sm['modelV2'].position.x, sm['modelV2'].position.y = np.linspace(0., part[3], 33).tolist(), [0.] * 33
+      sm['selfdriveState'].enabled, sm['selfdriveState'].state, sm['selfdriveState'].experimentalMode = True, 'enabled', k.get("exp", True)
+      sm['carStatePnw'] = custom.CarStatePnw.new_message()
+      for service, field, value in part[4:]:
+        setattr(sm[service], field, value)
+      q.update(sm)
+      out[-1].append((q.near_car.hold, q.stopnear.on, q.output_a_target, q.autostart.path))
+  pl.planner = Hook()
+  for part in parts:
+    out.append([])
+    for i in range(round(part[0] / DT)):
+      t = i * DT
+      pl.speed, pl.distance, pl.distance_lead = part[2], 0., 30.
+      pl.step(0., v_cruise=15.)
+  return out
+
+
+NO_CAR = lambda t: GONE  # noqa: E731
+# it brakes to a standing car and rolls near
+ROLL = [(8., lambda t: lead(40. - 4. * t), 4., 8.), (3., lambda t: lead(8. - 1.5 * t), 1.5, 3.)]
+BUSY = [   # leads come, go and switch at speed and at a low speed, one stop behind a car that leaves
+  (3., lambda t: lead(20., 9.), 10., 60.), (3., NO_CAR, 10., 60.), (2., lambda t: lead(20., 9.), 10., 60.), (3., lambda t: lead(28., 5.), 10., 60.),
+  (.05, lambda t: lead(4., .2, .6, .52), 2.8, 60.), (2., NO_CAR, 2.8, 60.),   # a ghost for one frame
+  *ROLL, (3., lambda t: lead(3.5), 0., .3), (3., lambda t: lead(3.5 + 1.5 * t, 1.5), 0., 60.), (3., NO_CAR, 2., 60.),
+  (4., lambda t: lead(30., 8.), 10., 60.), (3., lambda t: lead(12., 8., 3.), 10., 60.), (5., NO_CAR, 13., 60.)]
+STOP = [*ROLL, (4., lambda t: lead(3.5), 0., .3)]
+OPEN = (9., NO_CAR, 0., 60.)   # lost, and the model sees a free road
+
+
+def test_a_lost_car_holds_after_a_long_drive_with_many_leads():
+  o = whole_drive(BUSY + STOP + [OPEN])
+  assert any(near for _, near, *_ in o[7]) and any(near for _, near, *_ in o[15]) and not any(hold for p in o[:-1] for hold, *_ in p)
+  assert all(hold and a <= -.5 and path is None for hold, _, a, path in o[-1])
+
+
+@pytest.mark.parametrize("name, parts", [
+  ("(a) it turns off while we roll", [*ROLL, (1.5, lambda t: lead(3.5 + .3 * t, .4, 1.2 * t), .4, 3.), (3., NO_CAR, .4, 60.)]),
+  ("(a) it turns off at a red light", STOP + [(1.5, lambda t: lead(3.5 + .4 * t, .4, 1.2 * t), 0., .3), (3., NO_CAR, 0., .3)]),
+  ("(b) blinker", [*ROLL, (3., NO_CAR, 1., 60., ('carState', 'leftBlinker', True))]),
+  ("(b) lane change", [*ROLL, (3., NO_CAR, 1., 60., ('modelV2', 'meta', {"laneChangeState": 'laneChangeStarting'}))]),
+  ("(b) steering", [*ROLL, (3., NO_CAR, 1., 60., ('carState', 'steeringAngleDeg', 60.))]),
+  ("Chill while it rolls", [*ROLL, (3., NO_CAR, 1., 60., ('selfdriveState', 'experimentalMode', False))]),
+  ("(c) one frame", [(3., NO_CAR, 2.8, 60.), (.05, lambda t: lead(4., .2, .6, .52), 2.8, 60.), (3., NO_CAR, 2.8, 60.)]),
+  ("gas", STOP + [(.2, NO_CAR, 0., 60., ('carState', 'gasPressed', True)), (3., NO_CAR, 1., 60.)]),
+  ("openpilot off", STOP + [(.2, NO_CAR, 0., 60., ('controlsState', 'longControlState', 'off')), (3., NO_CAR, 1., 60.)])])
+def test_no_phantom_stop(name, parts):
+  o = whole_drive(BUSY + parts)
+  assert ("one frame" in name) != any(near for p in o[len(BUSY):] for _, near, *_ in p), "the near stop was on"
+  assert not any(hold for p in o for hold, *_ in p) and (o[-1][-1][2] > 0. or "red light" in name), name
+
+
+@pytest.mark.parametrize("k", [dict(exp=False), dict(toggle=False)])
+def test_no_hold_in_chill_or_with_the_toggle(k):
+  assert not any(hold for p in whole_drive(BUSY + STOP + [OPEN], **k) for hold, *_ in p)
+
+
+def test_a_blinker_in_the_queue_does_not_start_the_truck():
+  assert all(hold for hold, *_ in whole_drive(STOP + [OPEN + (('carState', 'leftBlinker', True),)])[-1])
+
+
+def test_no_near_stop_behind_the_next_car_while_ours_is_lost():
+  o = whole_drive([*ROLL, (3., lambda t: lead(8.), 1., 4.)])
+  assert any(near for _, near, *_ in o[1]) and all(hold and not near for hold, near, *_ in o[2])
