@@ -104,6 +104,7 @@ class SetSpeedShadow:
     self.red = True   # the ball is red, with CONF_RED_END
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
     self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
+    self.cut_small = math.nan   # m/s^2, the small model's, when the big one's is cut at the rail over it (jlmerge2pnw)
     self.missed = 0    # frames in a row without the message of this modelV2
     self.misses = 0    # count: all of them, for the log
     self.t = 0.
@@ -144,9 +145,10 @@ class SetSpeedShadow:
       s = sm[SOURCE]
       same = s.frameId == md.frameId
       if same:
-        self.missed, self.big_conf = 0, s.confidence
+        self.missed, self.big_conf, self.cut_small = 0, s.confidence, s.cutSmall
         if s.big:
-          source, values = "big", [s.confidence]
+          # cut at the rail: that is as much the small model's decision, so its red counts too
+          source, values = "big", [s.confidence] if math.isnan(s.cutSmall) else [s.confidence, conf]
       else:   # missed or shifted: who drives is not known, so the lowest of all values counts
         self.missed, self.misses = self.missed + 1, self.misses + 1
         source = self.source
@@ -253,7 +255,8 @@ class SetSpeedShadow:
     if has_lead and lead.vRel < 0.:
       lead_drop = -lead.vRel * float(np.interp(max(lead.dRel, 0.) / -lead.vRel, LEAD_TTC_BP, [1., 0.]))
     at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
-    g_model = float(np.interp(a_model, GAIN_BP, [0., 1.]))
+    # an acceleration that the rail has cut is not what a model decided: then the small model's counts, or a slowdown would get a lift on top of the rail
+    g_model = float(np.interp(a_model if math.isnan(self.cut_small) else self.cut_small, GAIN_BP, [0., 1.]))
     g_plan = float(np.interp((float(np.min(vel[HORIZON_MASK])) - v_ego) / HORIZON, GAIN_BP, [0., 1.]))
     g_lead = float(np.interp(-lead_drop / HORIZON, GAIN_BP, [0., 1.]))
     self.gain = min(g_model, g_plan, g_lead) * at_speed

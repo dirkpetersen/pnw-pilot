@@ -43,6 +43,8 @@ RAIL_LAT = 0.5          # lateral, curvature x v^2, to both sides. A lane change
                         # Not cut: the car steers with the action and with the path, which must fit together. Outside, the small model drives at once
 RAIL_SPEED = 5.0        # m/s: under this the room is as at this speed (0.02 1/m); by v^2 alone there would be no rail at a stop
 RAIL_GAS = 0.3          # more acceleration than the small model: a wrong "go" is a slow creep
+MERGE_GAS = 1.0         # it may want so much more and drive on, cut at RAIL_GAS, while the small model itself does not slow down. On-ramps, 2026-12-27: 0.36 to
+                        # 0.43. Farther, or when the small model slows: FAR_FRAMES as on RAIL_BRAKE. And it never takes over so
 RAIL_BRAKE = 1.5        # harder braking than the small model, and never under ACCEL_MIN: a wrong stop is firm, not an emergency stop
 SMALL_BRAKES = -1.0     # when the small model brakes harder than this, or stops: the harder of the two wins. Under RAIL_SPEED: when it brakes at all
 STOP_SPEED = 2.0        # m/s: over this only the small model's shouldStop counts. It opens the way to -2 m/s2 past the rail
@@ -57,8 +59,10 @@ START_GO = 0.1          # m/s2: the limit of get_accel_from_plan()
 START_BRAKE = -0.3      # m/s2: a big model that wants this, before or after the smoothing (which hides a sudden braking for 0.1 to 0.3 s), brakes and
                         # is obeyed at once. At rest its bias was never under -0.29 before the smoothing (2812 frames), never under -0.26 after it
 START_WAIT_FRAMES = 20  # 1 s without braking before a new start, when its braking has ended the last one: no start and brake again and again
-FAR_FRAMES = 20         # on RAIL_BRAKE longer than 1 s: one of the two models is wrong. The small one drives, and the driver is told. Not under RAIL_SPEED:
-                        # near a stop the two often differ, and there the rail is enough. But the big model never takes over while a rail holds it
+SIGNAL_FRAMES = 400     # a turn signal or lane change excuses "too far" for 20 s of driving at RAIL_SPEED or faster. Then it is a forgotten one
+FAR_FRAMES = 20         # on RAIL_BRAKE, or on RAIL_GAS but for MERGE_GAS, longer than 1 s: one of the two is wrong. The small one
+                        # drives, and the driver is told. Not under RAIL_SPEED: near a stop the two often differ, and there the rail
+                        # is enough. But the big model never takes over while a rail holds it
 FULL_FRAMES = 36        # good frames of the small model after a bad one until its history is full (selfdrive/modeld/helpers.py, SETTLE_FRAMES)
 PATH_POINTS = 10        # of orientationRate, to 0.79 s. The Ford steering (lateral_angle_pnw.py) reads it at most 0.3 s ahead, and logs 0.7
 # From the big model comes only what has a rail: the action and these points. All the rest of modelV2 stays the small model's (docs/pnw/JLSWITCH2PNW.md)
@@ -144,16 +148,21 @@ def unfit(a: Answer, v_ego: float) -> str:
 
 
 def rails(big: Values, small: Values, v_ego: float, path: float = 0.0) -> tuple[Values, str]:
-  """The big model's values with its acceleration inside the rails, and which rail it is on or outside of. Not RAIL_GAS: cut there it can drive on.
+  """The big model's values with its acceleration inside the rails, and which rail it is on or outside of.
   path: path_difference()."""
   room = lateral_room(v_ego)
   hardest = min(small[1], max(small[1] - RAIL_BRAKE, ACCEL_MIN))
   acceleration = min(max(big[1], hardest), small[1] + RAIL_GAS)
   outside = not (abs(big[0] - small[0]) <= room and path <= RAIL_LAT)
-  held = " and ".join(name for name, rail in (("lateral", outside), ("acceleration", acceleration > big[1])) if rail)
+  held = " and ".join(name for name, rail in (("lateral", outside), ("acceleration", acceleration != big[1])) if rail)
   if small[1] < (SMALL_BRAKES if v_ego >= RAIL_SPEED else 0.0) or small[2]:
     acceleration = min(acceleration, small[1])
   return (big[0], acceleration, small[2] or big[2] and v_ego <= STOP_SPEED, *big[3:]), held
+
+
+def far_reason(v_ego: float, signal: bool) -> str:
+  """The reason for an answer on a rail, by the speed and the turn signal of its own frame."""
+  return LANE_CHANGE if signal else SLOW_FAR if v_ego < RAIL_SPEED else TOO_FAR
 
 
 def near_rate(model_v2) -> list[float]:
@@ -202,6 +211,10 @@ class Choice:
     self.held_by_age = [0] * HOLDS   # count: frames that used an answer to the frame 1, 2, 3 or 4 before
     self.pending = False      # nobody waited for the answer to this frame, and it is not here yet
     self.asked: tuple = (-1, 0, 0.0, None)   # the frame before: its number, the camera's end of it in ns when the big model got it early, speed, small
+    self.asked_signal = False # and if a turn signal excused it
+    self.signals = 0          # frames at RAIL_SPEED or faster with this turn signal
+    self.far_why = TOO_FAR    # far_reason() of the answer that `held` comes from
+    self.gas_cut = False      # the big model drives and wants more than RAIL_GAS
     self.seen: Answer | None = None   # the last answer
     self.new = False          # the answer to this frame is there
     self.missing = True       # no usable answer at this frame
@@ -250,6 +263,11 @@ class Choice:
     if parked is not None:
       self.was_parked = parked
     self.frame += 1
+    if signal:
+      self.signals += v_ego >= RAIL_SPEED   # not at a red light
+    elif not blocked:   # blocked: the signal is not known
+      self.signals = 0
+    signal = signal and self.signals <= SIGNAL_FRAMES
     before, before_path = (self.big, self.reason, self.held), self.path
     fresh = [x for x in (*earlier, a) if x is not None and (self.seen is None or (x.frame_id, x.made_ns) != (self.seen.frame_id, self.seen.made_ns))]
     self.late = 0 if self.new or any(map(self.came, fresh)) else self.late + 1   # the answer to the frame before
@@ -266,7 +284,7 @@ class Choice:
       # nobody waits for a model that is not ready. The answer to the frame before counts when it came before the wait would have ended
       came, testable = self.came(x), self.testable(x, frame_id, now_ns)
       before_held, before_path = (self.held_before(x), x.path) if testable else ("", math.nan)
-      before_far = "" if not before_held else SLOW_FAR if self.asked[2] < RAIL_SPEED else TOO_FAR
+      before_far = far_reason(self.asked[2], self.asked_signal) if before_held else ""
       if came:   # the link is good, whatever the answer says
         self.pending = False
         proof |= not ready
@@ -275,7 +293,7 @@ class Choice:
     unasked = not self.new and blocked and ready
     pending = unasked or not ready and not self.new and eof_ns > 0 and (proof or not (self.pending or self.gap))
     self.gap = 0 if proof or pending else self.gap + 1 + self.pending
-    self.asked, self.pending = (frame_id, eof_ns, v_ego, small), pending
+    self.asked, self.asked_signal, self.pending = (frame_id, eof_ns, v_ego, small), signal, pending
     if fresh:
       self.seen = fresh[-1]
     # Right after a change PROVING_HOLDS are allowed (Jetlink: none): by then the fade has not ended and the rails are the same
@@ -301,8 +319,7 @@ class Choice:
     if not why and not self.big and not self.new:
       # against the small model's values of its own frame: those of now are other ones. No new answer: as before
       self.held, self.path = before_held if fresh else before[2], before_path
-      if not fresh and before[1] in (SLOW_FAR, TOO_FAR):
-        before_far = before[1]   # by the speed of its own frame
+      before_far = before_far or self.far_why   # of its own frame
     elif not why:
       big, self.held = rails((a.curvature, a.acceleration, a.stop, *a.rates), small, v_ego, path)
       self.path = path
@@ -311,7 +328,11 @@ class Choice:
     usable = big if self.new and not why and "lateral" not in self.held else None
     if self.big:
       self.holds.append(age)
-    self.far = self.far + 1 if self.held and v_ego >= RAIL_SPEED and not blocked else 0
+    self.far_why = before_far if before_far and not (self.big or self.new) else far_reason(v_ego, signal)
+    more = a.acceleration - small[1] if self.big and not why else 0.0
+    self.gas_cut = more > RAIL_GAS
+    merging = self.gas_cut and more <= MERGE_GAS and small[1] >= 0 and not small[2] and "lateral" not in self.held
+    self.far = self.far + 1 if self.held and v_ego >= RAIL_SPEED and not blocked and not merging else 0
     if why:
       pass
     elif blocked:
@@ -319,7 +340,7 @@ class Choice:
     elif not full:
       why = SMALL_NEW
     elif self.far > FAR_FRAMES or "lateral" in self.held if self.big else self.held:   # to come back it must be inside for all of GOOD_FRAMES
-      why = before_far if before_far and not (self.big or self.new) else SLOW_FAR if v_ego < RAIL_SPEED else TOO_FAR
+      why = self.far_why
     elif sum(self.holds) > HOLDS_MAX:
       why = TOO_MANY_HELD
     if why:
@@ -336,9 +357,11 @@ class Choice:
       why = COMING_BACK if clean else LATE
       if before_held:   # the answer to this frame is good, but the one before it came with it and was not
         why, self.held, self.path = before_far, before_held, before_path
-    if signal and why in (TOO_FAR, SLOW_FAR):
-      why = LANE_CHANGE
+        self.far_why = before_far
+    if why == LANE_CHANGE:
+      self.far = 0   # excused: after the signal it counts from the start
     self.big, self.reason = not why, why
+    self.gas_cut &= self.big
     self.again = self.again and not self.big
     self.drives = self.drives + 1 if self.big else 0
     if self.big and self.gap:
@@ -590,7 +613,8 @@ class ModeldSwitch:
         z[i] = x
       out = model_v2.action
       out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
-      if not self.tell_source(frame_id, self.choice.big and not self.choice.reason):   # with a reason it only steers, as for the JL mark
+      cut_small = self.small[1] if self.choice.gas_cut else math.nan
+      if not self.tell_source(frame_id, self.choice.big and not self.choice.reason, cut_small):   # with a reason it only steers, as for the JL mark
         raise RuntimeError("nobody can be told who drives")   # what cannot say that it drives does not drive
       self.waited = time.monotonic() - start - self.asleep
     except Exception as e:
@@ -602,15 +626,16 @@ class ModeldSwitch:
       self.tell_source(frame_id, False)
     return self.asleep > 0
 
-  def tell_source(self, frame_id: int, big: bool) -> bool:
-    """Before modelV2, so its readers have it with the same frame. Never raises. False: not sent, and it is not tried again in this drive."""
+  def tell_source(self, frame_id: int, big: bool, cut_small: float = math.nan) -> bool:
+    """Before modelV2, so its readers have it with the same frame. Never raises. False: not sent, and it is not tried again in this drive.
+    cut_small: the small model's acceleration, when the big model's is cut at RAIL_GAS over it."""
     if self.source_pub is None:
       return False
     try:
       msg = log.Event.new_message()   # as in log()
       msg.valid, msg.logMonoTime = True, time.monotonic_ns()
       s = msg.init(SOURCE)
-      s.frameId, s.big = frame_id, big
+      s.frameId, s.big, s.cutSmall = frame_id, big, cut_small
       if self.answer is not None:   # also while the small model drives: who misses the next message must know what may come
         s.confidence, s.pathEnd = self.answer.confidence, self.answer.path_end
       self.source_pub.send(msg.to_bytes())

@@ -826,11 +826,11 @@ def test_unknown_confidence_is_an_invalid_input(probs, field):
 
 # ---------------------------------------------------------------- jlball2pnw: the big model drives
 
-def big_sm(big=True, big_conf=1., small_conf=1., frame_id=7, sent_for=7, valid=True, **kw):
+def big_sm(big=True, big_conf=1., small_conf=1., frame_id=7, sent_for=7, valid=True, cut=math.nan, **kw):
   sm = build_sm(conf=small_conf, **kw)
   sm['modelV2'].frameId = frame_id
   s = messaging.new_message(c.SOURCE).customReserved6
-  s.frameId, s.big = sent_for, big
+  s.frameId, s.big, s.cutSmall = sent_for, big, cut
   if big_conf is not None:
     s.confidence = big_conf
   sm[c.SOURCE] = s
@@ -851,6 +851,18 @@ def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, bi
   lines, s = said(monkeypatch), SetSpeedShadow(DT)
   got = drive(s, 200, big_sm(big, big_conf, small_conf))
   assert bool(got[-1] > 0.4) is lifts and got.any() == lifts and s.status()["src"] == ("big" if big else "small") and lines == []
+
+
+@pytest.mark.parametrize("cut, small_conf, a_model, lifts", [(.0, 1., .3, True), (-.35, 1., -.05, False), (.0, .1, .3, False), (math.nan, .1, -.05, True)])
+def test_an_acceleration_cut_at_the_rail_gets_no_lift_that_the_small_model_would_not(cut, small_conf, a_model, lifts):
+  """jlmerge2pnw. Neon, Carbon: the small one slows with -0.35, the big one is cut to -0.05, and the lift made +0.59 of it."""
+  s = SetSpeedShadow(DT)
+  assert bool(drive(s, 200, big_sm(True, 1., small_conf, cut=cut), a_model=a_model)[-1] > .1) is lifts
+  if not lifts:
+    s = SetSpeedShadow(DT)
+    top = drive(s, 200, big_sm(), a_model=0.)[-1]
+    n = 1 if cut < 0 else 40   # red goes through the ball's filter first
+    assert top > .1 and not drive(s, n, big_sm(True, 1., small_conf, cut=cut), a_model=a_model)[-1], "one that is there ends"
 
 
 @pytest.mark.parametrize("bad", [{"big_conf": None}, {"big_conf": math.inf}, {"big_conf": 1.5}, {"big_conf": -.1}, {"valid": False}])

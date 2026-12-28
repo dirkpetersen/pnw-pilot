@@ -110,8 +110,8 @@ class FrameTap:
       if parked and not cs.standstill:
         parked = None   # not possible
       # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
-      blocked = not known or self.early.off and parked is True
-      return self.switch.choose(model_v2, frame_id, v_ego, action, cs.leftBlinker or cs.rightBlinker, good_run,
+      blocked = not known or cs.leftBlinker and cs.rightBlinker or self.early.off and parked is True   # both: the hazard lights
+      return self.switch.choose(model_v2, frame_id, v_ego, action, known and cs.leftBlinker != cs.rightBlinker, good_run,
                                 self.eof_ns if self.early.done == frame_id else 0, parked, blocked)
     except Exception as e:
       self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's

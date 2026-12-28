@@ -336,8 +336,8 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 **To the side nothing is cut:** the action and the path must fit together, so outside the rail the small model takes over at that same frame, with the fade.
 At 5 m/s or faster this is a loss ("too far"), but not while a turn signal is on or in a lane change: the driver often steers such a turn himself. Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
 (its own `reason`, and the JL mark is not filled). The way back takes the whole 2 s, and both changes fade.
-**More acceleration** than the rail allows is only cut to +0.3: no change, no loss, for as long as it lasts, and `held` stays empty (`bigAcceleration` and `smallAcceleration` in the log show it).
-**Harder braking** is held at its rail and `held` says it. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
+**The acceleration** is held at its rail and `held` says it, for gas and for braking. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
+One exception, [merging](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw): the big model already drives, the small one does not slow down (0 or more, no `shouldStop`), and the big one wants at most 1.0 m/s2 more (`MERGE_GAS`). Then it drives on, cut at +0.3, for as long as that lasts.
 Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
 drives, and in the first frame after the small model was out. See [The fade](#the-fade).
 
@@ -374,8 +374,15 @@ on-ramp, 6 when parking. "Without a blinker" in 6 of the 19: the blinker came le
 - **The turn signal does not take it off any more.** comma (`8acf04083f`), BluePilot `bp-dev` (`e689f92af1`) and zoompilot (`10c075371`) give the desire to the model that drives
   and keep it for the whole lane change. Ours gets it too: `desire_pulse` goes with each frame to `jetlink_shadowd`, from the one `DesireHelper` in modeld, which still reads the small model.
   With a signal or in a lane change over 29 mph the two were at most 0.45 m/s2 apart (123 s in both sets of recordings), never outside of the rail.
-  In real turns with the signal on they can be: then the small model drives, with this `reason`, no loss, no sign and no count for the pause.
-- **More gas is only cut**, see [The rails](#the-rails). Steering does not change hands because of it. So the big model can now want +0.3 m/s2 more than the small one for longer than 1 s.
+  In real turns with the signal on they can be: then the small model drives, with this `reason`, no loss, no sign and no count for the pause. Each answer is judged with the signal and the speed of its
+  own frame, and what the signal excused does not count for the 1 s after it. The hazard lights (both blinkers) block the big model as before. A signal excuses for 20 s of driving at 5 m/s or
+  faster (`SIGNAL_FRAMES`; the time at a red light does not count). After that it is a forgotten one, and "too far" is a loss again.
+- **More gas is only cut** while both models want to go, see [The rails](#the-rails). Steering does not change hands because of it. So the big model can now have +0.3 m/s2 more than the small one for
+  longer than 1 s, but not while the small one slows down. While it was at least 0, the big one wanted at most 0.43 more on that evening, and 1.18 in the older recordings (3 frames over 1.0).
+- **Set Speed Assist** lifts nothing on top of a cut value that the small model would not get: `customReserved6.cutSmall` has the small model's acceleration while the big one's is cut, and then this one and
+  the lower of the two confidences decide. Before, a small model at -0.35 with the big one cut to -0.05 looked like "no braking", and the lift made up to +0.59 of it.
+- **Known limit:** when `DesireHelper` drops the desire for only one frame between two lane changes, and `jetlink_shadowd` misses exactly that frame, the big model does not see the second lane change. The
+  small one does. The two are then too far apart, and the small one drives. Not fixed: the edge would have to be found in modeld and be kept until it is sent.
 - **modeld waits on the way back too.** While nobody waited, `modelV2` went out some ms earlier and more answers were late, in the 10 s before and after a change by a turn signal: tonight
   2 % and 11 % over 46 ms, in the recordings of 12-26 and 12-27 0.6 % and 8 %. The usual one came at the same 39 ms. Each late one takes 4 of the 40 off, so the way back took up to 49 s.
 
@@ -383,22 +390,22 @@ Replay:
 
 | | 12-27 evening, 39 min: before | after | 12-26 and 12-27, 66 min: before | after |
 |---|---|---|---|---|
-| Impala drives | 77 % | **92 %** | 76 % | **80 %** |
-| ... while the turn signal is on | 0 % | 78 % | 0 % | 63 % |
-| Changes to the small model per hour | 48 | **31** | 36 | 34 |
-| ... that count for the pause, in all | 3 | 3 | 17 | 17 |
-| Back after, median / longest | 12 / 65 s | **6 / 31 s** | 12 / 78 s | 7 / 78 s |
+| Impala drives | 77 % | **92 %** | 76 % | **79 %** |
+| ... while the turn signal is on | 0 % | 77 % | 0 % | 63 % |
+| Changes to the small model per hour | 48 | **31** | 36 | 33 |
+| ... that count for the pause, in all | 3 | 3 | 17 | 18 |
+| Back after, median / longest | 12 / 65 s | **6 / 31 s** | 12 / 78 s | 9 / 78 s |
 | Largest step at a change, with the fade: side / speed, m/s2 | 0.04 / 0.31 | 0.08 / 0.31 | 0.05 / 0.16 | 0.10 / 0.27 |
 
 The replay keeps the late answers as they were logged, also those that came late because nobody waited. When they are thinned to the rate while Impala drove, the evening gives 95 %, 31 per hour and
-4 s, and the older recordings 80 % and 39 per hour, with one 10 minute pause (it is back sooner, so 5 losses fit into 5 minutes). Of the evening only the 5 Hz messages of the choice are known, so its
+4 s, and the older recordings 85 % and 41 per hour, with one pause (it is back sooner, so 5 losses fit into 5 minutes). Of the evening only the 5 Hz messages of the choice are known, so its
 answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (40 and 42 per hour), so it stays 40.
 
 ### When it drives
 
 - After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
 - Also while a turn signal is on and in lane changes, inside the same rails (`jlmerge2pnw`, [below](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw)).
-- Never when `carState` is missing or not valid. The small model drives for that time; that is no loss and no
+- Never when `carState` is missing or not valid, or with the hazard lights on. The small model drives for that time; that is no loss and no
   sign, also when the answer to that frame is not there yet, because nobody waits for it. After it the 2 s of good answers start from zero.
 - While openpilot does not steer, the big model's curvature starts from the steered one (`steeredCurvature`), as modeld does it for the small model. So turned wheels in Park are no difference.
 - When the small model gives a bad frame (not finite), modeld sends its last output again for 21 frames, as always. The big model is out from the first of them, nothing is
@@ -476,7 +483,7 @@ Nothing heavy runs on the laptop. Quiet roads that the driver knows, daylight, d
 and the log can be checked, then engaged. Do not pull the cable while driving.
 
 **Stop the test and switch `DisableJetlink` ON** when: the truck pulls to one side or moves within the lane at a change; it brakes without a reason or brakes late; the sign comes more
-than once in 5 minutes; any openpilot alert that is not normal.
+than once in 5 minutes; any openpilot alert that is not normal; in a lane change it pulls back to the old lane.
 
 ### Still open
 
