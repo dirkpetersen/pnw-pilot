@@ -249,6 +249,16 @@ class LongitudinalPlanner:
           cloudlog.exception("autostart2pnw: DisableAutoStart unreadable, auto start is off until it can be read")
     return bool(self.autostart_on)
 
+  @staticmethod
+  def _path_ends(sm) -> list[float]:
+    """m, the path ends of the models that must agree: the small one's, and with Jetlink the big one's while it drives. NaN = not known, also who drives."""
+    x = sm['modelV2'].position.x   # always the small model's
+    ends = [float(x[-1]) if len(x) else math.nan]
+    if sm.seen['customReserved6']:
+      s = sm['customReserved6']
+      ends += [math.nan] if s.frameId != sm['modelV2'].frameId or not sm.valid['customReserved6'] else [s.pathEnd] if s.big else []
+    return ends
+
   def _autostart_step(self, sm, v_ego, active, force_slow_decel, a_model, a_mpc, stop_mpc, near=False) -> float | None:
     """autostart2pnw, the least accel of a running GO, None = no GO (always on another car). Any exception is logged and means None.
     near: the near stop runs (the MPC sees the car farther away than it is) or a close car is lost: no GO, as with a stale message."""
@@ -260,7 +270,7 @@ class LongitudinalPlanner:
       stale = not math.isfinite(v_ego) or not all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
       event = None
       if not stale:
-        end_x = float(model.position.x[-1]) if len(model.position.x) else 0.0
+        end_x = float(np.min(self._path_ends(sm)))   # one that is not known (NaN) = no open path
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead)
       ford, obstacle = math.nan, False
       ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
@@ -351,14 +361,10 @@ class LongitudinalPlanner:
         cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
       ford, obstacle = (sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle) if ford_msg else (None, False)
       x = model.position.x
-      ends = [x[-1] if len(x) else math.nan]
-      if sm.seen['customReserved6']:   # Jetlink. The model that drives must agree, and which one that is must be known
-        s = sm['customReserved6']
-        ends += [math.nan] if s.frameId != model.frameId or not sm.valid['customReserved6'] else [s.pathEnd] if s.big else []
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, x, model.position.y)) if len(x) else math.nan
       danger = bool(obstacle or CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
-      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger, path_y, ends,
-                                model.action.desiredAcceleration)
+      return self.stopnear.step(ok, self.truck_gap.last if self.truck_gap_ok else None, v_ego, radar.leadOne, radar.leadTwo, ford, danger, path_y,
+                                self._path_ends(sm), model.action.desiredAcceleration)
     except Exception:
       cloudlog.exception("stopnear2pnw: step FAILED, no near stop until the next drive")
       self.stopnear.why, self.stopnear.on, self.stopnear.nearer = "error", False, 0.0
