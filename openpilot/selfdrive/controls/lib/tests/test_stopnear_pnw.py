@@ -625,6 +625,34 @@ def test_the_truck_starts_again_when_only_ford_sees_the_lost_car_leave(creep):
   assert (o[(t > 13.) & (t < 20.), 2] == 0.).all() and got[-1][2] is not None and o[t > 24., 2].min() > .3 and o[:, 1].min() > 1.8
 
 
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("plans", [1, 10])
+def test_a_bad_speed_does_not_end_the_hold_or_stay_in_the_plan(bad, plans):
+  def spoil(sm, t):
+    if 0 <= round((t - 15.) / DT) < plans:
+      sm['carState'].vEgo = bad
+    return sm
+  got, k = [], dict(secs=20., seen=lambda t: t < 13., blind=True, auto=True, ford=math.nan)
+  o = drive(**k, spoil=spoil, look=lambda q: got.append((q.near_car.hold, q.output_should_stop, *q.prev_accel_clip)))
+  t, got = o[:, 0], np.array(got, dtype=float)
+  assert np.isfinite(o[:, 3]).all() and np.isfinite(got).all()
+  assert got[t > 14., :2].all() and (o[t > 14., 2] == 0.).all() and o[t > 14., 3].max() <= -.5
+  assert np.array_equal(o[t > 16., 3], drive(**k)[t > 16., 3]), "as if it was never bad"
+
+
+@pytest.mark.parametrize("exp", [True, False])
+def test_a_bad_speed_while_it_speeds_up_never_accelerates_and_is_over_with_the_next_good_one(exp):
+  def spoil(sm, t):
+    if 0 <= round((t - 6.5) / DT) < 10:
+      sm['carState'].vEgo = math.nan
+    return sm
+  k = dict(v0=0., d0=5., secs=12., exp=exp, v_lead=lambda t: min(12., 2.5 * max(t - 5., 0.)))
+  was, o = drive(**k), drive(**k, spoil=spoil)
+  bad = (o[:, 0] > 6.4) & (o[:, 0] < 7.2) & (o[:, 3] == 0.)
+  assert was[bad, 3].min() > .5 and bad.sum() == 10 and np.isfinite(o).all()
+  assert o[(o[:, 0] > 7.4) & (o[:, 0] < 8.), 3].min() > .5
+
+
 def test_a_car_on_our_path_in_a_curve_does_not_turn_off():
   """Neon: the truck turns towards the car, it goes to the side of the truck, but stays on the path."""
   q, _ = follow_it([(DT, lead(12. - .1 * i, y=.03 * i), NAN, -.03 * i) for i in range(40)], near=.2, v=2.)

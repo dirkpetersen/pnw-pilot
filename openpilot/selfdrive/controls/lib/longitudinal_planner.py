@@ -168,6 +168,7 @@ class LongitudinalPlanner:
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.prev_accel_clip = [ACCEL_MIN, ACCEL_MAX]
     self.output_a_target = 0.0
+    self._v_ego_good, self._v_ego_err_t = init_v, -1e9
     self.output_should_stop = False
     self.stop_hold = StopHold()  # stophold2pnw: debounced stop release (stop_hold.py)
 
@@ -389,6 +390,9 @@ class LongitudinalPlanner:
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
+      jl = sm['customReserved6']   # jlmerge2pnw: the big model's wish is cut at 0.3 over the small one's: then the small one's counts, as in Set Speed Assist
+      if sm.alive['customReserved6'] and sm.valid['customReserved6'] and jl.frameId == model.frameId and math.isfinite(jl.cutSmall):
+        a_model = min(a_model, jl.cutSmall)
       return self.follow.step(bool(self.follow.enabled), active, danger, float(v_ego), float(v_cruise), capped,
                               (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
     except Exception:
@@ -509,7 +513,14 @@ class LongitudinalPlanner:
     else:
       accel_coast = ACCEL_MAX
 
-    v_ego = sm['carState'].vEgo
+    v_ego = v_ego_raw = sm['carState'].vEgo
+    if math.isfinite(v_ego):
+      self._v_ego_good = v_ego
+    else:   # else NaN stays in prev_accel_clip for good, and the stop hold ends. The rules below that check it themselves get the raw value
+      v_ego = self._v_ego_good
+      if time.monotonic() - self._v_ego_err_t >= 60.:
+        self._v_ego_err_t = time.monotonic()
+        cloudlog.error(f"longitudinal_planner: vEgo is {v_ego_raw}, the last good one ({v_ego:.2f} m/s) counts and the plan does not accelerate")
 
     self._leadloss_shadow_step(sm, v_ego)
 
@@ -623,12 +634,12 @@ class LongitudinalPlanner:
     # reaction ended 2 m closer behind a hard-braking lead than today. The same for positions 1 and 2 of the Tesla's dial.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
     experimental, mode_known = self._experimental(sm)
-    near = self._stopnear_step(sm, v_ego, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))
+    near = self._stopnear_step(sm, v_ego_raw, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))
     # else the plan brakes for its own speed. In the simulation the truck was up to 0.5 m/s faster on a downhill, and stopped 2 ft nearer
     if near and v_ego > self.v_desired_filter.x:
       self.v_desired_filter.x = float(v_ego)
       self.mpc.set_cur_state(self.v_desired_filter.x, self.a_desired)
-    hold = self._near_car_step(sm, v_ego, self.CP.openpilotLongitudinalControl and not reset_state, near)
+    hold = self._near_car_step(sm, v_ego_raw, self.CP.openpilotLongitudinalControl and not reset_state, near)
     # near: the cost on a change of its acceleration would keep the braking until the truck stands, 1 to 3 m too early
     self.mpc.set_weights(prev_accel_constraint and not near, personality=log.LongitudinalPersonality.aggressive if fast else personality)
     # lead2pnw: the model lead accel trajectory only with openpilot longitudinal; stock ACC stays radar-only (commaai 783741475).
@@ -676,7 +687,7 @@ class LongitudinalPlanner:
 
     # stopgo2pnw: while a lead is demonstrably pulling away from a standstill the MPC's stop decision replaces the e2e veto (stopgo_pnw);
     # handoff False is exactly the stock combine.
-    handoff = self._stopgo_step(sm, v_ego, reset_state, force_slow_decel, experimental and mode_known, output_a_target_e2e)
+    handoff = self._stopgo_step(sm, v_ego_raw, reset_state, force_slow_decel, experimental and mode_known, output_a_target_e2e)
     # ssaactive2pnw: Set Speed Assist lifts the model's candidate only, so the MPC (lead, every speed cap) and the clips below still bound it.
     # 0.0 when disabled or with stock ACC: the candidate is then the model's own value, untouched.
     long_active = self.CP.openpilotLongitudinalControl and not reset_state
@@ -687,14 +698,14 @@ class LongitudinalPlanner:
                                                                  bool(output_should_stop_e2e), output_a_target_mpc, bool(output_should_stop_mpc))
     # followgap2pnw: the Lightning only
     capped = v_cruise < v_cruise_set - 0.1
-    follow = self._follow_step(sm, v_ego, v_cruise, capped, long_active and experimental and mode_known and not (near or hold or force_slow_decel),
+    follow = self._follow_step(sm, v_ego_raw, v_cruise, capped, long_active and experimental and mode_known and not (near or hold or force_slow_decel),
                                output_a_target_e2e, output_a_target)
     if follow is not None:
       output_a_target, e2e_binds = follow, False
       # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
       self.v_desired_filter.x, self.a_desired = float(v_ego), follow
     # autostart2pnw: the Lightning only
-    floor = self._autostart_step(sm, v_ego, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
+    floor = self._autostart_step(sm, v_ego_raw, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
                                  output_a_target_mpc, output_should_stop_mpc, near or hold)
     if floor is not None:
       floor = max(floor, start_accel)
@@ -725,6 +736,8 @@ class LongitudinalPlanner:
     # the ceiling is always >= launch_accel (0.6) so braking is never touched; Tesla path returns +inf.
     # stopnear2pnw: up to start_accel, but above the old ceiling only by START_RAMP a tick, so that the start is quicker and not a step
     self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego, start_accel), ramp)
+    if not math.isfinite(v_ego_raw):
+      self.output_a_target = min(self.output_a_target, 0.0)
     self.prev_accel_clip = accel_clip
 
     # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back into this plan
