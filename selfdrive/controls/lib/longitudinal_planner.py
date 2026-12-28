@@ -386,9 +386,11 @@ class LongitudinalPlanner:
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
       danger = bool(CS.stockAeb or CS.stockFcw or model.meta.hardBrakePredicted or model.action.shouldStop or self.mpc.crash_cnt)   # crash_cnt 3 = fcw
       path_y = float(np.interp(radar.leadOne.dRel + CAMERA_TO_FRONT, model.position.x, model.position.y)) if len(model.position.x) else math.nan
-      jl = sm['customReserved6']   # jlmerge2pnw: the big model's wish is cut at 0.3 over the small one's: then the small one's counts, as in Set Speed Assist
-      if sm.alive['customReserved6'] and sm.valid['customReserved6'] and jl.frameId == model.frameId and math.isfinite(jl.cutSmall):
-        a_model = min(a_model, jl.cutSmall)
+      # jlmerge2pnw: the big model's wish is cut at 0.3 over the small one's: then the small one's counts, as in Set Speed Assist
+      if sm.alive['customReserved6'] and sm.valid['customReserved6'] and math.isfinite(a_model):
+        jl = sm['customReserved6']
+        if jl.big and jl.frameId == model.frameId and math.isfinite(jl.cutSmall):
+          a_model = min(a_model, jl.cutSmall)
       return self.follow.step(bool(self.follow.enabled), active, danger, float(v_ego), float(v_cruise), capped,
                               (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
     except Exception:
