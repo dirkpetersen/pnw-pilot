@@ -360,7 +360,7 @@ class SM(dict):
     self.logMonoTime = dict.fromkeys(k, 0)
 
 
-def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., ld=(60., 30.), a_model=0., change=None):
+def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., ld=(60., 30.), a_model=0., change=None, frames_old=0):
   """The real planner behind a car. Returns the planner and its plans."""
   with open(Params().get_param_path("DisableSteadyFollowing"), "wb") as f:
     f.write(off)
@@ -384,13 +384,14 @@ def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., 
   md.meta.disengagePredictions = dict(gasPressProbs=[1.] * 6, brakeDisengageProbs=[0.] * 6, steerOverrideProbs=[0.] * 6)
   sm = SM(radarState=radar, carState=cs, selfdriveState=ss, controlsState=ctl, carControl=cc, modelV2=md,
           liveParameters=messaging.new_message('liveParameters').liveParameters, carStatePnw=custom.CarStatePnw.new_message(fordLeadDist=math.nan),
-          mapdOut=NS(suggestedSpeed=0.))
+          mapdOut=NS(suggestedSpeed=0.), customReserved6=messaging.new_message('customReserved6').customReserved6)
   sm.valid['mapdOut'] = sm.alive['mapdOut'] = False
+  jl = sm['customReserved6']
   if change:
     change(sm)
   out = []
   for k in range(int(seconds / DT)):
-    md.frameId = k
+    md.frameId, jl.frameId = k + 5, k + 5 - frames_old
     p.update(sm)
     out.append(p.output_a_target)
   p.test_sm = sm
@@ -419,6 +420,23 @@ def test_the_old_plan_number_for_number(monkeypatch, why, k):
   ("notSure", lambda sm: setattr(sm['modelV2'].position, 'y', [2.] * 33)), ("notFinite", lambda sm: setattr(sm['modelV2'].position, 'x', []))])
 def test_the_inputs(monkeypatch, why, change):
   assert drive(monkeypatch, change=change, seconds=1.)[0].follow.why == why
+
+
+@pytest.mark.parametrize("cut, k", [
+  (True, {}), (False, dict(frames_old=1)), (False, dict(gone="alive")), (False, dict(gone="valid")), (False, dict(small=math.nan)),
+  (False, dict(small=-math.inf))])
+def test_a_cut_big_model_counts_as_the_small_one(monkeypatch, cut, k):
+  """Neon: the big model wants 0.20, the small one -0.45, so modelV2 has -0.15. That is not under model_brakes, but the small one is"""
+  def change(sm):
+    sm['customReserved6'].big, sm['customReserved6'].cutSmall = True, k.get("small", -.45)
+    if "gone" in k:
+      getattr(sm, k["gone"])['customReserved6'] = False
+  p, a = drive(monkeypatch, a_model=-.15, change=change, frames_old=k.get("frames_old", 0))
+  old = drive(monkeypatch, a_model=-.15, off=b"1")[1]
+  if cut:
+    assert p.follow.why == "modelBrakes" and a == old
+  else:   # old, missing or not known: as before
+    assert p.follow.on and a[-1] > old[-1] + .1
 
 
 def test_the_mpc_starts_from_what_the_truck_does(monkeypatch):
