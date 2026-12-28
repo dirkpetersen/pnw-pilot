@@ -571,7 +571,10 @@ class DriverMonitoring:
   def _update_events(self, driver_engaged, op_engaged, standstill, wrong_gear, car_speed, long_enabled=None, brake_pressed=False):
     # long_enabled: selfdriveState.enabled; op_engaged also counts MADS steering alone. None = same as op_engaged.
     self._reset_events()
-    self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
+    if not self.demo:
+      self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
+    elif self.too_distracted:  # dmpreview2pnw: the camera preview counts nothing and locks nothing, but a lockout still shows
+      self.current_events.add(EventName.tooDistracted)
     # sleep2pnw: the sleep counter runs after, on its own, in active AND passive mode; no early return above skips it
     self._update_sleep(driver_engaged, op_engaged, standstill, self.always_on and not wrong_gear,
                        op_engaged if long_enabled is None else long_enabled, brake_pressed)
