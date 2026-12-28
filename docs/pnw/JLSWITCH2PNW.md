@@ -21,7 +21,7 @@ The dry run with practice faults (`JetlinkSwitchTest`) and the toggle `JetlinkDr
    first 20 frames after a change to the big model. How many answers in a row are late does not matter while it drives (`jlkeep2pnw`, [below](#late-in-a-row-is-no-loss-jlkeep2pnw)). Jetlink's own numbers are 20, and one in the first 20 frames (see [Where the rules come from](#where-the-rules-come-from)):
    in the drive of 2026-12-26 with an Impala up to 18 % of the answers in a minute came after 46 ms, and nearly every change was lost again within 0.7 s. Ours on top: a held answer is
    compared with the small model of the **current** frame like any other, so an old answer cannot steer away or let go of the brake.
-4. The big model starts to drive with a good answer to the current frame, after a count of 40 good ones (2 s): finite, inside plain limits, with a history of 100 frames.
+4. The big model starts to drive with a good answer to the current frame, after a count of 40 good ones (2 s; 20 after "too far" or a turn signal with a good link, [see](#back-after-too-far-jlhandover2pnw)): finite, inside plain limits, with a history of 100 frames.
    An answer that came within the 46 ms counts also when nobody waited for it and it was after `modelV2`. Else the small model drives, at this same frame.
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is compared with the small model of its own frame only. "Came in time"
    and "inside the rails" are two answers: one on a rail is never called late, so a healthy link gives no loss and no sign in a lane change. One that is late or missing takes 4 off the count, and the third in a row all:
@@ -335,10 +335,10 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 
 **To the side nothing is cut:** the action and the path must fit together, so outside the rail the small model takes over at that same frame, with the fade.
 At 5 m/s or faster this is a loss ("too far"), but not while a turn signal is on or in a lane change: the driver often steers such a turn himself. Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
-(its own `reason`, and the JL mark is dark green). The way back takes the whole 2 s, and both changes fade.
+(its own `reason`, and the JL mark is dark green). The way back takes 1 s of agreement, and both changes fade.
 **The acceleration** is held at its rail and `held` says it, for gas and for braking. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
 One exception, [merging](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw): the big model already drives, the small one does not slow down (0 or more, no `shouldStop`), and the big one wants at most 1.0 m/s2 more (`MERGE_GAS`). Then it drives on, cut at +0.3, for as long as that lasts.
-Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
+Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 1 s of answers inside all rails comes first, 2 s after a real loss. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
 drives, and in the first frame after the small model was out. See [The fade](#the-fade).
 
 ### Slow turns (jlhandover2pnw)
@@ -368,6 +368,50 @@ moments where the driver steered: hand on the wheel or openpilot's steering off)
 - Where it was wrong, it mostly wanted **more** curvature than the driver, in parking turns at 5 to 9 mph with the wheel far over.
 - From 20 to 25 mph there are only 2 such moments, so the limit goes back to 0.5 there.
 - **Limits:** the driver, not a map, is the measure. Without his hand on the wheel the two were never over 0.5 apart in this data. Every 4th frame only. One driver, one truck.
+
+### Back after "too far" (jlhandover2pnw)
+
+Since 2026-12-28 the big model drives again 20 good frames (1 s, `AGREE_FRAMES`) after the two agree again, when it went only because they were too far apart (to the side or in speed), or with a turn signal
+or lane change. All 20 must be new, in time and inside all rails; one on a rail starts them again.
+
+Everything else still takes the whole 40: a late or missing answer that was the loss, three late in a row, a dropped link, not finite, outside the plain limits, a wrong clock, `carState` not valid, a bad frame
+of the small model, or after giving up. This also counts when it happens while the two are apart. One or two late answers on the way back only take 4 each off the count, as before.
+
+Why it took 5 to 10 s on 2026-12-28: the two were apart again and again in the same turn (for the first 8.5 s of the 10.5), and each time the 2 s began from zero. The fade is only 0.5 s and costs nothing here.
+Replay of the 14 hand-overs of that drive with the 5 Hz log. The old code gives the logged times (one was joined to the next), so the replay can be believed. Seconds out:
+
+| PT | mph | Logged | New limit only | New limit and 1 s |
+|---|---|---|---|---|
+| 11:08:13 | 7 | 3.2 | 2.6 | 1.6 |
+| 11:08:27 | 7 | 3.4 | 2.4 | 1.4 |
+| 11:14:44 (openpilot on) | 7 | 5.0 | 2.7 | 1.7 |
+| 11:14:50 (openpilot on) | 15 | 6.2 | 2.6 | 1.6 |
+| 11:14:57 (openpilot on) | 15 | 10.5 | 2.4 | 1.4 |
+| 11:15:09 | 8 | 2.0 | 0 | 0 |
+| 11:15:14 | 0 | 4.5 | 2.5 | 1.4 |
+| 11:15:30 | 16 | 3.8 | 0 | 0 |
+| 11:15:36 | 15 | 9.5 | 4.8 | 4.8 (outside the plain limits: 2 s) |
+| 11:15:45 | 2 | 5.1 | 3.0 | 2.0 |
+| 11:15:51 | 1 | 6.2 | 5.7 | 4.7 |
+| 11:15:59 | 9 | 3.6 | 0 | 0 |
+| 11:16:31 | 4 | 3.6 | 2.4 | 1.4 |
+| 11:16:48 | 16 | 4.2 | 0 | 0 |
+| **all** | | **71** | **31** | **22** |
+
+Does it change back and forth? While the truck moves, changes to the small model per minute / lost again within 5 s:
+
+| | Before | New limit only | 1 s only | **Both** |
+|---|---|---|---|---|
+| 12-28, 8 min | 1.5 / 7 | 1.3 / 3 | 5 losses, a pause of 10 min | **1.3 / 3** |
+| 12-26 to 12-28 from the 5 Hz log, 139 min | 0.86 / 27 | 0.59 / 11 | | **0.64 / 17** |
+| 12-26 and 12-27, every answer logged, 61 min | 1.04 / 15 | 0.77 / 7 | 1.28 / 29 | **0.84 / 11** |
+| Big model drives, the same 61 min | 73.5 % | 79.2 % | 75.3 % | **80.3 %** |
+
+The most in one minute went from 5 to 7 in the last set (at parking speed) and from 7 to 6 on 12-28. A smaller limit for the way back (0.8 to 0.5 of the rail) was tried: 0.61 to 0.64 a minute in place of
+0.64, and a later return. So there is none. **The 1 s needs the new limit:** alone it changes more often than before.
+
+Read on 2026-12-28 after a fetch: nobody else compares two models. commaai `8acf04083f`, BluePilot `e689f92af1` and zoompilot `10c075371` run one at a time; Jetlink (`3b31fb1`, `joining.py`) changes to the big model
+only while nothing is in control, 1 to 60 s after a lost link.
 
 ### The start from a standstill
 
@@ -432,7 +476,7 @@ answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (4
 
 ### When it drives
 
-- After 2 s of new good answers inside the rails, with the fade. openpilot may be engaged or off.
+- After 2 s of new good answers inside the rails, with the fade. After "too far" or a turn signal 1 s ([below](#back-after-too-far-jlhandover2pnw)). openpilot may be engaged or off.
 - Also while a turn signal is on and in lane changes, inside the same rails (`jlmerge2pnw`, [below](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw)).
 - Never when `carState` is missing or not valid, or with the hazard lights on. The small model drives for that time; that is no loss and no
   sign, also when the answer to that frame is not there yet, because nobody waits for it. After it the 2 s of good answers start from zero.

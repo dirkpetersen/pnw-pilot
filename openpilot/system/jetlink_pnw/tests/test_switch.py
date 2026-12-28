@@ -1419,6 +1419,98 @@ def test_the_slow_turns_of_2026_12_28_stay_with_the_big_model():
     assert not r.go().c.big and r.c.reason == S.TOO_FAR
 
 
+FAR = {"too far": (20., (.002, 0., False), False), "at low speed": (3., (.05, 0., False), False), "signal": (20., (.002, 0., False), True),
+       "acceleration": (20., (0., -2., False), False)}
+
+
+@pytest.mark.parametrize("name", FAR)
+def test_after_too_far_it_is_back_one_second_after_the_two_agree(name):
+  """Owner, 2026-12-28: it was out for 5 to 10 s, and 2 s of that were only this count."""
+  r = Told(v=FAR[name][0]).to_big().go(60)
+  _, r.big, r.signal = FAR[name]
+  assert not r.go(100).c.big and S.AGREE_FRAMES * DT_MDL == 1.
+  r.big, r.signal = r.small, False
+  assert not r.go(S.AGREE_FRAMES - 1).c.big and r.c.reason == S.COMING_BACK and r.go().c.big
+  assert not r.go(drop="link lost: x").c.big and not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "the next one is a real loss"
+
+
+@pytest.mark.parametrize("bad", [dict(drop="link lost: x"), dict(curvature=math.nan), dict(acceleration=math.inf), dict(acceleration=-11.), dict(history=50),
+                                 dict(eof_ns=1), dict(age=-1), dict(age=S.HOLDS + 1), dict(n=S.LATE_ROW, age=None), "blocked", "small", "speed"],
+                         ids=str)
+@pytest.mark.parametrize("before", [False, True])
+def test_a_real_fault_while_it_is_too_far_takes_the_whole_two_seconds(bad, before):
+  """At any time after the change: also when it is good again long before the two agree."""
+  r = Told().to_big().go(60)
+  r.big = (.002, 0., False)
+  r.go(10)
+  if not before:
+    r.big = r.small
+    r.go(5)
+  if bad == "blocked":
+    r.blocked = True
+    r.go()
+    r.blocked = False
+  elif bad == "small":
+    r.small, small = None, r.small
+    r.go()
+    r.small = small
+  elif bad == "speed":
+    r.v = math.nan
+    r.go()
+    r.v = 20.
+  else:
+    r.go(**bad)
+  if before:
+    r.go(10)
+    r.big = r.small
+  went = next(n for n in range(1, 100) if r.go().c.big)
+  # the answer to the frame before a frame without small model or speed counts for nothing either
+  assert S.GOOD_FRAMES <= went <= S.GOOD_FRAMES + 1
+
+
+def test_one_late_answer_on_the_quick_way_back_costs_only_its_four():
+  r = Told().to_big().go(60)
+  r.big = (.002, 0., False)
+  r.go(10)
+  r.big = r.small
+  r.go(10).go(late=True)
+  went = next(n for n in range(1, 100) if r.go().c.big)
+  assert S.AGREE_FRAMES - 10 < went <= S.AGREE_FRAMES - 10 + S.LATE_COST
+
+
+def test_a_loss_by_too_many_held_answers_takes_the_whole_two_seconds():
+  r = Told().to_big()
+  for _ in range(200):
+    if not r.go(age=1).c.big:
+      break
+    r.go()
+  assert r.c.reason == S.TOO_MANY_HELD
+  assert next(n for n in range(1, 100) if r.go().c.big) >= S.GOOD_FRAMES
+
+
+def test_a_loss_by_the_clock_alone_takes_the_whole_two_seconds():
+  """One frame where modeld itself was late: the answer that it holds is too old, and no other rule sees it."""
+  r = Told().to_big().go(60)
+  r.frame += 1
+  r.c.step(r.answer, r.frame, r.frame * FRAME_NS + S.MAX_AGE_NS, r.v, r.small, eof_ns=r.frame * FRAME_NS - 40_000_000)
+  assert not r.c.big and r.c.reason == S.LATE and r.c.late < S.LATE_ROW
+  assert next(n for n in range(1, 100) if r.go().c.big) >= S.GOOD_FRAMES
+
+
+def test_after_giving_up_for_too_far_it_takes_the_whole_two_seconds():
+  r = Told().to_big()
+  for _ in range(S.GIVE_UP):
+    r.big = (.002, 0., False)
+    r.go(5)
+    r.big = r.small
+    r.go(S.AGREE_FRAMES)
+  assert r.c.gave_up == S.GAVE_UP and not r.c.big
+  r.parked = True
+  r.go(5)
+  r.parked = False
+  assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big
+
+
 @pytest.mark.parametrize("v, loss", [(4.99, False), (5., True)])
 def test_too_far_to_the_side_at_low_speed_is_no_loss(v, loss):
   """In the recorded drive most of them were at a stop or in a slow turn."""
@@ -1428,12 +1520,12 @@ def test_too_far_to_the_side_at_low_speed_is_no_loss(v, loss):
   r.go(200)
   assert bool(r.told) is loss
   r.big = r.small
-  assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big and r.c.changes == loss
+  assert not r.go(S.AGREE_FRAMES - 1).c.big and r.go().c.big and r.c.changes == loss
 
 
 @pytest.mark.parametrize("inside", [False, True])
 def test_a_speed_around_5_ms_does_not_make_it_flicker(inside):
-  """Both sides of the limit in turn, and the big model at the rail: each way back takes the whole 2 s, and each change fades."""
+  """Both sides of the limit in turn, and the big model at the rail: each way back takes the whole 1 s, and each change fades."""
   r = Told(v=5., small=(.01, 0., False)).to_big()
   last, big, steps = r.c.out[0], [], []
   for i in range(1200):
@@ -1445,9 +1537,9 @@ def test_a_speed_around_5_ms_does_not_make_it_flicker(inside):
     big.append(r.c.big)
   changes = np.flatnonzero(np.diff(big))
   assert (len(changes) > 10) is inside
-  assert all(b - a >= S.GOOD_FRAMES for a, b in zip(changes, changes[1:], strict=False) if big[b + 1])
+  assert all(b - a >= S.AGREE_FRAMES for a, b in zip(changes, changes[1:], strict=False) if big[b + 1])
   jump = .005 * 5.3 ** 2   # the big model's own step in this test
-  assert max(steps) <= S.FADE_JERK * DT_MDL + jump + 1e-6 and not any(big[:S.GOOD_FRAMES])
+  assert max(steps) <= S.FADE_JERK * DT_MDL + jump + 1e-6 and not any(big[:S.AGREE_FRAMES])
   assert inside or r.c.changes <= 1
 
 
@@ -2412,7 +2504,7 @@ def test_too_far_for_a_second_is_a_loss_that_is_told_at_once():
   r.go(200)
   assert not r.c.big, "still too far"
   r.big = r.small
-  assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "inside for all of the 2 s"
+  assert not r.go(S.AGREE_FRAMES - 1).c.big and r.go().c.big, "inside for all of the 1 s"
   r.go(3, age=None).go(S.GOOD_FRAMES - 1)
   r.big = (0., -2., False)
   r.go()
@@ -2846,7 +2938,7 @@ def test_too_far_with_the_turn_signal_on_is_no_loss():
     r.big = big
     assert not r.go(200).c.big and r.c.reason == S.LANE_CHANGE and r.told == [] and r.c.changes == 0
     r.big = r.small
-    assert not r.go(S.GOOD_FRAMES - 1).c.big and r.go().c.big, "also while it is still on"
+    assert not r.go(S.AGREE_FRAMES - 1).c.big and r.go().c.big, "also while it is still on"
     assert not r.go(S.LOST_FRAMES + 5, age=None).c.big and r.c.changes == 1 and r.told, "a dead link is one"
 
 
@@ -3296,7 +3388,8 @@ class Drives:
   def drive(self, frames=240):
     rng, seen = self.rng, self.seen
     quick = rng.random() < .8   # it comes back so soon that a fade turns round
-    for name, value in dict(GOOD_FRAMES=rng.choice((2, 4, 8)) if quick else 40, GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
+    for name, value in dict(GOOD_FRAMES=(good := rng.choice((2, 4, 8)) if quick else 40), AGREE_FRAMES=good // 2,
+                            GIVE_UP=1000 if quick else 5, PROVING_FRAMES=rng.choice((0, 20)),
                             HOLDS_MAX=1000 if quick else 80).items():
       self.monkeypatch.setattr(S, name, value)
     twin = rng.random() < .3   # both models' points are their curvature x speed, at one speed: then the output's are too
@@ -3375,7 +3468,7 @@ class Drives:
           seen["unfair"] += 1
       self.got.clear()
       fair = 0 if blocked or good_run < S.FULL_FRAMES else fair
-      assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
+      assert was or not t.choice.big or fair >= t.choice.need - 1, "an answer that is bad or not testable costs all, also a late one"
       assert not t.dead and t.failed is None and z[10:] == [7.] * 23
       out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
       is_big, seen["frames"], seen["starts"] = t.choice.big, seen["frames"] + 1, seen["starts"] + t.choice.starting
@@ -3389,7 +3482,7 @@ class Drives:
         last, was, start, gone, count = out, is_big, out, [], self.FADE   # nothing is left of the fade
         seen["no speed"] += 1
         continue
-      assert not is_big or not was_unknown or known >= S.GOOD_FRAMES, "the answer to a frame without a speed counts for nothing"
+      assert not is_big or not was_unknown or known >= t.choice.need, "the answer to a frame without a speed counts for nothing"
       gone = gone[-1:] if count == 1 or count > self.FADE else gone
       start, gone = self.inside(start, small, kv), [self.inside(x, small, kv) for x in gone]   # what is held stays where the rail puts it
       self.check(small, out, kv, is_big, t, last, start, gone, count, twin and v)

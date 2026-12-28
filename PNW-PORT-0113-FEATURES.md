@@ -2139,7 +2139,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-12-26. Commits 67626306 a1d3669c 414fc232 7c46b53e a9cfe296 87f5189b. Code `jetlink_lost.py:JetlinkLostRenderer`, `soundd.py:LOST_FILE`. Tags jlswitch2pnw.
 
 - **F25 Jetlink: the big model drives** (ported, Lightning, Driving model and Jetlink)  
-  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
+  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s), and comes back after 20 when the two models were only too far apart or a turn signal was on. An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
   Last change 2026-12-26. Commits 8d4eab3c 414fc232 7c46b53e 374f644e 84b50fa0 149581d9 b39a3c15 0de99f61 b57e6935 00df808d 94ce2960 1c1b0ad7 d228fd07 adf1218c 1c418e07 09ce895e. Code `switch.py:ModeldSwitch`. Tags jlswitch2pnw.
 
 - **F27 Jetlink: the comma takes no power from the computer** (ported, Lightning, Driving model and Jetlink)  
@@ -2527,7 +2527,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25 to 2026-12-26. Code `jetlink_lost.py:JetlinkLostRenderer`, `soundd.py:LOST_FILE`.
 
 - <a id="f25"></a>**F25 Jetlink: the big model drives** (ported, Lightning)  
-  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
+  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s), and comes back after 20 when the two models were only too far apart or a turn signal was on. An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
   2026-12-25 to 2026-12-26. Code `switch.py:ModeldSwitch`.
 
 - <a id="f26"></a>**F26 Jetlink: the big model stays on when merging, signalling and accelerating** (ported, Lightning)  

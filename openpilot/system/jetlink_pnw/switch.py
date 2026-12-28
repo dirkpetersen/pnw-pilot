@@ -30,6 +30,7 @@ PROVING_FRAMES, PROVING_HOLDS = 20, 2   # and in the first frames after a change
 WAIT_LATE_S, WAIT_LATE_MAX = 0.047, 5   # a wait that ended after this, more often than this in a minute: no more waiting in this drive
 HISTORY = 100           # frames the big model must have seen without a reset
 GOOD_FRAMES = 40        # good answers, each in time for its own frame, before it may (again) drive, 2 s
+AGREE_FRAMES = 20       # the same, 1 s, when it went only because the two were too far apart, or with a turn signal, and the link was good all the time
 LATE_COST, LATE_ROW = 4, 3   # one that is late or missing takes so many off that count, so many in a row all. 10 % late: about 4 s, 18 %: 20 s
 GIVE_UP, GIVE_UP_FRAMES = 5, 6000   # so many real changes back to the small model within 5 min: small for RETRY_FRAMES
 RETRY_FRAMES, RETRIES = 12000, 2    # after 10 min it may try again, so often in a drive (owner, 2026-12-25)
@@ -210,6 +211,7 @@ class Choice:
     self.big = False
     self.reason = NOT_YET
     self.good = 0             # good answers, 0 after a loss, at most GOOD_FRAMES
+    self.need = GOOD_FRAMES   # so many before it drives (again), or AGREE_FRAMES
     self.late = 0             # frames in a row whose answer was late or missing
     self.good_ns = 0          # when the last one came
     self.gap = 0              # frames in a row without an answer to it in time
@@ -282,7 +284,8 @@ class Choice:
     if self.late:
       self.good = max(0, self.good - LATE_COST) if self.late < LATE_ROW else 0
     # all but the time of the answers: only then may a late one cost less than the whole way back
-    clean = full and not blocked and all(self.clean(x, frame_id, now_ns, v_ego) for x in fresh)
+    sound = full and not blocked and all(self.sound(x, frame_id, now_ns, v_ego) for x in fresh)
+    clean = sound and not any(x.frame_id != frame_id and self.held_before(x) for x in fresh)
     self.new = bool(fresh) and a.frame_id == frame_id
     proof, unfit_now, before_held, before_far = self.new and not a.drop, "", "", ""
     for x in fresh:
@@ -357,12 +360,16 @@ class Choice:
       self.holds.clear()
     if not clean or why not in ("", LATE) or why and self.big:
       self.good = 0
+    if not sound or self.late >= LATE_ROW or self.gave_up or why not in ("", LATE, TOO_FAR, SLOW_FAR, LANE_CHANGE) or why == LATE and self.big:
+      self.need = GOOD_FRAMES   # until it drives again
+    elif why and self.big:
+      self.need = AGREE_FRAMES
     if self.gave_up == GAVE_UP and self.retries < RETRIES and self.frame - self.gave_up_at >= RETRY_FRAMES:
       self.gave_up, self.again = "", True   # now, not when it is back: else this hides why it does not come back
       self.retries += 1   # the old changes are out of GIVE_UP_FRAMES by now
     if self.gave_up:
       why = self.gave_up
-    elif not why and not self.big and (not (self.new and self.good >= GOOD_FRAMES) or
+    elif not why and not self.big and (not (self.new and self.good >= self.need) or
                                        self.again and (abs(small[0]) > TURN_CURVATURE or abs(small[0]) * v_ego ** 2 > TURN_LAT)):
       why = COMING_BACK if clean else LATE
       if before_held:   # the answer to this frame is good, but the one before it came with it and was not
@@ -463,10 +470,9 @@ class Choice:
     frame_id, eof_ns, v_ego, small = self.asked
     return eof_ns > 0 and small is not None and math.isfinite(v_ego) and x.frame_id == frame_id and 0 <= x.made_ns - eof_ns < WAIT_UNTIL_S * 1e9 and not x.drop
 
-  def clean(self, x: Answer, frame_id: int, now_ns: int, v_ego: float) -> bool:
-    """Nothing is wrong with it but that it may be late. The rails of an answer to the present frame come later, in step()."""
-    return not self.unfit(x, v_ego) and (in_time(x, frame_id, now_ns) if x.frame_id == frame_id else
-                                         self.testable(x, frame_id, now_ns) and not self.held_before(x))
+  def sound(self, x: Answer, frame_id: int, now_ns: int, v_ego: float) -> bool:
+    """Nothing is wrong with it but that it may be late, or far from the small model."""
+    return not self.unfit(x, v_ego) and (in_time if x.frame_id == frame_id else self.testable)(x, frame_id, now_ns)
 
   def unfit(self, x: Answer, v_ego: float) -> str:
     """unfit() at the speed of its own frame, when that is known."""
