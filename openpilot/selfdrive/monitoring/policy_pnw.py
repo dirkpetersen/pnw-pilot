@@ -591,7 +591,8 @@ class PnwDriverMonitoring:
     # long_enabled: selfdriveState.enabled; op_engaged also counts MADS steering alone. None = same as op_engaged.
     self._reset_events()
     self.driver_interacting = bool(driver_engaged)
-    self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
+    if not self.demo:  # dmpreview2pnw: the camera preview counts nothing and locks nothing
+      self._update_distraction_events(driver_engaged, op_engaged, standstill, wrong_gear, car_speed)
     # sleep2pnw: the sleep counter runs after, on its own, in active AND passive mode; no early return above skips it
     self._update_sleep(driver_engaged, op_engaged, standstill, self.always_on and not wrong_gear,
                        op_engaged if long_enabled is None else long_enabled, brake_pressed)

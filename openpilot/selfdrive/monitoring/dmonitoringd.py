@@ -37,10 +37,14 @@ def dmonitoringd_thread():
   sm = messaging.SubMaster(['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2',
                             'madsState'], poll='driverStateV2')
 
-  DM = PnwDriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
-  DM.sleep_disabled = read_sleep_disabled(params)
-  sleep_status = publish_sleep_status(params, DM, None)
+  def new_dm():
+    dm = PnwDriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+    dm.sleep_disabled = read_sleep_disabled(params)
+    return dm, publish_sleep_status(params, dm, None)
+
+  DM, sleep_status = new_dm()
   demo_mode=False
+  offroad = params.get_bool("IsOffroad")
   sleep_log = None  # sleep2pnw: 1 Hz dmSleep telemetry to ces_events while the sleep counter runs (lazy import below)
   sleep_log_err = 0
 
@@ -79,8 +83,13 @@ def dmonitoringd_thread():
 
     # load live always-on toggle
     if sm['driverStateV2'].frameId % 40 == 1:
+      was_offroad, offroad = offroad, params.get_bool("IsOffroad")
+      if was_offroad and not offroad:
+        # dmpreview2pnw: the camera preview kept this process alive over the start of the drive. Start clean, as a new process
+        # does: DriverTooDistracted says if a lockout still holds (manager clears it at ignition on, before it clears IsOffroad)
+        DM, sleep_status = new_dm()
       DM.always_on = params.get_bool("AlwaysOnDM")
-      demo_mode = params.get_bool("IsDriverViewEnabled")
+      demo_mode = offroad and params.get_bool("IsDriverViewEnabled")  # in a drive the real monitoring goes on
       DM.sleep_disabled = read_sleep_disabled(params)
       sleep_status = publish_sleep_status(params, DM, sleep_status)
 
