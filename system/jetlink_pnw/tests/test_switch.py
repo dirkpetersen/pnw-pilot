@@ -1904,6 +1904,31 @@ def test_the_end_of_a_turn_with_the_signal_on_is_no_loss(monkeypatch, off_early,
   assert w.t.choice.big and w.t.choice.changes == 0
 
 
+@pytest.mark.parametrize("small, big", [(-.5, -.1), (-.5, -2.1), (0., 1.2)])
+@pytest.mark.parametrize("on, after", [(18, 0), (20, 0), (20, 2), (1, 0)])
+def test_a_second_on_the_acceleration_rail_with_a_turn_signal_in_it_is_no_loss(small, big, on, after):
+  """Neon jl3, 2: the signal went off after 0.9 to 1 s, and the first or third frame after it was told as a loss."""
+  r = Told(v=12., big=(0., small, False), small=(0., small, False)).to_big().go(S.PROVING_FRAMES)
+  r.signal, r.big = True, (0., big, False)
+  assert r.go(on).c.big and r.c.held == "acceleration"
+  r.signal = False
+  r.go(S.FAR_FRAMES + 1 - on)
+  assert not r.c.big and r.c.reason == S.LANE_CHANGE, "still not longer than 1 s"
+  r.go(after)
+  r.big = r.small
+  assert r.go(S.GOOD_FRAMES).c.big and r.told == [] and r.c.changes == 0
+  r.big = (0., big, False)
+  assert not r.go(S.FAR_FRAMES + 1).c.big and r.c.reason == S.TOO_FAR and r.told == [r.frame] and r.c.changes == 1, "a second without a signal is one"
+
+
+def test_too_far_to_the_side_right_after_the_signal_is_a_loss():
+  r = Told().to_big()
+  r.signal, r.big = True, (0., -2., False)
+  r.go(10)
+  r.signal, r.big = False, (.002, -2., False)
+  assert not r.go().c.big and r.c.reason == S.TOO_FAR
+
+
 def test_too_far_after_the_turn_signal_is_a_loss(monkeypatch):
   w = driving(monkeypatch)
   w.cs["carState"].leftBlinker = True
@@ -1936,6 +1961,17 @@ def test_hazard_lights_and_an_old_blinker_excuse_nothing(monkeypatch, cs):
   assert not w.go(ms=42., bigCurvature=.01).t.choice.big and w.t.choice.reason == S.LANE_CHANGE and not w.naps
   w.cs = Car()
   assert w.go(ms=42.).t.choice.reason == S.TOO_FAR and w.t.choice.held == "lateral"
+
+
+def test_a_lane_change_excuses_nothing_while_it_is_blocked(monkeypatch):
+  """Neon jl3, 4: the hazard lights come on in the middle of it."""
+  t = driving(monkeypatch).t
+  one, signals = small_v2(), []
+  one.meta.laneChangeState = "laneChangeStarting"
+  t.step = lambda *args: signals.append(args[-1])
+  for blocked in (False, True):
+    t.choose(one, t.last_id + 1, 20., ACTION, blocked=blocked)
+  assert signals == [True, False]
 
 
 def test_a_forgotten_turn_signal_excuses_nothing_after_20_s():

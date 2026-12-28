@@ -221,6 +221,7 @@ class Choice:
     self.held = ""            # the rails that held the big model's values at this frame
     self.path = math.nan      # path_difference() that `held` comes from; NaN: nothing was compared
     self.far = 0              # frames in a row on a rail, at RAIL_SPEED or faster
+    self.excused = False      # a turn signal was on in one of them
     self.frame = 0
     self.falls: deque[int] = deque()
     self.changes = 0          # real ones, big to small
@@ -328,11 +329,13 @@ class Choice:
     usable = big if self.new and not why and "lateral" not in self.held else None
     if self.big:
       self.holds.append(age)
-    self.far_why = before_far if before_far and not (self.big or self.new) else far_reason(v_ego, signal)
     more = a.acceleration - small[1] if self.big and not why else 0.0
     self.gas_cut = more > RAIL_GAS
     merging = self.gas_cut and more <= MERGE_GAS and small[1] >= 0 and not small[2] and "lateral" not in self.held
     self.far = self.far + 1 if self.held and v_ego >= RAIL_SPEED and not blocked and not merging else 0
+    self.excused = signal or self.excused and self.far > 1
+    self.far_why = before_far if before_far and not (self.big or self.new) else \
+                   far_reason(v_ego, signal or self.excused and "lateral" not in self.held)
     if why:
       pass
     elif blocked:
@@ -597,7 +600,7 @@ class ModeldSwitch:
       start = time.monotonic()
       rate = near_rate(model_v2)
       self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop), *rate
-      signal = signal or model_v2.meta.laneChangeState != "off"
+      signal = not blocked and (signal or model_v2.meta.laneChangeState != "off")
       self.new_frame(frame_id)
       if eof_ns and self.waits and self.choice.ready and not blocked:   # else the small model drives in any case
         self.could_wait = True
@@ -613,7 +616,7 @@ class ModeldSwitch:
         z[i] = x
       out = model_v2.action
       out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
-      cut_small = self.small[1] if self.choice.gas_cut else math.nan
+      cut_small = self.small[1] if self.choice.gas_cut and not self.choice.reason else math.nan
       if not self.tell_source(frame_id, self.choice.big and not self.choice.reason, cut_small):   # with a reason it only steers, as for the JL mark
         raise RuntimeError("nobody can be told who drives")   # what cannot say that it drives does not drive
       self.waited = time.monotonic() - start - self.asleep

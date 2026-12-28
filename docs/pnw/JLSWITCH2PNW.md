@@ -375,7 +375,8 @@ on-ramp, 6 when parking. "Without a blinker" in 6 of the 19: the blinker came le
   and keep it for the whole lane change. Ours gets it too: `desire_pulse` goes with each frame to `jetlink_shadowd`, from the one `DesireHelper` in modeld, which still reads the small model.
   With a signal or in a lane change over 29 mph the two were at most 0.45 m/s2 apart (123 s in both sets of recordings), never outside of the rail.
   In real turns with the signal on they can be: then the small model drives, with this `reason`, no loss, no sign and no count for the pause. Each answer is judged with the signal and the speed of its
-  own frame, and what the signal excused does not count for the 1 s after it. The hazard lights (both blinkers) block the big model as before. A signal excuses for 20 s of driving at 5 m/s or
+  own frame, and what the signal excused does not count for the 1 s after it. When one second on the acceleration rail had the signal on in any of its frames, the small model
+  takes over as always, but without a loss. The hazard lights (both blinkers) block the big model as before. A signal excuses for 20 s of driving at 5 m/s or
   faster (`SIGNAL_FRAMES`; the time at a red light does not count). After that it is a forgotten one, and "too far" is a loss again.
 - **More gas is only cut** while both models want to go, see [The rails](#the-rails). Steering does not change hands because of it. So the big model can now have +0.3 m/s2 more than the small one for
   longer than 1 s, but not while the small one slows down. While it was at least 0, the big one wanted at most 0.43 more on that evening, and 1.18 in the older recordings (3 frames over 1.0).
