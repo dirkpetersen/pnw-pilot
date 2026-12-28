@@ -5,6 +5,12 @@ status: on by default (owner 2026-12-27), never run in the truck
 
 # stopnear2pnw: stop near behind a standing car, by the truck's gap button
 
+**Changed 2026-12-27 evening (`stopnear5pnw`, first part). Where the text below differs, this is right:** the owner wants 5 / 7 / 9 / 11 ft between the bumpers
+at gap 1 / 2 / 3 / 4 (`dRel` 2.4 / 3.0 / 3.6 / 4.3 m). Simulation: 3.5 / 4.0 / 4.7 / 5.4 m at rest, about 9 / 10 / 12 / 15 ft; the drag is not corrected yet. Ford's object is not
+needed any more, it only ends the near stop when it is there and nearer (19:36:23 PT: missing, the truck stayed at 7.0 m). Camera lead up to 15 m, path end up to 8 m before the car at the start
+and 10 m while it runs, model's wish down to -2.0 and a fall of 0.6 m/s2 in 1 s. All 10 recorded stops behind a standing car start. Cost: the truck rolls over a line with a car up to about 10 m (33 ft)
+beyond it.
+
 **Owner, 2026-12-27:** "Target 9 feet with the shortest distance that we can put in our gap switch." The big and the small model should behave the same. Later the same day, with the limits at stop lines and persons known: on by default, with an opt-out toggle.
 
 **What it does.** Lightning with openpilot longitudinal, **Experimental only**, **on by default**. Opt-out toggle **Keep Very Safe Distance Behind Cars** (`KeepSafeStopDistance`, default 0; 1 = stops as before). Behind a car that surely
