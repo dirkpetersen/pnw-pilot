@@ -9,9 +9,10 @@ import pytest
 from cereal import custom, messaging
 from opendbc.car.ford.carcontroller import apply_creep_compensation
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
+from openpilot.selfdrive.controls.lib import longitudinal_planner as lp, stopnear_pnw as sn
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc
+from openpilot.selfdrive.controls.lib.longitudinal_planner import START_RAMP
 from openpilot.selfdrive.controls.lib.stopnear_pnw import NearCar, StopNear
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
 from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import DT, Mem, lightning_cp
@@ -85,7 +86,7 @@ def test_the_distance_comes_with_5_mps_and_goes_at_once():
   for i in range(100):
     step(s, gap=1 if i < 40 else 2)
     n.append(s.nearer)
-  assert n[39] == pytest.approx(NEARER[1]) and n[-1] == pytest.approx(NEARER[2]) and np.abs(np.diff(n)).max() <= .25 + 1e-9
+  assert n[39] == pytest.approx(NEARER[1], abs=.01) and n[-1] == pytest.approx(NEARER[2], abs=.01) and np.abs(np.diff(n)).max() <= .25 + 1e-9
   for k in (dict(active=False), dict(gap=5), dict(lead=lead(4.)), dict(v_ego=.2), dict(ends=[math.nan]), dict(ford=None)):
     s = on()
     assert s.nearer > 1. and not step(s, **k) and s.nearer == 0. and not s.held
@@ -167,9 +168,11 @@ def wish(v, d, vl, big):
 
 
 def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead=lambda t: 0., err=lambda t: 0., seen=lambda t: True, person=99.,
-          spoil=None, ford=.8, line=0., big_end=None, toggle=True, creep=True, blind=False, auto=False, look=None):
+          spoil=None, ford=.8, line=0., big_end=None, toggle=True, creep=True, blind=False, auto=False, look=None,
+          stop_mode=0.):
   """-> t, distance, speed, planned accel, real accel, FCW, LongControl is in pid, the rule is on. big: the big model drives, big_end: m, its path.
-  blind: a model that does not see the car sees a free road. auto: with auto start. look(planner): called after every tick."""
+  blind: a model that does not see the car sees a free road. auto: with auto start. look(planner): called after every tick.
+  stop_mode: s from our go until Ford's own stop mode ends (recorded 0.02 to 0.22)."""
   cp = lightning_cp()
   pl = Plant(lead_relevancy=True, speed=v0, distance_lead=d0, e2e=exp, radar_track=True)
   q, lc = lp.LongitudinalPlanner(cp, init_v=v0), LongControl(cp)
@@ -178,7 +181,7 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
   q._auto_start_on = lambda: auto
   if old:
     q.stopnear = q.near_car = None
-  c, sent, out = NS(v=v0, a=0., d=d0, t=0., m=wish(v0, d0, 0., big)), collections.deque([0.] * 15, maxlen=16), []
+  c, sent, out = NS(v=v0, a=0., d=d0, t=0., go=0., m=wish(v0, d0, 0., big)), collections.deque([0.] * 15, maxlen=16), []
   prob = FirstOrderFilter(1., .2, DT)   # as radard
 
   class Hook:
@@ -198,6 +201,7 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
         sm['customReserved6'] = custom.CustomReserved6.new_message(big=True, pathEnd=end if big_end is None else big_end)
       sm['carState'].aEgo, sm['selfdriveState'].enabled, sm['selfdriveState'].state = float(c.a), True, 'enabled'
       sm['carStatePnw'] = custom.CarStatePnw.new_message(fordLeadDist=float(c.d + ford))
+      sm['controlsState'].longControlState = lc.long_control_state if c.t else LongCtrlState.pid
       q.update(spoil(sm, c.t) if spoil else sm)
       self.fcw = q.fcw
       if look:
@@ -208,7 +212,8 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
     vl = float(v_lead(c.t))
     pl.step(vl, v_cruise=max(v0, 8.))
     for _ in range(5):
-      cs = NS(vEgo=c.v, aEgo=c.a, brakePressed=False, cruiseState=NS(standstill=False))
+      c.go = 0. if q.output_should_stop else c.go + .01
+      cs = NS(vEgo=c.v, aEgo=c.a, brakePressed=False, cruiseState=NS(standstill=c.v == 0. and c.go < stop_mode))
       u = float(lc.update(True, cs, q.output_a_target, q.output_should_stop, (-3.5, 2.)))
       sent.append(apply_creep_compensation(u, c.v) if creep else u)
       c.a = 0. if c.v <= 0. and sent[0] < .6 else c.a + (sent[0] - c.a) * .05
@@ -811,3 +816,137 @@ def test_from_steady_following_at_60_mph_to_the_hold_behind_that_car(monkeypatch
   assert not (follow & (near | hold)).any() and (o[follow, 2] >= 16.).all() and (wrote == follow).all(), "steady following writes the start of the MPC"
   assert (o[t > 49., 2] == 0.).all() and stop[t > 49.].all() and (o[hold, 3] <= -.5).all() and not (path[hold] != None).any()  # noqa: E711
   assert o[:, 1].min() > 1.6 and not o[:, 5].any()
+
+
+# ---------------------------------------------------------------- the values in /data/pnw/stopnear.json, and the log of a stop
+
+@pytest.fixture
+def tuning(tmp_path, monkeypatch):
+  """-> write(text) reads the file again and gives the values that are not built in, and what was logged as an error"""
+  logs, now, x = [], [0.], sn.Tuning()
+  monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "stopnear.json"))
+  monkeypatch.setattr(sn.cloudlog, "error", logs.append)
+
+  def write(text):
+    (tmp_path / "stopnear.json").write_bytes(text)
+    x.read(now[0] + .9)
+    before = x.changed()
+    now[0] += 1.
+    x.read(now[0])
+    return before, x.changed(), len(logs)
+  x.read(0.)
+  assert x.changed() == {} and logs == [], "no file"
+  write.t, write.dir = x, tmp_path
+  return write
+
+
+def test_the_file_counts_within_a_second_without_a_restart(tuning):
+  assert tuning(b'{"gap1_ft": 6, "camera_offset": 1.1}') == ({}, {"gap1_ft": 6., "camera_offset": 1.1}, 0)
+  assert tuning.t.stop_m(1) == pytest.approx(6 * .3048 + 1.1)
+  assert tuning(b'{"gap1_ft": 6}')[1:] == ({"gap1_ft": 6.}, 0), "a key that is taken out"
+  (tuning.dir / "stopnear.json").unlink()
+  tuning.t.read(99.)
+  assert tuning.t.changed() == {}
+
+
+@pytest.mark.parametrize("bad", [b'{"gap1_ft": 3.9', b'[1]', b'\xff\xfe', b'{"gap1_ft": 3.9}', b'{"gap1_ft": 21}', b'{"gap1_ft": NaN}', b'{"model_fall": true}',
+                                 b'{"gap1_ft": "6"}', b'{"gap1": 6}', b'[' * 100000])
+def test_a_bad_file_or_value_keeps_the_last_good_one_and_is_logged_once(tuning, bad):
+  good = {"gap1_ft": 8., "model_fall": 1.}
+  assert tuning(b'{"gap1_ft": 8, "model_fall": 1}')[1] == good
+  one_key = bad.endswith(b'}')
+  want = {k: x for k, x in good.items() if not one_key or f'"{k}"'.encode() in bad}   # a key that a good file does not have is the built-in one
+  assert tuning(bad)[1:] == (want, 1) and tuning(bad)[1:] == (want, 1)
+  if one_key:
+    assert tuning(bad[:-1] + b', "gap2_ft": 8}')[1] == want | {"gap2_ft": 8.}, "the good key next to it counts"
+  assert tuning(b'{"gap1_ft": 8}')[1] == {"gap1_ft": 8.}
+
+
+def test_a_file_that_was_never_good_is_the_built_in_values(tuning):
+  assert tuning(b'{"gap1_ft": 8')[1:] == ({}, 1)
+  assert tuning(b'{"gap1_ft": 8}' + b' ' * 10000)[1:] == ({}, 2), "too large"
+
+
+def test_a_file_that_cannot_be_read_keeps_the_last_good_values(tuning):
+  tuning(b'{"gap1_ft": 8}')
+  (tuning.dir / "stopnear.json").unlink()
+  (tuning.dir / "stopnear.json").mkdir()
+  tuning.t.read(99.)
+  assert tuning.t.changed() == {"gap1_ft": 8.}
+
+
+def test_values_that_are_good_alone_but_not_together(tuning):
+  assert tuning(b'{"gap1_ft": 4, "camera_offset": 0.5}')[2] == 1 and tuning.t.stop_m(1) == 2.2 and tuning.t.stop_m(2) == pytest.approx(2.63, abs=.01)
+  assert tuning(b'{"model_short": 12, "model_roll": 9}')[1:] == ({"model_short": 12., "model_roll": 12.}, 2)
+
+
+def test_the_planner_stops_where_the_file_says(tmp_path, monkeypatch):
+  (tmp_path / "f").write_text('{"gap1_ft": 9}')
+  a = drive(secs=16., creep=False)[-1, 1]
+  monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "f"))
+  assert drive(secs=16., creep=False)[-1, 1] - a == pytest.approx(4 * .3048, abs=.4)
+
+
+def test_each_stop_is_written_down():
+  stops, sets = [], []
+  drive(secs=16., look=lambda q: stops.append(q.stopnear.status()["stop"]))
+  got = stops[-1]
+  assert stops[0] is None and got["n"] == 1 and got["gap"] == 1 and got["onS"] > 1. and got["rest"] < 5. and "wait" in got["why"]
+  drive(secs=16., person=1., look=lambda q: sets.append(q.stopnear.status()))
+  assert sets[-1]["stop"]["onS"] < 1. and next(iter(sets[-1]["stop"]["why"])) in ("modelFalls", "modelBrakes") and sets[-1]["set"] == {}
+
+
+def test_a_second_stop_has_its_own_entry():
+  s = StopNear(DT)
+  for v in (1., 0., 1., 4., 1., 0.):   # the third is a roll that ends without a stop
+    for _ in range(30):
+      step(s, v_ego=v)
+  assert s.stop["n"] == 2 and s.stop["onS"] + sum(s.stop["why"].values()) == pytest.approx(1.5, abs=.15)
+
+
+# ---------------------------------------------------------------- the start: start_accel
+
+def start(tmp_path, monkeypatch, text, **k):
+  """A car stands 5 m ahead, and drives off at 5 s. -> time, distance, speed, plan of the start"""
+  (tmp_path / "f").write_text(text)
+  monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "f"))
+  o = drive(0., 5., secs=12., v_lead=lambda t: min(12., 2.5 * max(t - 5., 0.)), **k)
+  return o[o[:, 0] > 5.]
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_the_start_is_quicker_and_still_smooth(tmp_path, monkeypatch, auto):
+  old, new = (start(tmp_path, monkeypatch, text, auto=auto) for text in ('{"start_accel": 0.6}', '{}'))
+  assert (new[:, 3] >= old[:, 3] - .15).all() and new[:, 2].min() == 0.
+  at = [o[np.argmax(o[:, 2] > 2.), 0] for o in (old, new)]
+  assert at[0] - at[1] > .2, "s earlier at 2 m/s"
+  up = np.diff(new[:, 3])[new[1:, 3] > .6]
+  assert up.max() <= START_RAMP * DT + 1e-6 and new[new[:, 2] < .1, 3].max() <= 1.05 and new[:, 1].min() > 4.5
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_the_ramp_begins_when_ford_lets_the_truck_go(tmp_path, monkeypatch, auto):
+  o = start(tmp_path, monkeypatch, '{"start_accel": 1.2}', auto=auto, stop_mode=.5)
+  let_go = np.argmax(o[:, 6] > 0)
+  assert let_go > 0 and o[let_go, 2] == 0. and o[let_go, 3] <= .7 + 1e-6 and o[let_go - 5:let_go, 3].max() <= .6 + 1e-6
+  assert o[let_go + 8, 3] > .9, "and then it rises"
+
+
+def test_an_auto_start_has_it_whatever_the_model_wants(tmp_path, monkeypatch):
+  def weak(sm, t):
+    sm['modelV2'].action.desiredAcceleration = min(.1, sm['modelV2'].action.desiredAcceleration)
+    return sm
+  o = start(tmp_path, monkeypatch, '{}', auto=True, spoil=weak)
+  assert o[(o[:, 2] > .1) & (o[:, 2] < 1.), 3].max() == pytest.approx(1., abs=.02)
+
+
+@pytest.mark.parametrize("a", [.6, 1.])
+def test_a_start_out_of_a_roll_has_the_ceiling_at_once(tmp_path, monkeypatch, a):
+  """the lurch of July: the limits of the cruising speed were still in force at 1 to 2 mph"""
+  (tmp_path / "f").write_text(f'{{"start_accel": {a}}}')
+  monkeypatch.setattr(sn, "TUNING_PATH", str(tmp_path / "f"))
+  monkeypatch.setattr(lp, "get_accel_from_plan", lambda *a, **k: (2., False))   # the MPC wants all
+  q = []
+  o = drive(.8, 7., secs=2., exp=False, v_lead=lambda t: 8., look=q.append)
+  ceiling = [q[0].veh.gentle_launch_accel(v, a) for v in o[:, 2]]
+  assert (o[:, 3] <= np.array(ceiling) + .01).all() and o[:, 3].max() > .9, o[:, 3].max()

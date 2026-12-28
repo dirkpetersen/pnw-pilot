@@ -1502,19 +1502,20 @@ class PnwVehicle:
     or "noCapability"."""
     return self._tesla_curve_cfg["why"] if self.curve_brain_vtsc else "noCapability"
 
-  def gentle_launch_accel(self, v_ego: float) -> float:
+  def gentle_launch_accel(self, v_ego: float, a0: float | None = None) -> float:
     """standstillsoft2pnw: a soft accel CEILING (m/s^2) out of a standstill so a follow-launch behind a
     departing lead is a smooth ramp, not a ~2.0 m/s^2 lurch. Ramps linearly from launch_accel at v=0 up
     to _LAUNCH_TOP (just above the stock max, so it stops binding) by launch_v; +inf above launch_v and
     on every non-Lightning car -> NO cap there. The caller applies it REDUCE-ONLY to the accel ceiling
     (min), so this can never RAISE the accel limit / speed the car up — it can only soften the launch.
-    Only the positive-accel ceiling is touched; braking authority (accel_clip[0]) is untouched."""
+    Only the positive-accel ceiling is touched; braking authority (accel_clip[0]) is untouched.
+    a0: in place of launch_accel (start_accel of stopnear.json)."""
     if not self.gentle_launch:
       return float('inf')
     v_lift = self._curve_cfg["launch_v_mph"] * _MPH_TO_MS
     if v_lift <= 0.0 or v_ego >= v_lift:
       return float('inf')
-    a0 = self._curve_cfg["launch_accel"]
+    a0 = self._curve_cfg["launch_accel"] if a0 is None else a0
     frac = _clamp(v_ego / v_lift, 0.0, 1.0)
     return a0 + frac * (_LAUNCH_TOP - a0)
 

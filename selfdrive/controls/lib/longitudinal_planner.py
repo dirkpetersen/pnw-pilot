@@ -22,7 +22,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, MAX_V as STOPNEAR_MAX_V, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -59,6 +59,7 @@ LEADLOSS_ERR_LOG_S = 60.0
 # stopgo2pnw (Rule 2): a failing hand-off gate or status publish is logged -- the first failure at once, then at most one line per this many s.
 STOPGO_ERR_LOG_S = 60.0
 FORD_DEAD_S = 5.0   # autostart2pnw: s of a dead or invalid carStatePnw before the log line
+START_RAMP = 2.0   # m/s3, stopnear2pnw
 STOPNEAR_MAX_STEER = 45.   # deg, stopnear2pnw: a curve of about 80 m, 0.6 m to the side in 10 m. The model's path often ends before the car
 STOPGO_PUB_S = 0.2   # StopGoStatus publish throttle (ces_events reads it at ~1 Hz)
 TRUCK_GAP_READ_TICKS = 4   # fordgap2pnw: the truck's gap setting is read every 4th planner tick (5 Hz)
@@ -122,7 +123,8 @@ class LongitudinalPlanner:
     self._autostart_err_t = -1e9
     self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
     self._ford_dead_s = 0.0
-    self.stopnear = StopNear(self.dt) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
+    self.stopnear_tuning = Tuning()   # /data/pnw/stopnear.json
+    self.stopnear = StopNear(self.dt, self.stopnear_tuning) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
     self._stopnear_logged = False
     self.near_car = None if self.stopnear is None else NearCar(self.dt)
     self._near_car_err_t = -math.inf
@@ -347,7 +349,7 @@ class LongitudinalPlanner:
       if self.stopnear.why != why:
         if self.stopnear.on:
           cloudlog.event("stop_near", on=False, why=why, v_ego=round(v_ego, 2))
-        self.stopnear = StopNear(self.dt)   # nothing is kept
+        self.stopnear = StopNear(self.dt, self.stopnear_tuning)   # nothing is kept
         self.stopnear.why = why
       return False
     try:
@@ -542,7 +544,10 @@ class LongitudinalPlanner:
     # departing lead is a soft ramp, not a ~2.0 m/s^2 lurch (the red-light "lurch forward" fix). REDUCE-
     # ONLY on the ceiling (min) so it can never raise the accel limit / speed the car up; braking bound
     # accel_clip[0] is untouched. Lightning-only — the Tesla path returns +inf (min leaves it unchanged).
-    accel_clip[1] = min(accel_clip[1], self.veh.gentle_launch_accel(v_ego))
+    if self.stopnear is not None:
+      self.stopnear_tuning.read(time.monotonic())
+    start_accel = self.stopnear_tuning.v["start_accel"]
+    accel_clip[1] = min(accel_clip[1], self.veh.gentle_launch_accel(v_ego, start_accel))
 
     if reset_state:
       self.v_desired_filter.x = v_ego
@@ -667,6 +672,7 @@ class LongitudinalPlanner:
     floor = self._autostart_step(sm, v_ego, long_active and experimental, force_slow_decel, output_a_target_e2e, output_a_target_mpc, output_should_stop_mpc,
                                  near or hold)
     if floor is not None:
+      floor = max(floor, start_accel)
       output_a_target, should_stop, e2e_binds = go_plan(floor, a_e2e, output_a_target_mpc, bool(output_should_stop_mpc))
     if hold:
       a_hold = self.near_car.accel(v_ego)
@@ -680,6 +686,10 @@ class LongitudinalPlanner:
 
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
+    launch = self.veh.gentle_launch_accel(v_ego)
+    # the ramp begins when the truck is let go: LongControl holds it until Ford's stop mode ends, some ticks after our go
+    held = sm['controlsState'].longControlState in (LongCtrlState.off, LongCtrlState.stopping)
+    ramp = launch if held else max(launch, self.output_a_target + START_RAMP * self.dt)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     # standstillsoft2pnw: the accel_clip[1] jerk-limiter (±0.05/cycle, loop above) lags during a ROLLING
     # near-stop -> launch — the truck crawls to ~1-2 mph and op-long launches before the ceiling has
@@ -688,7 +698,8 @@ class LongitudinalPlanner:
     # cap on accel_clip[1] only bites from a *dead* stop (where it converged to launch_accel). Re-apply
     # the gentle launch ceiling DIRECTLY on the output so it binds on the first cycle. Reduce-only (min);
     # the ceiling is always >= launch_accel (0.6) so braking is never touched; Tesla path returns +inf.
-    self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego))
+    # stopnear2pnw: up to start_accel, but above the old ceiling only by START_RAMP a tick, so that the start is quicker and not a step
+    self.output_a_target = min(self.output_a_target, self.veh.gentle_launch_accel(v_ego, start_accel), ramp)
     self.prev_accel_clip = accel_clip
 
     # ssashadow2pnw: last, after every output is final. Log-only: nothing here is read back into this plan

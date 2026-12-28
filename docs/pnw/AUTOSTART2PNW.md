@@ -11,19 +11,19 @@ Owner decision 2026-12-26: start by itself, on by default, tune on the road.
 **What.** Only in Experimental with openpilot longitudinal (`PnwVehicle.auto_start`). A GO replaces the model's stop. Five ways to start (the last one, `fordRoll` / `camRoll`, has its own part below):
 
 - `green` / `lead`: the detector of the green light alert fires (same class, same thresholds), also when the ding is held back. The truck gets at least
-  0.6 m/s².
+  1.0 m/s².
 - `greenPath`: no lead for 1 s, and the end of the model's path (see "Which path" below) was under 20 m for
-  1 s in this stop and is now 30 m or more for 0.5 s. The model's own stop may stay on. At least 0.6 m/s².
+  1 s in this stop and is now 30 m or more for 0.5 s. The model's own stop may stay on. At least 1.0 m/s².
 - `ford`: Ford's own lead object (0x3D7) stood at most 14 m ahead for 1 s and drives off: 1 m further than its nearest place of the last 3 s, and still
-  going. The comma's camera is no condition (owner 2026-12-26: behind a car the radar is enough). At least 0.6 m/s².
+  going. The comma's camera is no condition (owner 2026-12-26: behind a car the radar is enough). At least 1.0 m/s².
   Only a vehicle (class 1, 2, 3, 6) at most 1.5 m to the side counts. No Ford object = no start by this way.
 - `cam`: the comma's camera lead (`radarState.leadOne`, vision only) stood at most 14 m ahead for 1 s and drives off: 1 m further, still going,
   and faster than 0.5 m/s for 0.3 s of new messages. Only a lead at most 1.5 m to the side counts. A step of 1 m to the side, or a place that its speed
   does not explain (2 m), is another car. Whichever sees it first starts the truck, but when Ford has a car within
   17 m, that one must move away too (else `fordStands`). A Ford car more than 1 m nearer than the camera's lead is another car and holds the start
-  (for the same car Ford read -0.6 to +3.3 m more). One further away than 17 m does not judge. At least 0.6 m/s².
+  (for the same car Ford read -0.6 to +3.3 m more). One further away than 17 m does not judge. At least 1.0 m/s².
 
-The 0.6 m/s² is a floor, not a cap: the model may ask for more. The MPC (lead, speed caps) and the gentle launch limit are always the ceiling. A GO ends at
+The 1.0 m/s² (0.6 until 2026-12-27; `start_accel` in `/data/pnw/stopnear.json`, 0.6 to 1.2, read once a second) is a floor, not a cap, and above 0.6 the plan rises to it by at most 2 m/s³, from the moment that Ford lets the truck go: the model may ask for more. The MPC (lead, speed caps) and the gentle launch limit are always the ceiling. A GO ends at
 1.3 m/s or after 4 s, and at once by: brake, gas, openpilot off, forceDecel, the MPC wants to stop or brake, model accel below -0.3, a stale or invalid
 modelV2, radarState, carState, controlsState or selfdriveState. `green` and `greenPath` also end when the path is under 10 m for 0.3 s: the way is closed
 again. `ford` also ends when the object stops or comes back 1 m, or when another object is nearer, stands or comes nearer. A lost object does not end it.

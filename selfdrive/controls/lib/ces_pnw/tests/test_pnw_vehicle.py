@@ -297,6 +297,7 @@ def test_gentle_launch_lightning_ramp():
   v_lift = 9.0 * MPH
   assert math.isinf(v.gentle_launch_accel(v_lift))              # lifted by launch_v
   assert math.isinf(v.gentle_launch_accel(20.0))               # no cap at speed
+  assert v.gentle_launch_accel(0.0, 1.0) == 1.0 and math.isinf(v.gentle_launch_accel(20.0, 1.0))   # start_accel of stopnear.json
   ramp = [v.gentle_launch_accel(x) for x in (0.0, 1.0, 2.0, 3.0)]
   assert all(ramp[i] <= ramp[i + 1] + 1e-9 for i in range(len(ramp) - 1))   # non-decreasing
 
@@ -304,7 +305,7 @@ def test_gentle_launch_lightning_ramp():
 def test_gentle_launch_tesla_uncapped():
   t = PnwVehicle(FakeCP("TESLA_MODEL_S_HW3", "tesla", op_long=True))
   assert not t.gentle_launch
-  assert math.isinf(t.gentle_launch_accel(0.0)) and math.isinf(t.gentle_launch_accel(2.0))
+  assert math.isinf(t.gentle_launch_accel(0.0)) and math.isinf(t.gentle_launch_accel(2.0)) and math.isinf(t.gentle_launch_accel(0.0, 1.0))
 
 
 def test_gentle_launch_reduce_only():

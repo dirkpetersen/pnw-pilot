@@ -19,7 +19,7 @@ from openpilot.selfdrive.controls.lib.ces_pnw.green_light import (GL_EV_GREEN, G
 from openpilot.selfdrive.controls.lib.stopgo_pnw import JUMP, JUMP_S, MAX_YREL, REARM_V, RELEASE_V, SIDE_JUMP, START_V
 
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
-GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap (gentle_launch_accel at 0 m/s has the same value)
+GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap. The planner lifts it to start_accel (stopnear_pnw)
 MODEL_BRAKE_A = -0.3   # m/s^2: a model accel below this ends a GO
 CLEAR_S = 0.5          # s: no start before every reason against it is gone for this long, so a flicker or the first tick after it starts nothing
 PEND_S = 1.0           # s: the alert fires once. When the MPC or CLEAR_S holds it back, it waits this long
@@ -176,7 +176,7 @@ class AutoStart:
     if source not in (None, self.source):
       self.source, self.detector, self.pending = source, GreenLightDetector(), None
       self.held_s = self.open_s = 0.0
-    end_x = end_x if math.isfinite(end_x) else 0.0
+    end_x = end_x if source is not None and math.isfinite(end_x) else 0.0
     has = bool(lead.status)
     d, v = (lead.dRel, lead.vLead) if has and 0. <= lead.dRel < math.inf and math.isfinite(lead.vLead) else (0., 0.)   # no number = it stands here
     lead_blocks = has and (self.pending == GL_EV_GREEN or d < GL_LEAD_NEAR_M and v < GL_LEAD_MOVING_V)

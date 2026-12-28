@@ -20,7 +20,7 @@ BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": Fal
         "ssa": {"lift": 0.3, "why": "", "ev": {"n": 2, "stopT": 4.5}},   # ssashadow2pnw: nested, must arrive whole
         "auto": {"go": "green", "ford": 9.1},   # autostart2pnw
         "gapSet": 3, "gapOk": True, "gapT": 1.6,   # fordgap2pnw
-        "stopNear": {"on": True, "nearer": 3.5, "why": ""},   # stopnear2pnw
+        "stopNear": {"on": True, "nearer": 3.5, "why": "", "stop": {"n": 1, "rest": 2.6, "why": {"wait": 0.5}}, "set": {"gap1_ft": 6.0}},   # stopnear2pnw
         "follow": {"on": True, "why": "", "a": -0.2, "need": 0.1}}   # followgap2pnw
 
 

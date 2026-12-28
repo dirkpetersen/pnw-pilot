@@ -160,4 +160,4 @@ def test_a_go_reaches_the_plan_of_the_truck(monkeypatch):
       sm.valid = sm.alive
       p.update(sm)
     assert p.output_should_stop is (event is None)
-    assert p.output_a_target == pytest.approx(0.6 if event else -0.1, abs=.01)
+    assert p.output_a_target == pytest.approx(1.0 if event else -0.1, abs=.01)   # start_accel
