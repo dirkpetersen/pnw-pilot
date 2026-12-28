@@ -70,7 +70,6 @@ driver assistance, and <a href="safety.md">you are responsible</a>.</p>
 <div><dt><a href="features/speed-limits.md">Limits that you can keep</a></dt><dd>The sign on the screen, a softer way down when the limit drops, and Set Speed Assist for the way up.</dd></div>
 <div><dt><a href="features/steering.md">Lane changes from the signal</a></dt><dd>Signal, wait less than a second, and the car goes over. The blind spot and the road edge can stop it.</dd></div>
 <div><dt><a href="features/network.md">Uploads without a surprise bill</a></dt><dd>Video waits for a Wi-Fi that you chose. SSH works from anywhere through your own Tailscale network.</dd></div>
-<div><dt><a href="features/driver-monitoring.md">Driver monitoring, with other rules</a></dt><dd>The times and the lockout are not those of openpilot. The page says exactly what is different.</dd></div>
 </dl>
 <p><a class="button button-quiet" href="list/index.md">Find any feature</a></p>
 </section>

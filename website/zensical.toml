@@ -24,7 +24,6 @@ nav = [
       { "Following, stopping, starting" = "features/following.md" },
       { "Steering" = "features/steering.md" },
       { "Steering-only mode" = "features/steering-only.md" },
-      { "Driver monitoring" = "features/driver-monitoring.md" },
     ] },
     { "Around the car" = [
       { "Big model on a laptop" = "features/jetlink.md" },
@@ -40,7 +39,6 @@ nav = [
     { "Speed limits" = "list/speed-limits.md" },
     { "Steering and lane changes" = "list/steering-and-lane-changes.md" },
     { "Steering-only mode (MADS)" = "list/steering-only-mode-mads.md" },
-    { "Driver monitoring" = "list/driver-monitoring.md" },
     { "Police alerts" = "list/police-alerts.md" },
     { "Chargers and rest areas" = "list/chargers-and-rest-areas.md" },
     { "Maps and location" = "list/maps-and-location.md" },

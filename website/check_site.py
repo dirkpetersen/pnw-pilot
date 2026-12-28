@@ -82,10 +82,19 @@ def check(site):
 
   entries, groups, _ = generate.parse(generate.SOURCE.read_text(encoding="utf-8"))
   found = [i for g in groups for p in [site / "list" / generate.slug(g) / "index.html"] if p in pages for i in pages[p].ids if re.fullmatch(r"f\d+", i)]
-  if sorted(found) != sorted("f" + e["n"] for e in entries):
-    errors.append(f"{len(found)} features on the pages of the groups, but {len(entries)} in the source")
+  hide = {"f" + n for n in generate.hidden(entries, groups)}
+  if sorted(found) != sorted({"f" + e["n"] for e in entries} - hide):
+    errors.append(f"{len(found)} features on the pages of the groups, but {len(entries)} in the source and {len(hide)} of them hidden")
+  errors += hidden_places({p.relative_to(site).as_posix(): page.ids for p, page in pages.items()}, hide)
   print(f"checked {len(pages)} pages, {sum(len(p.links) for p in pages.values())} links, {len(found)} features")
   return errors
+
+
+def hidden_places(pages, hide):
+  """Errors for each page (path -> its ids) that is about a hidden group or has the place of a hidden entry."""
+  names = [generate.slug(g) for g in generate.HIDDEN_GROUPS]
+  return ([f"{p}: page of a hidden group" for p in pages if any(n in p for n in names)] +
+          [f"{p}: hidden entry {i}" for p, ids in pages.items() for i in sorted(ids & hide)])
 
 
 def resolve(here, path):

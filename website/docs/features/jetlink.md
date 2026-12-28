@@ -32,7 +32,7 @@ ready all the time.
 The big model may differ from the small one by 0.5 m/s² to the side, 0.3 m/s² of gas and 1.5 m/s² of brake. More gas than that is cut. When the small model brakes harder or wants to stop, the harder of the
 two wins. A change between the models takes half a second.
 
-After 5 losses in 5 minutes the small model drives for 10 minutes. All driver monitoring and the panda work the same with both models.
+After 5 losses in 5 minutes the small model drives for 10 minutes. The panda works the same with both models.
 
 In a replay of one evening's drive with version 0.11.1, the big model drove 92 % of the time.
 

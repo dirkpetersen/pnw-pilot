@@ -9,4 +9,7 @@ Build it here: `pip install -r requirements.txt && ./build.sh`. The result is in
 timeline, the filter and the settings page come from that file (`generate.py`), and the build stops if an entry or a number is missing.
 A new group also needs a line in `nav` in `zensical.toml`. Only a feature for the front needs a page by hand, in `docs/features/`.
 
+**Hide a feature:** `HIDDEN_GROUPS` and `HIDDEN_NUMBERS` in `generate.py` name what stays in that file but is not on the site (owner, 2026-12-28:
+driver monitoring). `check_site.py` stops the build when a hidden entry is on the site.
+
 **Private data:** the site is public. `check_site.py` stops the build when it finds an address, a VIN, coordinates or a key.

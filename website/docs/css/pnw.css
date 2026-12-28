@@ -146,7 +146,7 @@ html .md-footer-meta.md-typeset a:not(:focus, :hover) { color: #f3eee0; }
 .md-typeset .more-road h2 { color: #fbf5e6; }
 .md-typeset .more-road dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 2.4rem; margin: 1.2rem 0 1.8rem; }
 .md-typeset .more-road dl > div { border-top: .1rem dashed #6a7f76; padding: 1rem 0 1.5rem; }
-.md-typeset .more-road .wide-item { grid-column: span 2; }
+.md-typeset .more-road .wide-item { grid-column: 1 / -1; }
 .md-typeset .more-road dt { font-family: var(--display); font-weight: 800; font-size: 1rem; line-height: 1.25; color: #fbf5e6; }
 .md-typeset .more-road .wide-item dt { font-size: 1.35rem; }
 .md-typeset .more-road dt a:hover { color: var(--amber); }
@@ -228,7 +228,6 @@ html .md-footer-meta.md-typeset a:not(:focus, :hover) { color: #f3eee0; }
   .hero-text { padding: 2.2rem .8rem 14rem; }
   .md-typeset .hero-scene { top: auto; height: 17rem; }
   .md-typeset .more-road dl, .md-typeset .filter, .md-typeset .states, .md-typeset .day { grid-template-columns: minmax(0, 1fr); }
-  .md-typeset .more-road .wide-item { grid-column: auto; }
   .chip { white-space: normal; }
   .md-typeset table:not([class]) :is(th, td) { padding: .7em .6em; min-width: 4.5rem; }
 }

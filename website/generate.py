@@ -27,6 +27,9 @@ STATES = {  # state in the source: (text on the site, explanation)
 GONE = ("dropped", "retired")
 CARS = {"Lightning": "F-150 Lightning", "Raven": "Tesla Model S", "both cars": "Both cars", "device": "Device"}
 CAR_KEY = {"Lightning": "lightning", "Raven": "tesla", "both cars": "both", "device": "device"}
+# in the source, but not on the site (owner, 2026-12-28): the driver monitoring group, and the entries about it in other groups
+HIDDEN_GROUPS = ("Driver monitoring",)
+HIDDEN_NUMBERS = ("2", "3", "4", "169", "326", "459")
 LABEL = re.compile(r"\s*\*(Note|Rows?|Other settings):\*\s*")
 
 
@@ -120,15 +123,23 @@ def parse(text):
   return entries, list(groups), settings
 
 
+def hidden(entries, groups):
+  """The numbers of all entries that are not on the site."""
+  numbers = {e["n"] for e in entries}
+  wrong = (set(HIDDEN_GROUPS) - set(groups)) | (set(HIDDEN_NUMBERS) - numbers)
+  need(not wrong, f"hidden, but not in the source: {sorted(wrong)}")
+  return {e["n"] for e in entries if e["group"] in HIDDEN_GROUPS or e["n"] in HIDDEN_NUMBERS}
+
+
 def inline(text, links):
-  """The little Markdown of the source as HTML: `code`, [text](#anchor) and *emphasis*."""
+  """The little Markdown of the source as HTML: `code`, [text](#anchor) and *emphasis*. A link to a hidden entry (None) becomes text."""
   out = []
   for i, part in enumerate(text.split("`")):
     if i % 2:
       out.append(f"<code>{escape(part)}</code>")
       continue
     part = re.sub(r"\b(k?m)/s([23])\b", lambda m: f"{m[1]}/s{chr(0xb0 + int(m[2]))}", escape(part, quote=False))
-    part = re.sub(r"\[([^\]]+)\]\(#([\w-]+)\)", lambda m: f'<a href="{links(m[2])}">{m[1]}</a>', part)
+    part = re.sub(r"\[([^\]]+)\]\(#([\w-]+)\)", lambda m: f'<a href="{to}">{m[1]}</a>' if (to := links(m[2])) else m[1], part)
     out.append(part)
   need(len(out) % 2, f"a ` is not closed: {text[:90]}")
   return "".join(out)
@@ -156,12 +167,16 @@ def entry_html(e, level, links):
 
 def build(entries, groups, settings):
   """All generated files: name below docs/list or snippets/generated -> text."""
+  hide = hidden(entries, groups)
+  entries, groups = [e for e in entries if e["n"] not in hide], [g for g in groups if g not in HIDDEN_GROUPS]
   group_of = {e["n"]: slug(e["group"]) for e in entries}
 
   def links(base):
     def link(anchor):
       if anchor == "all-settings-rows":
         return base + "../settings.md"
+      if anchor[1:] in hide:
+        return None
       need(anchor[1:] in group_of, f"link to #{anchor}, which does not exist")
       return f"{base}{group_of[anchor[1:]]}.md#{anchor}"
     return link
@@ -217,7 +232,10 @@ def build(entries, groups, settings):
     head = "Small screen of the comma 4" if page == "small screen" else f"{page} page"
     rows = []
     for row, _, param, default, car, refs in (r for r in settings if r[1] == page):
-      feats = ", ".join(f'<a href="{links("list/")(a)}">{escape(title[a[1:]])}</a>' for a in re.findall(r"\(#(f\d+)\)", refs))
+      refs = re.findall(r"\(#(f\d+)\)", refs)
+      if refs and all(a[1:] in hide for a in refs):
+        continue
+      feats = ", ".join(f'<a href="{links("list/")(a)}">{escape(title[a[1:]])}</a>' for a in refs if a[1:] not in hide)
       need(feats and car in CARS, f"settings row not understood: {row}")
       rows.append(f'<tr><th scope="row">{escape(row)}</th><td>{escape(default)}</td><td>{CARS[car]}</td>' +
                   f'<td>{inline(param, links("list/"))}</td><td>{feats}</td></tr>')
@@ -246,8 +264,10 @@ def main():
     for name, text in files.items():
       (folder / name).write_text(text, encoding="utf-8")
   written = sum(len(re.findall(r"^##+ .*\{ #f\d+ \}$", (OUT / p).read_text(encoding="utf-8"), re.M)) for p in pages)
-  need(written == len(entries), f"wrote {written} entries, not {len(entries)}")
-  print(f"wrote {written} entries on {len(pages)} group pages and {len(settings)} settings rows")
+  hide = len(hidden(entries, groups))
+  need(written + hide == len(entries), f"wrote {written} entries and hid {hide}, but the source has {len(entries)}")
+  rows = snippets["settings.md"].count('<th scope="row">')
+  print(f"wrote {written} entries on {len(pages)} group pages, {hide} are hidden, and {rows} of {len(settings)} settings rows")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ hide:
 ---
 # Settings
 
-<p class="lead">Every row of the settings pages, with its default. This table comes from the feature list of the repository, so it changes with the software.</p>
+<p class="lead">The rows of the settings pages, with their defaults. This table comes from the feature list of the repository, so it changes with the software.</p>
 
 ## The rule: a switch in its default position is OFF
 

@@ -2,6 +2,7 @@
 """Tests of the generator and of the privacy check. Run: python3 -m unittest test_website (in this folder)."""
 import re
 import unittest
+from unittest import mock
 
 import check_site
 import generate
@@ -14,6 +15,7 @@ class TestGenerate(unittest.TestCase):
     entries, groups, settings = generate.parse(SOURCE)
     pages, snippets = generate.build(entries, groups, settings)
     total = int(re.search(r"^\| all \| (\d+) \|", SOURCE, re.M)[1])
+    total -= len(generate.hidden(entries, groups))
     self.assertEqual(total, sum(len(re.findall(r"\{ #f\d+ \}", p)) for p in pages.values()))
     self.assertEqual(total, snippets["features.html"].count("<li "))
     self.assertEqual(total, snippets["timeline.md"].count("<li>"))
@@ -26,6 +28,25 @@ class TestGenerate(unittest.TestCase):
       self.assertNotEqual(broken, SOURCE)
       with self.assertRaises(generate.SourceError):
         generate.parse(broken)
+
+  def test_hidden_entries_are_not_on_the_site(self):
+    linked = re.search(r'^- <a id="f1"></a>.*\n  ', SOURCE, re.M)[0]
+    source = SOURCE.replace(linked, linked + "See [the times](#f180). ")
+    entries, groups, settings = generate.parse(source)
+    hide = generate.hidden(entries, groups)
+    self.assertEqual({str(n) for n in (2, 3, 4, 169, *range(178, 187), 326, 459)}, hide)
+    pages, snippets = generate.build(entries, groups, settings)
+    self.assertNotIn("driver-monitoring.md", pages)
+    everything = "\n".join([*pages.values(), *snippets.values()])
+    self.assertIn("See the times. ", everything)
+    self.assertNotIn("driver-monitoring", everything)
+    self.assertNotIn("DisableSleepDetection", everything)
+    self.assertEqual([], [n for n in hide if re.search(rf"#f{n}\b", everything)])
+    for name, wrong in (("HIDDEN_GROUPS", ("No such group",)), ("HIDDEN_NUMBERS", ("9999",))):
+      with mock.patch.object(generate, name, wrong), self.assertRaises(generate.SourceError):
+        generate.build(entries, groups, settings)
+    self.assertEqual([], check_site.hidden_places({"list/sound/index.html": {"f1"}}, {"f2"}))
+    self.assertEqual(2, len(check_site.hidden_places({"list/sound/index.html": {"f2"}, "features/driver-monitoring/index.html": set()}, {"f2"})))
 
   def test_a_group_that_is_not_in_the_menu_is_an_error(self):
     toml = (generate.HERE / "zensical.toml").read_text(encoding="utf-8")

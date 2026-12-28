@@ -26,8 +26,6 @@ No chime sounds when only the speed control goes off or on. A full stop of openp
 The panda, the safety chip between openpilot and the car, checks the steering on its own. It needs its own sign of life from openpilot for the steering, and it ends the steering when that is missing.
 If openpilot thinks that it steers and the panda does not permit it for 2 seconds, you get **TAKE CONTROL IMMEDIATELY** with the loudest sound.
 
-[Driver monitoring](driver-monitoring.md) works as in full control, also while only the steering is on.
-
 ## Settings and defaults
 
 | Setting | Default | Effect |

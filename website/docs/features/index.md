@@ -20,7 +20,6 @@ Most ideas come from other openpilot projects. The page [Credits](../credits.md)
 | [Following, stopping, starting](following.md) | The gap button of the Ford and the stalk dial of the Tesla set the distance. |
 | [Steering](steering.md) | Lane centering, lane changes, and a wheel that gives way to your hands. |
 | [Steering-only mode](steering-only.md) | The brake ends the speed control. The steering goes on. |
-| [Driver monitoring](driver-monitoring.md) | What is different from openpilot, and when the car locks you out. |
 
 ## Around the car
 
@@ -29,4 +28,4 @@ Most ideas come from other openpilot projects. The page [Credits](../credits.md)
 | [Big model on a laptop](jetlink.md) | A gaming laptop runs the large driving model, the comma keeps control. |
 | [Network and uploads](network.md) | Which network the comma takes, what it sends and where, and SSH from anywhere. |
 
-There is much more. [All features](../list/index.md) has the complete list with a filter.
+There is much more. [All features](../list/index.md) has a longer list with a filter.

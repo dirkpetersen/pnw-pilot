@@ -22,6 +22,6 @@
   older Tesla, for Ford's steering signals and for [steering-only mode](features/steering-only.md).
 - The code is written by an AI, Claude Code. Automatic tests and a second AI review check it before it goes to a car.
 - Version 0.11.3 had one short drive so far: about 4 minutes in the Tesla, up to 37 mph. It had none in the Lightning.
-- The rules for [driver monitoring](features/driver-monitoring.md) are different from those of openpilot.
+- The rules for driver monitoring are different from those of openpilot.
 
 If you do not want to live with this, use [openpilot by comma](https://comma.ai) in its release version.

@@ -4,7 +4,7 @@ search:
 ---
 # Find a feature
 
-<p class="lead">Everything that was made for PNW Pilot since March 2026, and what became of it on openpilot 0.11.3. A name leads to the details.</p>
+<p class="lead">What was made for PNW Pilot since March 2026, and what became of it on openpilot 0.11.3. A name leads to the details.</p>
 
 --8<-- "generated/features.html"
 
