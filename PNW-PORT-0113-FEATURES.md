@@ -2111,7 +2111,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits da328b07. Code `.gitmodules:jetlink_repo`. Tags jetlink2pnw.
 
 - **F13 Jetlink mark JL on the driving screen** (ported, Lightning, Driving model and Jetlink)  
-  A small "JL" at the bottom right shows the state of the big driving model on the external computer: green letters when it runs, a filled green box when it drives, orange when it dropped out, grey without a link. The settings row shows the same state in words. *Note:* The blinking mark for "too slow" and "getting ready" has its own entry.  
+  A small "JL" at the bottom right shows the state of the big driving model on the external computer: a bright green box when it drives, a dark green box when it is ready but the small model drives for the moment, orange when it dropped out, grey without a link. The settings row shows the same state in words. *Note:* The blinking mark for "too slow" and "getting ready" has its own entry.  
   Last change 2026-12-26. Commits 16b51642 44c9ac04 6059e8f8. Code `adapter.py:ui_mark`, `jetlink_mark.py:JetlinkMarkRenderer`. Tags jlmark2pnw.
 
 - **F14 Jetlink practice mode** (retired, Lightning, Driving model and Jetlink)  
@@ -2479,7 +2479,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27 to 2026-12-28. Code `jetlink_mark.py:BLINKS`, `adapter.py:plain_charger`.
 
 - <a id="f13"></a>**F13 Jetlink mark JL on the driving screen** (ported, Lightning)  
-  A small "JL" at the bottom right shows the state of the big driving model on the external computer: green letters when it runs, a filled green box when it drives, orange when it dropped out, grey without a link. The settings row shows the same state in words. *Note:* The blinking mark for "too slow" and "getting ready" has its own entry.  
+  A small "JL" at the bottom right shows the state of the big driving model on the external computer: a bright green box when it drives, a dark green box when it is ready but the small model drives for the moment, orange when it dropped out, grey without a link. The settings row shows the same state in words. *Note:* The blinking mark for "too slow" and "getting ready" has its own entry.  
   2026-12-25 to 2026-12-26. Code `adapter.py:ui_mark`, `jetlink_mark.py:JetlinkMarkRenderer`.
 
 - <a id="f14"></a>**F14 Jetlink practice mode** (retired, Lightning)  

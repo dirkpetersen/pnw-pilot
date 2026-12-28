@@ -23,8 +23,8 @@ BOTTOM = 4
 LIFT = BOTTOM + H + 6 - 40   # 6 px between it and the boxes, which keep 40 px free themselves
 BG = rl.Color(0, 0, 0, 140)   # as the CES box
 COLORS = {
-  "drives": rl.Color(60, 230, 90, 255),   # with FILLED
-  "runs": rl.Color(60, 230, 90, 255),
+  "drives": rl.Color(60, 230, 90, 255),   # filled, see LETTERS
+  "runs": rl.Color(0, 85, 35, 255),       # filled too, and clearly darker: connected and ready, but the small model drives now
   "ready": rl.Color(60, 230, 90, 255),    # BLINKS
   "slow": rl.Color(255, 149, 0, 255),     # BLINKS
   "dropped": rl.Color(255, 149, 0, 255),
@@ -32,7 +32,8 @@ COLORS = {
 }
 BLINKS = ("ready", "slow")
 DIM = 0.35   # of its alpha. Never gone: the driver must see that the mark is there
-FILLED = rl.Color(0, 40, 10, 255)   # jlswitch2pnw: the letters on a box of the state's colour: the big model steers and brakes now
+# the letters in a box that is filled with the state's colour. All other states are an outline
+LETTERS = {"drives": rl.Color(0, 40, 10, 255), "runs": rl.Color(255, 255, 255, 255)}
 
 
 class JetlinkMarkRenderer(Widget):
@@ -43,7 +44,8 @@ class JetlinkMarkRenderer(Widget):
     self._color: rl.Color | None = None   # None: draw nothing
     self.small = False   # set by augmented_road_view: an alert is up
     self.crowded = False   # and: with `lift` the CES box would come up to the wheel button. Then no lift, and the mark is small
-    self._filled = False
+    self._drives = False
+    self._letters: rl.Color | None = None   # of LETTERS. None: an outline
     self._blinks = False
     self._half = 0       # of the blinking, by the clock
     self._dim = False    # in this half
@@ -52,7 +54,7 @@ class JetlinkMarkRenderer(Widget):
 
   @property
   def drives(self) -> bool:
-    return self._filled   # for the confidence ball, so that the two agree
+    return self._drives   # only bright green. For the confidence ball, so that the two agree
 
   @property
   def lift(self) -> int:
@@ -63,12 +65,13 @@ class JetlinkMarkRenderer(Widget):
     if now - self._read_at < self._every:
       return
     self._read_at = now
-    self._filled = self._blinks = False
+    self._drives = self._blinks = False
+    self._letters = None
     try:
       state = jetlink.ui_mark(ui_state.params)
       self._color = None if state is None else COLORS[state]
       self._every = DRIVE_REFRESH_S if state is not None else REFRESH_S
-      self._filled, self._blinks = state == "drives", state in BLINKS
+      self._drives, self._letters, self._blinks = state == "drives", LETTERS.get(state), state in BLINKS
       self._logged = ""   # the same error later is a new one
     except Exception as e:   # any error of the read: it must not take the UI down, and it must not look like "no link"
       self._color = COLORS["dropped"]
@@ -86,8 +89,8 @@ class JetlinkMarkRenderer(Widget):
     color = rl.fade(self._color, DIM) if self._dim else self._color
     font_size, w, h, line = (n // 2 if self.small or self.crowded else n for n in (FONT_SIZE, W, H, LINE))
     box = rl.Rectangle(rect.x + rect.width - RIGHT - w, rect.y + rect.height - BOTTOM - h, w, h)
-    rl.draw_rectangle_rounded(box, 0.4, 6, self._color if self._filled else BG)
+    rl.draw_rectangle_rounded(box, 0.4, 6, BG if self._letters is None else self._color)
     inner = rl.Rectangle(box.x + line, box.y + line, w - 2 * line, h - 2 * line)   # raylib draws the line outside of it
     rl.draw_rectangle_rounded_lines_ex(inner, 0.4, 6, line, color)
     size = measure_text_cached(self._font, TEXT, font_size)
-    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, FILLED if self._filled else color)
+    rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, self._letters or color)

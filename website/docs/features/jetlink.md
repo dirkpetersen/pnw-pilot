@@ -12,8 +12,8 @@ A small **JL** at the lower right of the driving screen:
 |---|---|
 | Grey | No computer |
 | Green, blinking | The big model gets ready |
-| Green outline | The answers come in time |
-| **Green, filled** | **The big model drives** |
+| Dark green | The big model is ready, but the small model drives for the moment |
+| **Bright green** | **The big model drives** |
 | Orange, blinking | The computer answers, but too late too often |
 | Orange | Something is wrong. The row *Disable Jetlink* says what. |
 

@@ -166,7 +166,7 @@ the mark is orange and the Status line of "Disable Jetlink" says why. So a truck
 | `submitMs`, `warpMs`, `handedMs`, `earlyMissed` | the early hand-over |
 | `drives`, `drove`, `held` | was the result published; one bit for each of the last 32 frames: the big model; the rail that held it |
 
-The "JL" mark is filled only while the big model really drives. It is green only when the modeld that runs now has said that the big model may drive
+The "JL" mark is bright green only while the big model really drives, and dark green while it is ready and the small one drives. It is green only when the modeld that runs now has said that the big model may drive
 (`/dev/shm/pnw_jetlink_refused`, written last at the start). No such file, one that cannot be read or one of a dead modeld: steady orange (one exception, while the computer loads: JETLINK2PNW.md). All looks of the mark: JETLINK2PNW.md.  `customReserved15` is sent before modeld chooses, so it cannot
 say who drove. Every `customReserved8` is also in the qlog, and `drove` names the source of every frame between two of them.
 
@@ -289,7 +289,7 @@ Same rules as the first shadow drive. 30 minutes, known road, daylight. Nothing 
 The default on a Lightning since 2026-12-27 (owner), without a confirmation. The one toggle is "Disable Jetlink"; it can be switched only in Park with openpilot
 off. Its Status line says who drives, and why the small model does.
 When the big model refuses (too slow, an error, too many changes), or is
-refused for more than 10 s for one of the other reasons, also before it ever drove, the JL mark is orange (it blinks when the computer is too slow, and stays green when the two models are only too far apart), the Status line shows the true reason, and the log has one line for each reason. A lane change or a turn signal is no such reason.
+refused for more than 10 s for one of the other reasons, also before it ever drove, the JL mark is orange (it blinks when the computer is too slow, and stays dark green when the two models are only too far apart), the Status line shows the true reason, and the log has one line for each reason. A lane change or a turn signal is no such reason.
 The refusal in `/dev/shm/pnw_jetlink_refused` carries the number and the start
 time of its modeld and counts only while that one runs. Without it the Status line says "modeld is starting, it is dead, or it cannot tell", and without frames "no frames, modeld is too late or gave up".
 
@@ -335,7 +335,7 @@ One place: `rails()` in `switch.py`, around the small model's value for the same
 
 **To the side nothing is cut:** the action and the path must fit together, so outside the rail the small model takes over at that same frame, with the fade.
 At 5 m/s or faster this is a loss ("too far"), but not while a turn signal is on or in a lane change: the driver often steers such a turn himself. Slower, mostly at a stop or in a slow turn where the curvature means little, it is no loss and no sign, like a lane change
-(its own `reason`, and the JL mark is not filled). The way back takes the whole 2 s, and both changes fade.
+(its own `reason`, and the JL mark is dark green). The way back takes the whole 2 s, and both changes fade.
 **The acceleration** is held at its rail and `held` says it, for gas and for braking. For more than 1 s at 5 m/s or faster: "too far", the small model drives, it counts as a loss, sign and tone.
 One exception, [merging](#merging-lane-changes-and-strong-acceleration-jlmerge2pnw): the big model already drives, the small one does not slow down (0 or more, no `shouldStop`), and the big one wants at most 1.0 m/s2 more (`MERGE_GAS`). Then it drives on, cut at +0.3, for as long as that lasts.
 Slower than that it is "too far from the small model at low speed": the small model drives, but no loss and no sign. But the big model never takes over while a rail holds it, at any speed: 2 s of answers inside all rails come first. The output never leaves the lateral rail around the small model of this frame, also in a fade, while the small model
@@ -364,7 +364,7 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
   the small model were others at its frame. So with 20 to 25 % late answers the start comes a little later. A held answer (up to 4 frames) moves no count, but its "stop" also ends the fade. A start that runs goes on over it.
 - Without `bigAccelerationRaw` (another model or another `jetlink_shadowd`) there is no start. That is in the log once per drive.
 - The other way round is as before: when the small model says "stop", the car stays, whatever the big one says.
-- It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is not filled, and the Status line says that the big model only steers.
+- It is no change and no loss. `reason` is "start by the small model" with `big` true, the "JL" mark is dark green, and the Status line says that the big model only steers.
 
 ### Merging, lane changes and strong acceleration (jlmerge2pnw)
 
@@ -413,7 +413,7 @@ answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (4
   handed over early, and the loss is told after 0.5 s. It comes back when the small model's history is full (36 good frames), plus the 2 s.
 - 5 real changes back within 5 minutes: it gives up, the small model drives. After 10 minutes it may try again, at most twice in a drive, after 2 s of good
   answers and never in a turn (over 1.0 m/s2 to the side, or a radius under 100 m). Then the 5 changes count from zero.
-- Its return makes no tone and no sign: only the JL mark is filled again.
+- Its return makes no tone and no sign: only the JL mark is bright green again.
 - Steering and speed change together, except in [the start from a standstill](#the-start-from-a-standstill).
 - The choice itself takes time before `modelV2`, besides the wait. More than 5 frames in one minute with over 1 ms of it: the small model drives for the rest of the drive, with one line in the log
   ("it takes too long"). It is counted from modeld's start, before the big model may drive, so a comma that is too slow refuses by itself.
@@ -434,7 +434,7 @@ answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (4
 | CES, set speed logic | read `shouldStop` |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
 | collision warning, leads | the small model's, always. No restart of it is needed |
-| confidence ball | jlball2pnw: while the JL mark is filled it shows the big model's confidence (`customReserved6`, from its own `meta`) and is bigger, 30 px and not 24. A value that is missing, not finite or older than 0.5 s: the small model's, at the old size, with one log line. `modelV2.meta` stays the small model's |
+| confidence ball | jlball2pnw: while the JL mark is bright green it shows the big model's confidence (`customReserved6`, from its own `meta`) and is bigger, 30 px and not 24. A value that is missing, not finite or older than 0.5 s: the small model's, at the old size, with one log line. `modelV2.meta` stays the small model's |
 | Set Speed Assist | jlball2pnw: its confidence is that of the model whose speed is in this `modelV2` (same message, same frame number; `src` and the count `miss` in the `ssa` log). Up to 3 frames in a row without that message use the lowest of all known values (small model, last value of the big one, value in the newest message), because nobody knows then who drives; after that, or when a value of the big model that counts is not a number from 0 to 1: no lift. After a change it starts from the lower of the two values. In a start by the small model the small model counts. All its other brakes stay the small model's |
 
 ### How much of its steering arrives
@@ -472,10 +472,10 @@ the small model. The largest is 0.13 m/s2, at 8 mph, also as a step at a change.
    "... its part before modelV2" must stay under 1 ms at 99 %, `modelV2 stamp after the camera's end of frame` must not be over 47 ms at 99 %, and
    the log must have no "it takes too long". The script and the driving mode use the same number (`CHOOSE_S`). It is wall time from modeld itself, so waiting
    for the core counts too.
-3. Still in Park: the JL mark must become filled about 7 s after the first answers.
-4. Pull the cable. The mark must not be filled any more, the sign "BIG MODEL LOST" and the tone must come within 1 s. `customReserved8`: `big` false at the 5th
+3. Still in Park: the JL mark must become bright green about 7 s after the first answers.
+4. Pull the cable. The mark must not be bright green any more, the sign "BIG MODEL LOST" and the tone must come within 1 s. `customReserved8`: `big` false at the 5th
    frame after the last answer, `reason` "no answer in time" or "link lost". No `commIssue`, no gap in `modelV2`.
-5. Plug it in again only as JETLINK2PNW.md says. The mark is filled again after about 7 s.
+5. Plug it in again only as JETLINK2PNW.md says. The mark is bright green again after about 7 s.
 6. Do 4 and 5 with MADS on too (in Park it stays off: then this is open, say so).
 
 ### First road test

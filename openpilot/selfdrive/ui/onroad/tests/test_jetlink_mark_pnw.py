@@ -14,7 +14,7 @@ from openpilot.system.ui.lib.application import gui_app
 
 LIGHTNING = ("ford", "FORD_F_150_LIGHTNING_MK1")
 TESLA = ("tesla", "TESLA_MODEL_S_HW3")
-GREEN, ORANGE, GREY = (M.COLORS[k] for k in ("runs", "dropped", "no link"))
+DARK, BRIGHT, ORANGE, GREY, BLINK = (M.COLORS[k] for k in ("runs", "drives", "dropped", "no link", "ready"))
 RUNS = "the big model runs, 24 ms; 0 frames missed, 0 late, 0 bad"
 SLOW = f"{J.SLOW}, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it, 92 ms"
 READY = f"{J.GETS_READY}, 24 ms"
@@ -55,8 +55,8 @@ def color(w):
   return w.mark._color
 
 
-def test_the_big_model_runs_is_green(world):
-  assert color(world) is GREEN
+def test_the_big_model_runs_is_dark_green(world):
+  assert color(world) is DARK
 
 
 def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
@@ -71,19 +71,19 @@ def test_the_big_model_drives_is_a_filled_box(world, monkeypatch):
       m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(20, 20))
       world.mark._render(SCREENS[0])
     return calls
-  assert box_and_letters() == [M.BG, GREEN]
+  assert box_and_letters() == [DARK, M.LETTERS["runs"]]
   J.tell_drives(True)
-  assert J.ui_mark(world.params) == "drives" and box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  assert J.ui_mark(world.params) == "drives" and box_and_letters() == [BRIGHT, M.LETTERS["drives"]]
   J.tell_drives(False)
-  assert box_and_letters() == [M.BG, GREEN]
+  assert box_and_letters() == [DARK, M.LETTERS["runs"]]
   J.tell_drives(True)
   old = J.time.monotonic_ns() - int(J.DRIVES_S * 1e9)
   os.utime(J.DRIVES, ns=(old, old))
-  assert box_and_letters() == [M.BG, GREEN], "its modeld is dead"
+  assert box_and_letters() == [DARK, M.LETTERS["runs"]], "its modeld is dead"
   J.tell_drives(True)
-  assert box_and_letters() == [M.COLORS["drives"], M.FILLED]
+  assert box_and_letters() == [BRIGHT, M.LETTERS["drives"]]
   J.tell_drives(True, "start by the small model")
-  assert box_and_letters() == [M.BG, GREEN], "it only steers"
+  assert box_and_letters() == [DARK, M.LETTERS["runs"]], "it only steers"
   J.READY.unlink()
   assert box_and_letters() == [M.BG, GREY]
   world.params.put_bool("DisableJetlink", True, block=True)
@@ -97,17 +97,17 @@ def test_the_mark_is_quick(world):
   J.tell_drives(False)
   world.now[0] += .19
   world.mark._update_state()
-  assert world.mark._filled
+  assert world.mark.drives
   world.now[0] += .02
   world.mark._update_state()
-  assert world.mark._filled is False
+  assert world.mark.drives is False
 
 
 def test_a_refusal_is_orange(world):
   J.tell_refused("gave up: too many changes")
   assert color(world) is ORANGE
   J.tell_refused("")
-  assert color(world) is GREEN
+  assert color(world) is DARK
 
 
 @pytest.mark.parametrize("text", [None, "", "from an old version"])
@@ -127,7 +127,7 @@ def test_a_link_without_good_answers_is_orange(world, text):
 
 
 def test_a_stale_heartbeat_or_none_is_grey(world):
-  assert color(world) is GREEN
+  assert color(world) is DARK
   old = J.time.monotonic_ns() - int(J.BEAT_S * 1e9)
   os.utime(J.READY, ns=(old, old))   # the text still says "runs"
   assert color(world) is GREY
@@ -141,7 +141,7 @@ def test_toggle_off_another_car_or_no_car_yet_draws_nothing(world):
   world.params.remove("CarParams")
   assert color(world) is None
   set_car(world.params, LIGHTNING)
-  assert color(world) is GREEN
+  assert color(world) is DARK
   world.params.put_bool("DisableJetlink", True, block=True)
   assert color(world) is None and world.lines == []
 
@@ -153,7 +153,7 @@ def test_an_error_is_orange_and_logged_once(world):
   assert len(world.lines) == 1
   J.READY.rmdir()
   J.beat(RUNS)
-  assert color(world) is GREEN
+  assert color(world) is DARK
   J.READY.unlink()
   J.READY.mkdir()
   assert [color(world) for _ in range(3)] == [ORANGE] * 3
@@ -292,7 +292,7 @@ def test_the_view_draws_the_mark_before_the_alerts(monkeypatch, lift, alert, car
 
 
 def shown(w, monkeypatch):
-  """What is on the screen at this moment: orange, green or grey, "dim" when it is, "filled"."""
+  """What is on the screen at this moment: the colour, "dim" when it is, "filled"."""
   colors = []
   rec = SimpleNamespace(Rectangle=rl.Rectangle, Vector2=rl.Vector2, draw_rectangle_rounded=lambda *a: colors.append(a[-1]), fade=rl.fade,
                         draw_text_ex=lambda *a: colors.append(a[-1]), draw_rectangle_rounded_lines_ex=lambda *a: colors.append(a[-1]))
@@ -302,13 +302,29 @@ def shown(w, monkeypatch):
     w.mark._update_state()
     w.mark._render(SCREENS[0])
   box, line, letters = colors
-  rgb = {(c.r, c.g, c.b): name for name, c in (("green", GREEN), ("orange", ORANGE), ("grey", GREY))}[line.r, line.g, line.b]
+  rgb = {(c.r, c.g, c.b): name for name, c in (("green", BLINK), ("dark green", DARK), ("orange", ORANGE), ("grey", GREY))}[line.r, line.g, line.b]
   if box is not M.BG:
-    assert box is line and letters is M.FILLED and line.a == 255
+    assert box is line and letters is M.LETTERS["runs" if box is DARK else "drives"] and line.a == 255
     return f"{rgb} filled"
   assert (letters.r, letters.g, letters.b, letters.a) == (line.r, line.g, line.b, line.a)
   assert line.a == 255 or 60 < line.a < 120, "dim, not gone"
   return rgb if line.a == 255 else f"{rgb} dim"
+
+
+def test_the_two_greens_are_easy_to_tell_apart(world):
+  """Owner, 2026-12-28. WCAG contrast; 4.5 is its limit for text. And only bright green is "drives" for the confidence ball."""
+  def light(c):
+    r, g, b = ((x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4) for x in (c.r / 255, c.g / 255, c.b / 255))
+    return .2126 * r + .7152 * g + .0722 * b
+
+  def contrast(a, b):
+    hi, lo = sorted((light(a), light(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+  assert contrast(DARK, BRIGHT) > 4.5
+  assert all(contrast(M.COLORS[k], letters) > 4.5 for k, letters in M.LETTERS.items())
+  assert color(world) is DARK and not world.mark.drives
+  J.tell_drives(True)
+  assert color(world) is BRIGHT and world.mark.drives
 
 
 def seconds(w, monkeypatch, n, dt=0.05):
@@ -325,10 +341,10 @@ def flashes(looks):
 
 
 STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
-  "in time, lane change, coming back": (RUNS, "", None, "green", False),
-  "too far": (RUNS, J.TOO_FAR, None, "green", False),
-  "too far, slowly": (RUNS, J.SLOW_FAR, None, "green", False),
-  "it only steers": (RUNS, "", "start by the small model", "green", False),
+  "in time, lane change, coming back": (RUNS, "", None, "dark green filled", False),
+  "too far": (RUNS, J.TOO_FAR, None, "dark green filled", False),
+  "too far, slowly": (RUNS, J.SLOW_FAR, None, "dark green filled", False),
+  "it only steers": (RUNS, "", "start by the small model", "dark green filled", False),
   "drives": (RUNS, "", "", "green filled", False),
   "drives with a slow computer": (SLOW, "", "", "green filled", False),
   "history": (READY, "", None, "green", True),

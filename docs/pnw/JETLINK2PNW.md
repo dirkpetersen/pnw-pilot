@@ -124,8 +124,10 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second
 | orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, something is in the port but the link failed (also when USB never came up, so also a USB PD charger; a plain charger, `real_type` USB_DCP or USB_HVDCP, stays grey), no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
 | green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
-| green outline, steady | the answers are in time. Also while the big model is not used: the two models differ, a lane change, the first 10 s after a drop, or it only steers | nothing |
-| green, filled | the big model drives. Never blinks, also with a slow computer | |
+| **dark green, filled**, white letters | connected and ready, but the small model drives for the moment: the two models differ, a lane change, the first 10 s after a drop. Also when the big model only steers | nothing |
+| **bright green, filled**, dark letters | the big model drives. Never blinks, also with a slow computer | |
+
+The dark green has about a seventh of the brightness of the bright one (owner, 2026-12-28: not grey, that reads as "not available"). The confidence ball follows only the bright one.
 
 It blinks at 1 Hz between bright and 35 % and is never gone. A dim part begins only at a full second of the clock, so a state that jumps does not flash faster.
 
@@ -147,7 +149,7 @@ of the plug, but not sooner than 5 s after its last try. A try that fails with s
 While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert. The same when a full CES box at a stop would come up
 to the wheel button; then the boxes do not move.
 
-Steady green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
+Dark green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 
 ## `DisableJetlink` ON
 
