@@ -18,7 +18,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ces_pnw.green_light import (GL_EV_GREEN, GL_EV_LEAD, GL_FIRED, GL_LEAD_MOVING_V, GL_LEAD_NEAR_M, GL_MIN_STOP_S,
                                                                   GL_MOVING_V, GL_NO_LEAD_S, GL_X_GO_M, GreenLightDetector)
-from openpilot.selfdrive.controls.lib.stopgo_pnw import JUMP, JUMP_S, MAX_YREL, REARM_V, RELEASE_V, SIDE_JUMP, START_V
+from openpilot.selfdrive.controls.lib.stopgo_pnw import JUMP, JUMP_S, MAX_YREL, MIN_MODEL_PROB, REARM_V, RELEASE_V, SIDE_JUMP, START_V
 
 GO_MAX_S = 4.0         # s: a GO lasts at most this long, or until RELEASE_V (1.3 m/s)
 GO_ACCEL = 0.6         # m/s^2: the least accel of a GO, a floor and not a cap. The planner lifts it to start_accel (stopnear_pnw)
@@ -44,6 +44,8 @@ PATH_HOLD_M, PATH_HOLD_S = 20.0, 1.0   # m, s: greenPath: the path ended nearer 
 PATH_GO_M, PATH_GO_S = 30.0, 0.5       # m, s: ... and now ends at least this far away without a break
 PATH_ROLL_S = 0.3      # s: fordRoll / camRoll: ... for this long. They end when it ends nearer than PATH_HOLD_M: a red light held it at 12 to 19 m
 PATH_SHUT_M, PATH_SHUT_S = 10.0, 0.3   # m, s: after a green / greenPath start: it ends nearer than this: the way is closed again
+LOST_S = 4.0           # s: a car that stood near us is gone, and nothing showed that it left: for so long it still stands there. In 47 min behind
+                       # standing cars the Tesla's lead was gone for over 0.3 s 15 times, at most 3.8 s, and then it was back at the same place
 
 
 class FordLead:
@@ -139,7 +141,10 @@ class CamLead(FordLead):
 
 
 class AutoStart:
-  def __init__(self):
+  def __init__(self, lost_hold: bool = False):
+    """lost_hold: a close car that is lost while it stands holds a start. For a car without NearCar (stopnear_pnw), which does that for the Lightning."""
+    self.close = CamLead() if lost_hold else None   # the car in front of us, also when only the radar or only the camera sees it now
+    self.lost_s = math.inf          # since we saw it stand, inf = there is none, or it was seen to leave
     self.detector = GreenLightDetector()
     self.path: str | None = None    # what the running GO started by
     self.roll = False               # ... behind a car that never stood
@@ -171,8 +176,27 @@ class AutoStart:
     self.held_s = self.open_s = self.far_s = self.no_car_s = 0.0
     self.pending = None
 
+  @property
+  def lost(self) -> bool:
+    return 0. < self.lost_s < LOST_S - 1e-6
+
+  def _close_step(self, dt, v_ego, lead) -> None:
+    car, v = self.close, lead.vLead if lead.present else math.nan
+    # the camera must have seen it once: at an empty red light the radar has points at 3 to 14 m that come and go
+    d = lead.dRel if lead.present and (car.met or lead.modelProb >= MIN_MODEL_PROB) else math.nan
+    car.update(d, v_ego, dt, v, lead.yRel if lead.present else math.nan, True)
+    car.met |= car.dist is not None and lead.modelProb >= MIN_MODEL_PROB   # another object begins with False
+    if car.dist is None or not car.stood():
+      self.lost_s += dt
+    elif v < CAM_V:
+      self.lost_s = 0.0
+    elif car.grows():
+      self.lost_s = math.inf
+
   def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=1) -> str | None:
     """source: which model's path end_x is, None = a lost message: no open and no closed path now, and the last known source stays."""
+    if self.close is not None:
+      self._close_step(dt, v_ego, lead)
     model_stop = model_stop and source is not None
     # what one model sees after another one is no path that opens: the new one must show a closed one first
     if source not in (None, self.source):
@@ -211,7 +235,7 @@ class AutoStart:
     if event in (GL_EV_GREEN, GL_EV_LEAD):
       self.pending, self.pend_s = event, 0.0
     elif self.pending is not None:
-      self.pend_s += dt
+      self.pend_s += 0. if self.lost else dt   # it waits until the lost car counts as gone
       if self.pend_s > PEND_S + 1e-6:
         self.pending = None
     if not active or gas or v_ego > REARM_V:
@@ -250,7 +274,7 @@ class AutoStart:
     block = block or ("released" if not v_ego < RELEASE_V else "")
     if self.path is not None:
       self.t += dt
-      end = block or ("time" if self.t >= GO_MAX_S else "pathShut" if self.roll and self.short_s >= PATH_SHUT_S - 1e-6 else
+      end = block or ("carLost" if self.lost else "time" if self.t >= GO_MAX_S else "pathShut" if self.roll and self.short_s >= PATH_SHUT_S - 1e-6 else
                       self.ford.ended(self._ford_n) if self.path == "ford" else
                       "fordOther" if (self.ford_nearer or ford_unknown) and self.path == "cam" else
                       (ford_has and self.ford.ended(self._ford_n)) or self.cam.ended(self._cam_n).replace("ford", "cam") if self.path == "cam" else
@@ -263,6 +287,8 @@ class AutoStart:
       no_way = "pathShut" if event and self.shut_s > 0. else "fordCar" if self.no_car_s < CLEAR_S - 1e-6 and event in (GL_EV_GREEN, "greenPath") else ""
       if no_way:
         self.pending = None
+      elif event and self.lost:
+        no_way = "carLost"
       ford_goes = self.ford.grows() and not self.ford_nearer and not self.ford.ended(self.ford.n)
       path = event if event and not no_way else "ford" if leaves else "cam" if cam_leaves and (not ford_has or ford_goes) else None
       who = self.ford if ford_has else self.cam

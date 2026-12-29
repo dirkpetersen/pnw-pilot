@@ -738,7 +738,7 @@ LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "se
 def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False, v_ego=0., big=None, mp=.9, radar=None):
   out = []
   for d, v in seq:
-    s = _sm(lead(d=d, vl=v, radar=not p.CP.radarUnavailable if radar is None else radar, mp=mp))
+    s = _sm(lead(d=d, vl=v, radar=not p.CP.radarUnavailable if radar is None else radar, mp=mp, status=d == d))
     s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]), frameId=7)
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
@@ -940,6 +940,91 @@ def test_one_tick_of_the_cameras_own_place_does_not_end_a_go_with_a_radar(lp, mo
   assert _run(p, STANDS + leaves(6.)[:30])[-1] and p.autostart.last == "cam"
   d, v = leaves(6.)[30]
   assert _run(p, [(d - 4.8, v)], radar=False)[0] and all(_run(p, leaves(6.)[31:45]))
+
+
+GONE = [(math.nan, math.nan)]
+LOST_TICKS = round(au.LOST_S / DT)
+
+
+def _close(p, seq, **o):
+  """The planner behind these leads, nan = none. -> the first tick of a start, None = none."""
+  out = _run(p, seq, **dict(x=56., stop=False) | o)
+  return next((i for i, floor in enumerate(out) if floor is not None), None)
+
+
+@OTHERS
+@pytest.mark.parametrize("stop", [False, True])   # `lead`, or `greenPath` while the model says stop
+def test_a_close_car_that_is_lost_while_it_stands_holds_the_start(lp, monkeypatch, tmp_path, fp, stop):  # noqa: F811
+  for secs in (1.2, 2.05, 3.8):   # recorded: the camera's car 2.05 s, any radar point 3.8 s
+    p = _planner(lp, monkeypatch, tmp_path, fp=fp)
+    assert _close(p, STANDS * 2, stop=True, x=5.) is None
+    assert _close(p, GONE * round(secs / DT), stop=stop) is None and p.autostart.why == "carLost"
+    assert _close(p, [(6., 0.)] * 100, stop=stop) is None and p.autostart.n == 0, "it is back"
+    assert _close(p, leaves(6.), stop=stop) is not None and p.autostart.last == "cam", "now it leaves"
+
+
+@pytest.mark.parametrize("stop,last", [(False, "lead"), (True, "greenPath")])
+def test_a_close_car_that_stays_away_only_delays_the_start(lp, monkeypatch, tmp_path, stop, last):  # noqa: F811
+  """It turned off, and nobody saw it move."""
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5.) is None
+  assert _close(p, GONE * 200, stop=stop) == LOST_TICKS - 1 and p.autostart.last == last
+
+
+def test_the_next_car_in_the_queue_does_not_stand_for_the_lost_one(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5.) is None
+  assert _close(p, [(18., 0.)] * 200) == LOST_TICKS - 1
+
+
+def test_the_car_counts_while_only_the_radar_still_has_it(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  for mp in (.9, 0.):
+    assert _close(p, [(6., 0.)] * 100, stop=True, x=5., mp=mp) is None
+  assert _close(p, GONE * 200) == LOST_TICKS - 1
+
+
+def test_a_close_car_that_was_seen_to_leave_holds_nothing(lp, monkeypatch, tmp_path):  # noqa: F811
+  """With and without the hold the start is in the same tick, also when the camera or the radar loses the car on its way."""
+  for more in (leaves(6.), leaves(6., 1.5, .5) + GONE * 40):
+    for radar in (True, False):
+      ticks = []
+      for hold in (True, False):
+        p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+        assert p.autostart.close is not None
+        if not hold:
+          p.autostart.close = None
+        assert _close(p, STANDS * 2, stop=True, x=5.) is None
+        ticks.append(_close(p, more, radar=radar))
+      assert ticks[0] == ticks[1] is not None
+
+
+def test_a_running_start_ends_when_the_car_stands_again_and_is_lost(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5.) is None
+  assert _close(p, leaves(6., 1.5, .6), radar=False) is not None and p.autostart.path == "lead"
+  _close(p, [(6.9, 0.)] * 5, radar=False)
+  assert p.autostart.path == "lead"
+  assert _run(p, GONE, x=56., stop=False) == [None] and p.autostart.end == "carLost"
+  assert _close(p, GONE * 200) is None, "one start per stop"
+
+
+def test_radar_points_at_an_empty_red_light_hold_nothing(lp, monkeypatch, tmp_path):  # noqa: F811
+  """2026-11-20 17:58: points at 3 to 14 m that the camera never saw came and went for a minute. Also not next to a car that it did see."""
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5., mp=0.) is None
+  assert _close(p, GONE * 60) < 10
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  for d, mp in ((6., .9), (13., 0.)):
+    assert _close(p, [(d, 0.)] * 60, stop=True, x=5., mp=mp) is None
+  assert _close(p, GONE * 200) == LOST_TICKS - 61, "since the car, not since the point"
+
+
+def test_the_lightning_has_its_own_hold(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path)
+  assert p.near_car is not None and p.autostart.close is None
+  assert _close(p, STANDS * 2, stop=True, x=5., ford=lambda d: math.nan) is None
+  assert _close(p, GONE * 40, ford=lambda d: math.nan) < 10 and p.autostart.lost_s == math.inf
 
 
 def test_only_with_openpilot_longitudinal(lp, monkeypatch, tmp_path):  # noqa: F811

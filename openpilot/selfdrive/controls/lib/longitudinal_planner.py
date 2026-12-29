@@ -128,7 +128,8 @@ class LongitudinalPlanner:
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
     self.would_start = WouldStart()   # stopgotruck2pnw: log only, a car without a radar
-    self.autostart = AutoStart() if self.veh.auto_start else None   # autostart2pnw: None without openpilot longitudinal
+    # autostart2pnw: None without openpilot longitudinal. With the truck's gap setting near_car below holds behind a lost car
+    self.autostart = AutoStart(lost_hold=not self.veh.truck_gap) if self.veh.auto_start else None
     self.autostart_on: bool | None = None   # opt-OUT toggle DisableAutoStart, read at 1 Hz. None = not readable = off
     self._autostart_read_t = -1e9
     self._autostart_err_t = -1e9

@@ -1,6 +1,6 @@
 ---
-updated: 2026-12-28
-status: on by default on every car with openpilot longitudinal (autostartall3pnw, 2026-12-28); on the Tesla not driven yet; tuning on the road
+updated: 2026-12-29
+status: on by default on every car with openpilot longitudinal (autostartall3pnw, 2026-12-28); first Tesla drive 2026-12-28 22:49 PT, 4 starts; tuning on the road
 ---
 
 # autostart2pnw: the car starts by itself from a stop
@@ -148,6 +148,17 @@ plan asked for only +0.08 to +0.25 m/s², and the car did not move with that for
 - **The launch.** 0.6 m/s² while LongControl still holds the car, then up to 1.0 m/s² by 2 m/s³ (0.2 s). `stopnear.json` and the gentle launch limit are the
   Lightning's. The ceilings are the MPC (lead, set speed, curve and limit caps), the limit of 1.6 m/s² at low speed and the limit in turns. The model may ask for more than 1.0, and
   what it asks for by itself is not slowed. After 1.3 m/s the normal plan drives.
+
+- **A close car that is lost** (`carLost`, teslahold3pnw, 2026-12-29). The Lightning has `near_car` for this (STOPNEAR2PNW.md). On the other cars: the radar and the
+  camera can both lose a car that still stands in front of us. The alert takes that for a departure, and nothing else holds the car. So a car that stood within 14 m for
+  1 s, and that the camera saw, counts as still there for 4 s (`LOST_S`) after it was last seen standing: no `lead`, `green` or `greenPath` start, and a running GO ends. The
+  alert waits. When the car was seen to drive off (over 0.5 m/s for 0.3 s and farther away) nothing is held. Another lead farther away is not that car. A car that turned
+  off and was not seen to move delays the start to 4 s after it was last seen. After 4 s a car that is still there is not known: then only the model and the driver stop us.
+
+**Why 4 s.** Tesla recordings, standing in Drive behind a car: 684 s of rlogs (Nov 20 to Dec 28, cars that the camera saw) and 2110 s of qlogs (Sep 28 to Oct 2, 10 rows a
+second, any lead). The lead was gone for over 0.3 s and then back at the same place 7 and 8 times; the longest 2.05 s and 3.8 s. Leads at 14 to 15 m, where the distance only
+wobbles over the limit, are not counted. Replay of the rlogs as if engaged: 22 starts before and after, all in the same tick. With a loss of 3 s and an open path put into 45 of the
+stands, 43 started before and none does now.
 
 **Replay of that drive** (`qlog`: path end 2 to 3 times a second, radar 4 times, held or interpolated to 20 Hz, so the times are right to some tenths; open loop):
 
