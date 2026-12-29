@@ -34,6 +34,7 @@ OPERABLE_ON = {
   "NudgeForLaneChange": {"lightning", "tesla"},
   "DisengageOnBrake": {"lightning", "tesla"},
   "DisableModelLeadPrediction": set(),  # lead2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
+  "StartInAutomaticMode": set(),  # expdefault3pnw: needs openpilot longitudinal too
   "DisableGasSpeedHold": set(),  # gashold2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSetSpeedAssist": set(),  # ssaactive2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSmoothSpeedControl": set(),  # wheelnoise2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
@@ -136,7 +137,7 @@ def test_update_toggles_greys_never_hides_and_never_writes(monkeypatch, car):
     if param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableEverDrive", "DisableFordSignSpeedLimit", "DisableMapdCarGps",
                  "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableGasSpeedHold",
                  "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights", "DisableAutoStart", "DisableFordLaneChangeDisplay",
-                 "DisableJetlink", "KeepSafeStopDistance", "DisableSteadyFollowing"):
+                 "DisableJetlink", "KeepSafeStopDistance", "DisableSteadyFollowing", "StartInAutomaticMode"):
       assert me._toggles[param].enabled == (car in cars), param
     assert (me._grey_reason[param] is None) == (car in cars), param
     if car not in cars:
@@ -289,7 +290,7 @@ def test_fsd_guard_row_exists_defaults_off_and_is_registered():
   assert "Tesla: Comma overrides FSD" in block and block.rstrip().rstrip(",").endswith("False")  # no restart
 
 
-@pytest.mark.parametrize("param", ["DisableModelLeadPrediction", "DisableSetSpeedAssist"])
+@pytest.mark.parametrize("param", ["DisableModelLeadPrediction", "DisableSetSpeedAssist", "StartInAutomaticMode"])
 @pytest.mark.parametrize("car", ["tesla", "lightning"])
 @pytest.mark.parametrize("op_long", [True, False])
 def test_model_lead_and_set_speed_assist_rows_follow_openpilot_longitudinal(op_long, car, param):

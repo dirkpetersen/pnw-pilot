@@ -210,6 +210,11 @@ DESCRIPTIONS = {
     "Affects speed/braking only, not steering, and only when openpilot controls longitudinal. NOT a cone/obstacle " +
     "detector and not a substitute for attention — stay ready to brake, especially in construction zones and on curves."
   ),
+  "StartInAutomaticMode": tr_noop(
+    "With CES Mode on, each drive starts in Experimental (orange wheel symbol). Turn this ON to start in automatic, where CES " +
+    "chooses Chill or Experimental. A tap on the wheel symbol changes the mode for that drive. Without a tap a change here " +
+    "applies at once. It does nothing with CES Mode Off."
+  ),
   "HideCESDebug": tr_noop(
     "Hide the CES debug information box (bottom-right while driving: mode/reason, curve %, VTSC state, " +
     "map status). The box shows by default whenever CES is enabled."
@@ -402,6 +407,7 @@ CAR_GATED = {
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
   "DisableJetlink": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, the Tesla needs this USB port")),
   "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
+  "StartInAutomaticMode": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
 
 
@@ -557,6 +563,13 @@ class TogglesLayout(Widget):
       # ces2pnw (driver req 2026-07-10): Hide CES Debug sits RIGHT BELOW the CES Mode selector — the
       # selector is inserted after OpenpilotEnabledToggle inside the build loop, so this next def
       # lands directly under it. Default OFF = debug box visible.
+      # expdefault3pnw: opt-OUT, no restart (selfdrived and the button read it live); greyed (CAR_GATED) without openpilot longitudinal.
+      "StartInAutomaticMode": (
+        lambda: tr("Start in Automatic Mode (CES)"),
+        DESCRIPTIONS["StartInAutomaticMode"],
+        "experimental_white.png",
+        False,
+      ),
       "HideCESDebug": (
         lambda: tr("Hide CES Debug Information"),
         DESCRIPTIONS["HideCESDebug"],
@@ -1313,7 +1326,7 @@ class TogglesLayout(Widget):
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
-                  "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing"):
+                  "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing", "StartInAutomaticMode"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

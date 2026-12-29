@@ -444,9 +444,19 @@ def read_ces_mode(params, who="unnamed") -> int:
 
 
 # --- button override states (CESButtonState mem param) ----------------------
-BTN_CES  = 0   # CES decides (default)
+BTN_CES  = 0   # CES decides
 BTN_CHILL = 1  # forced Chill
 BTN_EXP   = 2  # forced full Experimental
+
+
+def read_ces_button(params, op_long: bool) -> int:
+  """expdefault3pnw: the button state in force, for selfdrived and the UI. CESButtonState holds only the driver's tap, the manager clears
+  it when the ignition goes on. No tap = the start value: Experimental, or automatic with StartInAutomaticMode or without openpilot speed
+  control. Nobody writes the start value, so it cannot overwrite a tap. A leftover Experimental without op_long would stop ICBM."""
+  tap = params.get("CESButtonState")
+  if tap is None:
+    return BTN_EXP if op_long and not params.get_bool("StartInAutomaticMode") else BTN_CES
+  return BTN_CES if int(tap) == BTN_EXP and not op_long else int(tap)
 
 # --- event logging (CES_EVENT_LOG: persistent "each adoption" + breadcrumb trail) -------
 TICK_S          = 1.0                    # s between heartbeat breadcrumb records (dense for the test drive)

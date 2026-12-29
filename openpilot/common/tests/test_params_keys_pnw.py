@@ -22,6 +22,10 @@ CHANGED = {
                   ("BOOL", "CLEAR_ON_MANAGER_START|CLEAR_ON_ONROAD_TRANSITION|CLEAR_ON_OFFROAD_TRANSITION")),
 }
 
+# expdefault3pnw: absent = no tap in this drive. manager_init writes every default, so this key may have none
+CHANGED["CESButtonState"] = ("INT", "CLEAR_ON_MANAGER_START|CLEAR_ON_IGNITION_ON")
+NO_DEFAULT = {"CESButtonState"}
+
 # registered only for the way back: nothing writes them, a reader gets an old value and no error
 DEAD = {"ApiCache_Device", "IsOnroad", "IsTakingSnapshot", "LiveParameters", "Offroad_IsTakingSnapshot", "Offroad_NeosUpdate",
         "Offroad_NoFirmware", "PandaSomResetTriggered", "PandaSignatures", "RecordAudioFeedback"}
@@ -56,7 +60,7 @@ def test_every_key_of_3devpnw_is_registered_as_it_was():
   for name, typ, flags, default in rows:
     want = CHANGED.get(name, (typ, flags))
     assert name in table, f"{name} is not registered: its value is deleted at the first start"
-    assert table[name] == (*want, "" if default == "-" else default), name
+    assert table[name] == (*want, "" if default == "-" or name in NO_DEFAULT else default), name
 
 
 def test_the_library_was_built_from_this_table():

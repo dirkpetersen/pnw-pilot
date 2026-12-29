@@ -10,7 +10,7 @@
 
 **Experimental** also listens to the driving model. It slows for traffic lights, stop signs and curves, as far as the model sees them. On an open highway it can feel nervous.
 
-Conditional Experimental Switching, **CES**, uses Chill as long as nothing is special. The idea comes from FrogPilot.
+Conditional Experimental Switching, **CES**, uses Chill as long as nothing is special. This is the **automatic** mode of the wheel symbol. The idea comes from FrogPilot.
 
 ## What decides
 
@@ -29,21 +29,24 @@ Some rules hold the change back, so that it does not go to and fro:
 
 ## What the driver sees
 
-The wheel symbol at the top right is a button. A tap changes between automatic, Chill and Experimental for this drive.
+The wheel symbol at the top right is a button. A tap changes between Experimental, Chill and automatic for this drive.
+
+Where openpilot controls the speed, each drive **starts in Experimental** (orange). Tap for automatic, or set the row below. With Ford's own cruise control the drive starts in automatic. On the Lightning with openpilot speed control, a tap out of Experimental switches back to Ford's cruise control, and only at a stop with openpilot off.
 
 | Colour | Meaning |
 |---|---|
 | White | Automatic, now in Chill |
 | Yellow | Automatic, CES chose Experimental |
-| Orange | You chose Experimental |
+| Orange | Experimental all the time: the start of a drive, or your choice |
 
-A small box at the lower right gives the mode and the reason. At a stop it opens to a card with all values.
+In automatic, a small box at the lower right gives the mode and the reason. At a stop it opens to a card with all values.
 
 ## Settings and defaults
 
 | Setting | Default | Effect |
 |---|---|---|
 | CES Mode | Off | Light changes less often and brakes more softly in curves. Standard is the full version. [Curve slowing](curves.md) needs one of the two. |
+| Start in Automatic Mode (CES) | off | On: each drive starts in automatic and not in Experimental. Grey without openpilot speed control. |
 | Hide CES Debug Information | off | On: no box at the lower right. |
 
 Two more rows belong to a second version of the rules, CES2. It runs beside CES and only writes to the log.

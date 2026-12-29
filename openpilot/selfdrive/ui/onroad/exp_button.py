@@ -3,6 +3,7 @@ import time
 from enum import Enum, auto
 import raylib_nb as rl
 from openpilot.common.params import Params
+from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw_constants import read_ces_button
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.multilang import tr, tr_noop
@@ -16,8 +17,8 @@ _BTN_CES, _BTN_CHILL, _BTN_EXP = 0, 1, 2
 _CES_CYCLE = (_BTN_CES, _BTN_EXP, _BTN_CHILL)
 # oplongexp2pnw (Fable review, HIGH-1 fix): on an alpha-capable car with op-long OFF (the Lightning on
 # stock ACC), Chill is the driver's ICBM kill switch (ces_pnw.py only runs the ICBM executor outside
-# forced Chill) and MUST stay reachable in ONE tap from the default boot state (CES -- CESButtonState
-# is CLEAR_ON_MANAGER_START, so every drive starts here). Reusing _CES_CYCLE's (CES, EXP, CHILL) order
+# forced Chill) and MUST stay reachable in ONE tap from the start state (CES: without
+# op-long every drive starts here, see read_ces_button). Reusing _CES_CYCLE's (CES, EXP, CHILL) order
 # put Chill two taps away and made it UNREACHABLE in practice (every tap from CES lands on the Exp
 # slot, which this module always forces back to CES -- see _handle_mouse_release -- so the cycle index
 # never advances past it). CES -> Chill first, Exp (the enable reach) last.
@@ -308,13 +309,13 @@ class ExpButton(Widget):
     # frame (60 Hz) is pure IO waste. Poll at ~2 Hz; the tap handler write-through below keeps the
     # button icon instant on tap so the throttle is imperceptible.
     now = time.monotonic()
-    if now - self._param_poll_t >= _PARAM_POLL_S:
+    # expdefault3pnw: every frame until selfdrived runs. The manager clears the tap of the drive before at the same moment as the first frame
+    if now - self._param_poll_t >= _PARAM_POLL_S or not ui_state.received_since_started("selfdriveState"):
       self._param_poll_t = now
       # ces2xnor
       self._ces_master = self._params.get_bool("ConditionalExperimentalSwitching")
       self._manual_exp = self._params.get_bool("ExperimentalMode")
-      # CESButtonState is an INT-typed param -> get() already returns an int (0=CES,1=Chill,2=Exp).
-      self._ces_button = int(self._params.get("CESButtonState", return_default=True) or _BTN_CES) if self._ces_master else _BTN_CES
+      self._ces_button = read_ces_button(self._params, ui_state.has_longitudinal_control) if self._ces_master else _BTN_CES
 
   def _handle_mouse_release(self, _):
     super()._handle_mouse_release(_)
@@ -339,7 +340,8 @@ class ExpButton(Widget):
       elif off_alpha_capable and self._confirm_armed_until > now:
         # oplongexp2pnw (Fable HIGH-3): the CONFIRM tap -- a second, deliberate tap while the "tap
         # again to enable" hint (armed by is_exp_slot_reach below) is still showing. CESButtonState
-        # is left untouched here -- it's already sitting wherever the arming tap left it (CES).
+        # is left untouched here -- it's already sitting wherever the arming tap left it (CES), except
+        # on ENABLE.
         if confirm_tap_too_soon(now, self._confirm_armed_at):
           # expbtnguard2pnw: too fast to be a separate, deliberate gesture (a double-tap or a
           # touchscreen bounce). Swallow it and KEEP the arm, so the driver just taps again --
@@ -354,6 +356,7 @@ class ExpButton(Widget):
           # Same param pair developer.py::_on_alpha_long_enabled writes on confirm (minus the dialog
           # and AEB warning text -- this two-tap gesture IS the driver's confirmation).
           self._params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+          self._params.remove("CESButtonState")   # expdefault3pnw: the arming tap was no choice of automatic, so the start value counts
           self._params.put_bool("OnroadCycleRequested", True, block=True)
           self._enable_pending_until = now + _ENABLE_GUARD_S
           self._hint_text = _ENABLE_HINT_TEXT
@@ -368,7 +371,7 @@ class ExpButton(Widget):
         self._confirm_armed_until = 0.0   # any other tap cancels a stale/expired arm
 
         cycle = select_ces_cycle(has_long, alpha_long_available, op_long_native)
-        cur = int(self._params.get("CESButtonState", return_default=True) or _BTN_CES)
+        cur = read_ces_button(self._params, has_long)
         idx = cycle.index(cur) if cur in cycle else 0
         nxt = cycle[(idx + 1) % len(cycle)]
 

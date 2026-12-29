@@ -15,6 +15,17 @@ CES = chill by default, auto-flip to Experimental only for curves / low-speed-ci
 slow-lead, then back. VTSC caps cruise speed smoothly through curves. mapd (pfeiferj binary) feeds the
 map-curve half + OSM speed limits. See `CES.md` (design) and `VTSC.md`.
 
+## Start value of the wheel button (`expdefault3pnw`, owner 2026-12-28)
+With CES Mode on and openpilot longitudinal, each drive starts in forced Experimental (orange). Stock ACC starts in automatic, because
+ICBM runs only there. CES Mode Off is unchanged: the button is the stock two-state one and follows the stored `ExperimentalMode`.
+- `CESButtonState` holds only the driver's tap. It has no default in `params_keys.h`: `manager_init` writes defaults, and that would look like a tap.
+- No tap = the start value, computed by `ces_pnw_constants.read_ces_button()` in selfdrived and in the UI. Nobody writes it, so there is no race.
+- The manager clears the tap at its start and at each ignition-on (`CLEAR_ON_IGNITION_ON`), before it starts selfdrived. Until then the
+  tap lived until the manager started again, so a comma that stayed on kept it for the next drive. An openpilot restart with the ignition on keeps it.
+- Opt-out: `StartInAutomaticMode`, row "Start in Automatic Mode (CES)".
+- Lightning with Alpha Long: a tap out of Experimental means stock ACC (`is_disable_reach`), and it is refused while moving. So automatic
+  with Alpha Long is there only with the opt-out.
+
 ### Decisions baked in (per Dirk, this session)
 - **Replaced** the Experimental Mode settings toggle with the **CES master toggle**. Full Experimental
   is reachable via the **top-right 3-state button** (white-exp = CES auto / wheel = forced Chill /

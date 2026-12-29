@@ -203,8 +203,8 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-06-27. Commits beb1c767 a6be780f d9aec556 534ac1f2 19460eba 3d87fe68. Code `mg.h:MG_PARAM_NON_EV`.
 
 - **F337 Mode button on the driving screen: CES, Experimental or Chill** (changed, both cars, Screen and alerts)  
-  Tap the wheel symbol at the top right to change between automatic (CES) and Chill, and with openpilot longitudinal also Experimental. The choice stays for this drive. Yellow means that CES chose Experimental by itself, orange that you chose it, white means CES in Chill. With Ford's cruise, Chill switches the curve slowdown off. *Note:* openpilot 0.11.3 no longer has Experimental mode as a setting. We keep the setting and send the state in an own message. *Other settings:* `CESButtonState` `ConditionalExperimentalSwitching` `ExperimentalMode` `ExperimentalModeConfirmed`.  
-  First built on 2026-06-08 on the older xnor base (branch ces2xnor); in this line since 2026-06-22. Last change 2026-12-27. Commits 7006410a 261cc6ad db8b3913 7a8248a0 b95a9e79 d6f78464 c13e342b 2b0d7370 0a7e615a 3ce88b29 e282a2f2 91a1f01e f662d299 379b34c3 801c77e6. Code `exp_button.py:select_ces_cycle`. Tags ces2pnw icbm2pnw uicpu2pnw.
+  Tap the wheel symbol at the top right to change between automatic (CES) and Chill, and with openpilot longitudinal also Experimental. With openpilot longitudinal each drive starts in Experimental, with Ford's cruise in automatic. The choice stays for this drive, until the ignition goes off. Yellow means that CES chose Experimental by itself, orange that you chose it, white means CES in Chill. With Ford's cruise, Chill switches the curve slowdown off. *Note:* openpilot 0.11.3 no longer has Experimental mode as a setting. We keep the setting and send the state in an own message. *Row:* "Start in Automatic Mode (CES)" (`StartInAutomaticMode`, default off). *Other settings:* `CESButtonState` `ConditionalExperimentalSwitching` `ExperimentalMode` `ExperimentalModeConfirmed`.  
+  First built on 2026-06-08 on the older xnor base (branch ces2xnor); in this line since 2026-06-22. Last change 2026-12-28. Commits 7006410a 261cc6ad db8b3913 7a8248a0 b95a9e79 d6f78464 c13e342b 2b0d7370 0a7e615a 3ce88b29 e282a2f2 91a1f01e f662d299 379b34c3 801c77e6. Code `exp_button.py:select_ces_cycle`. Tags ces2pnw icbm2pnw uicpu2pnw.
 
 #### 2026-06-13
 
@@ -3809,8 +3809,8 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-09-29. Code `icbm_display.py:IcbmMaxDisplay`, `icbm_display.py:icbmC`.
 
 - <a id="f337"></a>**F337 Mode button on the driving screen: CES, Experimental or Chill** (changed, both cars)  
-  Tap the wheel symbol at the top right to change between automatic (CES) and Chill, and with openpilot longitudinal also Experimental. The choice stays for this drive. Yellow means that CES chose Experimental by itself, orange that you chose it, white means CES in Chill. With Ford's cruise, Chill switches the curve slowdown off. *Note:* openpilot 0.11.3 no longer has Experimental mode as a setting. We keep the setting and send the state in an own message. *Other settings:* `CESButtonState` `ConditionalExperimentalSwitching` `ExperimentalMode` `ExperimentalModeConfirmed`.  
-  2026-06-08 to 2026-12-27 (First built on 2026-06-08 on the older xnor base (branch ces2xnor); in this line since 2026-06-22). Code `exp_button.py:select_ces_cycle`.
+  Tap the wheel symbol at the top right to change between automatic (CES) and Chill, and with openpilot longitudinal also Experimental. With openpilot longitudinal each drive starts in Experimental, with Ford's cruise in automatic. The choice stays for this drive, until the ignition goes off. Yellow means that CES chose Experimental by itself, orange that you chose it, white means CES in Chill. With Ford's cruise, Chill switches the curve slowdown off. *Note:* openpilot 0.11.3 no longer has Experimental mode as a setting. We keep the setting and send the state in an own message. *Row:* "Start in Automatic Mode (CES)" (`StartInAutomaticMode`, default off). *Other settings:* `CESButtonState` `ConditionalExperimentalSwitching` `ExperimentalMode` `ExperimentalModeConfirmed`.  
+  2026-06-08 to 2026-12-28 (First built on 2026-06-08 on the older xnor base (branch ces2xnor); in this line since 2026-06-22). Code `exp_button.py:select_ces_cycle`.
 
 - <a id="f338"></a>**F338 Mode button: switch openpilot speed control on or off on the truck** (ported, Lightning)  
   On the Lightning the button can switch the openpilot speed control on with two taps within 3 s, and off with one. It works only at a stop, with openpilot not engaged and with live data from the car. A short text says why it does not work now. *Other settings:* `AlphaLongitudinalEnabled`.  
@@ -4632,6 +4632,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Record and Upload Cabin Camera | Toggles | `RecordFront` | off | both cars | [F379](#f379) |
 | Record and Upload Microphone Audio | Toggles | `RecordAudio` | off | both cars | [F379](#f379) |
 | Refresh this location map | Toggles | `RefreshLocationMap` | off | both cars | [F242](#f242) |
+| Start in Automatic Mode (CES) | Toggles | `StartInAutomaticMode` | off | both cars | [F337](#f337) |
 | Tesla: Comma overrides FSD | Toggles | `TeslaCommaOverridesFsd` | off | Raven | [F276](#f276) |
 | Use Metric System | Toggles | `IsMetric` | off | both cars | [F343](#f343) |
 | Cabin Camera | Device |  | button | both cars | [F343](#f343) |

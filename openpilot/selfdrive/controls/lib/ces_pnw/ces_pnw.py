@@ -4979,7 +4979,7 @@ class CESController:
       if self._enabled:
         self._toggles = _toggles_from_params(self.params)
         try:
-          self._button = int(self.params.get("CESButtonState", return_default=True) or 0)
+          self._button = C.read_ces_button(self.params, self._long_ok)
         except Exception:
           note_fail("ces_pnw", "CESButtonState")
           self._button = C.BTN_CES
@@ -5470,10 +5470,8 @@ class CESController:
     # button: ACTIVE only in the CES state, SILENT in forced Chill. This is the driver's kill switch
     # for ICBM, so it must stay reachable in ONE tap from the default boot state (CES) — verified by
     # oplongexp2pnw's select_ces_cycle ordering (CES -> Chill -> Exp-confirm) in exp_button.py.
-    # CESButtonState itself still never stores BTN_EXP while op-long is off (exp_button.py forces the
-    # landing state back to CES and gates the actual enable behind a separate confirm tap), so forced
-    # Exp stays structurally unreachable HERE regardless of the onroad button's own multi-tap UI flow
-    # to reach it. Publishing empty in Chill stops the executor.
+    # read_ces_button never returns BTN_EXP while op-long is off, so forced Exp stays unreachable HERE,
+    # also with a CESButtonState left from before op-long was switched off. Publishing empty in Chill stops the executor.
     if self._shadow:
       self._icbm_step(sig, active=(sig is not None and self._button == C.BTN_CES))
     if getattr(self, "_curve_brain", None) is not None:      # getattr: permissive test stubs are built without it

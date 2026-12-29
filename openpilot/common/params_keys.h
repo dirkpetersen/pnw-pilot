@@ -281,7 +281,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CESLead", {PERSISTENT, BOOL, "1"}},     // ces2xnor
     {"CESTurns", {PERSISTENT, BOOL, "0"}},    // ces2core2pnw: CES2 TURN condition (blinker + no lane-change intent < 55 mph, CEM F2). Default OFF for the first drives (study 5.2)
     {"Ces2Core", {PERSISTENT, BOOL, "0"}},    // ces2core2pnw: CES2 decision core LIVE (1) vs shadow-only (0, DEFAULT: v1 decides byte-identically, CES2 logs ces2* fields to ces_events)
-    {"CESButtonState", {CLEAR_ON_MANAGER_START, INT, "0"}},  // ces2xnor: 0=CES 1=Chill 2=Exp (per-drive)
+    // ces2xnor: the driver's tap of this drive, 0=CES 1=Chill 2=Exp. expdefault3pnw: no default here, absent = no tap = the start value (read_ces_button)
+    {"CESButtonState", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, INT}},
+    {"StartInAutomaticMode", {PERSISTENT, BOOL, "0"}},  // expdefault3pnw: opt-out, a drive starts in automatic (CES) and not in Experimental
     {"CESStatus", {CLEAR_ON_MANAGER_START, JSON}},  // ces2xnor: live telemetry (selfdrived -> UI overlay)
     {"IcbmTarget", {CLEAR_ON_MANAGER_START, JSON}}, // icbm2pnw: stock-ACC set-speed target (ces brain -> ford carcontroller executor), mem-param
     {"MadsResumeTarget", {CLEAR_ON_MANAGER_START, JSON}}, // madsresume2pnw: the bounded auto-resume OFFER (selfdrived brain -> ford carcontroller executor), mem-param. Shape {"dir":"res","ts":<heartbeat>,"eid":<episode id>,"set":<driver's captured set speed m/s>} -- DELIBERATELY a different shape and a different parser from IcbmTarget/SpeedAdjustTarget: a resume happens when cruise is OFF, a set-speed tap when it is ON, so neither may ever be read as the other.
