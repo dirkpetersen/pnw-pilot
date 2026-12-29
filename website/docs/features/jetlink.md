@@ -57,7 +57,7 @@ In a replay of one evening's drive with version 0.11.1, the big model drove 92 %
 
 - While Jetlink is on, the USB-C port does not charge the comma, and other devices on it may not work until the comma restarts.
 - Other work on the laptop makes the answers late. Close other programs.
-- Not driven yet with openpilot 0.11.3.
+- Driven with openpilot 0.11.3 on 2026-12-28, with little road time so far.
 
 Jetlink was made by [Zeph Leggett](https://github.com/zephleggett) for [zoompilot](https://github.com/zoompilot/zoompilot). PNW Pilot uses [its own copy](https://github.com/dirkpetersen/jetlink) with a Windows program.
 
