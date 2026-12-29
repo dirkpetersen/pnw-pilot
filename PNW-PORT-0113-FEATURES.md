@@ -23,8 +23,8 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 
 | State | Entries | Meaning |
 |---|---|---|
-| ported | 425 | our code is there and does the same |
-| changed | 42 | it is there, but works differently or is new in the port; the note says how |
+| ported | 424 | our code is there and does the same |
+| changed | 43 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 35 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
@@ -46,7 +46,7 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 | Ford F-150 Lightning | 30 | 29 |  |  |  | 1 |  |
 | Tesla Model S (Raven) | 11 | 7 | 2 | 2 |  |  |  |
 | Car detection and panda safety | 33 | 17 | 10 | 6 |  |  |  |
-| Screen and alerts | 29 | 24 | 1 | 4 |  |  |  |
+| Screen and alerts | 29 | 23 | 2 | 4 |  |  |  |
 | Sound | 2 | 1 |  |  | 1 |  |  |
 | Wi-Fi, LTE and remote access | 30 | 24 |  | 4 | 1 | 1 |  |
 | Uploads and recording | 25 | 22 |  | 1 |  | 2 |  |
@@ -62,7 +62,7 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 - Own settings: 140 of 140 keys that the port adds to its base are in an entry.
 - Settings rows: all rows of the settings pages are in an entry (Toggles 46, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
 - Documents: 153 of the 153 files of docs/pnw on 3devpnw are in the port. New in the port: PLANNER0113.md.
-- Proof: for all 501 entries with the state ported, changed or upstream the named file and symbol exist in the port (581 places).
+- Proof: for all 502 entries with the state ported, changed or upstream the named file and symbol exist in the port (581 places).
 
 ## What is different from 3devpnw
 
@@ -2350,10 +2350,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The panda compares two speed messages of the truck. When they do not agree, speed control and steering both end. Before, steering-only mode went on. *Note:* New in the port (opendbc commit 98f8dd27).  
   No own commit in 3devpnw. Code `safety/tests/test_ford.py:test_mads_speed_mismatch_drops_lateral`.
 
-- **F332 Home screen: button with the driving mode** (ported, both cars, Screen and alerts)  
-  The home screen shows "CHILL MODE ON" or "EXPERIMENTAL MODE ON". A tap opens the settings. *Note:* openpilot removed this button; the port keeps it.  
-  Kept by the port to 0.11.3 itself; there is no own commit in the list. No own commit in 3devpnw. Code `exp_mode_button.py:ExperimentalModeButton`. Tags port0113.
-
 - **F339 Path colour shows Experimental or Chill** (ported, both cars, Screen and alerts)  
   The driving path has different colours in Experimental and in Chill, and it is grey in Chill while the planner allows no gas. *Note:* openpilot now has only one colour rule; the port keeps the old one.  
   Kept by the port to 0.11.3 itself; there is no own commit in the list. No own commit in 3devpnw. Code `ui/onroad/model_renderer.py:NO_THROTTLE_COLORS`. Tags port0113.
@@ -2427,6 +2423,10 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F527 Panda: hears the next car start after a drive** (changed, both cars, Car detection and panda safety)  
   After a drive the panda goes to power save. Since 0.11.3 its bus 1 then stayed off, and the comma did not see the next start of the Tesla until it was restarted. Now pandad turns bus 1 on again. The log has a line for each change of power save, and an error when the panda of the comma 3X is deaf for 60 s. *Note:* New in the port. Only pandad is changed, not the panda. Not tried in the car yet.  
   No own commit in 3devpnw. Code `pandad.cc:check_power_save`. Tags ignwake3pnw.
+
+- **F332 Home screen: the PNW Pilot logo** (changed, both cars, Screen and alerts)  
+  With the car off, the home screen shows the Bigfoot badge instead of "Upgrade Now", "CHILL MODE ON" and "Finish Setup". The buttons for updates and alerts stay. *Note:* The button with the driving mode is gone; pairing is in Settings, Device.  
+  New in 3devpnw. No own commit in the list. Code `layouts/home.py:LOGO`. Tags homelogo3pnw.
 
 ## View 2: by group
 
@@ -3788,9 +3788,9 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   One box at the lower left of the screen shows police reports, the next rest area and the next fast charger with distances. In town its title is "NEARBY (3 MI)". It keeps the width of its title, gets wider only when there is no more height, and makes the text smaller only as the last step. A line stays for 8 s when its data is lost for a moment, so the box does not flicker. *Note:* The box only shows, it never controls the car. The search for police, rest areas and chargers has its own entries. *Row:* "Disable Location Services" (`DisableLocationServices`, default off). *Other settings:* `LocationServices`.  
   2026-06-27 to 2026-12-25. Code `location_services_status.py:LocationServices`, `location_services_status.py:LocationServicesStatusRenderer`.
 
-- <a id="f332"></a>**F332 Home screen: button with the driving mode** (ported, both cars)  
-  The home screen shows "CHILL MODE ON" or "EXPERIMENTAL MODE ON". A tap opens the settings. *Note:* openpilot removed this button; the port keeps it.  
-  2026-12-27 (Kept by the port to 0.11.3 itself; there is no own commit in the list). Code `exp_mode_button.py:ExperimentalModeButton`.
+- <a id="f332"></a>**F332 Home screen: the PNW Pilot logo** (changed, both cars)  
+  With the car off, the home screen shows the Bigfoot badge instead of "Upgrade Now", "CHILL MODE ON" and "Finish Setup". The buttons for updates and alerts stay. *Note:* The button with the driving mode is gone; pairing is in Settings, Device.  
+  2026-12-28 (New in 3devpnw; there is no own commit in the list). Code `layouts/home.py:LOGO`.
 
 - <a id="f333"></a>**F333 Lower right box: calibration, steering mode and rain** (ported, both cars)  
   Extra marks show that the device calibrates, that the angle steering of the truck really works or fails, and that a rain setting is on. *Other settings:* `FordLatStatus`.  

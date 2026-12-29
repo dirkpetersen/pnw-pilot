@@ -1,4 +1,4 @@
-"""port0113: what came back on top of the 0.11.3 interface: the mode button, the Chill path colour and the firehose state."""
+"""port0113: what came back on top of the 0.11.3 interface: the Chill path colour and the firehose state."""
 import os
 import subprocess
 import sys

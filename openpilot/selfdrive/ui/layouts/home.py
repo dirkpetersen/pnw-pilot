@@ -1,12 +1,9 @@
 import time
 import raylib_nb as rl
-from collections.abc import Callable
 from enum import IntEnum
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.widgets.offroad_alerts import UpdateAlert, OffroadAlert
-from openpilot.selfdrive.ui.widgets.exp_mode_button import ExperimentalModeButton
-from openpilot.selfdrive.ui.widgets.prime import PrimeWidget
-from openpilot.selfdrive.ui.widgets.setup import SetupWidget
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment
 from openpilot.system.ui.lib.multilang import tr, trn
@@ -17,8 +14,8 @@ HEADER_HEIGHT = 80
 HEAD_BUTTON_FONT_SIZE = 40
 CONTENT_MARGIN = 40
 SPACING = 25
-RIGHT_COLUMN_WIDTH = 750
 REFRESH_INTERVAL = 10.0
+LOGO = "images/pnw_logo.png"  # drawn 1:1, made for the height of the content area
 
 
 class HomeLayoutState(IntEnum):
@@ -39,7 +36,6 @@ class HomeLayout(Widget):
 
     self.current_state = HomeLayoutState.HOME
     self.last_refresh = 0
-    self.settings_callback: Callable[[], None] | None = None
 
     self.update_available = False
     self.alert_count = 0
@@ -50,39 +46,34 @@ class HomeLayout(Widget):
 
     self.header_rect = rl.Rectangle(0, 0, 0, 0)
     self.content_rect = rl.Rectangle(0, 0, 0, 0)
-    self.left_column_rect = rl.Rectangle(0, 0, 0, 0)
-    self.right_column_rect = rl.Rectangle(0, 0, 0, 0)
 
     self.update_notif_rect = rl.Rectangle(0, 0, 200, HEADER_HEIGHT - 10)
     self.alert_notif_rect = rl.Rectangle(0, 0, 220, HEADER_HEIGHT - 10)
 
-    self._prime_widget = PrimeWidget()
-    self._setup_widget = SetupWidget()
-
-    self._exp_mode_button = ExperimentalModeButton()
+    self._logo = self._load_logo()
 
     self._setup_callbacks()
 
   def show_event(self):
     super().show_event()
-    self._exp_mode_button.show_event()
     self.last_refresh = time.monotonic()
     self._refresh()
 
   def _setup_callbacks(self):
     self.update_alert.set_dismiss_callback(lambda: self._set_state(HomeLayoutState.HOME))
     self.offroad_alert.set_dismiss_callback(lambda: self._set_state(HomeLayoutState.HOME))
-    self._exp_mode_button.set_click_callback(lambda: self.settings_callback() if self.settings_callback else None)
 
-  def set_settings_callback(self, callback: Callable):
-    self.settings_callback = callback
+  @staticmethod
+  def _load_logo() -> rl.Texture | None:
+    try:
+      return gui_app.texture(LOGO)
+    except Exception:  # a picture may never stop the UI
+      cloudlog.exception(f"home screen: cannot load {LOGO}, the area stays empty")
+      return None
 
   def _set_state(self, state: HomeLayoutState):
     # propagate show/hide events
     if state != self.current_state:
-      if state == HomeLayoutState.HOME:
-        self._exp_mode_button.show_event()
-
       if state in self._layout_widgets:
         self._layout_widgets[state].show_event()
       if self.current_state in self._layout_widgets:
@@ -116,14 +107,6 @@ class HomeLayout(Widget):
 
     self.content_rect = rl.Rectangle(
       self._rect.x + CONTENT_MARGIN, content_y, self._rect.width - 2 * CONTENT_MARGIN, content_height
-    )
-
-    left_width = self.content_rect.width - RIGHT_COLUMN_WIDTH - SPACING
-
-    self.left_column_rect = rl.Rectangle(self.content_rect.x, self.content_rect.y, left_width, self.content_rect.height)
-
-    self.right_column_rect = rl.Rectangle(
-      self.content_rect.x + left_width + SPACING, self.content_rect.y, RIGHT_COLUMN_WIDTH, self.content_rect.height
     )
 
     self.update_notif_rect.x = self.header_rect.x
@@ -183,35 +166,19 @@ class HomeLayout(Widget):
     gui_label(version_rect, self._version_text, 48, rl.WHITE, alignment=TextAlignment.RIGHT)
 
   def _render_home_content(self):
-    self._render_left_column()
-    self._render_right_column()
+    if self._notification_image is not None:
+      rl.draw_texture_ex(gui_app.texture(self._notification_image), rl.Vector2(self.content_rect.x, self.content_rect.y), 0.0, 1.0, rl.WHITE)
+    elif self._logo is not None:
+      # whole pixels, so that the picture stays sharp
+      x = self.content_rect.x + (self.content_rect.width - self._logo.width) // 2
+      y = self.content_rect.y + (self.content_rect.height - self._logo.height) // 2
+      rl.draw_texture_ex(self._logo, rl.Vector2(int(x), int(y)), 0.0, 1.0, rl.WHITE)
 
   def _render_update_view(self):
     self.update_alert.render(self.content_rect)
 
   def _render_alerts_view(self):
     self.offroad_alert.render(self.content_rect)
-
-  def _render_left_column(self):
-    if self._notification_image is not None:
-      rl.draw_texture_ex(gui_app.texture(self._notification_image), rl.Vector2(self.left_column_rect.x, self.left_column_rect.y), 0.0, 1.0, rl.WHITE)
-    else:
-      self._prime_widget.render(self.left_column_rect)
-
-  def _render_right_column(self):
-    exp_height = 125
-    exp_rect = rl.Rectangle(
-      self.right_column_rect.x, self.right_column_rect.y, self.right_column_rect.width, exp_height
-    )
-    self._exp_mode_button.render(exp_rect)
-
-    setup_rect = rl.Rectangle(
-      self.right_column_rect.x,
-      self.right_column_rect.y + exp_height + SPACING,
-      self.right_column_rect.width,
-      self.right_column_rect.height - exp_height - SPACING,
-    )
-    self._setup_widget.render(setup_rect)
 
   def _refresh(self):
     self._version_text = self._get_version_text()

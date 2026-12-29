@@ -17,3 +17,6 @@ openpilot/common/hardware/comma/updater filter=lfs diff=lfs merge=lfs -text
 # These two are committed as normal binaries, NOT git-lfs, unlike the other *.wav (small, generated assets).
 openpilot/selfdrive/assets/sounds/police_siren.wav -filter -diff -merge
 openpilot/selfdrive/assets/sounds/big_model_lost.wav -filter -diff -merge
+
+# The logo of the home screen is a normal binary too: a new LFS object could stop the updater of the device.
+openpilot/selfdrive/assets/images/pnw_logo.png -filter -diff -merge
