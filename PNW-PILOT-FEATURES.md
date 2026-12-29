@@ -45,7 +45,7 @@ The port to openpilot 0.11.3 has its own list, by date and by group: [`PNW-PORT-
 | **Ford F-150 Lightning Flash 2025** | 131 kWh (secondary) | ✅ Fingerprint + FW; ✅ 4-signal BlueCruise-grade lateral (reflashed panda); 🟡 opt-in openpilot longitudinal (Alpha Long); ✅ ICBM stock-ACC curve slowdowns when Alpha Long is off. |
 
 Both cars **auto-fingerprint** when powered on; no manual pinning. When the device is physically moved
-between the two cars it **auto-recalibrates** (see §7).
+between the two cars it **auto-recalibrates** (see §6).
 
 ---
 
@@ -110,20 +110,7 @@ See `docs/pnw/LEBOWSKI2PNW.md`, `docs/pnw/UPSTREAM2PNW.md`, `docs/pnw/LANECENTER
 
 ---
 
-## 4. Driver monitoring
-
-| Feature | What it does | Why | Toggle | Status | Updated |
-|---------|--------------|-----|--------|--------|---------|
-| **Glare desensitization (ungated)** | Keeps DM in its active mode through a glare burst instead of dropping to passive wheel-touch (higher POSESTD threshold, longer hi-std fallback, fast dcam-uncertain reset, face-loss grace). | Low sun / windshield glare on I-82/I-84 eastbound drives kept nagging the driver with false "pay attention" prompts. | (ungated) | ✅ | 2026-07-06 |
-| **Road-gated DM timeout selector** | 3-way selector: **Default** (standard timeouts, fork recovery rules) / **Highway** (relaxed only on freeway/divided road) / **Relaxed**. "Off" was renamed **Default** so nobody reads it as "monitoring disabled" (0 = standard timeouts with the fork recovery rules, not stock behaviour; monitoring is never off). | Long highway stretches don't need the same attention cadence as city driving. | `DmMode` (0/1/2, default 0) | ✅ | 2026-07-08 |
-| **Configurable DM tiers (device-local)** | The actual timeout magnitudes are strict in source; personal (longer) values live only in a device-local `/data/pnw/dm.json` set via a `dm` CLI, clamped [10 s, 4 h]. Relaxed tier is hidden in the UI unless unlocked. | Keeps the shipped/source values conservative and reviewable while letting the owner tune their own device — without baking permissive numbers into the public repo. | `DmMode` + `/data/pnw/dm.json` | ✅ | 2026-07-11 |
-
-See `DM-CURRENT.md`, `GLARE.md`, `docs/pnw/DMROAD2PNW.md`, `docs/pnw/DM-VARIABLE.md`. (Note: the old
-`SensitiveDriverMonitoring` gate **no longer exists** — DM is configured by `DmMode`, not that key.)
-
----
-
-## 5. Maps, OSM & location services
+## 4. Maps, OSM & location services
 
 | Feature | What it does | Why | Toggle(s) | Status | Updated |
 |---------|--------------|-----|-----------|--------|---------|
@@ -142,7 +129,7 @@ See `MAPD-SYSTEM.md`, `docs/pnw/LOCATION2PNW.md`, `REST_AREA_DATA.md`, `../comma
 
 ---
 
-## 6. Connectivity — uploads & networking
+## 5. Connectivity — uploads & networking
 
 Self-hosted: drives upload to **AWS S3 (`comma-connect` bucket)** via an API Gateway that issues
 presigned PUTs — **not** comma connect.
@@ -176,7 +163,7 @@ Lives in `openpilot/system/networkd/`, `openpilot/system/loggerd/`, `openpilot/s
 
 ---
 
-## 7. Cars, fingerprinting & Ford lateral
+## 6. Cars, fingerprinting & Ford lateral
 
 | Feature | What it does | Why | Status | Updated |
 |---------|--------------|-----|--------|---------|
@@ -206,7 +193,7 @@ See `docs/pnw/FORDSAFETY2PNW.md`, `docs/pnw/FORDLONG2PNW.md`, `docs/RAVEN.md`, `
 
 ---
 
-## 8. UI / overlay
+## 7. UI / overlay
 
 - **Dark-cockpit CES overlay** — a tiered "moving" view with health dots + a full standstill diagnostic
   dump, regrouped into a cockpit card and narrowed (~2/3 width) per driver feedback that the box was too
@@ -224,7 +211,7 @@ See `docs/pnw/FORDSAFETY2PNW.md`, `docs/pnw/FORDLONG2PNW.md`, `docs/RAVEN.md`, `
 
 ---
 
-## 9. Device / state
+## 8. Device / state
 
 - **Auto-update self-deploy** — `/data/openpilot` is a git checkout of `3devpnw`; the stock updater
   fetches (~1.5 h or via `SIGHUP`) and build-on-boot installs at the next reboot/ignition-off.
@@ -238,7 +225,7 @@ See `docs/pnw/FORDSAFETY2PNW.md`, `docs/pnw/FORDLONG2PNW.md`, `docs/RAVEN.md`, `
 
 ---
 
-## 10. Safety posture
+## 9. Safety posture
 
 - Priority order: **safety > stability > quality > features.**
 - New feature toggles default **OFF**; none touch panda safety, with **one deliberate exception**: the
@@ -263,10 +250,10 @@ registry) live in the workbench and on the branch:
 - `pnw/CLAUDE.md` — the PNW distribution overview
 - Branch-canonical: `docs/pnw/SHARPCURVE2PNW.md`, `docs/pnw/CES_I90.md`, `docs/pnw/CURVESLOW2PNW.md`, `ICBM2PNW.md`,
   `docs/pnw/SPEEDADJUST-EXECUTOR.md` (the unified stock-ACC button-management design: icbm2pnw + speedadjust2pnw),
-  `docs/pnw/FORDSAFETY2PNW.md`, `docs/pnw/FORDLONG2PNW.md`, `docs/pnw/LOCATION2PNW.md`, `docs/pnw/DMROAD2PNW.md`, `docs/pnw/DM-VARIABLE.md`,
+  `docs/pnw/FORDSAFETY2PNW.md`, `docs/pnw/FORDLONG2PNW.md`, `docs/pnw/LOCATION2PNW.md`,
   `docs/pnw/LEBOWSKI2PNW.md`, `docs/pnw/UPSTREAM2PNW.md`, `CREDITS.md`
 - Workbench per-effort: `docs/CES.md`, `docs/VTSC.md`, `docs/MAPD-SYSTEM.md`, `docs/AUTO2XNOR.md`,
-  `docs/DM-CURRENT.md`, `docs/GLARE.md`, `docs/BSM2XNOR.md`, `docs/NETWORK2XNOR.md`,
+  `docs/BSM2XNOR.md`, `docs/NETWORK2XNOR.md`,
   `docs/CONNECT2XNOR.md`, `docs/DEFER_HD_UPLOAD.md`, `docs/FORD.md`, `docs/RAVEN.md`
 
 > **Discrepancy flags (for review):**

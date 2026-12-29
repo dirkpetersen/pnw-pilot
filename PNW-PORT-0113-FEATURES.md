@@ -1,13 +1,13 @@
 # PNW port to openpilot 0.11.3: all features and changes
 
-Every feature and change of pnw-pilot on openpilot 0.11.1 and what became of it in the port to `xnor-dev` 0.11.3. The port is now the branch `3devpnw`. Where this page compares with `3devpnw`, it means the old 0.11.1 version, which is now `2devpnw`. Each entry is shown twice with all details: by the date when it was first made, and by group and name.
+The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it in the port to `xnor-dev` 0.11.3. The port is now the branch `3devpnw`. Where this page compares with `3devpnw`, it means the old 0.11.1 version, which is now `2devpnw`. Each entry is shown twice with all details: by the date when it was first made, and by group and name.
 
-> **The port is in use since 2026-12-28. It was installed and driven in both cars on that day.** This is still very little road time. Before that it was tested with automatic tests and with the replay of recorded drives. Times, speeds and distances in the entries come from the code. Where an entry tells of a drive, it was with the old version (0.11.1). **Driver monitoring** is the same as on the old version, with the relaxed times of `/data/pnw/dm.json`.
+> **The port is in use since 2026-12-28. It was installed and driven in both cars on that day.** This is still very little road time. Before that it was tested with automatic tests and with the replay of recorded drives. Times, speeds and distances in the entries come from the code. Where an entry tells of a drive, it was with the old version (0.11.1).
 
 - Base: `xnor-dev` commit `63f31ee3` (openpilot 0.11.3). Port: commit `be80fd2d0` (merge of the newest `3devpnw` changes into `port0113pnw`). Compared with `3devpnw` commit `0fcd8fb291`.
 - How it was checked: each entry was looked up in the code of the port, and a script compared the list with the 1400 own commits, the settings store, the settings pages and the documents ([results](#completeness)).
 - Words: **Lightning** = Ford F-150 Lightning, **Raven** = Tesla Model S with hardware 3, **CES** = automatic change between Chill and Experimental, **Alpha Long** = openpilot controls the speed of the Lightning, **stock cruise** = the cruise control of the car itself, **panda** = the safety chip between openpilot and the car.
-- F numbers count the entries of this version of the page. Commits are in this repository or in our opendbc or panda copy. Dates are the first and the last own commit. Code is `file:text in the file`; the file has as much of its path as is needed to find it.
+- F numbers are fixed names of the entries; some numbers are not used. Commits are in this repository or in our opendbc or panda copy. Dates are the first and the last own commit. Code is `file:text in the file`; the file has as much of its path as is needed to find it.
 
 ## Contents
 
@@ -15,7 +15,7 @@ Every feature and change of pnw-pilot on openpilot 0.11.1 and what became of it 
 - [Completeness](#completeness)
 - [What is different from 3devpnw](#what-is-different-from-3devpnw)
 - [View 1: by date](#view-1-by-date): [March 2026](#march-2026), [April 2026](#april-2026), [May 2026](#may-2026), [June 2026](#june-2026), [July 2026](#july-2026), [August 2026](#august-2026), [September 2026](#september-2026), [October 2026](#october-2026), [November 2026](#november-2026), [December 2026](#december-2026)
-- [View 2: by group](#view-2-by-group): [Driving model and Jetlink](#driving-model-and-jetlink), [Speed control, following and stopping](#speed-control-following-and-stopping), [Curves](#curves), [Speed limits](#speed-limits), [Steering and lane changes](#steering-and-lane-changes), [Steering-only mode (MADS)](#steering-only-mode-mads), [Driver monitoring](#driver-monitoring), [Police alerts](#police-alerts), [Chargers and rest areas](#chargers-and-rest-areas), [Maps and location](#maps-and-location), [Ford F-150 Lightning](#ford-f-150-lightning), [Tesla Model S (Raven)](#tesla-model-s-raven), [Car detection and panda safety](#car-detection-and-panda-safety), [Screen and alerts](#screen-and-alerts), [Sound](#sound), [Wi-Fi, LTE and remote access](#wi-fi-lte-and-remote-access), [Uploads and recording](#uploads-and-recording), [Updates, start and system](#updates-start-and-system), [Logs and measurement](#logs-and-measurement), [Tests and developer tools](#tests-and-developer-tools), [Documentation](#documentation)
+- [View 2: by group](#view-2-by-group): [Driving model and Jetlink](#driving-model-and-jetlink), [Speed control, following and stopping](#speed-control-following-and-stopping), [Curves](#curves), [Speed limits](#speed-limits), [Steering and lane changes](#steering-and-lane-changes), [Steering-only mode (MADS)](#steering-only-mode-mads), [Police alerts](#police-alerts), [Chargers and rest areas](#chargers-and-rest-areas), [Maps and location](#maps-and-location), [Ford F-150 Lightning](#ford-f-150-lightning), [Tesla Model S (Raven)](#tesla-model-s-raven), [Car detection and panda safety](#car-detection-and-panda-safety), [Screen and alerts](#screen-and-alerts), [Sound](#sound), [Wi-Fi, LTE and remote access](#wi-fi-lte-and-remote-access), [Uploads and recording](#uploads-and-recording), [Updates, start and system](#updates-start-and-system), [Logs and measurement](#logs-and-measurement), [Tests and developer tools](#tests-and-developer-tools), [Documentation](#documentation)
 - [All settings rows](#all-settings-rows)
 - [Retired and dropped features](#retired-and-dropped-features)
 
@@ -23,44 +23,45 @@ Every feature and change of pnw-pilot on openpilot 0.11.1 and what became of it 
 
 | State | Entries | Meaning |
 |---|---|---|
-| ported | 424 | our code is there and does the same |
+| ported | 409 | our code is there and does the same |
 | changed | 44 | it is there, but works differently or is new in the port; the note says how |
-| upstream | 35 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
+| upstream | 34 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
 | pending | 1 | in 3devpnw, but not yet in the merged tree of the port: being ported |
-| all | 528 | |
+| all | 512 | |
 
 | Group | All | ported | changed | upstream | dropped | retired | pending |
 |---|---|---|---|---|---|---|---|
-| Driving model and Jetlink | 38 | 32 | 1 | 2 | 1 | 2 |  |
+| Driving model and Jetlink | 35 | 29 | 1 | 2 | 1 | 2 |  |
 | Speed control, following and stopping | 42 | 29 | 5 | 4 |  | 3 | 1 |
 | Curves | 48 | 45 | 1 |  |  | 2 |  |
 | Speed limits | 12 | 12 |  |  |  |  |  |
 | Steering and lane changes | 25 | 21 | 4 |  |  |  |  |
-| Steering-only mode (MADS) | 13 | 9 | 2 |  |  | 2 |  |
-| Driver monitoring | 9 | 8 |  | 1 |  |  |  |
+| Steering-only mode (MADS) | 12 | 8 | 2 |  |  | 2 |  |
 | Police alerts | 17 | 14 |  |  |  | 3 |  |
 | Chargers and rest areas | 14 | 14 |  |  |  |  |  |
-| Maps and location | 27 | 21 | 4 | 2 |  |  |  |
+| Maps and location | 26 | 20 | 4 | 2 |  |  |  |
 | Ford F-150 Lightning | 30 | 29 |  |  |  | 1 |  |
 | Tesla Model S (Raven) | 11 | 7 | 2 | 2 |  |  |  |
 | Car detection and panda safety | 33 | 17 | 10 | 6 |  |  |  |
-| Screen and alerts | 29 | 23 | 2 | 4 |  |  |  |
+| Screen and alerts | 28 | 22 | 2 | 4 |  |  |  |
 | Sound | 2 | 1 |  |  | 1 |  |  |
 | Wi-Fi, LTE and remote access | 30 | 24 |  | 4 | 1 | 1 |  |
 | Uploads and recording | 25 | 22 |  | 1 |  | 2 |  |
 | Updates, start and system | 43 | 29 | 5 | 6 | 1 | 2 |  |
-| Logs and measurement | 32 | 28 | 4 |  |  |  |  |
+| Logs and measurement | 31 | 27 | 4 |  |  |  |  |
 | Tests and developer tools | 34 | 26 | 4 | 2 | 2 |  |  |
 | Documentation | 14 | 13 |  | 1 |  |  |  |
 
 ## Completeness
 
+These checks were made on the full list. Some entries were taken out of this page after them, on 2026-12-28.
+
 - Commits: 1400 of 1400 own commits of openpilot, opendbc and panda are in at least one entry.
 - Settings store: 250 of the 250 keys of 3devpnw are in params_keys.h of the port.
 - Own settings: 140 of 140 keys that the port adds to its base are in an entry.
-- Settings rows: all rows of the settings pages are in an entry (Toggles 46, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
+- Settings rows: all rows of the settings pages are in an entry (Toggles 44, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
 - Documents: 153 of the 153 files of docs/pnw on 3devpnw are in the port. New in the port: PLANNER0113.md.
 - Proof: for all 503 entries with the state ported, changed or upstream the named file and symbol exist in the port (584 places).
 
@@ -168,17 +169,13 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 
 #### 2026-05-31
 
-- **F185 Driver monitoring: separate counters and a fast recovery** (ported, both cars, Driver monitoring)  
-  Looking away and using a phone have separate counters. When you look at the road again for 2 s, the counter is full again. When the camera loses the face there are 30 s before the alerts change to wheel touch.  
-  First built on 2026-05-31 on the older xnor base (branch dmon2xnor); in this line since 2026-06-22. Last change 2026-10-01. Commits eecc900e 8a692f27 23fdf366. Code `policy_pnw.py:_RECOVERY_DEBOUNCE_FRAMES`, `policy_pnw.py:_FACE_LOST_GRACE_TIME`. Tags dmon2pnw.
-
 - **F292 F-150 Lightning 2025: the truck is recognised** (ported, Lightning, Car detection and panda safety)  
   The firmware list has the brake computer TL38-2D053-AD and the radar RB5T-14D049-AB of the 2025 Lightning Flash. Without them openpilot showed "dashcam" on this truck.  
   First made on 2026-05-31 on an older branch (commit 09ae61394b), added to this line on 2026-07-10. Last change 2026-07-10. Commits 027aa721 f13922e6. Code `ford/fingerprints.py:TL38-2D053-AD`. Tags lightning2pnw.
 
 - **F421 Processor cores that are switched off cannot stop a program** (changed, device, Updates, start and system)  
-  Cores 4 to 7 can be off to save power. A program that asks for such a core keeps the cores that it has. Before, driver monitoring stopped again and again with "Process Not Running". *Note:* The port also writes an error to the log when this happens; before it was silent. The port adds the log line.  
-  First built on 2026-05-31 on the older xnor base; in this line since 2026-06-22. Last change 2026-06-22. Commits eecc900e. Code `realtime.py:sched_getaffinity`, `realtime.py:set_core_affinity`. Tags dmon2pnw.
+  Cores 4 to 7 can be off to save power. A program that asks for such a core keeps the cores that it has. Before, a program stopped again and again with "Process Not Running". *Note:* The port also writes an error to the log when this happens; before it was silent. The port adds the log line.  
+  First built on 2026-05-31 on the older xnor base; in this line since 2026-06-22. Last change 2026-06-22. Commits eecc900e. Code `realtime.py:sched_getaffinity`, `realtime.py:set_core_affinity`.
 
 ### June 2026
 
@@ -259,10 +256,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F131 mapd suggested speed as a speed cap** (ported, both cars, Speed limits)  
   The map program can suggest a speed. When it does, 2 m/s or more, the plan takes it as an upper limit. It is off in the default map settings. *Note:* Reduce only. *Other settings:* `MapdSettings`.  
   Commits 4ce88205. Code `longitudinal_planner.py:MIN_MAPD_SUGGESTED_SPEED`.
-
-- **F184 Driver monitoring: red alert slows the car at once** (ported, both cars, Driver monitoring)  
-  When the driver does not react and the red alert starts, the car slows down immediately. The base software waits 5 s more.  
-  Commits eecc900e. Code `policy_pnw.py:noResponseForceDecel`. Tags dmon2pnw.
 
 - **F335 Lower right box: what the automatic Experimental mode does** (ported, both cars, Screen and alerts)  
   While driving, a small box shows 1 to 5 lines: three dots for map, GPS and speed control, and only what happens now, such as a slowdown and its reason. At a stop it becomes a card with all values in fixed places, so you can check the system. It also shows when Experimental is on all the time, then without a reason. *Row:* "Hide CES Debug Information" (`HideCESDebug`, default off). *Other settings:* `CESStatus` `VTSCStatus`.  
@@ -366,10 +359,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The box shows the next rest area in your direction. The list has I-5, I-90, I-82, US 12 and US 95. Off these roads it looks up to 15 miles ahead and up to 1.5 miles beside the road.  
   Last change 2026-07-08. Commits 04742935 2cba89e1 7b1514fe 13492c9d 56036e21. Code `location_servicesd.py:select_rest`. Tags location2pnw.
 
-- **F326 Driver face symbol in the top row** (ported, both cars, Screen and alerts)  
-  The symbol of the driver camera moved from the lower left to the top row beside the speed limit sign, to make room for the lower left box.  
-  Last change 2026-07-06. Commits ec018ce6 8a692f27. Code `ui/onroad/driver_state.py:UI_CONFIG`. Tags location2pnw.
-
 - **F331 HAPPENING AHEAD: box for police, rest areas and chargers** (ported, both cars, Screen and alerts)  
   One box at the lower left of the screen shows police reports, the next rest area and the next fast charger with distances. In town its title is "NEARBY (3 MI)". It keeps the width of its title, gets wider only when there is no more height, and makes the text smaller only as the last step. A line stays for 8 s when its data is lost for a moment, so the box does not flicker. *Note:* The box only shows, it never controls the car. The search for police, rest areas and chargers has its own entries. *Row:* "Disable Location Services" (`DisableLocationServices`, default off). *Other settings:* `LocationServices`.  
   Last change 2026-12-25. Commits 04742935 ec018ce6 fa890c75 0987549a 3111dfb3 13492c9d 62b9254c 045b7678 2cba89e1 7b1514fe ee09e41d 93599d73 d6d4893d c0e70379 b9e0184f 5c329434 c6285c2e bb8c0d0e 8a692f27 86182b14 4bd1c98a 56036e21 e0729b26 246eaa7b 3a6ed376 fe50f2a3 9ecdab62 e0cd5da0 7ce7de10 5ec331d8 47be7e21 968e078a 7138e9a5 08c7ed4a 0b613a8d e001c356 67626306. Code `location_services_status.py:LocationServices`, `location_services_status.py:LocationServicesStatusRenderer`. Tags location2pnw locdebounce2pnw.
@@ -452,10 +441,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The map speeds are raised on wide curves and hardly on tight ones. For the truck the factor is 1.10 up to 50 mph and 1.35 from 60 mph. On the Model S it goes from 1.35 at 30 mph to 1.8 at 65 mph.  
   Last change 2026-08-11. Commits 0ba1692b 4beb96f8 fad4023e. Code `ces_pnw.py:icbm_map_eff_scale`. Tags icbmcurve2pnw sharpcurve2pnw.
 
-- **F181 Driver monitoring: low sun gives fewer false alerts** (ported, both cars, Driver monitoring)  
-  With low sun the camera is unsure where you look. openpilot then waits 30 s before it changes to the wheel touch alerts. *Note:* The camera model and the limits are the same as in 3devpnw.  
-  Commits 2fc78f0f 8a692f27. Code `policy_pnw.py:_HI_STD_FALLBACK_TIME`, `dmonitoring_model.onnx:3e7b31dfbc0a5234f1baf196513b77fc6af12204b8a8ffe8ee0417e48352f316`. Tags glare2pnw.
-
 - **F202 Police: nearest report first** (ported, both cars, Police alerts)  
   The nearest report is shown first. Reports under 1 mile always win. A report must be in front of you (90 degrees to each side, 15 more once it is shown) and goes away when you are 0.3 mile past it.  
   Last change 2026-09-08. Commits ee19608f ca9a8e83 5ec331d8 5d456524 a94ca61f 471685bb. Code `location_servicesd.py:_PoliceRecede`. Tags police2pnw policenear2-2pnw freshness2pnw.
@@ -502,14 +487,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The rule that decides "now stop fully" looks at the real speed and the asked acceleration, not at a planned future speed. The car creeps less at the end of a stop. A safer way to read the wanted acceleration from the plan came the same way. *Note:* Two upstream changes that the old fork took early. 0.11.3 has them.  
   Last change 2026-08-15. Commits 6bf530ea 4bb6a2e2. Code `drive_helpers.py:should_stop`. Tags upstream2pnw.
 
-- **F178 Cabin camera: better picture for driver monitoring** (upstream, both cars, Driver monitoring)  
-  The picture of the cabin camera goes through one more block of the camera chip, which gives driver monitoring a better image.  
-  Commits 110919c6. Code `bps_blobs.h`. Tags upstream2pnw.
-
-- **F180 Driver monitoring: longer times to look away on highways, or everywhere** (ported, both cars, Driver monitoring)  
-  Three settings. Default: vision alerts at 3, 5 and 11 s, wheel touch alerts at 15, 24 and 30 s. Highway: 30 s of looking away and 60 s of phone, only on a freeway or a one way road with 2 lanes or more, and for 90 s after it. Relaxed: 60 and 120 s, only when the owner unlocked it on the device. After 10 red alerts, or 30 s of red alerts in total, openpilot cannot be engaged until the car is switched off and on. *Note:* The code of 3devpnw on the messages of 0.11.3. The new monitoring of openpilot 0.11.3 stays in the tree and does not run. A test compares every frame with what the old code did. *Row:* "Driver Monitoring" (`DmMode`, default Default (0)).  
-  Last change 2026-10-01. Commits 30da50f3 7031f4ef 264124c6 f596d27a 10ef8719. Code `policy_pnw.py:PnwDriverMonitoring`, `policy_pnw.py:_MAX_TERMINAL_ALERTS = 10`, `test_dm_golden_pnw.py`. Tags dmroad2pnw dmtext2pnw.
-
 - **F208 Chargers beside the road are not missed** (ported, both cars, Chargers and rest areas)  
   A charger within 2.5 miles is shown also when its angle to the road is large. Before, a charger directly at the exit could be left out.  
   Commits 246eaa7b. Code `location_servicesd.py:EV_NEARFIELD_MI`. Tags location2pnw.
@@ -517,10 +494,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F218 Calibration, position and steering delay: fixes of openpilot** (upstream, both cars, Maps and location)  
   Better timing and noise values in the position filter, no learning in reverse, no false "Device Remount Detected" after the first calibration, and tighter limits for the learned steering delay (from 50 mph, at most 0.65 s, old values are dropped after a change). *Note:* Taken early from openpilot. All are part of 0.11.3.  
   Last change 2026-12-20. Commits 00f46955 6175401c 86602268 ec9d83b7 20d523f9 4d690669 c90d93de. Code `lagd.py:MIN_VEGO`. Tags locodo2pnw calseed2pnw upstream2pnw locd2pnw.
-
-- **F233 Map road type for driver monitoring and lane changes** (ported, both cars, Maps and location)  
-  The bridge also gives one-way, number of lanes and road class, with a time stamp. Driver monitoring and the lane change use it to know a highway, and old data does not count. *Other settings:* `MapOneWay` `MapLanes` `MapHighwayClass` `MapHighwayClassTs`.  
-  Last change 2026-08-16. Commits 30da50f3 a0b5ea08. Code `mapd_configd.py:MapHighwayClassTs`. Tags dmroad2pnw.
 
 - **F323 Cruise fault: always an alert** (upstream, both cars, Screen and alerts)  
   When the cruise control of the car fails, openpilot stops with an alert and not silently.  
@@ -664,10 +637,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The command is a mix of 60 % of the curvature that the planner wants and 40 % of the one that the model expects 0.2 s later. It works above 9 m/s. *Note:* Idea from BluePilot. It is now a reserve: it runs only when both angle steering and the four-signal steering are not active.  
   Commits 2baaeec0 bbe5e89f. Code `ford/carcontroller.py:PC_BLEND_RATIO = 0.40`. Tags fordlat2pnw.
 
-- **F183 Driver monitoring: own times in a file, and the command dm** (ported, both cars, Driver monitoring)  
-  The file dm.json sets the times for the Highway and Relaxed settings, from 10 s to 4 hours. The command "dm" on the device shows and changes them. Without the file, or with a bad value, the strict times of the source are used. The file is read when the device starts.  
-  Last change 2026-07-12. Commits edd4dbe5 5afd380a 739330e4 e396b8bf e14f36a1. Code `dm_config.py`, `dm:dm_config`. Tags dm-variable.
-
 - **F269 Truck cluster: blue BlueCruise display** (ported, Lightning, Ford F-150 Lightning)  
   When openpilot steers, the cluster shows the blue hands-free display of BlueCruise.  
   Commits ccbce016 07c60d09. Code `fordcan_pnw.py:status = 7`. Tags bluecruise2pnw.
@@ -793,7 +762,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-09-14. Commits 081c256f e747976d f93e8763 8b75cd1b. Code `gear_park.py:GearParkWriter`. Tags uploadgate2pnw parknorec2pnw gearparkcan2pnw.
 
 - **F320 Car ahead is leaving: alert at a stop** (ported, both cars, Screen and alerts)  
-  When the car ahead drives off and you still stand, a green banner "Car ahead is leaving" and a sound come for 3 s, at most once in 20 s. It is held back when driver monitoring clearly sees that you look at the road. *Note:* Reads the new driver monitoring message of 0.11.3. The rule is the same.  
+  When the car ahead drives off and you still stand, a green banner "Car ahead is leaving" and a sound come for 3 s, at most once in 20 s. It is held back when you clearly look at the road.  
   Commits f2bdd6df ea26f995. Code `green_light.py:attentive_now`, `events.py:leadDeparting`. Tags dmgate2pnw greenlead2pnw.
 
 - **F350 Connect pairing: code and texts for the chosen server** (ported, both cars, Wi-Fi, LTE and remote access)  
@@ -1123,10 +1092,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F166 Steering only: loud alarm when the panda takes the steering away** (ported, both cars, Steering-only mode (MADS))  
   When openpilot thinks that it steers but the panda no longer permits it for 2 s, the driver gets "TAKE CONTROL IMMEDIATELY" with the loudest sound. A panda with other firmware or a short answer does not cause a false alarm.  
   Last change 2026-09-07. Commits 928a314a 6f6a8667 fc659904 1a63ff09. Code `events.py:madsControlsMismatchLateral`. Tags madsheartbeat2pnw.
-
-- **F169 Steering only: the driver camera still watches** (ported, both cars, Steering-only mode (MADS))  
-  Driver monitoring counts steering only as "openpilot is on", so alerts for looking away and for sleep come as in full control.  
-  Last change 2026-12-20. Commits 926c20e6 17df05f0. Code `dmonitoringd.py:madsState`. Tags madsop2pnw.
 
 - **F173 Steering-only mode: a second watchdog in the panda** (changed, both cars, Steering-only mode (MADS))  
   openpilot sends the panda a separate sign of life for steering. Without it the panda ends steering after 3 checks of one second. openpilot also sees when the panda has ended steering. *Note:* Changed in the port: a paused steering state and the late brake window need the sign of life too.  
@@ -1576,10 +1541,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The limits file can hold a different table for each car, so a value for the truck does not change the Tesla. A misspelled car name in the file is reported in the log. A car with its own table does not get the extra 0.3 m/s2 margin of the curve code.  
   Commits 83c152e3 c0b4bd44 5cb56be9 b557bc5c. Code `drive_helpers.py:lat_accel_report_platform`. Tags latcar2pnw latmargin2pnw curvebrain2pnw.
 
-- **F182 Driver monitoring: no relaxed times after the map lost the road** (ported, both cars, Driver monitoring)  
-  When the map no longer knows the road, the road type, one way state and lane count are cleared, so the longer times end and do not stay by mistake. *Other settings:* `RoadContext` `MapOneWay` `MapLanes`.  
-  Commits e3590707. Code `test_dm_cleared_road.py`. Tags mapsl2pnw.
-
 - **F235 Map: old data is cleared when the map program is silent** (ported, both cars, Maps and location)  
   The speed limit, the road type and the sign on the screen go away when the map program stops. An old limit cannot stay in use, also not for a slowdown. The police box keeps the last road type so that no report is lost.  
   Commits de119770 e3590707 124426db 0bda2336. Code `mapd_configd.py:MapConditionalSpeedLimit`, `mapd_configd.py:MapSpeedLimit`. Tags mapsl2pnw.
@@ -1894,18 +1855,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 
 #### 2026-12-20
 
-- **F2 Driver monitoring model loads before it gets high priority** (ported, both cars, Driving model and Jetlink)  
-  The driver monitoring model loads first and takes its real-time priority after that. The load no longer blocks other programs at the start.  
-  Commits 68e82268. Code `dmonitoringmodeld.py:config_realtime_process`. Tags scarab2pnw.
-
-- **F3 Driver monitoring model: bad output is marked invalid** (ported, both cars, Driving model and Jetlink)  
-  If the driver monitoring model gives a value that is not a number, the message is sent as invalid and without driver data. The driver monitoring then cannot act on nonsense.  
-  Commits 0c409435 a5000603. Code `dmonitoringmodeld.py:invalid_driverstate_packet`. Tags scarab2pnw.
-
-- **F4 Driver monitoring model: the same file as in 3devpnw** (ported, both cars, Driving model and Jetlink)  
-  The model that looks at the driver's face is the same file as in 3devpnw. The time limits belong to it, so the newer file of openpilot 0.11.3 is not used.  
-  Commits 0c409435. Code `dmonitoring_model.onnx:3e7b31dfbc0a5234f1baf196513b77fc6af12204b8a8ffe8ee0417e48352f316`. Tags scarab2pnw.
-
 - **F6 Driving model Scarab** (ported, both cars, Driving model and Jetlink)  
   The car drives with comma's openpilot 1.0 model "Scarab". It sees the road and gives the path and the acceleration 20 times each second. Our file replaces the older model that comes with 0.11.3.  
   Commits 0c409435 a87d665c 012d4bd6 f985fe39 283384b8 99925eef a8052c09 45ffd7a0 b7723ee6. Code `driving_supercombo.onnx:586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c`. Tags scarab2pnw.
@@ -1961,10 +1910,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F164 Steering limit: Take Control when the truck's steering computer is at its limit** (ported, Lightning, Steering and lane changes)  
   The Ford steering computer reports itself when it can give no more steering. When it does and the truck is really running wide (0.4 m/s2 less than asked for 0.5 s, or 0.1 m from the outer line for 0.3 s), openpilot tells the driver to take control. *Note:* Idea from BluePilot.  
   Commits 7ee696b7 159f1aa9 c966ccd9 0207585d 9b7bf132. Code `steer_limit_pnw.py:SteerLimitPnw`, `card.py:pscmLatCtlLim`. Tags pscmtakecontrol2pnw.
-
-- **F186 Driver monitoring: sleep detection with strict times** (ported, both cars, Driver monitoring)  
-  Closed eyes have their own counter. It is always strict, also with the Highway or Relaxed setting. A value that cannot be read counts as asleep. The brake together with open eyes ends the alert. Sleep also stops you from engaging, and after 15 sleep alerts openpilot stays locked until the car is switched off and on. *Note:* The same code as in 3devpnw. *Row:* "Disable Sleep Detection" (`DisableSleepDetection`, default off). *Other settings:* `SleepDetectionStatus`.  
-  Commits 08e4c991 28db6c71 c99df518 b804fee7 f0e2c30d 1dd3be74 17df05f0. Code `policy_pnw.py:_EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT = 15`. Tags dm2pnw sleep2pnw dmturn2pnw dmstop2pnw.
 
 - **F219 Calibration: bad camera poses are not used** (ported, both cars, Maps and location)  
   A camera pose from a lost or wrong model frame does not go into the calibration of the device mount.  
@@ -2049,10 +1994,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F446 Updates: the large file tool is found and never asks** (ported, both cars, Updates, start and system)  
   The updater finds git-lfs where AGNOS 20 has it, and it never waits for a password.  
   Commits 95eed237 a43f930f d3cb9975. Code `updated.py:find_git_lfs`. Tags updlfs2pnw.
-
-- **F459 Driver monitoring: sleep records in the event log** (ported, both cars, Logs and measurement)  
-  One record each second while the sleep counter runs, so false alerts can be studied. A separate writer with low priority does it.  
-  Commits 28db6c71 c99df518. Code `sleeplog_pnw.py:SleepLogger`. Tags sleep2pnw.
 
 - **F497 Replay tool knows our messages** (ported, both cars, Tests and developer tools)  
   The process replay gives our own messages to the programs that need them, so a recorded drive can be played with the new code.  
@@ -2298,10 +2239,6 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The Lightning has its own built-in values: it corrects more in curves (up to 0.0025 1/m), accepts lanes from 2.3 m, and starts at 36 to 45 mph. The other cars keep the old values. The Lightning reads lanecenter_tuning.lightning.json, other cars lanecenter_tuning.json, by the detected car. So the values do not move with the comma into the other car. *Note:* A new error measure for the big model is in the code but not in use: the review found faults in it.  
   Last change 2026-12-28. Commits 08169614 59cd80d4 fc175b70. Code `lib/pnw_vehicle.py:lanecenter_tuning.lightning.json`, `lane_centering.py:other_model`. Tags lanebig2pnw.
 
-- **F179 Camera preview: it cannot block openpilot for the next drive** (ported, both cars, Driver monitoring)  
-  The camera preview counts no alerts and locks nothing. When a drive starts after a preview, driver monitoring starts clean. A real lock stays until the car is switched off and on. Before, a preview could stop openpilot from engaging for a whole drive.  
-  Commits 51ab9173 c28e225d. Code `dmonitoringd.py:driver monitoring starts clean`, `test_dm_preview_pnw.py`. Tags dmpreview2pnw.
-
 - **F249 Creep braking at rest, tried and taken out** (retired, Lightning, Ford F-150 Lightning)  
   Extra braking at rest against the creep of the truck was tried in our opendbc copy and then taken out, because with it the truck could pass the end of the path at a red light. *Note:* Taken out before 3devpnw used it.  
   Last change 2026-12-28. Commits b5fdb39c bf5cdfeb 62ecb04f d56f1c17. Tags creep2pnw.
@@ -2403,7 +2340,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   No own commit in 3devpnw. Code `test_heartbeat_pnw.py:`.
 
 - **F504 Tests added by the port** (ported, both cars, Tests and developer tools)  
-  New tests for the change to 0.11.3: all message and setting names exist, old settings stay, driver monitoring alerts, restart locks, the lane change pause and the forced slowdown.  
+  New tests for the change to 0.11.3: all message and setting names exist, old settings stay, restart locks, the lane change pause and the forced slowdown.  
   Made in the port itself; there is no commit in the list. No own commit in 3devpnw. Code `test_schema_names_control_pnw.py`. Tags port0113.
 
 #### 2026-12-28
@@ -2441,18 +2378,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f1"></a>**F1 Big model of comma for an external graphics card, not used** (dropped, device)  
   comma's 1.7 GB model for an external graphics card was kept out of the download and out of the release. Here the big model runs on a computer through Jetlink instead. *Note:* Not needed any more: the file is not in this version at all, and the code for that card stays off (chestnut_compiled is False).  
   2026-07-09 to 2026-07-20.
-
-- <a id="f2"></a>**F2 Driver monitoring model loads before it gets high priority** (ported, both cars)  
-  The driver monitoring model loads first and takes its real-time priority after that. The load no longer blocks other programs at the start.  
-  2026-12-20. Code `dmonitoringmodeld.py:config_realtime_process`.
-
-- <a id="f3"></a>**F3 Driver monitoring model: bad output is marked invalid** (ported, both cars)  
-  If the driver monitoring model gives a value that is not a number, the message is sent as invalid and without driver data. The driver monitoring then cannot act on nonsense.  
-  2026-12-20. Code `dmonitoringmodeld.py:invalid_driverstate_packet`.
-
-- <a id="f4"></a>**F4 Driver monitoring model: the same file as in 3devpnw** (ported, both cars)  
-  The model that looks at the driver's face is the same file as in 3devpnw. The time limits belong to it, so the newer file of openpilot 0.11.3 is not used.  
-  2026-12-20. Code `dmonitoring_model.onnx:3e7b31dfbc0a5234f1baf196513b77fc6af12204b8a8ffe8ee0417e48352f316`.
 
 - <a id="f5"></a>**F5 Driving model lebowski (older model)** (retired, both cars)  
   The model that drove from July to December 2026, copied from comma's development version together with its runtime. Scarab took its place. *Note:* Replaced by Scarab on 2026-12-20, before the port. *Other settings:* `UsbGpuPresent` `UsbGpuCompiled`.  
@@ -3124,10 +3049,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   The first version of this idea was a hidden switch that kept openpilot on during a brake press without a check in the panda. *Note:* Removed because it was a real hazard. "Disengage on brake" and the check in the panda replace it.  
   2026-09-06.
 
-- <a id="f169"></a>**F169 Steering only: the driver camera still watches** (ported, both cars)  
-  Driver monitoring counts steering only as "openpilot is on", so alerts for looking away and for sleep come as in full control.  
-  2026-09-05 to 2026-12-20. Code `dmonitoringd.py:madsState`.
-
 - <a id="f170"></a>**F170 Steering only: the ON/OFF button does nothing while you press the gas** (ported, both cars)  
   A press on the cruise ON/OFF button is ignored for the full stop while the driver presses the accelerator. This stopped unwanted full stops while the driver was only accelerating.  
   2026-09-15. Code `mads_pnw.py:off_request_gas_input`.
@@ -3159,44 +3080,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f177"></a>**F177 Steering-only mode: the brake stops the speed control, steering goes on** (changed, both cars)  
   Press the brake and only the speed control stops; openpilot keeps steering. The screen says "Steering only" and the border is grey. It works on the Lightning and the Raven. With the toggle ON the brake stops both, as in the base software. The panda safety chip checks the steering on its own the whole time. *Note:* Changed in the port: a speed that does not agree between two messages, a bad checksum or a late message now also ends the steering. When messages from the car are invalid, the state says "late data" and no longer "driver". PandaMadsSafety is set by hand on the device. *Row:* "Disengage on brake" (`DisengageOnBrake`, default off). *Other settings:* `PandaMadsSafety`.  
   2026-09-05 to 2026-12-27. Code `mads_pnw.py:MadsPnw`, `mads.h:mads_update_control_state`.
-
-### Driver monitoring
-
-- <a id="f178"></a>**F178 Cabin camera: better picture for driver monitoring** (upstream, both cars)  
-  The picture of the cabin camera goes through one more block of the camera chip, which gives driver monitoring a better image.  
-  2026-07-08. Code `bps_blobs.h`.
-
-- <a id="f179"></a>**F179 Camera preview: it cannot block openpilot for the next drive** (ported, both cars)  
-  The camera preview counts no alerts and locks nothing. When a drive starts after a preview, driver monitoring starts clean. A real lock stays until the car is switched off and on. Before, a preview could stop openpilot from engaging for a whole drive.  
-  2026-12-27. Code `dmonitoringd.py:driver monitoring starts clean`, `test_dm_preview_pnw.py`.
-
-- <a id="f180"></a>**F180 Driver monitoring: longer times to look away on highways, or everywhere** (ported, both cars)  
-  Three settings. Default: vision alerts at 3, 5 and 11 s, wheel touch alerts at 15, 24 and 30 s. Highway: 30 s of looking away and 60 s of phone, only on a freeway or a one way road with 2 lanes or more, and for 90 s after it. Relaxed: 60 and 120 s, only when the owner unlocked it on the device. After 10 red alerts, or 30 s of red alerts in total, openpilot cannot be engaged until the car is switched off and on. *Note:* The code of 3devpnw on the messages of 0.11.3. The new monitoring of openpilot 0.11.3 stays in the tree and does not run. A test compares every frame with what the old code did. *Row:* "Driver Monitoring" (`DmMode`, default Default (0)).  
-  2026-07-08 to 2026-10-01. Code `policy_pnw.py:PnwDriverMonitoring`, `policy_pnw.py:_MAX_TERMINAL_ALERTS = 10`, `test_dm_golden_pnw.py`.
-
-- <a id="f181"></a>**F181 Driver monitoring: low sun gives fewer false alerts** (ported, both cars)  
-  With low sun the camera is unsure where you look. openpilot then waits 30 s before it changes to the wheel touch alerts. *Note:* The camera model and the limits are the same as in 3devpnw.  
-  2026-07-06. Code `policy_pnw.py:_HI_STD_FALLBACK_TIME`, `dmonitoring_model.onnx:3e7b31dfbc0a5234f1baf196513b77fc6af12204b8a8ffe8ee0417e48352f316`.
-
-- <a id="f182"></a>**F182 Driver monitoring: no relaxed times after the map lost the road** (ported, both cars)  
-  When the map no longer knows the road, the road type, one way state and lane count are cleared, so the longer times end and do not stay by mistake. *Other settings:* `RoadContext` `MapOneWay` `MapLanes`.  
-  2026-09-30. Code `test_dm_cleared_road.py`.
-
-- <a id="f183"></a>**F183 Driver monitoring: own times in a file, and the command dm** (ported, both cars)  
-  The file dm.json sets the times for the Highway and Relaxed settings, from 10 s to 4 hours. The command "dm" on the device shows and changes them. Without the file, or with a bad value, the strict times of the source are used. The file is read when the device starts.  
-  2026-07-11 to 2026-07-12. Code `dm_config.py`, `dm:dm_config`.
-
-- <a id="f184"></a>**F184 Driver monitoring: red alert slows the car at once** (ported, both cars)  
-  When the driver does not react and the red alert starts, the car slows down immediately. The base software waits 5 s more.  
-  2026-06-22. Code `policy_pnw.py:noResponseForceDecel`.
-
-- <a id="f185"></a>**F185 Driver monitoring: separate counters and a fast recovery** (ported, both cars)  
-  Looking away and using a phone have separate counters. When you look at the road again for 2 s, the counter is full again. When the camera loses the face there are 30 s before the alerts change to wheel touch.  
-  2026-05-31 to 2026-10-01 (First built on 2026-05-31 on the older xnor base (branch dmon2xnor); in this line since 2026-06-22). Code `policy_pnw.py:_RECOVERY_DEBOUNCE_FRAMES`, `policy_pnw.py:_FACE_LOST_GRACE_TIME`.
-
-- <a id="f186"></a>**F186 Driver monitoring: sleep detection with strict times** (ported, both cars)  
-  Closed eyes have their own counter. It is always strict, also with the Highway or Relaxed setting. A value that cannot be read counts as asleep. The brake together with open eyes ends the alert. Sleep also stops you from engaging, and after 15 sleep alerts openpilot stays locked until the car is switched off and on. *Note:* The same code as in 3devpnw. *Row:* "Disable Sleep Detection" (`DisableSleepDetection`, default off). *Other settings:* `SleepDetectionStatus`.  
-  2026-12-20. Code `policy_pnw.py:_EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT = 15`.
 
 ### Police alerts
 
@@ -3387,10 +3270,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f232"></a>**F232 Map program: own test build** (changed, both cars)  
   A flag file lets the owner keep a test build of the map program across restarts and updates. If the flag hides a newer pinned version, the log says so. *Note:* Changed: the flag file has a new name, so an old flag has no effect here.  
   2026-07-13 to 2026-09-13. Code `mapd/installer.py:MAPD_OVERRIDE_FLAG`.
-
-- <a id="f233"></a>**F233 Map road type for driver monitoring and lane changes** (ported, both cars)  
-  The bridge also gives one-way, number of lanes and road class, with a time stamp. Driver monitoring and the lane change use it to know a highway, and old data does not count. *Other settings:* `MapOneWay` `MapLanes` `MapHighwayClass` `MapHighwayClassTs`.  
-  2026-07-08 to 2026-08-16. Code `mapd_configd.py:MapHighwayClassTs`.
 
 - <a id="f234"></a>**F234 Map: next speed limit ahead** (ported, both cars)  
   The bridge gives the next speed limit and its distance, so the car can slow down before the sign. *Note:* The speed feature that uses it is in the group Speed limits. *Other settings:* `NextMapSpeedLimit`.  
@@ -3749,7 +3628,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-07-14 to 2026-09-19. Code `events.py:canBusMissing`.
 
 - <a id="f320"></a>**F320 Car ahead is leaving: alert at a stop** (ported, both cars)  
-  When the car ahead drives off and you still stand, a green banner "Car ahead is leaving" and a sound come for 3 s, at most once in 20 s. It is held back when driver monitoring clearly sees that you look at the road. *Note:* Reads the new driver monitoring message of 0.11.3. The rule is the same.  
+  When the car ahead drives off and you still stand, a green banner "Car ahead is leaving" and a sound come for 3 s, at most once in 20 s. It is held back when you clearly look at the road.  
   2026-07-13. Code `green_light.py:attentive_now`, `events.py:leadDeparting`.
 
 - <a id="f321"></a>**F321 CES box: a changed speed limit flashes** (ported, both cars)  
@@ -3771,10 +3650,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f325"></a>**F325 Dialogs close when you start to drive** (ported, both cars)  
   A question, keyboard or QR code that is still open closes as "Cancel" when the car leaves Park, moves, or openpilot starts. So it cannot cover the driving view and its alerts.  
   2026-12-26. Code `ui/layouts/main.py:_close_dialog_at_driving`.
-
-- <a id="f326"></a>**F326 Driver face symbol in the top row** (ported, both cars)  
-  The symbol of the driver camera moved from the lower left to the top row beside the speed limit sign, to make room for the lower left box.  
-  2026-06-27 to 2026-07-06. Code `ui/onroad/driver_state.py:UI_CONFIG`.
 
 - <a id="f327"></a>**F327 Driving Model Lagging alert only above 5 % lost frames** (ported, both cars)  
   The alert came too early on this device: one short delay in stop-and-go traffic gave a false take-control alert. It now needs more than 5 % lost camera frames; the base software uses 1 %.  
@@ -4161,7 +4036,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-06-22 to 2026-07-11. Code `updated.py:DisableUpdates`, `ui/layouts/settings/software.py:DisableUpdates`.
 
 - <a id="f421"></a>**F421 Processor cores that are switched off cannot stop a program** (changed, device)  
-  Cores 4 to 7 can be off to save power. A program that asks for such a core keeps the cores that it has. Before, driver monitoring stopped again and again with "Process Not Running". *Note:* The port also writes an error to the log when this happens; before it was silent. The port adds the log line.  
+  Cores 4 to 7 can be off to save power. A program that asks for such a core keeps the cores that it has. Before, a program stopped again and again with "Process Not Running". *Note:* The port also writes an error to the log when this happens; before it was silent. The port adds the log line.  
   2026-05-31 to 2026-06-22 (First built on 2026-05-31 on the older xnor base; in this line since 2026-06-22). Code `realtime.py:sched_getaffinity`, `realtime.py:set_core_affinity`.
 
 - <a id="f422"></a>**F422 Processor limits and interrupts for AGNOS 20** (upstream, device)  
@@ -4313,10 +4188,6 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f458"></a>**F458 Drive log: written by a separate thread** (ported, both cars)  
   The log file is written by its own thread, so a slow disk cannot delay the control loop. Lost lines are counted and logged. The records are saved when the program ends.  
   2026-10-14 to 2026-12-25. Code `ces_pnw.py:_event_writer_main`, `test_cesasyncwrite2pnw.py`.
-
-- <a id="f459"></a>**F459 Driver monitoring: sleep records in the event log** (ported, both cars)  
-  One record each second while the sleep counter runs, so false alerts can be studied. A separate writer with low priority does it.  
-  2026-12-20. Code `sleeplog_pnw.py:SleepLogger`.
 
 - <a id="f460"></a>**F460 Failures in curve and speed code are always logged** (ported, both cars)  
   Places that hid an error now log it and name the fallback: setting reads, map data, GPS, rain mode, camera path. *Note:* The port adds about 50 more places with one common helper.  
@@ -4497,7 +4368,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27. Code `test_heartbeat_pnw.py:`.
 
 - <a id="f504"></a>**F504 Tests added by the port** (ported, both cars)  
-  New tests for the change to 0.11.3: all message and setting names exist, old settings stay, driver monitoring alerts, restart locks, the lane change pause and the forced slowdown.  
+  New tests for the change to 0.11.3: all message and setting names exist, old settings stay, restart locks, the lane change pause and the forced slowdown.  
   2026-12-27 (Made in the port itself; there is no commit in the list). Code `test_schema_names_control_pnw.py`.
 
 - <a id="f505"></a>**F505 Tests for speed and curves run in the channel check** (ported, both cars)  
@@ -4618,7 +4489,6 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disable Model Lead Prediction | Toggles | `DisableModelLeadPrediction` | off | both cars | [F55](#f55) |
 | Disable Remote SSH (Tailscale) | Toggles | `DisableTailscale` | off | both cars | [F369](#f369) |
 | Disable Sharp-Turn Hands Alert | Toggles | `DisableSharpTurnHandsAlert` | off | Lightning | [F150](#f150) |
-| Disable Sleep Detection | Toggles | `DisableSleepDetection` | off | both cars | [F186](#f186) |
 | Disable Smoother Brake Lights | Toggles | `DisableFordSmootherBrakeLights` | off | Lightning | [F245](#f245) |
 | Disable Smoother Speed Control | Toggles | `DisableSmoothSpeedControl` | off | Lightning | [F69](#f69) |
 | Disable Speed Assist | Toggles | `DisableSetSpeedAssist` | off | both cars | [F68](#f68) |
@@ -4626,7 +4496,6 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disengage on Accelerator Pedal | Toggles | `DisengageOnAccelerator` | off | both cars | [F343](#f343) |
 | Disengage on brake | Toggles | `DisengageOnBrake` | off | both cars | [F171](#f171), [F174](#f174), [F177](#f177) |
 | Display slow Level 2 chargers | Toggles | `EvIncludeLevel2` | off | both cars | [F212](#f212) |
-| Driver Monitoring | Toggles | `DmMode` | Default (0) | both cars | [F180](#f180) |
 | Driving Personality | Toggles | `LongitudinalPersonality` | Standard | both cars | [F51](#f51) |
 | Enable Lane Departure Warnings | Toggles | `IsLdwEnabled` | off | both cars | [F343](#f343) |
 | Enable openpilot | Toggles | `OpenpilotEnabledToggle` | on | both cars | [F343](#f343) |

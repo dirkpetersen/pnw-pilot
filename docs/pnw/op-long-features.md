@@ -121,8 +121,7 @@ Rows marked **[long-independent]** behave the same regardless of Alpha Long.
 
 | Feature | Notes |
 |---|---|
-| **Driver monitoring** — `DmMode` Default/Highway(road-gated via mapd)/Relaxed(hidden until CLI-unlocked), dual-counter architecture, `/data/pnw/dm.json` magnitudes, glare Layer-C knobs | identical on both cars; independent of who owns gas/brake |
-| **mapd / OSM** — speed-limit + road-name display, GPS-driven on-demand whole-state auto-download (whatever state you're currently in), persistent binary + self-heal watchdog, NaN guards, OSM-limit change flash (speedlimitdebug) | display + data source for MTSC/ICBM/speedadjust/DM road gate |
+| **mapd / OSM** — speed-limit + road-name display, GPS-driven on-demand whole-state auto-download (whatever state you're currently in), persistent binary + self-heal watchdog, NaN guards, OSM-limit change flash (speedlimitdebug) | display + data source for MTSC/ICBM/speedadjust |
 | **"Happening Ahead"** — police (keyless Waze proxy), rest areas, EV chargers | display-only daemon |
 | **Uploads / networking** — two-pass, firehose, defer-HD, tethering, captive portal, locator | no control surface |
 | **Auto-recalibrate on car swap, fingerprint hardening, card crash-restart, auto-update channel** | infrastructure, both cars |
@@ -266,7 +265,7 @@ Alpha-Long switch and cannot coexist** —
 | **Stock radar ACC following (1.43 s gap)** | ➖ **destroyed** | ✅ **only here** | **Ford radar** |
 | **Native gap button + dash feedback** | ➖ (silent personality trap) | ✅ **only here** | — |
 | **ICBM — SET-tap curve slowdown** | ➖ `icbm = buttons AND NOT op_long` | ✅ **only here** | — |
-| Lateral / nudgeless / BSM / DM / mapd / happening-ahead | works **either way** | works either way | — |
+| Lateral / nudgeless / BSM / mapd / happening-ahead | works **either way** | works either way | — |
 
 ### Tesla — no conflict (for contrast)
 
@@ -420,7 +419,7 @@ tested in `selfdrive/ui/tests/test_oplongui.py`.
   `CP.openpilotLongitudinalControl`).
 - `docs/pnw/`: `ICBM2PNW.md`, `FORDLONG2PNW.md`, `FORDSAFETY2PNW.md`, `FORDREGEN2PNW.md`
   (header stale — Fixes A/B shipped via submodule pins), `CURVESLOW2PNW.md`, `CES_I90.md`,
-  `DM-CURRENT.md`, `MAPD-SYSTEM.md`, `CHANGELOG-2026-07-18.md`.
+  `MAPD-SYSTEM.md`, `CHANGELOG-2026-07-18.md`.
 - `drives/2026-07-16/i5-nb-corvallis-to-puget-sound/DRIVE_REPORT.md` — the 1.43 s / 1.84 s gap
   measurements, the tightfollow revert data, the gap-button discovery.
 - `PNW-PILOT-FEATURES.md` — the user-facing feature index.

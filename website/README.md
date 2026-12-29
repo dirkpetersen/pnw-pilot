@@ -9,8 +9,7 @@ Build it here: `pip install -r requirements.txt && ./build.sh`. The result is in
 timeline, the filter and the settings page come from that file (`generate.py`), and the build stops if an entry or a number is missing.
 A new group also needs a line in `nav` in `zensical.toml`. Only a feature for the front needs a page by hand, in `docs/features/`.
 
-**Hide a feature:** `HIDDEN_GROUPS` and `HIDDEN_NUMBERS` in `generate.py` name what stays in that file but is not on the site (owner, 2026-12-28:
-driver monitoring). `check_site.py` stops the build when a hidden entry is on the site.
+**No driver monitoring** in the list or on the site (owner, 2026-12-28); a test checks it.
 
 **Pictures of the curve database:** `snippets/curve-db/` and `snippets/curve.html` are drawn from private drives by a script outside of this repository. Do not put its data here.
 `poster.py` puts the same pictures into one file for the download, `site/img/curve-database.svg`.

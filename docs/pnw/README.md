@@ -17,8 +17,6 @@ the deeper per-feature design/rationale docs.
 | [SHARPCURVE2PNW.md](SHARPCURVE2PNW.md) | Earlier/smoother blind-sharp-curve VTSC (full map lookahead, regen-coast, apex timing) |
 | [LOCATION2PNW.md](LOCATION2PNW.md) | "Happening Ahead" display overlay — police / rest areas / EV chargers |
 | [LEBOWSKI2PNW.md](LEBOWSKI2PNW.md) | Driving-model snapshot-port (lebowski) method + deploy |
-| [DMROAD2PNW.md](DMROAD2PNW.md) | Road-gated driver-monitoring timeout selector (`DmMode`) |
-| [DM-VARIABLE.md](DM-VARIABLE.md) | Variable driver-monitoring design |
 | [FORDLONG2PNW.md](FORDLONG2PNW.md) | Ford Lightning longitudinal (op-long / ICBM) work |
 | [AGNOS20-PORT.md](AGNOS20-PORT.md) | AGNOS 20.8 port (branch agnos20pnw): modem.service/ppp0 instead of ModemManager, design, on-device test plan, rollback to 19.7 |
 | [SCARAB-PORT.md](SCARAB-PORT.md) | openpilot 1.0 driving model "Scarab" + its modeld runtime and tinygrad pin (branch scarab2pnw): what changed, car test plan, rollback to lebowski |
@@ -39,8 +37,6 @@ the deeper per-feature design/rationale docs.
 | [MAPD-SYSTEM.md](MAPD-SYSTEM.md) | **As-deployed mapd** — our build of pfeiferj mapd v2.5.0 (`mapd-r25`), `mapd_configd`, `MapdOut`, full param table |
 | [GPSSEL2PNW.md](GPSSEL2PNW.md) | Which GPS fix reaches `LastGPSPosition`: the device `hasFix` check + write-on-arrival `ts` (gpsfix2pnw), then the Lightning CAN GPS selection by capability (gpssel2pnw) |
 | [MAPD2PNW.md](MAPD2PNW.md) | ⛔ Historical: the original pnw mapd foundation (fixed default state list, priority-WiFi gate); superseded by MAPD-SYSTEM's GPS-driven on-demand whole-state download |
-| [DM-CURRENT.md](DM-CURRENT.md) | Source of truth for the as-deployed DM config (tiers + GLARE knobs) |
-| [GLARE.md](GLARE.md) | Layer-C DM glare band-aid (deployed 2026-07-06) |
 | [ONROAD-CHARGING.md](ONROAD-CHARGING.md) | EV parked-while-charging reads as onroad — `gearShifter=park` is the real parked signal |
 | [PARKNOREC2PNW.md](PARKNOREC2PNW.md) | No route segments while the shifter is in Park: manager stops loggerd after 30 s of `GearPark`; GearPark writer hardened; kill switch `RecordWhileParked` |
 | [PARKGATE2PNW.md](PARKGATE2PNW.md) | ✅ **SHIPPED** `1dd8a1a313` (2026-09-19) — the `ces_events` half of the same problem: the ~1 Hz breadcrumb stops while the shifter is in Park (93.7 % of the archived corpus was a parked truck). Gear-gated, fails open, 60 s marked heartbeat so a hold is never a silent gap; adds `gear`/`park` to every record. Corrects the 2 GB archive's retention from ~12.9 driving hours to ~140–150 |
