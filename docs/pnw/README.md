@@ -82,6 +82,7 @@ the deeper per-feature design/rationale docs.
 | [CHANGELOG-2026-09-13.md](CHANGELOG-2026-09-13.md) | PNW changelog 09-13 (ICBM restore cap, speed-limit zone no-restore, curve-with-lead, MADS quiet chimes, WiFi cost ladder + manual pick, metered updates + backoff + keep-staged, no recording in Park, mapd pin 2.3.1 + logging, ACC dropout diagnostics, lat-accel cap 5.0<50mph) |
 | [TESLADIAL2PNW.md](TESLADIAL2PNW.md) | Tesla: the distance dial of the cruise stalk (1 to 7) is the time gap, 1.25 to 1.85 s, live values in a file, 2026-12-28 |
 | [LANEBIG2PNW.md](LANEBIG2PNW.md) | Lightning: lane centering values of its own, and a tuning file per car. The error from the place of the truck when the big model steers is not in use, 2026-12-28 |
+| [IGNWAKE3PNW.md](IGNWAKE3PNW.md) | Both cars, found on the Raven: why the panda did not see the next car start after a drive (bus 1 off in power save), and the fix in pandad, 2026-12-28 |
 | [STOPNEAR2PNW.md](STOPNEAR2PNW.md) | Lightning: near stop behind a standing car, by the gap setting, on by default, opt-out toggle, 2026-12-27 |
 | [FOLLOWGAP2PNW.md](FOLLOWGAP2PNW.md) | Lightning: adjusts the distance to a moving car by easing off, brakes only when it is necessary, on by default, opt-out toggle, 2026-12-27 |
 | [op-long-features.md](op-long-features.md) | **Capability matrix**: every feature x Tesla / Lightning+AlphaLong-ON / Lightning+AlphaLong-OFF, per-car pros/cons, which-mode-to-drive guidance (Fable-written 2026-07-18) |

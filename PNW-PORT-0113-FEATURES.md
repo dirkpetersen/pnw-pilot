@@ -24,12 +24,12 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 | State | Entries | Meaning |
 |---|---|---|
 | ported | 425 | our code is there and does the same |
-| changed | 41 | it is there, but works differently or is new in the port; the note says how |
+| changed | 42 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 35 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
 | pending | 1 | in 3devpnw, but not yet in the merged tree of the port: being ported |
-| all | 526 | |
+| all | 527 | |
 
 | Group | All | ported | changed | upstream | dropped | retired | pending |
 |---|---|---|---|---|---|---|---|
@@ -45,7 +45,7 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 | Maps and location | 27 | 21 | 4 | 2 |  |  |  |
 | Ford F-150 Lightning | 30 | 29 |  |  |  | 1 |  |
 | Tesla Model S (Raven) | 11 | 7 | 2 | 2 |  |  |  |
-| Car detection and panda safety | 32 | 17 | 9 | 6 |  |  |  |
+| Car detection and panda safety | 33 | 17 | 10 | 6 |  |  |  |
 | Screen and alerts | 29 | 24 | 1 | 4 |  |  |  |
 | Sound | 2 | 1 |  |  | 1 |  |  |
 | Wi-Fi, LTE and remote access | 30 | 24 |  | 4 | 1 | 1 |  |
@@ -2424,6 +2424,10 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   With openpilot longitudinal the distance dial of the cruise stalk (1 to 7) is the time gap: 1.25, 1.35, 1.45, 1.55, 1.65, 1.75 and 1.85 s, plus 6 m. It works in Chill and Experimental and with every Driving Personality. A new position comes in at 0.2 s per second. A lost dial keeps the last position, and never makes the gap shorter. The values can be changed live in tesladial.json. *Note:* Only read from the car, nothing is sent and the panda is not changed. Never driven.  
   Commits 350c8c36 e4467c54 4e7d1c71 7404f226 eadb7405. Code `tesladial_pnw.py:DIAL_T`, `tesla/carstate.py:_read_dial`. Tags tesladial2pnw.
 
+- **F527 Panda: hears the next car start after a drive** (changed, both cars, Car detection and panda safety)  
+  After a drive the panda goes to power save. Since 0.11.3 its bus 1 then stayed off, and the comma did not see the next start of the Tesla until it was restarted. Now pandad turns bus 1 on again. The log has a line for each change of power save, and an error when the panda of the comma 3X is deaf for 60 s. *Note:* New in the port. Only pandad is changed, not the panda. Not tried in the car yet.  
+  No own commit in 3devpnw. Code `pandad.cc:check_power_save`. Tags ignwake3pnw.
+
 ## View 2: by group
 
 The same entries, by group and then by name. Commits and tags are in view 1 only.
@@ -3661,6 +3665,10 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f302"></a>**F302 Panda: angle mode needs a clean message** (changed, Lightning)  
   The wider limits of angle steering apply only when the curvature in the message is 0 and the last one was 0. A refused lane keeping message cannot switch angle mode on. *Note:* New in the port (opendbc commits e225790a, 9a13a8f1).  
   2026-12-27. Code `ford.h:ford_lateral_cmd_checks`.
+
+- <a id="f527"></a>**F527 Panda: hears the next car start after a drive** (changed, both cars)  
+  After a drive the panda goes to power save. Since 0.11.3 its bus 1 then stayed off, and the comma did not see the next start of the Tesla until it was restarted. Now pandad turns bus 1 on again. The log has a line for each change of power save, and an error when the panda of the comma 3X is deaf for 60 s. *Note:* New in the port. Only pandad is changed, not the panda. Not tried in the car yet.  
+  2026-12-28. Code `pandad.cc:check_power_save`.
 
 - <a id="f303"></a>**F303 Panda: limit on sideways acceleration for Ford curvature steering** (upstream, Lightning)  
   In curvature mode the panda also limits the sideways acceleration and how fast it changes (about 3.6 m/s2 and 3.6 m/s3). *Note:* Comes with the new base (xnor-dev 0.11.3), not from a commit of our own. 3devpnw did not have it. Angle steering has its own limits.  

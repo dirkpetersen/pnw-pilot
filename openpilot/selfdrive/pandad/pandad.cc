@@ -201,6 +201,34 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
+// ignwake3pnw: a panda that is deaf in power save does not see the next car start. Called at 10 Hz
+struct PowerSaveWatch {
+  int power_save = -1;  // not known yet
+  std::array<uint32_t, PANDA_CAN_CNT> rx{};
+  int deaf_ticks = 0;
+};
+
+void check_power_save(PowerSaveWatch &w, uint32_t i, cereal::PandaState::PandaType hw_type, const health_t &health,
+                      const std::array<can_health_t, PANDA_CAN_CNT> &can) {
+  const std::array<uint32_t, PANDA_CAN_CNT> rx = {can[0].total_rx_cnt, can[1].total_rx_cnt, can[2].total_rx_cnt};
+  const int power_save = (health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U;
+  if (power_save != w.power_save) {
+    LOGW("panda %u: power save %d, safety mode %d, rx counts %u %u %u", i, power_save, health.safety_mode_pkt, rx[0], rx[1], rx[2]);
+    w.deaf_ticks = 0;
+  } else if (power_save && hw_type == cereal::PandaState::PandaType::TRES && w.deaf_ticks < 600) {
+    // Only the tres: its CAN transceivers 0 and 2 share one enable. On the others the bus 2 one is off in power save, also when all is well.
+    // Behind the closed relay buses 0 and 2 are one wire. The counters are per CAN core, and a flipped harness swaps 0 and 2
+    const int main = (health.car_harness_status_pkt == (uint8_t)cereal::PandaState::HarnessStatus::FLIPPED) ? 2 : 0;
+    if (rx[2 - main] != w.rx[2 - main]) {
+      w.deaf_ticks = 0;
+    } else if (rx[main] != w.rx[main] && ++w.deaf_ticks == 600) {
+      LOGE("panda %u: deaf in power save, 60 s of CAN on bus 0 and none on bus 2: it may miss the next car start. rx counts %u %u %u", i, rx[0], rx[1], rx[2]);
+    }
+  }
+  w.power_save = power_save;
+  w.rx = rx;
+}
+
 std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool is_onroad, bool spoofing_started) {
   bool ignition_local = false;
   const uint32_t pandas_cnt = pandas.size();
@@ -254,6 +282,8 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
     pandaStates.push_back(health);
   }
 
+  static std::vector<PowerSaveWatch> power_save_watch(pandas_cnt);  // pandad exits when the pandas change
+
   for (uint32_t i = 0; i < pandas_cnt; i++) {
     auto panda = pandas[i];
     const auto &health = pandaStates[i];
@@ -264,15 +294,20 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
     }
 
     bool power_save_desired = !ignition_local;
-    if (((health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U) != power_save_desired) {
+    const bool power_save_on = (health.flags_pkt & HEALTH_FLAG_POWER_SAVE_ENABLED) != 0U;
+    if (power_save_on != power_save_desired) {
       panda->set_power_saving(power_save_desired);
     }
 
     // set safety mode to NO_OUTPUT when car is off or we're not onroad. ELM327 is an alternative if we want to leverage athenad/connect
     bool should_close_relay = !ignition_local || !is_onroad;
-    if (should_close_relay && (health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT))) {
+    // ignwake3pnw: also after each power save request. It turns bus 1 off, the CAN init of NO_OUTPUT turns it on again (Raven ignition 0x348)
+    if (should_close_relay && ((health.safety_mode_pkt != (uint8_t)(cereal::CarParams::SafetyModel::NO_OUTPUT)) ||
+                               (power_save_desired && !power_save_on))) {
       panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT);
     }
+
+    check_power_save(power_save_watch[i], i, panda->hw_type, health, pandaCanStates[i]);
 
     if (!panda->comms_healthy()) {
       evt.setValid(false);
