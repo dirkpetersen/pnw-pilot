@@ -1013,9 +1013,10 @@ class PnwVehicle:
     # publisher already self-gates on the DBC carrying the messages).
     self.car_gps: bool = fp == "FORD_F_150_LIGHTNING_MK1"
 
-    # jetlink2pnw: the comma's USB-C port is free on this car, so Jetlink may use it for the big shadow model. Never on the
-    # Tesla: its external black panda is on that port and carries the speed control. Read by system/jetlink_pnw/adapter.py.
-    self.jetlink: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+    # jetlink2pnw: how the big model on a computer can be reached. "usb": the USB-C port is free, so the comma is the computer's USB device.
+    # "net" (teslanet3pnw): the external black panda is on that port and carries the speed control, so the comma stays the USB host and the computer
+    # comes over a USB Ethernet adapter on a hub. Empty: not at all. Read by system/jetlink_pnw/adapter.py, modeld and the settings.
+    self.jetlink: str = {"FORD_F_150_LIGHTNING_MK1": "usb", "TESLA_MODEL_S_HW3": "net"}.get(fp, "")
 
     # fordtsr2pnw: the car's own camera reports the posted speed limit, decoded by opendbc into
     # carStatePnw.speedLimitSign(/Status) (Ford CAN FD 0x3CD Traffic_RecognitnData). Measured only on our

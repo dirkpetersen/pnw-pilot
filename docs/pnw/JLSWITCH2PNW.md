@@ -5,7 +5,7 @@ status: current. On the road since 2026-12-26; the default on a Lightning since 
 
 # jlswitch2pnw: the change between the big and the small model
 
-No toggle of its own: with `DisableJetlink` OFF (the default, Lightning only, see [JETLINK2PNW.md](JETLINK2PNW.md)) the big model drives when it is ready:
+No toggle of its own: with `DisableJetlink` OFF (the default; Lightning, and since `teslanet3pnw` a Tesla with a network adapter, see [JETLINK2PNW.md](JETLINK2PNW.md)) the big model drives when it is ready:
 see [The big model drives](#the-big-model-drives).
 
 The dry run with practice faults (`JetlinkSwitchTest`) and the toggle `JetlinkDrive` were removed on 2026-12-27 (`jltoggle2pnw`). The measurements below that say

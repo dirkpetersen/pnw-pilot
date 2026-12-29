@@ -197,9 +197,13 @@ def publish_fresh(model_output, nonfinite: NonFiniteGuard) -> bool:
 def jetlink_tap(CP):
   """jetlink2pnw: copies each frame to jetlink_shadowd and chooses between the two models, or None. Disabled, or on another car, it loads neither."""
   try:
-    from openpilot.system.jetlink_pnw import adapter
+    from openpilot.system.jetlink_pnw import adapter, net
     from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
-    if not adapter.enabled(Params()) or not PnwVehicle(CP).jetlink:   # the toggle is stored across cars
+    if not adapter.enabled(Params()) or not (kind := PnwVehicle(CP).jetlink):   # the toggle is stored across cars
+      return None
+    if kind == "net" and net.find() is None:
+      # shortcut: looked for once, to begin in the middle of a drive costs frames. The settings row says what to do then
+      cloudlog.warning(f"jetlink: {net.NO_ADAPTER}, so modeld sends no frames until its next start")
       return None
     from openpilot.system.jetlink_pnw.tap import FrameTap
     return FrameTap()

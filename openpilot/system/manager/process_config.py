@@ -181,9 +181,9 @@ procs = [
   # (the daemon also publishes the crash to TailscaleStatus). Not tied to IsOnroad or gear.
   PythonProcess("tailscale_pnw", "openpilot.system.tailscale.tailscale_pnw", always_run, enabled=COMMA_HARDWARE, restart_if_crash=True),
   # jetlink2pnw: jetlinkd holds the USB-C port, jetlink_shadowd sends the frames to the big model on the computer and its answers to modeld.
-  # The condition is the toggle AND the start lock (this car, no USB panda).
+  # The condition is the toggle AND the start lock (this car, no USB panda). teslanet3pnw: with a network adapter in place of the port only shadowd runs.
   # NON_ESSENTIAL in selfdrived: without them the small model drives.
-  JetlinkProcess("jetlinkd", "openpilot.system.jetlink_pnw.adapter", jetlink.should_run, enabled=COMMA_HARDWARE, restart_if_crash=True),
+  JetlinkProcess("jetlinkd", "openpilot.system.jetlink_pnw.adapter", jetlink.owner_should_run, enabled=COMMA_HARDWARE, restart_if_crash=True),
   JetlinkProcess("jetlink_shadowd", "openpilot.system.jetlink_pnw.shadowd", jetlink.should_run, enabled=COMMA_HARDWARE, restart_if_crash=True),
   PythonProcess("curvedb_updated", "openpilot.system.curvedb.curvedb_updated", always_run, enabled=COMMA_HARDWARE, restart_if_crash=True),  # curvedbpull2pnw
   # location2pnw: display-only, NON_ESSENTIAL

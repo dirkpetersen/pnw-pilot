@@ -12,10 +12,11 @@ import numpy as np
 
 from openpilot.cereal import log, messaging
 from openpilot.common.hardware import PC
+from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.selfdrive.modeld.constants import Meta, Plan
-from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.jetlink_pnw import adapter as J, net
 from openpilot.system.jetlink_pnw.switch import ANSWERS, HISTORY, PATH_POINTS
 
 RETRY_MIN_S, RETRY_MAX_S = 5.0, 60.0
@@ -83,6 +84,7 @@ class Shadow:
     from jetlink.comma import gadget
     from jetlink.transport.base import USB_MEDIA
     self.usb = USB_MEDIA.get(gadget.usb_speed(), "")   # "usb3", or empty: not known
+    self.network: str | None = None   # over the network adapter: net.too_slow() of it
 
   def run(self, f) -> capnp.lib.capnp._DynamicStructBuilder:
     """One customReserved16 to its customReserved15. Raises LinkError when the link is done."""
@@ -152,6 +154,8 @@ class Shadow:
     if self.too_slow:
       usb = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
       todo = "use a USB 3 cable and port" if self.usb == "usb2" else "close other programs on it"
+      if self.network is not None:
+        usb, todo = ", connected over the network", self.network or "close other programs on it"
       return f"{J.SLOW}{usb}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s, {todo}"
     if self.filling > FILL_FRAMES:
       return "the big model loses its history again and again"
@@ -279,23 +283,38 @@ def answer(shadow: Shadow, sock, pm) -> None:
            (f"; not on core {CORE}: {slow}" if slow else ""))
 
 
-def pause(progress, why: str, seconds: float) -> bool:
+def pause(progress, why: str, seconds: float, nobody=J.no_computer) -> bool:
   """Before the next try. True: a computer was plugged in, so do not wait for the rest. With an empty port it is no failure ("failed" is orange):
   nobody is there, and the one that comes has not failed yet."""
-  from jetlink.comma import gadget
-  empty, plugged, slept = gadget.cc_orientation() == 0, False, 0.0   # None: not known, as if something were there
+  empty, plugged, slept = nobody(), False, 0.0
   progress.report("connect" if empty else "failed", 0.0, why)   # the settings row, each time: open_link() writes there too
   while slept < seconds:
     step = min(PORT_POLL_S, seconds - slept)
     time.sleep(step)
     slept += step
-    was, empty = empty, gadget.cc_orientation() == 0
+    was, empty = empty, nobody()
     if empty and not was:
       progress.report("connect", 0.0, why)
     plugged = not empty and (was or plugged)
     if plugged and slept >= RETRY_MIN_S:   # also with a bad contact not more often
       return True
   return False
+
+
+def net_link(log_, waits):
+  """Jetlink's Link over the computer's dial. With `dial` set, Jetlink never looks at the USB gadget or asks jetlinkd."""
+  from jetlink.client import JetlinkClient
+  from jetlink.openpilot.link import Link
+  from jetlink.transport.tcp import DEFAULT_PORT
+
+  class NetLink(Link):
+    def open(self, deadline=None):
+      if self.client is None:
+        self.client = JetlinkClient.open_socket(net.take_dial(waits), name=self.name)
+        self.client.hello()   # at once: the computer drops a connection that stays silent. open_link() sends its own later
+        self.log.warning("jetlink: the computer has dialed in")
+      return self.client
+  return NetLink(log_, name="shadow", dial=(net.ADDRESS, DEFAULT_PORT))
 
 
 def run() -> None:
@@ -308,7 +327,8 @@ def run() -> None:
   op = J.adapter()
   parts = for_this_process(op)
   parts.progress.clear()   # from one that was killed
-  link = Link(op.log, name="shadow")
+  network = J.link_kind(Params()) == "net"
+  link = net_link(op.log, lambda: parts.progress.report("connect", 0.0, net.WAITS)) if network else Link(op.log, name="shadow")
   face = op.model_face()
   sock = messaging.sub_sock("customReserved16", conflate=True, timeout=FRAME_TIMEOUT_MS)
   pm = messaging.PubMaster([ANSWERS, "customReserved15"])
@@ -318,10 +338,15 @@ def run() -> None:
       up = None
       take_core()
       try:
+        if network:
+          link.open()   # here and not in open_link(), which logs each try and gives up after 45 s
+          parts.progress.report("load", 0.0, "the computer gets ready")
         client, spec = open_link(parts, link)
         client.deadline = ANSWER_S
         take_core()   # the USB reader is there now
         shadow = Shadow(client, spec, face)
+        if network:
+          shadow.network = net.too_slow(net.find() or "")
         messaging.drain_sock_raw(sock)   # a frame from before the link came up: modeld sends none until the beat below
         parts.progress.clear()   # the reason of the last failure
         if not told:
@@ -341,7 +366,8 @@ def run() -> None:
         if said != str(e):   # each reason once: this can go on for the whole drive
           said = str(e)
           cloudlog.warning(f"jetlink: no shadow model ({type(e).__name__}: {e}), trying again every {RETRY_MIN_S:.0f} to {RETRY_MAX_S:.0f} s")
-        plugged = pause(parts.progress, said[:120], max(delay, getattr(e, "retry_after", 0)))
+        plugged = pause(parts.progress, said[:120], max(delay, getattr(e, "retry_after", 0)),
+                        net.nobody if network else J.no_computer)
         delay = RETRY_MIN_S if plugged else min(delay * 2, RETRY_MAX_S)
   except KeyboardInterrupt:   # manager's stop
     parts.progress.clear()   # else the JL mark goes on to say that the model loads

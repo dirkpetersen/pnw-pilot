@@ -43,7 +43,7 @@ OPERABLE_ON = {
   "DisableAutoStart": set(),  # autostart2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
   "DisableSteadyFollowing": set(),  # followgap2pnw: needs openpilot longitudinal too
   "KeepSafeStopDistance": set(),  # stopnear2pnw: needs openpilot longitudinal, which the stand-in CPs here do not have
-  "DisableJetlink": {"lightning"},  # jetlink2pnw: the Tesla's black panda is on the same USB port
+  "DisableJetlink": {"lightning", "tesla"},  # teslanet3pnw: over USB in the truck, over a network adapter in the Tesla
   "AllowFordLkaFallback": {"lightning"},  # lkafwd2pnw: CAN FD Fords; greyed on a CAN Ford and the Tesla
   "DisableFordLaneChangeDisplay": {"lightning"},  # lanechgui2pnw: Lightning only, not every CAN FD Ford
 }

@@ -15,7 +15,6 @@ from openpilot.system.jetlink_pnw import adapter as J
 from openpilot.system.manager.process_config import JetlinkProcess, managed_processes
 
 LIGHTNING = ("ford", "FORD_F_150_LIGHTNING_MK1")
-TESLA = ("tesla", "TESLA_MODEL_S_HW3")
 
 
 def usb(tmp_path, *ids):
@@ -97,7 +96,7 @@ def test_only_a_whole_0_on_the_disk_starts_it(world, raw):
   assert not J.enabled(params) and len(lines) == 3, "a new fault after a good read"
 
 
-@pytest.mark.parametrize("who, why", [(TESLA, "not supported on this car"), (("ford", "FORD_ESCAPE_MK4"), "not supported on this car"),
+@pytest.mark.parametrize("who, why", [(("ford", "FORD_ESCAPE_MK4"), "not supported on this car"),
                                       (("mock", "MOCK"), "unknown"), (("", ""), "unknown")])
 def test_any_other_car_does_not_start(world, who, why):
   params, lines = world
@@ -164,13 +163,13 @@ def test_the_car_is_looked_at_once_until_it_changes(world, monkeypatch):
   """Finding 8: PnwVehicle reads files, and manager asks four times a second."""
   from openpilot.selfdrive.controls.lib import pnw_vehicle
   params, _ = world
-  J._car_block.cache_clear()
+  J._car_link.cache_clear()
   real, built = pnw_vehicle.PnwVehicle, []
   monkeypatch.setattr(pnw_vehicle, "PnwVehicle", lambda CP: built.append(1) or real(CP))
   for _ in range(5):
     assert J.should_run(True, params, None)
   assert len(built) == 1
-  set_car(params, TESLA)
+  set_car(params, ("ford", "FORD_ESCAPE_MK4"))
   assert not J.should_run(True, params, None) and len(built) == 2
 
 
@@ -194,7 +193,7 @@ def test_no_error_reaches_manager(world, monkeypatch, where, error):
 
     def get_param_path(self, key):
       return broken() if key == where else params.get_param_path(key)
-  J._car_block.cache_clear()
+  J._car_link.cache_clear()
   if where == "PnwVehicle":
     monkeypatch.setattr(pnw_vehicle, "PnwVehicle", broken)
   if where == "hooks":
@@ -245,7 +244,8 @@ def test_a_submodule_that_is_not_there_is_logged_and_stays_off(world, monkeypatc
 def test_manager_runs_both_under_the_lock_and_their_death_is_not_essential(name):
   import inspect
   p = managed_processes[name]
-  assert p.should_run is J.should_run and p.restart_if_crash and type(p) is JetlinkProcess, "a stock process makes manager wait"
+  assert p.should_run is (J.owner_should_run if name == "jetlinkd" else J.should_run)
+  assert p.restart_if_crash and type(p) is JetlinkProcess, "a stock process makes manager wait"
   src = inspect.getsource(SelfdriveD.update_events)
   essential = next(line for line in src.splitlines() if "NON_ESSENTIAL_PROCS = " in line)
   assert f'"{name}"' in essential

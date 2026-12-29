@@ -111,26 +111,31 @@ def usb_panda_block() -> str | None:
 
 
 @functools.lru_cache(maxsize=1)
-def _car_block(cp_bytes: bytes) -> str | None:
-  """The car's part of the lock. Kept until the bytes change: PnwVehicle reads files, and manager asks four times a second."""
+def _car_link(cp_bytes: bytes) -> str | None:
+  """PnwVehicle.jetlink: "usb", "net" or empty, None: the car is unknown. Kept until the bytes change: PnwVehicle reads files, and manager asks four
+  times a second."""
   from opendbc.car.structs import car
   from openpilot.cereal import messaging
   from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
   veh = PnwVehicle(messaging.log_from_bytes(cp_bytes, car.CarParams))
-  if not veh.car_known:
-    return "the car is unknown"
-  return None if veh.jetlink else "not supported on this car"
+  return veh.jetlink if veh.car_known else None
+
+
+def link_kind(params) -> str | None:
+  """_car_link() of the car of this drive. None: not identified."""
+  cp_bytes = params.get("CarParams")   # cleared at every start of a drive, so it is the present car or nothing
+  return _car_link(cp_bytes) if cp_bytes else None
 
 
 def start_block(started: bool, params) -> str | None:
-  """Why Jetlink may not run now, or None when it may. The toggle is stored across cars, so this is the second lock."""
+  """Why Jetlink may not use the USB port now, or None when it may. The toggle is stored across cars, so this is the second lock."""
   if not started:
     return "waiting for the car to start"   # offroad, CarParams can be from the car before
   cp_bytes = params.get("CarParams")        # cleared at every start of a drive, so it is the present car or nothing
   if not cp_bytes:
     return "waiting: the car is not identified yet"
-  if (why := _car_block(cp_bytes)) is not None:
-    return why
+  if (kind := _car_link(cp_bytes)) != "usb":   # also "net": the external panda is on that port
+    return "the car is unknown" if kind is None else "not supported on this car"
   if params.get_bool("AdbEnabled"):
     return "ADB is on and uses the same USB port"
   return usb_panda_block()
@@ -156,6 +161,10 @@ def _why_not(started: bool, params) -> str | None:
   try:
     if (why := disabled(params)) is not None:
       return why
+    if started and link_kind(params) == "net":
+      from openpilot.system.jetlink_pnw import net
+      # not the hooks' should_run(): that is about the USB port
+      return hooks().reason() if isinstance(hooks(), _Off) else None if net.find() else net.NO_ADAPTER
     if (why := start_block(started, params)) is not None:
       return why
     if not hooks().should_run(started, params, None):
@@ -166,10 +175,20 @@ def _why_not(started: bool, params) -> str | None:
 
 
 def should_run(started: bool, params, CP) -> bool:
-  """manager's condition for jetlinkd and jetlink_shadowd. CP is not used: manager's copy can be from the drive before."""
+  """manager's condition for jetlink_shadowd. CP is not used: manager's copy can be from the drive before."""
   why = _why_not(started, params)
   _note(why)
   return why is None
+
+
+def owner_should_run(started: bool, params, CP) -> bool:
+  """manager's condition for jetlinkd, which takes the USB port. Never on a "net" car: that drops the panda which carries the speed control."""
+  try:
+    if link_kind(params) != "usb":
+      return False
+  except Exception:
+    return False   # should_run() is asked in the same round and logs it
+  return should_run(started, params, CP)
 
 
 # -- jetlink_shadowd's heartbeat ------------------------------------------------------
@@ -517,14 +536,23 @@ def _mark_without_link(params) -> str:
   return "ready" if s.present else "no link"   # `present` holds for 5 s
 
 
+def _net_mark(params) -> str:
+  """_mark_without_link() for a "net" car, by what jetlink_shadowd says."""
+  if isinstance(hooks(), _Off):
+    return "dropped"
+  stage = (params.get("JetlinkProgress") or {"stage": "connect"}).get("stage")
+  return "no link" if stage == "connect" else "ready" if stage in LOADS else "dropped"
+
+
 def ui_mark(params) -> str | None:
   """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (the computer is too slow), "dropped"
-  (something is wrong, or the big model refuses to drive), "no link", or None: Jetlink is disabled, or the car has no Jetlink or is not
-  identified yet. Raises when the state cannot be read. The UI asks up to 5 times a second."""
+  (something is wrong, or the big model refuses to drive), "no link", or None: Jetlink is disabled, the car has no Jetlink or is not
+  identified yet, or it needs a network adapter and has none. Raises when the state cannot be read. The UI asks up to 5 times a second."""
   if not enabled(params):
     return None
-  cp_bytes = params.get("CarParams")
-  if not cp_bytes or _car_block(cp_bytes) is not None:
+  from openpilot.system.jetlink_pnw import net
+  kind = link_kind(params)
+  if not kind or kind == "net" and net.find() is None:
     return None
   live = False
   with contextlib.suppress(FileNotFoundError):
@@ -532,7 +560,7 @@ def ui_mark(params) -> str | None:
       text, age = f.read(), time.monotonic_ns() - os.fstat(f.fileno()).st_mtime_ns
     live = 0 <= age < BEAT_S * 1e9   # as link_is_up()
   if not live:
-    state = _mark_without_link(params)
+    state = _net_mark(params) if kind == "net" else _mark_without_link(params)
   elif big := drives():
     return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
   else:
@@ -555,6 +583,8 @@ def ui_text(started: bool, params) -> str:
     return f"{why}. {RESTART_HINT}" if DRAW_CUT.exists() else why
   why = refused()
   small = "the small model drives" + (", modeld is starting, it is dead, or it cannot tell" if why is None else f", {why}" if why else "")
+  if link_kind(params) == "net":
+    return _net_text(params, small, why)
   if link_is_up():
     with contextlib.suppress(FileNotFoundError):   # the link went down since
       text = READY.read_text()
@@ -573,3 +603,17 @@ def _link_text() -> str:
     return "no computer, ready: plug in the computer now"
   detail = (s.progress or {}).get("msg") or s.active_model or s.model
   return f"{s.phase} - {detail}" if detail else s.phase
+
+
+def _net_text(params, small: str, why: str | None) -> str:
+  """ui_text() for a "net" car."""
+  from openpilot.system.jetlink_pnw import net
+  slow = net.too_slow(name) if (name := net.find()) else net.NO_ADAPTER
+  # modeld looks for the adapter once, at its start
+  hint = "if the hub was plugged in after the start of the car, switch this toggle ON and OFF in Park" if why is None else ""
+  p = params.get("JetlinkProgress") or {"msg": "jetlink_shadowd is starting, or it is dead"}
+  parts = [("error " if p.get("stage") == "failed" else "") + (p.get("msg") or str(p.get("stage"))), slow, small if why != "" else "", hint]
+  if link_is_up():
+    with contextlib.suppress(FileNotFoundError):   # as in ui_text()
+      parts = [f"{drives() or small}: connected, {READY.read_text()}", slow, hint]
+  return "; ".join(filter(None, parts))

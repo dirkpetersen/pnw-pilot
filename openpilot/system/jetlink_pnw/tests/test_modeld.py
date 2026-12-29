@@ -18,7 +18,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.selfdrive.modeld import modeld as M
-from openpilot.system.jetlink_pnw import adapter as J, tap
+from openpilot.system.jetlink_pnw import adapter as J, net, tap
 from openpilot.system.jetlink_pnw.tests.loopback import FRAME, SMALL, Drive, Server, ShadowProcess, plan, wait_for
 from tinygrad.tensor import Tensor
 
@@ -94,16 +94,18 @@ def test_the_frames_are_not_logged_and_the_answers_are():
   assert [SERVICE_LIST[f"customReserved{n}"].should_log for n in (7, 16, 15)] == [False, False, True]
 
 
-@pytest.mark.parametrize("why", ["disabled", "another car"])
-def test_off_loads_no_tap(monkeypatch, why):
+@pytest.mark.parametrize("why", ["disabled", "another car", "a Tesla without a network adapter"])
+def test_off_loads_no_tap(monkeypatch, tmp_path, why):
   import openpilot.system.jetlink_pnw as package
   for name in ("switch", "early", "tap"):
     monkeypatch.delitem(sys.modules, f"openpilot.system.jetlink_pnw.{name}", raising=False)
     monkeypatch.delattr(package, name, raising=False)
   Params().put_bool("DisableJetlink", why == "disabled", block=True)
   threads, d = threading.active_count(), Drive(monkeypatch, frames=10)
-  if why == "another car":
-    Params().put("CarParams", car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").to_bytes(), block=True)
+  if why != "disabled":
+    monkeypatch.setattr(net, "INTERFACES", tmp_path)
+    who = {"brand": "ford", "carFingerprint": "FORD_ESCAPE_MK4"} if why == "another car" else {"brand": "tesla", "carFingerprint": "TESLA_MODEL_S_HW3"}
+    Params().put("CarParams", car.CarParams.new_message(**who).to_bytes(), block=True)
   d.run()
   assert not [n for n in ("switch", "early", "tap") if f"openpilot.system.jetlink_pnw.{n}" in sys.modules] and threading.active_count() == threads
 
@@ -438,7 +440,7 @@ def test_no_copy_without_a_live_shadowd(frame_tap, monkeypatch):
 
 def test_no_tap_on_another_car(monkeypatch):
   monkeypatch.setattr(tap, "reserve_queue", lambda: pytest.fail("memory for a tap that never runs"))
-  assert M.jetlink_tap(car.CarParams.new_message(brand="tesla", carFingerprint="TESLA_MODEL_S_HW3").as_reader()) is None
+  assert M.jetlink_tap(car.CarParams.new_message(brand="ford", carFingerprint="FORD_ESCAPE_MK4").as_reader()) is None
 
 
 def test_the_queue_has_its_memory_before_the_first_frame():

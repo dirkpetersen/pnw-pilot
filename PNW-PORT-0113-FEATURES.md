@@ -24,16 +24,16 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 | State | Entries | Meaning |
 |---|---|---|
 | ported | 424 | our code is there and does the same |
-| changed | 43 | it is there, but works differently or is new in the port; the note says how |
+| changed | 44 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 35 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
 | pending | 1 | in 3devpnw, but not yet in the merged tree of the port: being ported |
-| all | 527 | |
+| all | 528 | |
 
 | Group | All | ported | changed | upstream | dropped | retired | pending |
 |---|---|---|---|---|---|---|---|
-| Driving model and Jetlink | 37 | 32 |  | 2 | 1 | 2 |  |
+| Driving model and Jetlink | 38 | 32 | 1 | 2 | 1 | 2 |  |
 | Speed control, following and stopping | 42 | 29 | 5 | 4 |  | 3 | 1 |
 | Curves | 48 | 45 | 1 |  |  | 2 |  |
 | Speed limits | 12 | 12 |  |  |  |  |  |
@@ -62,7 +62,7 @@ Every feature and change of pnw-pilot (branch `3devpnw`, based on openpilot 0.11
 - Own settings: 140 of 140 keys that the port adds to its base are in an entry.
 - Settings rows: all rows of the settings pages are in an entry (Toggles 46, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
 - Documents: 153 of the 153 files of docs/pnw on 3devpnw are in the port. New in the port: PLANNER0113.md.
-- Proof: for all 502 entries with the state ported, changed or upstream the named file and symbol exist in the port (581 places).
+- Proof: for all 503 entries with the state ported, changed or upstream the named file and symbol exist in the port (584 places).
 
 ## What is different from 3devpnw
 
@@ -2131,7 +2131,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-12-26. Commits c5b5731c b8438078 989a16a2. Code `loopback.py`. Tags jetlink2pnw jlswitch2pnw.
 
 - **F21 Jetlink: a big driving model on a computer** (ported, Lightning, Driving model and Jetlink)  
-  A computer on the comma's USB-C port runs the big driving model at the same time as the small one. Its answer is logged 5 times a second. It works only in the Lightning, not with a USB panda and not with ADB on. *Note:* A restart of openpilot is needed after a change of the toggle "Disable Jetlink" (own entry). *Other settings:* `JetlinkSpec` `JetlinkProgress`.  
+  A computer on the comma's USB-C port runs the big driving model at the same time as the small one. Its answer is logged 5 times a second. Over USB it works only in the Lightning, not with a USB panda and not with ADB on; the Tesla has its own entry. *Note:* A restart of openpilot is needed after a change of the toggle "Disable Jetlink" (own entry). *Other settings:* `JetlinkSpec` `JetlinkProgress`.  
   Commits da328b07 7d69aeb8 a99d2e5d c5b5731c. Code `shadowd.py:Shadow`. Tags jetlink2pnw.
 
 - **F24 Jetlink: BIG MODEL LOST, sign and tone** (ported, Lightning, Driving model and Jetlink)  
@@ -2420,6 +2420,10 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   With openpilot longitudinal the distance dial of the cruise stalk (1 to 7) is the time gap: 1.25, 1.45, 1.65, 1.85, 2.05, 2.25 and 2.45 s, plus 6 m. When you turn it while openpilot is engaged, the screen shows "Gap 3 of 7". It works in Chill and Experimental and with every Driving Personality. A new position comes in at 0.2 s per second. A lost dial keeps the last position, and never makes the gap shorter. The values can be changed live in tesladial.json. *Note:* Only read from the car, nothing is sent and the panda is not changed. Driven once on 2026-12-28 with smaller steps and no text; the new steps and the text are not driven yet.  
   Commits 350c8c36 e4467c54 4e7d1c71 7404f226 eadb7405. Code `tesladial_pnw.py:DIAL_T`, `selfdrived.py:_dial_gap_alert_step`, `tesla/carstate.py:_read_dial`. Tags tesladial2pnw.
 
+- **F528 Jetlink in the Tesla over a network cable** (changed, Raven, Driving model and Jetlink)  
+  The Tesla's panda needs the comma's USB-C port, so a USB hub with a network port carries the panda and the computer. The comma listens only on that adapter and never changes the port itself. The same toggle, mark and limits as in the truck. Without the adapter nothing runs and there is no mark. *Note:* New in 3devpnw. Not yet tested with a hub on the comma.  
+  No own commit in the list. Code `jetlink_pnw/net.py:find`, `adapter.py:owner_should_run`, `shadowd.py:net_link`. Tags teslanet3pnw.
+
 - **F527 Panda: hears the next car start after a drive** (changed, both cars, Car detection and panda safety)  
   After a drive the panda goes to power save. Since 0.11.3 its bus 1 then stayed off, and the comma did not see the next start of the Tesla until it was restarted. Now pandad turns bus 1 on again. The log has a line for each change of power save, and an error when the panda of the comma 3X is deaf for 60 s. *Note:* New in the port. Only pandad is changed, not the panda. Not tried in the car yet.  
   No own commit in 3devpnw. Code `pandad.cc:check_power_save`. Tags ignwake3pnw.
@@ -2515,7 +2519,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `shadowd.py:take_core`.
 
 - <a id="f21"></a>**F21 Jetlink: a big driving model on a computer** (ported, Lightning)  
-  A computer on the comma's USB-C port runs the big driving model at the same time as the small one. Its answer is logged 5 times a second. It works only in the Lightning, not with a USB panda and not with ADB on. *Note:* A restart of openpilot is needed after a change of the toggle "Disable Jetlink" (own entry). *Other settings:* `JetlinkSpec` `JetlinkProgress`.  
+  A computer on the comma's USB-C port runs the big driving model at the same time as the small one. Its answer is logged 5 times a second. Over USB it works only in the Lightning, not with a USB panda and not with ADB on; the Tesla has its own entry. *Note:* A restart of openpilot is needed after a change of the toggle "Disable Jetlink" (own entry). *Other settings:* `JetlinkSpec` `JetlinkProgress`.  
   2026-12-25. Code `shadowd.py:Shadow`.
 
 - <a id="f22"></a>**F22 Jetlink: a computer that is plugged in late is used at once** (ported, Lightning)  
@@ -2533,6 +2537,10 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f25"></a>**F25 Jetlink: the big model drives** (ported, Lightning)  
   The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s), and comes back after 20 when the two models were only too far apart or a turn signal was on. An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
   2026-12-25 to 2026-12-26. Code `switch.py:ModeldSwitch`.
+
+- <a id="f528"></a>**F528 Jetlink in the Tesla over a network cable** (changed, Raven)  
+  The Tesla's panda needs the comma's USB-C port, so a USB hub with a network port carries the panda and the computer. The comma listens only on that adapter and never changes the port itself. The same toggle, mark and limits as in the truck. Without the adapter nothing runs and there is no mark. *Note:* New in 3devpnw. Not yet tested with a hub on the comma.  
+  2026-12-28. Code `jetlink_pnw/net.py:find`, `adapter.py:owner_should_run`, `shadowd.py:net_link`.
 
 - <a id="f26"></a>**F26 Jetlink: the big model stays on when merging, signalling and accelerating** (ported, Lightning)  
   A turn signal or a lane change no longer takes the big model off: it drives inside the same limits. More gas than the limit is cut at the limit and is no loss, when the small model does not slow down and the difference is at most 1.0 m/s2. More braking and too far to the side stay as strict as before. After a turn there is no false BIG MODEL LOST. *Note:* In a replay of one evening the big model drove 92 % of the time, before 77 %.  
@@ -4604,7 +4612,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disable Ford Convenience Features | Toggles | `DisableFordConvenience` | off | Lightning | [F261](#f261), [F265](#f265) |
 | Disable Ford GPS for Maps | Toggles | `DisableMapdCarGps` | off | Lightning | [F244](#f244) |
 | Disable Gas Speed Hold | Toggles | `DisableGasSpeedHold` | off | Raven | [F129](#f129) |
-| Disable Jetlink | Toggles | `DisableJetlink` | off | Lightning | [F19](#f19) |
+| Disable Jetlink | Toggles | `DisableJetlink` | off | both cars | [F19](#f19), [F528](#f528) |
 | Disable Lane Centering | Toggles | `DisableLaneCentering` | off | both cars | [F154](#f154) |
 | Disable Location Services | Toggles | `DisableLocationServices` | off | both cars | [F197](#f197), [F213](#f213), [F331](#f331) |
 | Disable Model Lead Prediction | Toggles | `DisableModelLeadPrediction` | off | both cars | [F55](#f55) |

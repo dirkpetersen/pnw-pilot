@@ -859,7 +859,8 @@ def test_after_the_plug_the_pauses_are_short_again(monkeypatch, tmp_path):
   def no_computer(parts, _):
     raise TimeoutError("no jetson attached")
 
-  def pause(progress, why, seconds):
+  def pause(progress, why, seconds, nobody):
+    assert nobody is J.no_computer, "the truck looks at its USB-C port"
     asked.append(seconds)
     if (answer := next(woken, None)) is None:
       raise Done

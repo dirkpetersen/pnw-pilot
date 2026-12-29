@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-27
+updated: 2026-12-28
 status: current
 ---
 
@@ -14,6 +14,7 @@ anything. Text and drive reports from before this date that say "`JetlinkDrive` 
 
 [Jetlink](https://github.com/dirkpetersen/jetlink) (MIT, submodule `jetlink_repo`, tag v0.11.2) runs a large driving model on a
 computer on the comma's USB-C port. This page is about the link, the start lock and the port. Who drives, and when: `JLSWITCH2PNW.md`.
+The Tesla uses a network adapter in place of the USB link: [The Tesla](#the-tesla-a-network-adapter-on-a-usb-hub). All the rest is about the Lightning.
 
 ## How it works
 
@@ -119,7 +120,7 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second
 
 | Look | Meaning | What to do |
 |------|---------|------------|
-| none | `DisableJetlink` is ON, the car has no Jetlink (Tesla), or the car is not identified yet | |
+| none | `DisableJetlink` is ON, the car has no Jetlink, the Tesla has no network adapter, or the car is not identified yet | |
 | grey outline | no computer, also when ADB is on and the port is empty, a USB panda is on the bus, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
 | orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, something is in the port but the link failed (also when USB never came up, so also a USB PD charger; a plain charger, `real_type` USB_DCP or USB_HVDCP, stays grey), no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
@@ -154,7 +155,7 @@ Dark green does not say that every answer is in time. The counts of missed and l
 ## `DisableJetlink` ON
 
 No `jetlinkd`, no `jetlink_shadowd`, no root script, no USB change, no JL mark, no sign and no tone. modeld asks `adapter.enabled()` and the car once at its start
-and loads neither the tap nor the choice; the same on a Tesla. `adapter.disabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
+and loads neither the tap nor the choice; the same on a Tesla without a network adapter. `adapter.disabled()` is the one place that reads the param; Jetlink's own setting `mode` is made from it.
 Only a whole `0` on the disk means that Jetlink works. A file that is missing (manager writes the default at its start), damaged or not readable is as `DisableJetlink` ON,
 with one line in the log, and the Status line says "error toggle file missing or damaged ...". Repair: switch the toggle ON and OFF.
 Known limit: manager takes a file of 0 bytes for one that was never set and writes the default `0` at the next boot. Params writes are atomic, so only a broken disk makes such a file.
@@ -185,15 +186,40 @@ The default is that Jetlink works, so this is each Lightning whose owner has no 
 
 The toggle is stored across cars, and its default is that Jetlink works, so it is not enough. `start_block()` also needs all of these, asked twice a second by manager for
 both processes. If one is false or unknown, Jetlink does not run and the reason is in the log and under the toggle.
+`jetlinkd` has its own condition on top, `owner_should_run()`: only a car with `PnwVehicle.jetlink` "usb".
 
 1. The car is started and `CarParams` of this start is there. Offroad, the stored car can be the one before.
-2. `PnwVehicle.jetlink` is true (Lightning).
+2. `PnwVehicle.jetlink` is "usb" (Lightning).
 3. ADB is off (it uses the same port).
 4. No panda is on the USB bus, in any mode. A bus that cannot be read counts as a panda; a device that has just left does not.
 
-So a Tesla never starts it, whatever is stored. Jetlink prepares nothing while the comma is offroad, and there is no root
+So a Tesla never starts `jetlinkd`, whatever is stored; `jetlink_shadowd` runs there only with a [network adapter](#the-tesla-a-network-adapter-on-a-usb-hub). Jetlink prepares nothing while the comma is offroad, and there is no root
 script at boot. An error in the lock, of any kind, is a reason not to run, logged once. It never gets out into manager, which asks this on
 every car, also when it is disabled.
+
+## The Tesla: a network adapter on a USB hub
+
+`teslanet3pnw`, 2026-12-28. Tested on a laptop only (made /sys tree, loopback, network namespaces); **not yet with a hub on the comma**.
+
+The Tesla's external black panda is on the comma's USB-C port and carries the speed control, so the comma must stay the USB host. A USB 3 hub with a gigabit network
+port goes into the port, the panda and a network cable to the computer into the hub. `PnwVehicle.jetlink` is "net" there.
+
+- **Nothing touches the port.** `jetlinkd` never runs (`owner_should_run()`), so there is no gadget, port role, current limit, `udc apply` or root helper. `test_net.py`
+  runs the real `jetlink_shadowd` with each of these set to fail.
+- **Start:** car started and identified, `DisableJetlink` OFF, an adapter there. ADB and the panda lock are about the port and do not count.
+- **The adapter** (`net.find()`): an interface with the driver r8152, ax88179_178a, cdc_ncm or cdc_ether that is not under the modem's USB controller (`a800000`).
+- **The address:** `169.254.60.1/16`, by `nmcli device set <if> managed no`, `sysctl` (no IPv6), `ip link` and `ip addr`. For this boot only, nothing on the disk, no default
+  route, MTU as it is. Done again after a replug. An error is in the log and in the Status line. Without a default route, uploads and the metering do not see it.
+- **The computer dials**, port 5599: `jetlink-server serve --usb --dial 169.254.60.1`, with any other address in 169.254.0.0/16 on its own adapter. The comma listens on
+  its own address only and refuses a peer from another network or another interface. It listens only while it waits for a dial and says hello at once: the
+  computer drops a connection that stays silent for 5 s, so none may wait in a queue. There is no password: who holds the cable is trusted, as with USB.
+- **One connection at a time.** A pulled cable is found out by the 2 s limit for an answer, or after about 5 s when no frame is on its way. The old connection is closed
+  before the next dial is taken.
+- **Mark and Status line** as in the truck; without an adapter there is no mark. The Status line says so when the network runs at less than 1 Gbit/s or the adapter is on USB 2.
+- **modeld looks for the adapter once, at its start.** A hub that is plugged in later needs the toggle ON and OFF in Park; the Status line says so.
+- The limits and the choice are the same as in the truck (`JLSWITCH2PNW.md`). They were measured in the truck.
+
+Datagrams are off, so one frame of 400 KB takes about 3.5 ms at 1 Gbit/s and 35 ms at 100 Mbit/s: the second one is too slow.
 
 ## The current limit, or: plug in last
 

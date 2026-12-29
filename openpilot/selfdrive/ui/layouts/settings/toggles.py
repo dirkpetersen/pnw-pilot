@@ -197,10 +197,12 @@ DESCRIPTIONS = {
     "By default a big driving model on a computer at the comma's USB-C port steers and brakes when it is ready, within narrow limits around the " +
     "model on the comma. When its answers do not come or are too far off, the model on the comma drives again at once, and a sign and a tone say " +
     "BIG MODEL LOST. Without a computer the model on the comma drives. The JL mark at the bottom right is bright green while the big model drives, " +
-    "and dark green when it is ready but the model on the comma drives for the moment: keep your hands on the wheel and your eyes on the road. Plug " +
-    "in the computer only when the status below says so, never before the car is started: the comma can lose power. While this is OFF, the USB-C " +
-    "port does not charge the comma and may not work for other devices until the comma is restarted. Turn this ON to disable Jetlink and to remove " +
-    "the mark. F-150 Lightning only, and it can be switched only in Park."
+    "and dark green when it is ready but the model on the comma drives for the moment: keep your hands on the wheel and your eyes on the road. " +
+    "In the truck the computer is connected with a USB cable: plug it in only when the status below says so, never before the car is started, or " +
+    "the comma can lose power. While this is OFF, the truck's USB-C port does not charge the comma and may not work for other devices until the " +
+    "comma is restarted. In the Tesla the computer is connected with a network cable: the comma's USB-C port gets a USB 3 hub with a network port, " +
+    "and the car's panda goes into the same hub. Plug the hub in before you start the car; without it there is no mark. Turn this ON to disable " +
+    "Jetlink and to remove the mark. F-150 Lightning and Tesla Model S HW3 only, and it can be switched only in Park."
   ),
   "ConditionalExperimentalSwitching": tr_noop(
     "Conditional Experimental Switching (CES): stay in Chill Mode for steady cruising and automatically " +
@@ -402,7 +404,7 @@ CAR_GATED = {
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
   "NudgeForLaneChange": (lambda v: v.nudgeless, tr_noop("Tesla and Ford F-150 Lightning only")),
   "DisengageOnBrake": (lambda v: v.mads_lateral, tr_noop("Ford F-150 Lightning and Tesla Model S only")),
-  "DisableJetlink": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning only, the Tesla needs this USB port")),
+  "DisableJetlink": (lambda v: v.jetlink, tr_noop("Ford F-150 Lightning and Tesla Model S HW3 only")),
   "DisableModelLeadPrediction": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "StartInAutomaticMode": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
 }
