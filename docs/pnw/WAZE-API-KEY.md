@@ -13,8 +13,7 @@ holds one API key server-side and enforces spend caps. No per-device key, nothin
 
 ## Default (recommended): the central AWS proxy
 
-Out of the box the device polls a **keyless** proxy
-(`https://jh69za4byd.execute-api.us-west-2.amazonaws.com/alerts`). It:
+Out of the box the device polls a **keyless** proxy. It:
 
 - needs **no API key on the device**,
 - is spend-capped — **750 calls/day per device** and **$25/month** across the whole fleet — so you
