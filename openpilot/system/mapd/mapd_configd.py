@@ -604,6 +604,7 @@ def main():
   dl_status_warned = False
   mapd_refusal = None            # last LOGGED reason why mapd may not start
   mapd_child = None   # the mapd that this process started
+  trim_warned = False
   started_at = now_fix = time.monotonic()
   override_checked = False
   last_requested_region = None   # region of the pull we last asked for (used to hold its retry clock)
@@ -967,15 +968,23 @@ def main():
     # until the SOM sleeps. Accepted against "no map data for the rest of the drive".
     # poll() also reaps the child: a zombie keeps its name in /proc and would count as a live mapd for ever.
     if mapd_child is not None and mapd_child.poll() is not None:
-      cloudlog.error(f"mapd_configd: NO MAP DATA, mapd ended with exit code {mapd_child.returncode} (78: the msgq layout is not the one it was built for)")
+      cloudlog.error(f"mapd_configd: NO MAP DATA, mapd ended with exit code {mapd_child.returncode} " +
+                     f"(78: the msgq layout of openpilot is unknown or not the one of the live queues): {installer.last_log()}")
       mapd_child = None
+    try:
+      installer.trim_log()
+    except OSError:
+      if not trim_warned:
+        cloudlog.exception("mapd_configd: cannot trim the mapd log, it grows in memory")
+        trim_warned = True
     if mapd_down >= MAPD_WATCHDOG_LOOPS and not _mapd_process_alive():
+      last_log = installer.last_log()   # before the start below, which empties it; also the end of the mapd that the manager started
       refusal = installer.start_refusal()
       if refusal is not None and refusal != mapd_refusal:
         cloudlog.error(f"mapd_configd: NO MAP DATA, mapd may not start: {refusal}")
       try:   # also after a refusal: this command downloads the right file, with its own wait between tries, and then becomes mapd
         mapd_child = subprocess.Popen(installer.MAPD_CMD, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cloudlog.error(f"mapd_configd: mapd silent ~{mapd_down}s with no process -> self-heal relaunch")
+        cloudlog.error(f"mapd_configd: mapd silent ~{mapd_down}s with no process -> self-heal relaunch. Its last lines: {last_log}")
       except Exception:
         cloudlog.exception("mapd_configd: self-heal relaunch failed")
       mapd_refusal = refusal

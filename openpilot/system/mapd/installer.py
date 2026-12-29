@@ -46,6 +46,36 @@ MAPD_CMD = [sys.executable, "-m", "openpilot.system.mapd.installer", "--run"]
 # reboots and updates, until the file is removed. Own name: a flag left by 3devpnw means nothing here.
 MAPD_OVERRIDE_FLAG = os.path.join(MAPD_PERSIST_DIR, ".override-r25")
 
+# mapd's stderr, because the manager and mapd_configd do not read it. A file and not a pipe: a full pipe stops mapd, and a
+# pipe whose reader is gone kills it.
+MAPD_LOG = "/tmp/mapd.log"
+MAPD_LOG_MAX = 1 << 20
+
+
+def _stderr_to_log() -> None:
+  try:
+    fd = os.open(MAPD_LOG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND, 0o644)   # APPEND: so that trim_log() works
+    os.dup2(fd, 2)
+    os.close(fd)
+  except OSError as e:
+    cloudlog.error(f"mapd installer: cannot write {MAPD_LOG} ({e}), the reason will not be known if mapd stops")
+
+
+def last_log() -> str:
+  """The end of mapd's stderr, or why there is none."""
+  try:
+    with open(MAPD_LOG, "rb") as f:
+      f.seek(max(0, os.path.getsize(MAPD_LOG) - 2000))
+      return f.read().decode(errors="replace").strip() or f"{MAPD_LOG} is empty"
+  except OSError as e:
+    return f"no mapd log: {e}"
+
+
+def trim_log() -> None:
+  """mapd_configd calls this in its loop: /tmp is in memory."""
+  if os.path.exists(MAPD_LOG) and os.path.getsize(MAPD_LOG) > MAPD_LOG_MAX:
+    os.truncate(MAPD_LOG, 0)
+
 
 def load_release() -> dict:
   with open(MAPD_RELEASE_CONFIG) as f:
@@ -101,7 +131,10 @@ def run_mapd() -> None:
   # USE_MSGQ_PREFIX: otherwise gomsgq finds the /dev/shm names by a stat at start, a boot race that left mapd deaf and
   # mute for a whole drive (2026-07-06). mapd reads NUM_READERS and the queue sizes in this tree and exits with 78 if they
   # are missing or the live queues are different. QUEUE_SIZE 0 = always read them, also when a setting says a number.
-  env = {**os.environ, "USE_MSGQ_PREFIX": "true", "MAPD_OPENPILOT_DIR": REPO_ROOT, "MAPD_MSGQ_QUEUE_SIZE": "0"}
+  # MAPD_MSGQ_HEADER is only for v2.3.1-r25, the way back.
+  env = {**os.environ, "USE_MSGQ_PREFIX": "true", "MAPD_OPENPILOT_DIR": REPO_ROOT, "MAPD_MSGQ_QUEUE_SIZE": "0",
+         "MAPD_MSGQ_HEADER": os.path.join(REPO_ROOT, "msgq_repo", "msgq", "msgq.h")}
+  _stderr_to_log()
   os.execve(MAPD_BINARY, [MAPD_BINARY], env)
 
 

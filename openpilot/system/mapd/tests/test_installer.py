@@ -10,9 +10,11 @@ installed binary's sha256 does not match the pin), and does not fire otherwise.
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -143,6 +145,7 @@ class TestStart:
       calls.append((path, argv, env))
       raise _Execed   # a real exec never returns
     monkeypatch.setattr(installer.os, "execve", execve)
+    monkeypatch.setattr(installer, "_stderr_to_log", lambda: None)   # not the stderr of pytest
     error = mocker.patch.object(installer.cloudlog, "error")
     mocker.patch.object(installer.urllib.request, "urlopen", side_effect=OSError("no network"))
     mocker.patch.object(installer.time, "sleep", side_effect=_Waits)
@@ -156,7 +159,8 @@ class TestStart:
     (path, argv, env), = calls
     assert path == installer.MAPD_BINARY and argv == [path] and errors == []
     assert env["USE_MSGQ_PREFIX"] == "true" and env["MAPD_MSGQ_QUEUE_SIZE"] == "0"
-    assert os.path.isfile(os.path.join(env["MAPD_OPENPILOT_DIR"], "msgq_repo", "msgq", "msgq.h"))
+    assert env["MAPD_MSGQ_HEADER"] == os.path.join(env["MAPD_OPENPILOT_DIR"], "msgq_repo", "msgq", "msgq.h")
+    assert os.path.isfile(env["MAPD_MSGQ_HEADER"])
     assert os.path.isfile(os.path.join(env["MAPD_OPENPILOT_DIR"], "openpilot", "cereal", "services.py"))
 
   def test_a_changed_file_is_refused_at_every_start(self, tmp_path, monkeypatch, mocker):
@@ -195,6 +199,7 @@ class TestStart:
       started.append(Path(path).read_bytes())
       raise _Execed
     monkeypatch.setattr(installer.os, "execve", execve)
+    monkeypatch.setattr(installer, "_stderr_to_log", lambda: None)
     with pytest.raises(_Execed):
       installer.run_mapd()
     assert started == [b"new pin"]
@@ -232,10 +237,17 @@ class TestReleaseFile:
     # 25 readers, so it is safe here: a revert of the pin must start it again
     assert "0922b60b49438ca9901bab6657c63ac0159896d70b2dbb4f3a93809e548165fc" not in installer.load_release()["refused_sha256"]
 
-  def test_mapd_knows_every_service_it_opens(self):
+  def test_mapd_reads_the_size_of_every_service_it_opens(self):
+    """mapd reads services.py as text and stops with 78 when a size is not the one of the live queue. If this fails, a service
+    or the form of services.py changed: test the pinned mapd with it before a release."""
     from openpilot.cereal.services import SERVICE_LIST
-    # mapd stops with 78 on a queue of another size, and only logs a service that is missing
-    assert {"mapdOut", "mapdExtendedOut", "mapdIn", "carState", "modelV2", "selfdriveState", "gpsLocation", "gpsLocationExternal"} <= set(SERVICE_LIST)
+    with open(os.path.join(installer.REPO_ROOT, "openpilot", "cereal", "services.py")) as f:
+      text = f.read()
+    sizes = dict(re.findall(r"^  (\w+) = (\d+(?: \* \d+)*)", text, re.M))
+    for name in ("mapdOut", "mapdExtendedOut", "mapdIn", "carState", "modelV2", "selfdriveState", "gpsLocation", "gpsLocationExternal"):
+      line = re.search(rf'^\s*"{name}": \((?:True|False), [\d.]+(?:, (?:\d+|None))?(?:, QueueSize\.(\w+))?\),', text, re.M)
+      assert line, name
+      assert math.prod(map(int, sizes[line[1] or "SMALL"].split("*"))) == SERVICE_LIST[name].queue_size, name
 
 
 def test_no_url_yet_is_said_and_nothing_is_downloaded(monkeypatch, tmp_path, mocker):
@@ -247,3 +259,27 @@ def test_no_url_yet_is_said_and_nothing_is_downloaded(monkeypatch, tmp_path, moc
   with pytest.raises(RuntimeError, match="no download url"):
     installer.ensure_mapd()
   assert err.call_count == 1 and not get.called
+
+
+def test_the_reason_of_a_refusal_can_be_read_after_the_exit(tmp_path, monkeypatch):
+  """A real exec: mapd's stderr goes to the log, from its first line, and trimming a log in use works."""
+  mapd, log = tmp_path / "mapd", tmp_path / "mapd.log"
+  mapd.write_text(f"#!/bin/sh\necho first >&2\n: > {log}\necho 'ERROR mapd stops, queue carState' >&2\nexit 78\n")
+  mapd.chmod(0o755)
+  log.write_text("of the mapd before")
+  code = (f"import openpilot.system.mapd.installer as i; i.MAPD_BINARY, i.MAPD_LOG = {str(mapd)!r}, {str(log)!r}; "
+          + "i.start_refusal = lambda: None; i.run_mapd()")
+  done = subprocess.run([sys.executable, "-c", code], stderr=subprocess.DEVNULL, timeout=60, cwd=installer.REPO_ROOT)
+  monkeypatch.setattr(installer, "MAPD_LOG", str(log))
+  assert done.returncode == 78
+  assert installer.last_log() == "ERROR mapd stops, queue carState"
+
+
+def test_the_log_is_bounded(tmp_path, monkeypatch):
+  monkeypatch.setattr(installer, "MAPD_LOG", str(tmp_path / "log"))
+  installer.trim_log()
+  assert "no mapd log" in installer.last_log()
+  (tmp_path / "log").write_text("x" * installer.MAPD_LOG_MAX + "end")
+  assert len(installer.last_log()) == 2000 and installer.last_log().endswith("end")
+  installer.trim_log()
+  assert os.path.getsize(tmp_path / "log") == 0

@@ -20,7 +20,8 @@ status: unreviewed     # current | drifted | superseded | unreviewed
   sha256 before every start and downloads the pinned file when it is different.
 - **Msgq:** mapd reads the number of reader slots and the queue sizes from this tree (`MAPD_OPENPILOT_DIR`,
   `MAPD_MSGQ_QUEUE_SIZE=0`). If they are missing, or a live queue has another size, it stops with exit code 78, says why, and
-  changes no queue. `refused_sha256` has the 15-reader builds of 2devpnw, which would write into live queues.
+  changes no queue. Its stderr is in `/tmp/mapd.log`; `mapd_configd` puts the last lines into its "NO MAP DATA" and "self-heal relaunch"
+  log lines and empties the file above 1 MB. `refused_sha256` has the 15-reader builds of 2devpnw, which would write into live queues.
 - **Way back:** `v2.3.1-r25`, also with 25 readers, sha256 `0922b60b49438ca9901bab6657c63ac0159896d70b2dbb4f3a93809e548165fc`,
   21734672 bytes, release `v2.3.1-r25` of `dirkpetersen/mapd`. Revert the commit of the pin; the installer does the rest. It is not
   in `refused_sha256`, and a test keeps it out.

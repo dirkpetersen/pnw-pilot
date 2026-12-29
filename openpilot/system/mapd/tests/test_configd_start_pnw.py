@@ -40,8 +40,11 @@ def test_a_missing_or_old_binary_starts_the_download_command_and_is_said_once(mo
 
 
 def test_a_mapd_that_refuses_the_msgq_layout_is_reported_and_not_restarted_in_a_tight_loop(monkeypatch):
+  monkeypatch.setattr(installer, "last_log", lambda: "queue carState has 1 bytes")
   started, lines = _silent(monkeypatch, None, 2 * mapd_configd.MAPD_WATCHDOG_LOOPS + 15, rc=78)
-  assert len(started) == 2 and len([ln for ln in lines if "exit code 78" in ln]) == 2
+  assert len(started) == 2 and len([ln for ln in lines if "exit code 78" in ln and "queue carState" in ln]) == 2
+  # the mapd that the manager started: nobody sees its exit code, but its last lines are said at the relaunch
+  assert "queue carState" in next(ln for ln in lines if "self-heal relaunch" in ln)
 
 
 def test_the_process_is_found_by_its_real_file_name(tmp_path, monkeypatch):
