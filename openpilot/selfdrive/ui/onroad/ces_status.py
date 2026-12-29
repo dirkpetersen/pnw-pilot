@@ -13,6 +13,7 @@ path while moving. Three tiers:
   moving, all quiet (2 lines):    CES AUTO ● ● ●        dots = map / gps / long health (green=OK)
   moving, event live (≤5 lines):  + ICBM 75>62 / VTSC slowing / why <reason> / next 34 140m ...
                                   a non-green dot expands into its full text line (map no-data, ...)
+  forced Experimental:            the same box, "EXPERIMENTAL" in place of "CES AUTO", without what only the CES rules give
   standstill (<~1 mph):           the full picture as a GROUPED COCKPIT CARD (dumpui2pnw, driver
                                   feedback 2026-07-13: the old one-datum-per-line dump "looks a
                                   little crude"). Structure — alarms (red, full width, on top) /
@@ -373,7 +374,7 @@ class CesStatusRenderer(Widget):
       # stophold2pnw (C): the alarm replaces the data lines entirely — a stale snapshot must not
       # keep painting plausible-looking (dead) numbers next to the alarm.
       self._cached_layout = self._alarm_layout()
-    elif self._ces_enabled and self._st.get("enabled") and _i(self._st.get("button", 0)) == 0:
+    elif self._ces_enabled and self._st.get("enabled") and _i(self._st.get("button", 0)) in (0, 2):
       if self._dump:
         # dumpui2pnw: standstill grouped cockpit card (own layout + renderer)
         self._card_layout = self._build_card()
@@ -397,6 +398,12 @@ class CesStatusRenderer(Widget):
     return (list(entries), box_w, box_h, _FS, _LINE_H)
 
   # ---- shared bits -----------------------------------------------------------
+  @property
+  def _forced_exp(self) -> bool:
+    """expdefault3pnw: Experimental from the start or a tap. The CES rules decide nothing then, so what only they give (reason, curve %,
+    accel-zone, hwy-gate) is left out."""
+    return _i(self._st.get("button", 0)) == 2
+
   def _health_dots(self) -> list:
     """cesui2pnw: 3 dots = map-data / gps / long-channel. Green carries the same information the
     old 'map 24pts gps' + 'map-DB OK' + 'ICBM ready' lines did, in a fraction of the space."""
@@ -567,8 +574,8 @@ class CesStatusRenderer(Widget):
       if line:
         out.append(line)
 
-    button = _i(st.get("button", 0))
-    btn = {0: "CES AUTO", 1: "CES CHILL*", 2: "CES EXP*"}.get(button, "CES AUTO")
+    forced = self._forced_exp
+    btn = "EXPERIMENTAL" if forced else "CES AUTO"
     out.append((btn, _C.WHITE, self.font_bold, self._health_dots()))
 
     rain = self._rain_line()   # armed-indicator, right under the identity line
@@ -590,7 +597,7 @@ class CesStatusRenderer(Widget):
     # the ">> EXPERIMENTAL" mode line is gone (top-right icon tracks the live mode) — the why-line
     # alone implies Experimental; grey in shadow where the decision doesn't actuate.
     reason = st.get("reason", "")
-    if st.get("mode") == "experimental" and reason and reason not in ("chill", ""):
+    if not forced and st.get("mode") == "experimental" and reason and reason not in ("chill", ""):
       out.append((f"why {reason}", _C.GREY if st.get("shadow") else _C.WHITE, self.font, None))
 
     # next binding map curve — only when it's actually near (within _NEXT_CURVE_S at current speed)
@@ -605,7 +612,7 @@ class CesStatusRenderer(Widget):
         out.append((f"next {round(mapv * conv)} {round(mapd)}m", _C.ORANGE, self.font, None))
 
     pct = max(0, min(100, _i(st.get("curvePct", 0))))
-    if pct >= _CURVE_SHOW_PCT:
+    if not forced and pct >= _CURVE_SHOW_PCT:
       src = st.get("curveSrc", "") or "--"
       pct_col = _C.ORANGE if pct < 100 else _C.RED
       out.append((f"curve {pct}% {src}", pct_col, self.font, None))
@@ -623,9 +630,9 @@ class CesStatusRenderer(Widget):
 
     # accelerate-zone / highway-gate: held in Chill (lowSpeed suppressed). Lowest priority while
     # moving; the dump carries the long form.
-    if st.get("accelZone"):
+    if not forced and st.get("accelZone"):
       out.append(("accel-zone open", _C.GREEN, self.font, None))
-    if st.get("hwyGate"):
+    if not forced and st.get("hwyGate"):
       out.append(("hwy-gate", _C.GREEN, self.font, None))
 
     return out[:_MAX_LINES_MOVING]
@@ -674,7 +681,7 @@ class CesStatusRenderer(Widget):
     pct = max(0, min(100, _i(st.get("curvePct", 0))))
     src = st.get("curveSrc", "") or "--"
     pct_col = _C.GREEN if pct < 60 else (_C.ORANGE if pct < 100 else _C.RED)
-    curve_cell = ("curve", f"{pct}% {src}", pct_col)
+    curve_cell = ("curve", "--", _C.GREY) if self._forced_exp else ("curve", f"{pct}% {src}", pct_col)
     return [(map_cell, vtsc_cell), (db_cell, long_cell), (gps_cell, curve_cell)]
 
   def _long_cell(self):
@@ -718,15 +725,17 @@ class CesStatusRenderer(Widget):
         alarm_w = max(alarm_w, measure_text_cached(line[2], line[0], fs).x)
 
     # (2) headline: button identity + the 3 health dots (map / gps / long)
-    button = _i(st.get("button", 0))
-    btn = {0: "CES AUTO", 1: "CES CHILL*", 2: "CES EXP*"}.get(button, "CES AUTO")
+    forced = self._forced_exp
+    btn = "EXPERIMENTAL" if forced else "CES AUTO"
     rows.append(("full", btn, _C.WHITE, self.font_bold, self._health_dots()))
 
     # (3) effective mode — shadow-aware (orange EXPERIMENTAL is reserved for real actuation; in
     # shadow nothing actuates so it reads grey; the top-right icon can't show the shadow decision,
     # which is exactly why the card keeps this line).
     is_exp = st.get("mode") == "experimental"
-    if st.get("shadow"):
+    if forced:
+      pass   # the headline says it
+    elif st.get("shadow"):
       rows.append(("full", ">> SHADOW EXP" if is_exp else ">> SHADOW CHILL", _C.GREY, self.font_bold, None))
     else:
       rows.append(("full", ">> EXPERIMENTAL" if is_exp else ">> CHILL",
@@ -735,7 +744,7 @@ class CesStatusRenderer(Widget):
     # (4) why <reason> — the binding trigger / hold (stopHold, standstillHold, slowLead, ...). Shown
     # whenever meaningful, in either mode, so the standstill holds are visible right where you debug.
     reason = st.get("reason", "")
-    if reason and reason not in ("chill", ""):
+    if not forced and reason and reason not in ("chill", ""):
       rows.append(("full", f"why {reason}", _C.WHITE, self.font, None))
 
     # (4b) speed-limit-just-changed flash (speedlimitdebug2pnw) — same on/off philosophy as the
@@ -791,6 +800,8 @@ class CesStatusRenderer(Widget):
     box_w_inner, l_label_w, l_col_w, r_label_w, r_col_w = self._card_metrics
     # option b: an appearing RED alarm (rare, big event) may widen the resting box so it never clips.
     box_w_inner = max(box_w_inner, alarm_w)
+    if forced:
+      box_w_inner = max(box_w_inner, measure_text_cached(self.font_bold, btn, fs).x + _dots_w(fs, 3))
 
     # (7) active-only tag chips — rain / accel-zone / hwy-gate + no-lowSpd / 4-signal-live. One
     # compact chip row instead of four separate lines (the crudeness the driver flagged); it WRAPS
@@ -799,9 +810,9 @@ class CesStatusRenderer(Widget):
     rain = self._rain_line()
     if rain:
       chips.append((rain[0], rain[1]))                 # "RAIN -3", grey
-    if st.get("accelZone"):
+    if not forced and st.get("accelZone"):
       chips.append(("accel-zone", _C.GREEN))
-    if st.get("hwyGate"):
+    if not forced and st.get("hwyGate"):
       chips.append(("hwy-gate", _C.GREEN))
       chips.append(("no-lowSpd", _C.GREY))             # the old dump's "(no lowSpd)" note, preserved
     try:
@@ -834,7 +845,7 @@ class CesStatusRenderer(Widget):
     return layout[2] if layout else 0.0
 
   def _render(self, rect: rl.Rectangle):
-    # visibility gates (enabled, CES-auto button mode only, NO-SIGNAL alarm) are applied at poll
+    # visibility gates (enabled, not in forced Chill, NO-SIGNAL alarm) are applied at poll
     # time in _update_state; both layouts are None whenever the overlay should be hidden.
     # dumpui2pnw: the standstill grouped card has its own layout + renderer (takes precedence).
     if self._card_layout is not None:

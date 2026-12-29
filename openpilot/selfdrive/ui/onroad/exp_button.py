@@ -382,7 +382,11 @@ class ExpButton(Widget):
         # enable on this tap alone (Fable HIGH-3): it ARMS a confirm window and lands on CES (never
         # Exp -- that state is inert without op-long); the enable itself only happens on a second,
         # deliberate tap handled by the branch above.
-        if is_exp_slot_reach(nxt, has_long, alpha_long_available, op_long_native):
+        if cur == _BTN_EXP and self._params.get("CESButtonState") is None:
+          # expdefault3pnw (owner 2026-12-28): Experimental as the start value, not chosen by a tap. The first tap goes to automatic,
+          # also while moving, and leaves op-long on. Must stay before is_disable_reach
+          nxt = _BTN_CES
+        elif is_exp_slot_reach(nxt, has_long, alpha_long_available, op_long_native):
           nxt = _BTN_CES
           self._confirm_armed_until = now + _CONFIRM_WINDOW_S
           self._confirm_armed_at = now

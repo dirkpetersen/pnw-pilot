@@ -6805,7 +6805,8 @@ class CESController:
       # the mode was held. Overlay/log now shows the state machine's authoritative reason.
       # cesnochill2pnw: "stopLatch" added — the hard latch's own override tag, so field telemetry
       # can never again show "reason": "chill" while mode is actually experimental.
-      elif self._sm.status() in ("stopIntent", "stopHold", "standstillHold", "stopLatch"):
+      # expdefault3pnw: not in forced Experimental, where the state machine stands still and keeps an old status.
+      elif self._button != C.BTN_EXP and self._sm.status() in ("stopIntent", "stopHold", "standstillHold", "stopLatch"):
         tele["reason"] = self._sm.status()
     # ces2core2pnw shadow A/B channel: CES2's would-be decision + graded urgency + the cumulative
     # divergence-edge counter, on EVERY record (the replay/acceptance dataset).

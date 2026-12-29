@@ -58,7 +58,7 @@ def truck(ui, op_long):
 
 def test_orange_at_the_first_frame_and_the_taps_go_round(button):
   assert frame(button) == EXP
-  assert [tap(button) for _ in range(3)] == [CHILL, CES, EXP]
+  assert [tap(button) for _ in range(4)] == [CES, EXP, CHILL, CES]
 
 
 def test_an_early_tap_stays(button, clock):
@@ -66,7 +66,7 @@ def test_an_early_tap_stays(button, clock):
   tap(button)
   for _ in range(100):
     clock[0] += 0.05
-    assert frame(button) == CHILL
+    assert frame(button) == CES
 
 
 def test_no_colour_of_the_drive_before(button, ui, clock):
@@ -119,15 +119,35 @@ def test_switching_openpilot_speed_control_on_with_the_button_starts_in_experime
   assert read_ces_button(button._params, True) == EXP
 
 
+@pytest.mark.parametrize("v_ego,in_control", [(20.0, True), (20.0, False), (0.0, True), (0.0, False)])
+def test_on_the_truck_the_first_tap_goes_to_automatic_and_keeps_alpha_long(button, ui, v_ego, in_control):
+  truck(ui, True)
+  ui.sm["carState"].vEgo, ui.in_control = v_ego, in_control
+  button._params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+  assert frame(button) == EXP
+  assert tap(button) == CES and button._params.get("CESButtonState") == CES, "stored: not the same as no tap"
+  assert button._params.get_bool("AlphaLongitudinalEnabled") and not button._params.get_bool("OnroadCycleRequested")
+  assert button._hint_until == 0.0, "no refusal"
+  assert tap(button) == EXP, "0 is a tap: the old cycle goes on"
+
+
+@pytest.mark.parametrize("opt_out", [False, True])
 @pytest.mark.parametrize("v_ego,button_after,op_long_after", [(20.0, EXP, True), (0.0, CHILL, False)])
-def test_on_the_truck_a_tap_out_of_experimental_means_stock_acc(button, ui, v_ego, button_after, op_long_after):
-  """Not new (oplongdisable), but this is the first tap of a drive now: refused while moving, at a stop it switches to Ford's cruise."""
+def test_on_the_truck_a_tapped_experimental_leads_to_stock_acc_as_before(button, ui, opt_out, v_ego, button_after, op_long_after):
   truck(ui, True)
   ui.sm["carState"].vEgo = v_ego
   button._params.put_bool("AlphaLongitudinalEnabled", True, block=True)
+  button._params.put_bool("StartInAutomaticMode", opt_out, block=True)
+  button._params.put("CESButtonState", EXP, block=True)
   assert frame(button) == EXP
   assert tap(button) == button_after
   assert button._params.get_bool("AlphaLongitudinalEnabled") is op_long_after
+
+
+def test_with_the_opt_out_the_taps_go_as_before(button):
+  button._params.put_bool("StartInAutomaticMode", True, block=True)
+  assert frame(button) == CES
+  assert [tap(button) for _ in range(3)] == [EXP, CHILL, CES]
 
 
 def test_ces_off_keeps_the_two_state_button(button):

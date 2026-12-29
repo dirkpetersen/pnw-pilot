@@ -23,8 +23,11 @@ ICBM runs only there. CES Mode Off is unchanged: the button is the stock two-sta
 - The manager clears the tap at its start and at each ignition-on (`CLEAR_ON_IGNITION_ON`), before it starts selfdrived. Until then the
   tap lived until the manager started again, so a comma that stayed on kept it for the next drive. An openpilot restart with the ignition on keeps it.
 - Opt-out: `StartInAutomaticMode`, row "Start in Automatic Mode (CES)".
-- Lightning with Alpha Long: a tap out of Experimental means stock ACC (`is_disable_reach`), and it is refused while moving. So automatic
-  with Alpha Long is there only with the opt-out.
+- The first tap out of the start value goes to automatic on both cars, also while moving, and Alpha Long stays on. "No tap" (absent) and a
+  tapped 0 are different. From there the cycle is the old one: Experimental, then Chill. On the Lightning with Alpha Long a tap out of a
+  tapped Experimental means stock ACC (`is_disable_reach`), and it is refused while moving.
+- The lower right box shows in forced Experimental too (`ces_status.py`), headline `EXPERIMENTAL`, with all warnings. What only the CES
+  rules give (reason, curve %, accel-zone, hwy-gate) is left out. In forced Chill the box stays hidden.
 
 ### Decisions baked in (per Dirk, this session)
 - **Replaced** the Experimental Mode settings toggle with the **CES master toggle**. Full Experimental

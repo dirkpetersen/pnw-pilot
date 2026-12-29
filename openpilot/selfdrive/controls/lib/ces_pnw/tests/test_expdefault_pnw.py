@@ -126,6 +126,25 @@ def test_the_curve_database_runs_in_forced_experimental(monkeypatch, tmp_path, p
   assert d.ces._curve_brain is not None and d.brain == [True] * 5
 
 
+def test_the_status_in_forced_experimental_is_new_and_has_no_old_reason(monkeypatch, tmp_path, params):
+  """The box shows CESStatus. The state machine of automatic stands still in forced Experimental, with the last status that it had."""
+  clock = [5000.0]
+  monkeypatch.setattr(m, "time", NS(monotonic=lambda: clock[0], time=lambda: clock[0]))
+  tap(params, C.BTN_CES)
+  d = Drive(monkeypatch, tmp_path, params)
+  sent = []
+  d.ces.mem_params.put = lambda k, v: sent.append(dict(v)) if k == "CESStatus" else None
+  d.step()
+  monkeypatch.setattr(d.ces._sm, "status", lambda: "stopLatch")
+  tap(params, C.BTN_EXP)
+  for _ in range(200):
+    clock[0] += 0.01
+    d.step()
+  last = sent[-1]
+  assert last["button"] == C.BTN_EXP and last["mode"] == "experimental" and last["reason"] == "chill"
+  assert clock[0] - last["ts"] < 0.25 and last["vEgo"] == 31.0
+
+
 @pytest.mark.parametrize("e2e", [False, True])
 @pytest.mark.parametrize("source", ["vtsc", "speedadjust"])
 def test_a_lowered_speed_holds_in_both_modes(monkeypatch, source, e2e):

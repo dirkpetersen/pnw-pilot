@@ -29,9 +29,9 @@ Some rules hold the change back, so that it does not go to and fro:
 
 ## What the driver sees
 
-The wheel symbol at the top right is a button. A tap changes between Experimental, Chill and automatic for this drive.
+The wheel symbol at the top right is a button. A tap changes between automatic, Experimental and Chill for this drive.
 
-Where openpilot controls the speed, each drive **starts in Experimental** (orange). Tap for automatic, or set the row below. With Ford's own cruise control the drive starts in automatic. On the Lightning with openpilot speed control, a tap out of Experimental switches back to Ford's cruise control, and only at a stop with openpilot off.
+Where openpilot controls the speed, each drive **starts in Experimental** (orange). The first tap goes to automatic. To start in automatic, set the row below. With Ford's own cruise control the drive starts in automatic. On the Lightning with openpilot speed control, a tap out of an Experimental that you chose yourself switches back to Ford's cruise control, and only at a stop with openpilot off.
 
 | Colour | Meaning |
 |---|---|
@@ -39,7 +39,7 @@ Where openpilot controls the speed, each drive **starts in Experimental** (orang
 | Yellow | Automatic, CES chose Experimental |
 | Orange | Experimental all the time: the start of a drive, or your choice |
 
-In automatic, a small box at the lower right gives the mode and the reason. At a stop it opens to a card with all values.
+A small box at the lower right gives the mode, warnings and slowdowns, and in automatic also the reason for the mode. In Chill it is hidden. At a stop it opens to a card with all values.
 
 ## Settings and defaults
 

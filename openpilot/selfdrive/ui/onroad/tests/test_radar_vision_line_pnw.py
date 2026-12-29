@@ -38,7 +38,7 @@ def shown(r):
   """The texts _render actually draws this poll (raylib replaced by a recorder)."""
   drawn = []
   rl = types.SimpleNamespace(Rectangle=lambda *a: a, Vector2=lambda *a: a, draw_rectangle_rounded=lambda *a: None,
-                             draw_circle=lambda *a: None, draw_text_ex=lambda font, text, *a: drawn.append(text))
+                             draw_circle=lambda *a: None, draw_line_ex=lambda *a: None, draw_text_ex=lambda font, text, *a: drawn.append(text))
   cs.rl, saved = rl, cs.rl
   try:
     r._last_poll = -1e9
