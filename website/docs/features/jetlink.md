@@ -38,7 +38,7 @@ In a replay of one evening's drive with version 0.11.1, the big model drove 92 %
 
 ## What you need
 
-- The Ford F-150 Lightning. In the Model S the second panda needs the USB port.
+- The Ford F-150 Lightning. For the Model S, where the second panda needs the USB port, a way with a USB hub and a network adapter is in the software. It is being tested and was not tried with the hardware yet.
 - A computer with Jetlink. For Windows there is a [ready-made installer](https://github.com/dirkpetersen/jetlink/releases): Windows 11, an NVIDIA RTX 20 or newer with driver 580 or newer, a USB 3 port, 5 GB of
   disk. It needs no administrator. It is not signed, so Windows can warn about it.
 - A good USB 3 cable, and power for the laptop.

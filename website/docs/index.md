@@ -63,7 +63,7 @@ driver assistance, and <a href="safety.md">you are responsible</a>.</p>
 <section class="more-road">
 <h2>Further down the road</h2>
 <dl>
-<div class="wide-item"><dt><a href="features/jetlink.md">A bigger brain in the passenger seat</a></dt><dd>A laptop with an NVIDIA card runs comma's large driving model over USB, 20 times a second. If the cable falls out, the small model on the comma drives on. For the Lightning.</dd></div>
+<div class="wide-item"><dt><a href="features/jetlink.md">A bigger brain in the passenger seat</a></dt><dd>A laptop with an NVIDIA card runs comma's large driving model over USB, 20 times a second. If the cable falls out, the small model on the comma drives on. For the Lightning. For the Tesla it is being tested.</dd></div>
 <div><dt><a href="features/ces.md">Experimental when needed</a></dt><dd>Calm cruise control on the open road, the driving model for lights, curves and town. It changes by itself.</dd></div>
 <div><dt><a href="features/steering-only.md">Brake, and it still steers</a></dt><dd>The brake ends the speed control only. On the Lightning your old speed comes back when the road is clear.</dd></div>
 <div><dt><a href="features/following.md">The distance you set on the wheel</a></dt><dd>Ford's gap button and Tesla's stalk dial set the gap. In traffic the truck can stop closer, and start by itself.</dd></div>
@@ -76,7 +76,7 @@ driver assistance, and <a href="safety.md">you are responsible</a>.</p>
 
 <section class="status">
 <h2>Where it stands</h2>
-<p>Since 28 December 2026 the development version runs on <strong>openpilot 0.11.3</strong>. It had one short drive so far: about 4 minutes in the Tesla, up to 37 mph. The Lightning did not drive with it yet. The version before it, on 0.11.1, drove both cars since the summer.</p>
+<p>Since 28 December 2026 the development version runs on <strong>openpilot 0.11.3</strong>. It is installed and was driven in both cars on that day. This is still very little road time. The version before it, on 0.11.1, drove both cars since the summer.</p>
 <p>Almost every idea here comes from the openpilot community: comma.ai, xnor-tech, sunnypilot, BluePilot, FrogPilot, StarPilot, zoompilot and mapd. <a href="credits.md">Thank them</a>, not us.</p>
 </section>
 

@@ -26,7 +26,7 @@ The Tesla always drives with openpilot's own speed control. The Lightning has a 
 | Following distance | dial on the stalk | Ford's own | gap button |
 | Ease off instead of braking | no | no | yes |
 | Stop closer | no | Ford's own | yes |
-| Start by itself | follows the car ahead | Ford's own | yes |
+| Start by itself | yes, new | Ford's own | yes |
 | **Steering** | | | |
 | Lane centering | yes | yes | yes |
 | Lane change without a push | yes | yes | yes |
@@ -45,7 +45,7 @@ The Tesla always drives with openpilot's own speed control. The Lightning has a 
 | Speed limit from the car's camera | no | yes | yes |
 | GPS of the car for the map | no | yes | yes |
 | **Extras** | | | |
-| Big model on a laptop (Jetlink) | no | yes | yes |
+| Big model on a laptop (Jetlink) | being tested | yes | yes |
 | Keep the power outlets of the truck on | no | yes | yes |
 
 </div>

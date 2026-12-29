@@ -21,7 +21,7 @@
 - Between openpilot and the car sits the **panda**, a small computer with its own rules. It refuses commands to the car that are outside its limits. PNW Pilot uses a changed version of these rules, for the
   older Tesla, for Ford's steering signals and for [steering-only mode](features/steering-only.md).
 - The code is written by an AI, Claude Code. Automatic tests and a second AI review check it before it goes to a car.
-- Version 0.11.3 had one short drive so far: about 4 minutes in the Tesla, up to 37 mph. It had none in the Lightning.
+- Version 0.11.3 is new. It was first driven in both cars on 28 December 2026, so it has very little road time.
 - The rules for driver monitoring are different from those of openpilot.
 
 If you do not want to live with this, use [openpilot by comma](https://comma.ai) in its release version.

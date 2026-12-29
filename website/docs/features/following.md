@@ -47,12 +47,12 @@ If the camera loses the very near car, the truck holds until it sees that the ca
 
 ## Starting by itself
 
-<p class="only">Lightning with openpilot speed control, in Experimental mode</p>
+<p class="only">Both cars with openpilot speed control, in Experimental mode</p>
 
-The truck starts from a stop when the path of the driving model opens, for example at a green light, or when the car ahead moves on. The brake or the gas ends such a start at once.
+The car starts from a stop when the path of the driving model opens, for example at a green light, or when the car ahead moves on. The brake or the gas ends such a start at once.
 
 !!! warning "It does not look at the colour of the light"
-    The truck sees that the way opens, not that the light is green. If the path opens at red, it starts. Watch the light and be ready to brake.
+    The car sees that the way opens, not that the light is green. If the path opens at red, it starts. Watch the light and be ready to brake.
 
 On **both cars** a green banner with a sound says "Light is green" or "Car ahead is leaving" when you stand. This works also without openpilot speed control.
 
@@ -70,6 +70,6 @@ On **both cars** a green banner with a sound says "Light is green" or "Car ahead
 
 - On the Lightning all of this needs **openpilot Longitudinal Control (Alpha)**, which is off by default. Without it, Ford's own cruise control follows, stops and starts.
 - When a car stands up to about 33 ft beyond a stop line, a crosswalk or a person, the truck can roll slowly over the line or toward the person. Keep your foot ready at the brake.
-- The gap curve, the dial, easing off and the closer stop come from the last days of December 2026. The dial had one short drive, with smaller steps than in the table. The others have no road test yet.
+- The gap curve, the dial, easing off and the closer stop come from the last days of December 2026. The dial had one short drive, with smaller steps than in the table. The others have no road test yet. The automatic start in the Tesla is not yet judged on the road.
 
 [All entries about speed control](../list/speed-control-following-and-stopping.md){ .more }

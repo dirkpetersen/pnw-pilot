@@ -5,8 +5,8 @@
 Most ideas come from other openpilot projects. The page [Credits](../credits.md) says who had them first.
 
 !!! note "How new is this version?"
-    The base changed to openpilot 0.11.3 on 2026-12-28. Since then it had one short drive, in the Tesla: about 4 minutes, up to 37 mph. There is no drive in the
-    Lightning yet. Tests and replays of recorded drives cover the rest. Numbers from real drives on these pages were measured with the version before, 0.11.1.
+    The base changed to openpilot 0.11.3 on 2026-12-28. It is installed and was driven in both cars on that day, which is still very little
+    road time. Tests and replays of recorded drives cover the rest. Numbers from real drives on these pages were measured with the version before, 0.11.1.
 
 ## On the road
 
