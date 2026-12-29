@@ -8,7 +8,7 @@ import time
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import _TRUCK_GAP_SLEW_S_PER_S
 
-DIAL_T = {1: 1.25, 2: 1.35, 3: 1.45, 4: 1.55, 5: 1.65, 6: 1.75, 7: 1.85}   # s. 1 = Aggressive
+DIAL_T = {1: 1.25, 2: 1.45, 3: 1.65, 4: 1.85, 5: 2.05, 6: 2.25, 7: 2.45}   # s. 1 = Aggressive
 T_MIN, T_MAX = 1.0, 2.5
 TUNING_PATH = "/data/pnw/tesladial.json"   # {"3": 1.5}: position to s, read at 1 Hz, no restart. A position that is not there = DIAL_T
 MAX_BYTES = 64 * 1024

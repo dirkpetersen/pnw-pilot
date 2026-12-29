@@ -22,7 +22,9 @@ Gap 1 is a little longer than Ford's from 51 mph. The camera of the comma sees t
 
 | Position | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---|---|---|---|---|---|---|
-| Time | 1.25 s | 1.35 s | 1.45 s | 1.55 s | 1.65 s | 1.75 s | 1.85 s |
+| Time | 1.25 s | 1.45 s | 1.65 s | 1.85 s | 2.05 s | 2.25 s | 2.45 s |
+
+When you turn the dial while openpilot is engaged, the screen shows the new position, for example "Gap 3 of 7".
 
 The plan adds 6 m to this. If the comma loses the dial, the last position stays, and the gap never gets shorter by that.
 
@@ -68,6 +70,6 @@ On **both cars** a green banner with a sound says "Light is green" or "Car ahead
 
 - On the Lightning all of this needs **openpilot Longitudinal Control (Alpha)**, which is off by default. Without it, Ford's own cruise control follows, stops and starts.
 - When a car stands up to about 33 ft beyond a stop line, a crosswalk or a person, the truck can roll slowly over the line or toward the person. Keep your foot ready at the brake.
-- The gap curve, the dial, easing off and the closer stop come from the last days of December 2026. None of them has a road test yet.
+- The gap curve, the dial, easing off and the closer stop come from the last days of December 2026. The dial had one short drive, with smaller steps than in the table. The others have no road test yet.
 
 [All entries about speed control](../list/speed-control-following-and-stopping.md){ .more }

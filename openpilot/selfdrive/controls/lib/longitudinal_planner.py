@@ -637,7 +637,7 @@ class LongitudinalPlanner:
       t_follow_override = self._dial_step(sm, get_T_FOLLOW(personality), enabled and not just_set)
     self.t_follow = get_T_FOLLOW(personality) if t_follow_override is None else t_follow_override
     # fordgap2pnw: a T below Standard's always gets Aggressive's fast reaction, as upstream pairs them. Truck gap 1 with the slow
-    # reaction ended 2 m closer behind a hard-braking lead than today. The same for positions 1 and 2 of the Tesla's dial.
+    # reaction ended 2 m closer behind a hard-braking lead than today. The same for position 1 of the Tesla's dial.
     fast = self.t_follow < get_T_FOLLOW(log.LongitudinalPersonality.standard)
     experimental, mode_known = self._experimental(sm)
     near = self._stopnear_step(sm, v_ego_raw, self.CP.openpilotLongitudinalControl and experimental and mode_known and not (reset_state or force_slow_decel))

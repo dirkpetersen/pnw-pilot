@@ -36,6 +36,7 @@ from openpilot.selfdrive.controls.lib.road_edge_pnw import RoadEdgeLaneChange  #
 from openpilot.selfdrive.controls.lib.desire_helper import HIGHWAY_MIN_SPEED  # roadedge2pnw
 from openpilot.selfdrive.controls.lib.madsresume_pnw import MadsResumeBrain, ResumeInputs, speed_unit_name  # madsresume2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap  # madsresume2pnw: capability view
+from openpilot.selfdrive.controls.lib.tesladial_pnw import DIAL_T
 from openpilot.selfdrive.controls.radard import vision_only_state  # radarvision2pnw
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
 
@@ -256,6 +257,8 @@ class SelfdriveD:
     # fordgap2pnw: the truck's own gap setting is the one setting (capability). Not in the try-block below: when another feature
     # there fails, plannerd still follows the truck, and the button must not step the personality too.
     self.truck_gap_owner = PnwVehicle(self.CP).truck_gap
+    self.dial_gap = PnwVehicle(self.CP).dial_gap     # tesladial2pnw: the distance dial of the Tesla, only its text
+    self.dial_gap_last: int | None = None            # last valid position
     self.fsd_guard = PnwVehicle(self.CP).fsd_guard   # fsdguard2pnw: this car decodes the stock Autopilot state
     self.cspnw_log = ReasonLog("carStatePnw", "the FSD guard blocks engagement or the set speed unit is unknown")
     self.cspnw_dead_n = 0
@@ -834,6 +837,9 @@ class SelfdriveD:
       if self.sm['modelV2'].frameDropPerc > 5 and not big_model_settling:
         self.events.add(EventName.modeldLagging)
 
+    if self.dial_gap:
+      self._dial_gap_alert_step()
+
     # Decrement personality on distance button press
     if self.truck_gap_owner:   # fordgap2pnw: there the truck steps its own setting and openpilot follows it
       self._truck_gap_alert_step(CS)
@@ -913,7 +919,7 @@ class SelfdriveD:
       clear_event_types.add(ET.NO_ENTRY)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
-    if self.truck_gap_text:   # fordgap2pnw: only personality_changed_alert reads it
+    if self.truck_gap_text:   # fordgap2pnw, tesladial2pnw: only personality_changed_alert reads it
       pers = self.truck_gap_text
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 self.state_machine.soft_disable_timer, pers])
@@ -925,7 +931,7 @@ class SelfdriveD:
     self.AM.add_many(self.sm.frame, alerts)
     # fordgap2pnw: steering alone (MADS) keeps warnings alive, so an old gap text would come back after SET. A pending text is added again then.
     gap_alert = self.AM.alerts.get("personalityChanged/warning")
-    if self.truck_gap_owner and not self.active and gap_alert is not None:
+    if (self.truck_gap_owner or self.dial_gap) and not self.active and gap_alert is not None:
       gap_alert.end_frame = -1
     self.AM.process_alerts(self.sm.frame, clear_event_types)
     if self.truck_gap_pending and self.AM.current_alert.alert_text_1 == self.truck_gap_pending:
@@ -1268,6 +1274,18 @@ class SelfdriveD:
     if text:
       self.truck_gap_text = text
       self.events.add(EventName.personalityChanged)
+
+  def _dial_gap_alert_step(self) -> None:
+    """tesladial2pnw: "Gap 3 of 7" when the driver turns the dial while engaged, as on the truck. Every frame, so the last position replaces
+    the text of the one before. The first position and a lost value have no text. Display only; plannerd reads the dial itself, and logs a loss."""
+    self.truck_gap_text = ""
+    pos = self.sm['carStatePnw'].gapSetting if self.sm.alive['carStatePnw'] and self.sm.valid['carStatePnw'] else 0
+    if pos not in DIAL_T or pos == self.dial_gap_last:
+      return
+    if self.dial_gap_last is not None and self.active:
+      self.truck_gap_text = f"Gap {pos} of {len(DIAL_T)}"
+      self.events.add(EventName.personalityChanged)
+    self.dial_gap_last = pos
 
   def _refresh_steer_sat_mode(self) -> None:
     """steersatfloor2pnw B2: the angle floor applies only while the Ford carcontroller says the angle lateral path is live

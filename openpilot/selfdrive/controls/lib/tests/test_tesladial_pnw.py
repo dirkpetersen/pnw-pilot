@@ -10,18 +10,21 @@ import pytest
 from openpilot.cereal import custom, log
 from opendbc.car import structs
 from opendbc.car.tesla.tests.test_tesladial_pnw import RECORDED, Car, canbus  # noqa: F401
+from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.card import Car as Card
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp, tesladial_pnw as td
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
-from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import Mem, clock, lightning_cp  # noqa: F401
+from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import (Mem, clock, drive as sd_drive, lightning_cp, sd as truck_sd,  # noqa: F401
+                                                                      steering_only, texts)
+from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 from openpilot.selfdrive.test.longitudinal_maneuvers.plant import Plant
 
 P = log.LongitudinalPersonality
 DT = 0.05
-T = {1: 1.25, 2: 1.35, 3: 1.45, 4: 1.55, 5: 1.65, 6: 1.75, 7: 1.85}
+T = {1: 1.25, 2: 1.45, 3: 1.65, 4: 1.85, 5: 2.05, 6: 2.25, 7: 2.45}
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +40,10 @@ def logs(monkeypatch):
   for level in ("error", "warning", "exception"):
     monkeypatch.setattr(cloudlog, level, lambda msg, *a, level=level, **k: lines.append((level, msg)) if "tesladial2pnw" in str(msg) else None)
   return lines
+
+
+def test_the_table_and_its_ends():
+  assert td.DIAL_T == T and td.T_MIN <= T[1] == get_T_FOLLOW(P.aggressive) and T[7] < td.T_MAX == 2.5
 
 
 def steps(dial, pos, seconds, baseline=1.25, active=True):
@@ -62,9 +69,9 @@ def test_never_a_setting_is_the_personality(pos, logs):
 
 def test_a_new_setting_comes_in_slowly_and_set_starts_at_the_new_one():
   dial = td.DialGap()
-  t = [1.25] + steps(dial, 7, 5) + steps(dial, 1, 5)
-  assert max(t) == 1.85 and t[-1] == 1.25 and np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9
-  assert steps(dial, 5, 0.05, active=False) == [1.65] and steps(dial, 5, 0.05) == [1.65]
+  t = [1.25] + steps(dial, 7, 7) + steps(dial, 1, 7)
+  assert max(t) == 2.45 and t[-1] == 1.25 and np.abs(np.diff(t)).max() <= 0.2 * DT + 1e-9
+  assert steps(dial, 5, 0.05, active=False) == [2.05] and steps(dial, 5, 0.05) == [2.05]
 
 
 @pytest.mark.parametrize("personality", [P.aggressive, P.standard, P.relaxed])
@@ -233,14 +240,14 @@ def test_the_lightning_does_not_see_the_dial():
 
 @pytest.mark.parametrize("personality", [P.aggressive, P.standard, P.relaxed])
 @pytest.mark.parametrize("pos", [1, 2, 3, 7])
-def test_the_reaction_is_aggressive_with_1_and_2_and_the_personality_from_3_on(pos, personality, mocker):
+def test_the_reaction_is_aggressive_with_1_and_the_personality_from_2_on(pos, personality, mocker):
   pl = Plant(lead_relevancy=True, speed=25.0, distance_lead=60.0, personality=personality, radar_track=True)
   pl.planner = Dialed(lp.LongitudinalPlanner(tesla_cp(), init_v=25.0))
   pl.planner.dial = pos
   spy = mocker.spy(pl.planner.planner.mpc, "set_weights")
   pl.step(25.0)
   given = spy.call_args.kwargs["personality"]
-  assert getattr(given, "raw", given) == (P.aggressive if pos <= 2 else personality)
+  assert getattr(given, "raw", given) == (P.aggressive if pos == 1 else personality)
 
 
 def test_the_real_distance_grows_with_the_position():
@@ -256,7 +263,7 @@ def test_the_real_distance_grows_with_the_position():
   assert gaps == sorted(gaps)
 
 
-@pytest.mark.parametrize("dial,expected", [(5, (5, True, 1.65)), (0, (None, None, 1.25)), (None, (None, None, 1.25))])
+@pytest.mark.parametrize("dial,expected", [(5, (5, True, 2.05)), (0, (None, None, 1.25)), (None, (None, None, 1.25))])
 def test_ces_events_has_the_position_and_the_time_gap(dial, expected):
   _, planner, mem = drive(tesla_cp(), dial, steps=60)
   planner._stopgo_pub_t = -1e9
@@ -264,3 +271,95 @@ def test_ces_events_has_the_position_and_the_time_gap(dial, expected):
   planner._stopgo_publish(sm, 0.0, False, False)
   status = mem.sent[-1][1]
   assert (status["gapSet"], status["gapOk"], status["gapT"]) == expected
+
+
+# ---------------------------------------------------------------- selfdrived: the text
+
+class DialSm:
+  """selfdrived's SubMaster with this carStatePnw."""
+  def __init__(self, sm):
+    self._sm, self.pos = sm, 0
+    self.alive, self.valid = (dict(d) | {"carStatePnw": True} for d in (sm.alive, sm.valid))
+
+  def __getitem__(self, name):
+    return custom.CarStatePnw.new_message(gapSetting=self.pos) if name == "carStatePnw" else self._sm[name]
+
+  def __getattr__(self, name):
+    return getattr(self._sm, name)
+
+
+@pytest.fixture
+def sd(clock):  # noqa: F811
+  with OpenpilotPrefix():
+    sd = SelfdriveD(CP=tesla_cp())
+    sd.sm = DialSm(sd.sm)
+    sd.initialized = sd.enabled = sd.active = True
+    yield sd
+
+
+def turn(sd, clock, pos, seconds=3.0):  # noqa: F811
+  """The texts that come up, with the time (s)."""
+  sd.sm.pos = pos
+  return sd_drive(sd, clock, seconds)
+
+
+def test_a_new_position_is_shown_at_once_for_1_5_s(sd, clock):  # noqa: F811
+  assert turn(sd, clock, 2) == []                                    # the position at the start
+  for pos in (3, 7, 1, 2):
+    assert turn(sd, clock, pos, 1.5) == [(0.0, f"Gap {pos} of 7")]
+    assert sd.AM.current_alert.alert_text_1 == f"Gap {pos} of 7"
+    turn(sd, clock, pos, 0.1)
+    assert sd.AM.current_alert.alert_text_1 == ""
+  assert sd.personality == P.standard
+
+
+def test_after_a_quick_turn_the_last_position_is_on_the_screen_and_no_old_text_follows(sd, clock):  # noqa: F811
+  turn(sd, clock, 1)
+  assert [turn(sd, clock, pos, 0.1) for pos in (2, 3, 4, 5)] == [[(0.0, f"Gap {pos} of 7")] for pos in (2, 3, 4, 5)]
+  assert turn(sd, clock, 6, 1.5) == [(0.0, "Gap 6 of 7")]
+  assert sd.AM.current_alert.alert_text_1 == "Gap 6 of 7"            # 1.5 s from the last change
+  assert turn(sd, clock, 6, 10) == [] and sd.AM.current_alert.alert_text_1 == ""
+
+
+@pytest.mark.parametrize("lost", ["value", "alive", "valid"])
+def test_no_text_at_the_start_on_a_loss_or_on_its_return(sd, clock, lost):  # noqa: F811
+  feed = sd.sm.alive if lost != "valid" else sd.sm.valid
+
+  def lose(on):
+    feed["carStatePnw"] = not on or lost == "value"
+    return turn(sd, clock, 0 if on and lost == "value" else 4)
+  assert lose(True) == [] and lose(False) == []                      # never a value, then the first one
+  assert lose(True) == [] and lose(False) == []
+  lose(True)
+  feed["carStatePnw"] = True
+  assert texts(turn(sd, clock, 5)) == ["Gap 5 of 7"]                 # turned while it was lost
+
+
+@pytest.mark.parametrize("lateral_only", [False, True])
+def test_a_turn_while_not_engaged_has_no_text_also_not_later(sd, clock, lateral_only):  # noqa: F811
+  turn(sd, clock, 2)
+  sd.active, sd.test_lateral_only = False, lateral_only
+  assert turn(sd, clock, 6) == []
+  sd.active, sd.test_lateral_only = True, False
+  assert turn(sd, clock, 6) == []
+
+
+def test_a_turn_in_the_frame_of_set_has_no_text(sd, clock):  # noqa: F811
+  turn(sd, clock, 2)
+  sd.active, sd.test_active_after = False, True                      # the state machine runs after update_events
+  assert turn(sd, clock, 6) == [] and sd.active
+
+
+def test_an_old_text_does_not_come_back_after_set(sd, clock):  # noqa: F811
+  turn(sd, clock, 2)
+  assert texts(turn(sd, clock, 3, 0.1)) == ["Gap 3 of 7"]
+  sd.sm.pos = 5
+  steering_only(sd, clock, 0.35)
+  assert turn(sd, clock, 5) == []
+
+
+def test_the_dial_text_is_not_on_the_truck(truck_sd, clock):  # noqa: F811
+  truck_sd.sm = DialSm(truck_sd.sm)
+  assert turn(truck_sd, clock, 2) == turn(truck_sd, clock, 5) == []
+  truck_sd.latstat_mem.gap = 4
+  assert texts(turn(truck_sd, clock, 6)) == ["Gap 4 of 4"]

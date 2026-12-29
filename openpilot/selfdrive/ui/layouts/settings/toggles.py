@@ -53,8 +53,8 @@ DESCRIPTIONS = {
   # tesladial2pnw: the same where the distance dial of the stalk does it (PnwVehicle.dial_gap)
   "LongitudinalPersonalityDialGap": tr_noop(
     "On this car the distance dial on the cruise stalk (1 to 7) sets the following distance. This setting does not change the distance. " +
-    "It only changes how smoothly openpilot uses the gas and brake from position 3 on: Aggressive reacts faster, Standard and Relaxed " +
-    "are smoother. At 1 or 2 openpilot always reacts fast. Until the car has given a dial position, this setting sets the distance too."
+    "It only changes how smoothly openpilot uses the gas and brake from position 2 on: Aggressive reacts faster, Standard and Relaxed " +
+    "are smoother. At 1 openpilot always reacts fast. Until the car has given a dial position, this setting sets the distance too."
   ),
   "IsLdwEnabled": tr_noop(
     "Receive alerts to steer back into the lane when your vehicle drifts over a detected lane line " +
