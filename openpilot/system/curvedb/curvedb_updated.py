@@ -402,6 +402,10 @@ class Updater:
   def maybe_report(self, res: Stop) -> None:
     if not self.net_ok:   # disabled / no clock / no network / metered: nothing is sent, the status already says why
       return
+    from openpilot.system.loggerd.uploader import uploads_on
+    if not uploads_on(self.params):   # uploadoptin3pnw: the table still installs, only the report about this device is not sent
+      self.log("report", "not_sent", "Upload My Drives is off")
+      return
     key = (res.state, res.text, self.ctx.get("live_sha"), self.ctx.get("pointer_sha"), self.ctx.get("loaded"))   # loaded flips -> report now
     if key == self.rep_key and self.mono() - self.rep_at < REPORT_EVERY_S:
       return

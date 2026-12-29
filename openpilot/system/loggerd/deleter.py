@@ -11,7 +11,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
 from openpilot.system.loggerd.config import get_available_bytes, get_available_percent
 from openpilot.system.loggerd.uploader import (listdir_by_creation, FIREHOSE_FILES, UPLOAD_ATTR_NAME,
-                                                UPLOAD_ATTR_VALUE, HD_VIDEO_FILES, uploadable_firehose_files)
+                                                UPLOAD_ATTR_VALUE, UPLOAD_PARAM, HD_VIDEO_FILES, uploadable_firehose_files)
 
 MIN_BYTES = 5 * 1024 * 1024 * 1024
 MIN_PERCENT = 10
@@ -155,8 +155,10 @@ def report_unuploaded_loss(seg: str, files: list[str], nbytes: int, totals: dict
   try:
     # lazy: alertmanager pulls in selfdrived's event tables; an import failure must not stop the deleter
     from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-    set_offroad_alert(LOSS_ALERT, True, extra_text=(f"{totals['n_log']} segments' logs lost, {totals['n_hd']} HD-stripped, " +
-                                                          f"{(totals['b_log'] + totals['b_hd']) / 1e6:.0f} MB since boot"))
+    # uploadoptin3pnw: whoever keeps uploads off loses nothing here, the oldest drives just make room. Only a clear "off" counts
+    if Params().get(UPLOAD_PARAM) is not False:
+      set_offroad_alert(LOSS_ALERT, True, extra_text=(f"{totals['n_log']} segments' logs lost, {totals['n_hd']} HD-stripped, " +
+                                                            f"{(totals['b_log'] + totals['b_hd']) / 1e6:.0f} MB since boot"))
   except Exception:
     cloudlog.exception(f"deleterloss2pnw: FAILED to raise {LOSS_ALERT} for {seg} -- the driver will not see this loss")
   try:

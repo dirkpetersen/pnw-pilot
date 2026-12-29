@@ -7,6 +7,29 @@ Every other link counts as metered, whatever NetworkManager says about its cost,
 **Why:** the owner took the phone out of the list. NetworkManager had it as "not metered", so the comma still sent 20 Mbit/s of
 video over it while driving.
 
+## The opt-in comes first (`uploadoptin3pnw`, owner 2026-12-28)
+
+`uploader.uploads_on(params)` reads `UploadMyDrives` (default `"0"`, row "Upload My Drives"). Off, missing or unreadable = nothing of the user is
+sent, on any link, and each change is logged once. `UploadLink.pause_reason()` returns `uploads_off` before it looks at the link.
+
+| Path | With uploads off |
+|---|---|
+| Uploader: drive files, `boot/`, `crash/`, the pnw log archives, the locator ping (it carries the LAN address) | the main loop does not reach them; it counts the waiting files every 5 min (`UploadsWaiting`, shown in the row, and a log line when the number changes) |
+| athenad: files that connect asks for, `allow_cellular` too | refused with the reason; files already in the queue are held |
+| athenad: swaglog forward | paused, `forward_paused` with `uploads_off` |
+| `curvedb_updated`: the report about this device | not sent; the curve table still installs |
+| Deleter | same order; the alert "Drive data lost" is not shown when the setting is a clear 0; the log line and the `deleterLoss` record stay |
+
+**Not gated**, they still talk to the server of Connect Backend: registration (`v2/pilotauth`: IMEI, serial, public key), pairing and prime state,
+notifications, firehose statistics, the pointer of the curve table, and navigation (`v1/nav`, position and destination, only with `NavigationEnabled`).
+The police proxy is on the same gateway with an own fixed address: position and device id. `ATHENA_HOST` is comma's server with the PNW backend; the live connection stays, so
+`getMessage`, `listDataDirectory`, clips and the live stream still answer a paired user.
+
+**A device that uploaded before must get `UploadMyDrives=1`**, there is no migration in the code (a public repository must not know a device).
+A params file of a key that the running version does not know is deleted by `clearAll()` at each ignition-on, onroad and offroad change and at a
+manager start. The start after the update already runs the new version, so a file that is written just before the restart, with the car off,
+stays. Check it after the restart; if it is 0, turn the toggle ON. Files are not lost while they wait, only a full disk deletes them.
+
 ## The one decision
 
 `uploader.upload_pause_reason(network_type, at_home)`: `None` = drive files may go, else `not_wifi` or `not_preferred_wifi`.

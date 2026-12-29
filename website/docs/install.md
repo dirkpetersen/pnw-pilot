@@ -37,8 +37,12 @@ To use another channel, put its name at the end of the address.
 
 ## Right after the installation
 
-1. **Choose where your data goes.** Open **Network** and look at **Connect Backend**. The default *PNW* is the private server of the owner of this fork. Take *Konik*, your own server or *Offline*, then restart. The page
-   [Network and uploads](features/network.md) says what is sent.
+1. **Decide about uploads.** It depends on the channel:
+    - `3devpnw` uploads no drive, video or log until you turn on **Upload My Drives** (**Settings**, **Toggles**).
+    - **All other channels, also `3testpnw`, do not have this switch and upload by themselves** as soon as there is a network: small device logs on any network, drives on a Wi-Fi of your list.
+
+    The files go to the server in **Network**, **Connect Backend**. The default *PNW* is the private server of the owner of this fork. If you do not want that, take *Konik*, your own server or *Offline*, then
+    restart. The page [Network and uploads](features/network.md) says what is sent.
 2. **Look through the [settings](settings.md).** Many features run by default, and each has a switch to stop it.
 3. **Drive the first miles on a quiet road in daylight.** The camera calibrates first.
 

@@ -206,6 +206,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"FirehoseActive", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // connect2pnw: set by uploader while a pass-2 (video/rlog) transfer is in flight
     {"Pass1UploadActive", {CLEAR_ON_MANAGER_START, BOOL, "0"}},  // connect2pnw: set while pass-1 (qlog/qcam) uploads are making progress; sidebar shows GREEN (pass 1) vs BLUE (pass 2, FirehoseActive) per driver req 2026-07-09
     {"FirehoseSpeed", {CLEAR_ON_MANAGER_START, INT, "0"}},  // connect2pnw: Mbps of the in-flight pass-2 transfer; uploader publishes per completed HD file (~1/min); sidebar shows it next to CONNECT
+    // uploadoptin3pnw: opt-IN to every upload of the user's data (drive files, device logs, swaglog forward, files that connect asks for,
+    // locator ping, curve table report). 0, unset or unreadable = nothing is sent. The gate is uploader.uploads_on().
+    {"UploadMyDrives", {PERSISTENT, BOOL, "0"}},
+    {"UploadsWaiting", {CLEAR_ON_MANAGER_START, INT}},  // uploadoptin3pnw: files that wait while UploadMyDrives is off; uploader writes, its row shows it
     {"DeferHDVideoUpload", {PERSISTENT, BOOL, "0"}},  // connect2pnw: hold fcamera/ecamera/dcamera uploads (qlog/rlog/qcam still flow); default OFF = unchanged behavior
     // connectsel2pnw: connect backend selector (ported from BluePilot 7.0 BPConnectBackend; comma option
     // removed, PNW self-hosted is the default, Custom URL added). Per-backend dongle-ID caches make

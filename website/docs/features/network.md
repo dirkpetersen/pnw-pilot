@@ -18,6 +18,11 @@ It can also accept the terms page of a known guest Wi-Fi, and log in again when 
 
 ## What it sends, and when
 
+**Nothing, until you turn on "Upload My Drives"** (**Settings**, **Toggles**). It is off after a new installation: drives, videos and logs then stay on the comma, and the oldest are deleted when the disk is full. The row says how
+many files wait. This switch is only in the channel `3devpnw`; the older channels upload by themselves.
+
+When it is on:
+
 | Data | When |
 |---|---|
 | Small device logs | On any network. On a paid link at most 50 MB per day. |
@@ -33,8 +38,8 @@ home screen says so.
 ## Where the data goes
 
 !!! warning "The default server belongs to the owner of this project"
-    On the page Network, **Connect Backend** is *PNW* by default. That is the private server of the owner of this fork: drives and pairing go there, not to comma. If this is not your car, choose another one
-    right after the installation.
+    On the page Network, **Connect Backend** is *PNW* by default. That is the private server of the owner of this fork: the registration and the pairing of the device go there, and your drives too when you turn on
+    Upload My Drives. If this is not your car, choose another server before you do that.
 
 | Choice | Effect |
 |---|---|
@@ -56,12 +61,24 @@ It is on by default, but does nothing until you put your own Tailscale key on th
 
 | Setting | Default | Effect |
 |---|---|---|
+| Upload My Drives | off | On: drives, videos and logs go to the server of Connect Backend. |
 | Connect Backend | PNW | See above. |
 | Priority Networks, Add Network Here | empty | Your preferred networks. Without one, no drive is uploaded. |
 | Defer HD Video Upload | off | On: HD video stays on the device for now. |
 | Enable Tethering | off | On: the hotspot stays on, also after a restart. |
 | Cellular Metered | on | LTE counts as a paid link. |
 | Disable Remote SSH (Tailscale) | off | On: Tailscale is stopped. |
+
+## What works without uploads
+
+With Upload My Drives off, the comma still talks to servers, because the functions need it:
+
+- The server of Connect Backend: the registration once (serial number, modem number, public key), then the state of the pairing, and the check for a new curve table.
+- The connect service, for the live connection. A person who has paired the device can still ask for its state, a clip or the live camera.
+- The police server gets the position while you drive at 45 mph or more, see [Police alerts](police.md). **Disable Location Services** stops it.
+- Updates, maps and charger prices are downloads.
+
+*Offline* in Connect Backend stops the first two.
 
 ## Limits
 

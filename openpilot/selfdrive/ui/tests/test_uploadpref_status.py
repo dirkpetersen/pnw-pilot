@@ -9,11 +9,11 @@ from openpilot.selfdrive.ui.mici.layouts.settings import firehose
 WAITS = "INACTIVE: waits for a preferred Wi-Fi (one not marked as metered)"
 
 
-def _status(monkeypatch, network_type, metered, get_bool):
+def _status(monkeypatch, network_type, metered, get_bool, uploads=True):
   ds = messaging.new_message('deviceState').deviceState
   ds.networkType, ds.networkMetered = network_type, metered
   monkeypatch.setattr(firehose, "ui_state", SimpleNamespace(sm={"deviceState": ds}))
-  layout = SimpleNamespace(_params=SimpleNamespace(get_bool=get_bool), RED="red", GREEN="green")
+  layout = SimpleNamespace(_params=SimpleNamespace(get_bool=get_bool, get=lambda k: uploads), RED="red", GREEN="green")
   return firehose.FirehoseLayoutBase._compute_status(layout)
 
 
@@ -27,6 +27,11 @@ def _status(monkeypatch, network_type, metered, get_bool):
 ])
 def test_status(monkeypatch, network_type, metered, preferred, expected):
   assert _status(monkeypatch, network_type, metered, lambda k: preferred) == expected
+
+
+@pytest.mark.parametrize("uploads", [False, None])
+def test_uploads_off_is_said(monkeypatch, uploads):
+  assert _status(monkeypatch, "wifi", False, lambda k: True, uploads) == ("INACTIVE: Upload My Drives is off", "red")
 
 
 def test_a_failed_check_is_not_shown_as_active(monkeypatch):

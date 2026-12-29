@@ -372,6 +372,13 @@ DESCRIPTIONS = {
     "behaviour (its keep-on setting may reset at ignition). Takes effect within about a second. Steering, cruise and " +
     "buttons are never touched. F-150 Lightning only."
   ),
+  # uploadoptin3pnw: opt-IN, default OFF.
+  "UploadMyDrives": tr_noop(
+    "While this is OFF, no drive, video or log is uploaded: everything stays on the comma until the disk is full, then the oldest drives " +
+    "are deleted. Turn this ON to upload your drives (road video, driving logs with your position, device logs) to the server chosen in " +
+    "Network, Advanced, Connect Backend. The default there, PNW, is the private server of the developer of PNW Pilot, who can then see your " +
+    "drives. Drives go only over a Wi-Fi in your list of preferred networks, small device logs also over LTE (at most 50 MB a day)."
+  ),
   "DeferHDVideoUpload": tr_noop(
     "Hold back the large HD video files (road/wide camera) from uploading while ON; " +
     "logs (qlog/rlog) and low-res video keep uploading. Held files upload normally once " +
@@ -531,6 +538,8 @@ class TogglesLayout(Widget):
     self._ts_text = ts_status.DISABLED_TEXT
     self._cdb_read_at = -1e9  # curvedbpull2pnw: throttle for the status line
     self._cdb_text_v = cdb_status.STARTING_TEXT
+    self._uploads_read_at = -1e9  # uploadoptin3pnw: throttle for the state in the title
+    self._uploads_text_v = "off"
     self._sleep_read_at = -1e9  # sleep2pnw: throttle for the status line
     self._sleep_text_v = ""
     self._ford_bit_text: dict[str, tuple[float, tuple[str, str]]] = {}  # lkafwd2pnw / lanechgui2pnw: param -> (read at, status)
@@ -862,6 +871,13 @@ class TogglesLayout(Widget):
         "warning.png",
         False,
       ),
+      # uploadoptin3pnw: opt-IN, no restart (uploader, athenad and curvedb_updated read it before each use)
+      "UploadMyDrives": (
+        lambda: tr("Upload My Drives") + " - " + self._uploads_text(),
+        DESCRIPTIONS["UploadMyDrives"],
+        "network.png",
+        False,
+      ),
       # connect2pnw: hold HD video uploads on a precious preferred Wi-Fi; logs keep flowing
       "DeferHDVideoUpload": (
         lambda: tr("Defer HD Video Upload"),
@@ -1100,6 +1116,18 @@ class TogglesLayout(Widget):
       except UnknownKeyName as e:
         self._cdb_text_v = f"error status unavailable ({e})"
     return self._cdb_text_v
+
+  def _uploads_text(self) -> str:
+    """State in the title of Upload My Drives, re-read at most every 2 s."""
+    now = time.monotonic()
+    if now - self._uploads_read_at > 2.0:
+      self._uploads_read_at = now
+      try:
+        on, waiting = self._params.get("UploadMyDrives"), self._params.get("UploadsWaiting")
+        self._uploads_text_v = "on" if on else ("off" if on is False else "off, setting unreadable") + (f", {waiting} files wait" if waiting else "")
+      except UnknownKeyName as e:
+        self._uploads_text_v = f"error status unavailable ({e})"
+    return self._uploads_text_v
 
   def _sleep_text(self) -> str:
     """Status under Disable Sleep Detection: dmonitoringd's SleepDetectionStatus, re-read at most every 2 s."""

@@ -24,12 +24,12 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 | State | Entries | Meaning |
 |---|---|---|
 | ported | 409 | our code is there and does the same |
-| changed | 44 | it is there, but works differently or is new in the port; the note says how |
+| changed | 45 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 34 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
 | pending | 1 | in 3devpnw, but not yet in the merged tree of the port: being ported |
-| all | 512 | |
+| all | 513 | |
 
 | Group | All | ported | changed | upstream | dropped | retired | pending |
 |---|---|---|---|---|---|---|---|
@@ -48,7 +48,7 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 | Screen and alerts | 28 | 22 | 2 | 4 |  |  |  |
 | Sound | 2 | 1 |  |  | 1 |  |  |
 | Wi-Fi, LTE and remote access | 30 | 24 |  | 4 | 1 | 1 |  |
-| Uploads and recording | 25 | 22 |  | 1 |  | 2 |  |
+| Uploads and recording | 26 | 22 | 1 | 1 |  | 2 |  |
 | Updates, start and system | 43 | 29 | 5 | 6 | 1 | 2 |  |
 | Logs and measurement | 31 | 27 | 4 |  |  |  |  |
 | Tests and developer tools | 34 | 26 | 4 | 2 | 2 |  |  |
@@ -61,7 +61,7 @@ These checks were made on the full list. Some entries were taken out of this pag
 - Commits: 1400 of 1400 own commits of openpilot, opendbc and panda are in at least one entry.
 - Settings store: 250 of the 250 keys of 3devpnw are in params_keys.h of the port.
 - Own settings: 140 of 140 keys that the port adds to its base are in an entry.
-- Settings rows: all rows of the settings pages are in an entry (Toggles 44, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
+- Settings rows: all rows of the settings pages are in an entry (Toggles 45, Network 12, Device 10, Software 6, Developer 8, small screen 39). The Firehose page has no rows, only text. The lists inside the Wi-Fi, eSIM and pairing pages of the small screen are not counted.
 - Documents: 153 of the 153 files of docs/pnw on 3devpnw are in the port. New in the port: PLANNER0113.md.
 - Proof: for all 503 entries with the state ported, changed or upstream the named file and symbol exist in the port (584 places).
 
@@ -116,6 +116,7 @@ All entries with the state changed or dropped, the most important for the driver
 45. [AGNOS package overlay for openpilot 0.11.1](#f406) (dropped, device): Not needed: 0.11.3 is made for the packages of its own AGNOS version. The page AGNOS19-COMPAT.md stays for the old version, the script is gone. The folder stays on the device for the way back.
 46. [Badges and prebuilt jobs once a day](#f479) (dropped, device): comma removed both jobs in 0.11.3.
 47. [Large model files in parts](#f491) (dropped, device): The base removed it and nothing uses it.
+48. [Uploads only when you switch them on](#f529) (changed, both cars): New on 0.11.3. Before, uploads were on from the start.
 
 ## View 1: by date
 
@@ -304,7 +305,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-07-09. Commits 8144fdbb 6122bef6 0ad255cd 4b5cdac8 c591b1f0. Code `sidebar.py:FirehoseSpeed`, `uploader.py:_firehose_network_guard`. Tags connect-upload-status connect2pnw.
 
 - **F392 Uploads go to the owner's own storage** (ported, both cars, Uploads and recording)  
-  All drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
+  When "Upload My Drives" is on, all drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
   Last change 2026-07-13. Commits d089369d 91bd6717. Code `common/api.py:API_HOST`. Tags connect2pnw.
 
 - **F399 Uploads: one HD video between small files** (retired, both cars, Uploads and recording)  
@@ -1022,7 +1023,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 41a60a16. Code `selfdrived.py:LOCATIOND_INVALID_FRAMES`. Tags locdebounce2pnw.
 
 - **F381 Firehose page: the real upload state** (ported, both cars, Uploads and recording)  
-  The page says ACTIVE only when files can really upload now, else that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
+  The page says ACTIVE only when files can really upload now, else that uploads are off or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
   Last change 2026-12-26. Commits d8282512 a27bc7d3. Code `mici/layouts/settings/firehose.py:upload_pause_reason`. Tags uploadgate2pnw2 uploadpref2pnw.
 
 #### 2026-08-21
@@ -2368,6 +2369,10 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 - **F332 Home screen: the PNW Pilot logo** (changed, both cars, Screen and alerts)  
   With the car off, the home screen shows the Bigfoot badge instead of "Upgrade Now", "CHILL MODE ON" and "Finish Setup". The buttons for updates and alerts stay. *Note:* The button with the driving mode is gone; pairing is in Settings, Device.  
   New in 3devpnw. No own commit in the list. Code `layouts/home.py:LOGO`. Tags homelogo3pnw.
+
+- **F529 Uploads only when you switch them on** (changed, both cars, Uploads and recording)  
+  A new install sends nothing by itself: drives, videos, logs and the reports about the device stay on the comma until this toggle is ON. The title of the row says "off" and how many files wait. When it is ON, the files go to the server of "Connect Backend", and the server that is set there by default is the private one of the owner of this fork. Updates, maps and police alerts work without it. *Note:* New on 0.11.3. Before, uploads were on from the start. *Row:* "Upload My Drives" (`UploadMyDrives`, default off). *Other settings:* `UploadsWaiting`.  
+  New in 3devpnw. No own commit in the list. Code `uploader.py:uploads_on`. Tags uploadoptin3pnw.
 
 ## View 2: by group
 
@@ -3874,7 +3879,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `athenad.py:note_hold`.
 
 - <a id="f381"></a>**F381 Firehose page: the real upload state** (ported, both cars)  
-  The page says ACTIVE only when files can really upload now, else that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
+  The page says ACTIVE only when files can really upload now, else that uploads are off or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
   2026-08-20 to 2026-12-26. Code `mici/layouts/settings/firehose.py:upload_pause_reason`.
 
 - <a id="f382"></a>**F382 Full disk: alert when unsent recordings are deleted** (ported, both cars)  
@@ -3918,7 +3923,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `uploader.py:nice`.
 
 - <a id="f392"></a>**F392 Uploads go to the owner's own storage** (ported, both cars)  
-  All drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
+  When "Upload My Drives" is on, all drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
   2026-06-23 to 2026-07-13. Code `common/api.py:API_HOST`.
 
 - <a id="f393"></a>**F393 Uploads of the full logs and the HD road video** (ported, both cars)  
@@ -3960,6 +3965,10 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f402"></a>**F402 Uploads: small fixes of December 2026** (ported, device)  
   A review found small faults in the uploader, for example in its messages. They are fixed. *Note:* The commit also has small fixes for steering and alerts.  
   2026-12-27. Code `uploader.py:_pnw_log_note`.
+
+- <a id="f529"></a>**F529 Uploads only when you switch them on** (changed, both cars)  
+  A new install sends nothing by itself: drives, videos, logs and the reports about the device stay on the comma until this toggle is ON. The title of the row says "off" and how many files wait. When it is ON, the files go to the server of "Connect Backend", and the server that is set there by default is the private one of the owner of this fork. Updates, maps and police alerts work without it. *Note:* New on 0.11.3. Before, uploads were on from the start. *Row:* "Upload My Drives" (`UploadMyDrives`, default off). *Other settings:* `UploadsWaiting`.  
+  2026-12-28. Code `uploader.py:uploads_on`.
 
 - <a id="f403"></a>**F403 Uploads: wait for the right time** (ported, both cars)  
   Uploads start only when the clock is valid, because a wrong time gives a wrong signature. After 10 minutes with a wrong clock the screen says so.  
@@ -4511,6 +4520,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Refresh this location map | Toggles | `RefreshLocationMap` | off | both cars | [F242](#f242) |
 | Start in Automatic Mode (CES) | Toggles | `StartInAutomaticMode` | off | both cars | [F337](#f337) |
 | Tesla: Comma overrides FSD | Toggles | `TeslaCommaOverridesFsd` | off | Raven | [F276](#f276) |
+| Upload My Drives | Toggles | `UploadMyDrives` | off | both cars | [F529](#f529) |
 | Use Metric System | Toggles | `IsMetric` | off | both cars | [F343](#f343) |
 | Cabin Camera | Device |  | button | both cars | [F343](#f343) |
 | Change Language | Device | `LanguageSetting` | en | both cars | [F343](#f343) |

@@ -79,7 +79,9 @@ class FirehoseLayoutBase(Widget):
       return tr("INACTIVE: not connected"), self.RED
 
     try:
-      from openpilot.system.loggerd.uploader import upload_pause_reason
+      from openpilot.system.loggerd.uploader import upload_pause_reason, uploads_on
+      if not uploads_on(self._params):
+        return tr("INACTIVE: Upload My Drives is off"), self.RED
       if upload_pause_reason(network_type.raw, self._params.get_bool("OnPriorityNetwork")) is not None:
         return tr("INACTIVE: waits for a preferred Wi-Fi (one not marked as metered)"), self.RED
     except Exception:

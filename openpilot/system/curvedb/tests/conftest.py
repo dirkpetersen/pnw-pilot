@@ -63,7 +63,7 @@ class FakeHttp:
 
 class FakeParams:
   def __init__(self, **kw):
-    self.d = {"DongleId": "2fd850c60cc5bfef", **kw}
+    self.d = {"DongleId": "2fd850c60cc5bfef", "UploadMyDrives": True, **kw}
     self.puts = []
 
   def get_bool(self, k):

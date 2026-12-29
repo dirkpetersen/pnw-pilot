@@ -79,6 +79,7 @@ class UploaderTestCase:
 
     self.params = Params()
     self.params.put("IsOffroad", True, block=True)
+    self.params.put_bool("UploadMyDrives", True, block=True)   # uploadoptin3pnw: off by default
     self.params.put_bool("OnPriorityNetwork", True, block=True)   # uploadpref2pnw: drive files go only on a preferred Wi-Fi
     self.params.put("DongleId", "0000000000000000", block=True)
 

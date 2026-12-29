@@ -44,7 +44,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH
-from openpilot.system.loggerd.uploader import UploadLink
+from openpilot.system.loggerd.uploader import UPLOADS_OFF, UploadLink, uploads_on
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
@@ -300,6 +300,11 @@ upload_link = UploadLink()
 hold_reason: str | None = None   # why queued files wait, as last logged
 
 
+def holds(reason: str | None, item: UploadItem) -> bool:
+  # uploadoptin3pnw: allow_cellular is about the link, it never overrules the user's opt-in
+  return reason == UPLOADS_OFF or (reason is not None and not item.allow_cellular)
+
+
 def note_hold(reason: str | None, item: UploadItem) -> None:
   # Rule 2: a queue that waits must say so, once per change and not every 10 s from each of the 4 threads
   global hold_reason
@@ -310,7 +315,7 @@ def note_hold(reason: str | None, item: UploadItem) -> None:
 
 def cb(item, tid, sz: int, cur: int) -> None:
   # Abort transfer if the preferred Wi-Fi was lost after starting upload
-  if not item.allow_cellular and upload_link.lost() is not None:
+  if holds(upload_link.lost(), item):
     raise AbortTransferException
 
   cur_upload_items[tid] = replace(item, progress=cur / sz if sz else 1)
@@ -347,9 +352,9 @@ def upload_handler(end_event: threading.Event) -> None:
       reason = upload_link.pause_reason()
       metered = reason is not None
       network_type = sm['deviceState'].networkType.raw
-      if not item.allow_cellular:
+      if holds(reason, item) or not item.allow_cellular:
         note_hold(reason, item)
-      if metered and (not item.allow_cellular):
+      if holds(reason, item):
         retry_upload(tid, end_event, False, cache=False)   # nothing changed: no flash write every 10 s
         continue
 
@@ -705,6 +710,10 @@ def uploadFileToUrl(fn: str, url: str, headers: dict[str, str]) -> UploadFilesTo
 
 @dispatcher.add_method(files_data=list_of(UPLOAD_FILE))
 def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlResponse:
+  if not uploads_on(Params()):   # uploadoptin3pnw: the one who asks gets the reason, and nothing is queued for later
+    cloudlog.event("athena.uploadFilesToUrls.uploads_off", files=len(files_data), error=True)
+    raise Exception("uploads are off on this device: turn on the setting Upload My Drives")
+
   files = map(UploadFile.from_dict, files_data)
 
   items: list[UploadItemDict] = []

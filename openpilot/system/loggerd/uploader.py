@@ -277,6 +277,28 @@ MAX_UPLOAD_SIZES = {
 }
 
 
+# uploadoptin3pnw (owner, 2026-12-28): nothing of the user leaves the device until he turns "Upload My Drives" ON. The default server is the
+# one of the owner of this fork, so a new install of another person must not send to it.
+UPLOAD_PARAM = "UploadMyDrives"
+UPLOADS_OFF = "uploads_off"
+WAITING_COUNT_S = 300.0   # how often the waiting files are counted while uploads are off
+_uploads_state: str | None = None   # as last logged
+
+
+def uploads_on(params) -> bool:
+  """THE opt-in for every path that sends the user's data. A setting that is missing or cannot be read = off. Logged once per change."""
+  global _uploads_state
+  try:
+    value = params.get(UPLOAD_PARAM)
+    state = "missing or unreadable, counts as off" if value is None else "on" if value is True else "off"
+  except Exception as e:   # any error must mean "do not send"
+    state = f"unreadable ({type(e).__name__}), counts as off"
+  if state != _uploads_state:
+    _uploads_state = state
+    (cloudlog.warning if state in ("on", "off") else cloudlog.error)(f"{UPLOAD_PARAM}: {state}")
+  return state == "on"
+
+
 def upload_pause_reason(network_type: int, at_home: bool) -> str | None:
   """uploadpref2pnw (owner, 2026-12-26): why drive files must wait on this link, or None if they may go. THE one place
   that decides it: both passes, a running upload, the athena queue, the swaglog forward (all through UploadLink) and the
@@ -333,6 +355,9 @@ class UploadLink:
 
   def pause_reason(self) -> str | None:
     with self._lock:
+      if not uploads_on(self._params):
+        self._checked, self._reason = time.monotonic(), UPLOADS_OFF
+        return UPLOADS_OFF
       network_type = int(NetworkType.wifi) if force_wifi else int(HARDWARE.get_network_type())
       now = time.monotonic()
       at_home = self._params.get_bool("OnPriorityNetwork")
@@ -441,6 +466,8 @@ class Uploader:
     self._pnw_log_state: dict = {}   # ceslogup2pnw: change-only state for _pnw_log_note, per channel
     self._metered_full_day: str | None = None   # cesarchive2pnw: PT date the metered budget ran out
     self._toggle_errs: set[str] = set()
+    self._waiting_counted = float("-inf")   # uploadoptin3pnw: monotonic time of the last count
+    self._waiting: int | None = None
     self._clock_wait_logged = False   # uploadauth2pnw: 'waiting for a valid clock' logged once per wait
     self._clock_wait_start: float | None = None   # monotonic start of the current invalid-clock wait
     # clear any stale hard-error tag from a previous process run so the CES overlay never shows a ghost
@@ -520,6 +547,19 @@ class Uploader:
         self.params.remove("LastUploadError")
     except Exception:
       cloudlog.exception("failed to clear upload error")
+
+  def note_uploads_off(self) -> None:
+    """uploadoptin3pnw (Rule 2): uploads are off, so say in the log and in the toggle row how many files wait."""
+    if time.monotonic() - self._waiting_counted < WAITING_COUNT_S:
+      return
+    self._waiting_counted = time.monotonic()
+    small = ("boot/", "crash/", *PNW_LOG_PREFIXES)
+    n = sum(name in self.immediate_priority or key.startswith(small) for name, key, _ in self.list_upload_files(False))
+    n += sum(1 for _ in self.list_upload_files(False, pass2=True))
+    if n != self._waiting:
+      self._waiting = n
+      self.params.put("UploadsWaiting", n)
+      cloudlog.warning(f"uploader: {UPLOAD_PARAM} is off, nothing is sent, {n} files wait on the device")
 
   def clock_valid(self) -> bool:
     # uploadauth2pnw (finding F2): the 3X's RTC is dead, so before NTP/GPS the clock sits at the systemd
@@ -1154,6 +1194,12 @@ def main(exit_event: threading.Event | None = None) -> None:
   last_locator_ping = 0.0   # uploadgate2pnw: standalone CloudWatch locator heartbeat (any connection)
   while not exit_event.is_set():
     sm.update(0)
+    if not uploads_on(params):   # uploadoptin3pnw: no drive file, no device log and no locator ping
+      uploader.set_pass1_active(False)
+      uploader.note_uploads_off()
+      if allow_sleep:
+        time.sleep(5)
+      continue
     offroad = params.get_bool("IsOffroad")
     network_type = sm['deviceState'].networkType if not force_wifi else NetworkType.wifi
     if network_type == NetworkType.none:
@@ -1190,8 +1236,8 @@ def main(exit_event: threading.Event | None = None) -> None:
       if reason is None:
         p1 = uploader.step(network_type_raw, False)   # pass 1 (small files); False: the gate decided, so no per-file throttle
         uploader.set_pass1_active(p1 is True)   # sidebar GREEN while pass-1 progresses (change-only write)
-      elif reason == "link_settling":
-        uploader.set_pass1_active(False)   # perhaps home: do not spend the metered budget on it
+      elif reason in ("link_settling", UPLOADS_OFF):
+        uploader.set_pass1_active(False)   # settling: perhaps home, do not spend the metered budget on it. Off: switched off since the test above
       else:
         # cesarchive2pnw: not a preferred Wi-Fi = METERED. No drive file, ever -- only the small device logs, within the
         # persisted 50 MB/Pacific-day budget. Not shown as pass-1 progress (GREEN means drive files move).

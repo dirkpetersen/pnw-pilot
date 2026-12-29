@@ -70,6 +70,7 @@ def test_firehose_says_what_the_uploader_does(monkeypatch, net, reason, color):
   ds = messaging.new_message("deviceState").deviceState
   ds.networkType = net
   monkeypatch.setattr(firehose, "ui_state", SimpleNamespace(sm={"deviceState": ds}))
+  Params().put_bool("UploadMyDrives", True, block=True)
   page = SimpleNamespace(_params=Params(), RED="RED", GREEN="GREEN")
   text, got = FirehoseLayoutBase._compute_status(page)
   assert got == color and text.startswith("ACTIVE") == (color == "GREEN")
