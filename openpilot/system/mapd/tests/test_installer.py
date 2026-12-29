@@ -155,7 +155,9 @@ class TestStart:
     calls, errors = self._run(monkeypatch, mocker)
     (path, argv, env), = calls
     assert path == installer.MAPD_BINARY and argv == [path] and errors == []
-    assert env["USE_MSGQ_PREFIX"] == "true" and os.path.isfile(env["MAPD_MSGQ_HEADER"])
+    assert env["USE_MSGQ_PREFIX"] == "true" and env["MAPD_MSGQ_QUEUE_SIZE"] == "0"
+    assert os.path.isfile(os.path.join(env["MAPD_OPENPILOT_DIR"], "msgq_repo", "msgq", "msgq.h"))
+    assert os.path.isfile(os.path.join(env["MAPD_OPENPILOT_DIR"], "openpilot", "cereal", "services.py"))
 
   def test_a_changed_file_is_refused_at_every_start(self, tmp_path, monkeypatch, mocker):
     _setup(tmp_path, monkeypatch, installed=b"same", pinned=b"same", override=False)
@@ -225,6 +227,15 @@ class TestReleaseFile:
     assert "db99c010103da86db17dc7c196822e26c70be091066093629923c3b80d5648bc" in rel["refused_sha256"]   # v2.3.1
     assert rel["sha256"] not in rel["refused_sha256"]
     assert installer.MAPD_FILE != "mapd" and len(installer.MAPD_FILE) <= 15   # 15: /proc/<pid>/comm
+
+  def test_the_way_back_to_v231_r25_stays_open(self):
+    # 25 readers, so it is safe here: a revert of the pin must start it again
+    assert "0922b60b49438ca9901bab6657c63ac0159896d70b2dbb4f3a93809e548165fc" not in installer.load_release()["refused_sha256"]
+
+  def test_mapd_knows_every_service_it_opens(self):
+    from openpilot.cereal.services import SERVICE_LIST
+    # mapd stops with 78 on a queue of another size, and only logs a service that is missing
+    assert {"mapdOut", "mapdExtendedOut", "mapdIn", "carState", "modelV2", "selfdriveState", "gpsLocation", "gpsLocationExternal"} <= set(SERVICE_LIST)
 
 
 def test_no_url_yet_is_said_and_nothing_is_downloaded(monkeypatch, tmp_path, mocker):

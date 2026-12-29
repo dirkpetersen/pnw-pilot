@@ -99,8 +99,9 @@ def run_mapd() -> None:
       time.sleep(backoff)
       backoff = min(backoff * 2, 300)   # the network comes up at some time
   # USE_MSGQ_PREFIX: otherwise gomsgq finds the /dev/shm names by a stat at start, a boot race that left mapd deaf and
-  # mute for a whole drive (2026-07-06). mapd reads NUM_READERS in the header and exits with 78 if it is not its own 25.
-  env = {**os.environ, "USE_MSGQ_PREFIX": "true", "MAPD_MSGQ_HEADER": os.path.join(REPO_ROOT, "msgq_repo", "msgq", "msgq.h")}
+  # mute for a whole drive (2026-07-06). mapd reads NUM_READERS and the queue sizes in this tree and exits with 78 if they
+  # are missing or the live queues are different. QUEUE_SIZE 0 = always read them, also when a setting says a number.
+  env = {**os.environ, "USE_MSGQ_PREFIX": "true", "MAPD_OPENPILOT_DIR": REPO_ROOT, "MAPD_MSGQ_QUEUE_SIZE": "0"}
   os.execve(MAPD_BINARY, [MAPD_BINARY], env)
 
 

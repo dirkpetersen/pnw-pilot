@@ -29,6 +29,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle   # gpssel2pnw: car_gps capability
+from openpilot.selfdrive.controls.lib.speedadjust_pnw.sign_limit import SANE_MAX_SL
 from openpilot.system.mapd import installer               # mapdheal2pnw: self-heal relaunch
 from openpilot.system.mapd import coverage                # mapdstate2pnw: GPS -> region + download key
 
@@ -811,7 +812,8 @@ def main():
       if sm.alive['mapdOut']:
         mapd_out_down = 0
         mo = sm['mapdOut']
-        mem.put("MapSpeedLimit", str(float(mo.speedLimit)))  # m/s; 0 = none
+        # m/s; 0 = none. mapd v2.5.0 gives 145 km/h for a road without a limit: over SANE_MAX_SL it is no limit, for all readers.
+        mem.put("MapSpeedLimit", str(float(mo.speedLimit) if mo.speedLimit <= SANE_MAX_SL else 0.0))
         # limitahead2pnw: the UPCOMING limit + distance, so speedadjust can slow down BEFORE a lower limit instead
         # of 3 s after it (drives/2026-09-24/limit-drop-1857). Written in the same loop as MapSpeedLimit so the two
         # describe the same mapdOut message.

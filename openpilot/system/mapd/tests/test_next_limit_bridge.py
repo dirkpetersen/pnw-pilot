@@ -4,6 +4,8 @@ Runs the REAL mapd_configd.main() loop (configd_replay.py). The contract: every 
 writes NextMapSpeedLimit from the SAME message, stamped with the loop's monotonic time -- so speedadjust can tell a live
 "nothing announced" from a dead bridge (stale ts).
 """
+import pytest
+
 from openpilot.system.mapd import mapd_configd as M
 from openpilot.system.mapd.tests import configd_replay as R
 
@@ -45,3 +47,9 @@ def test_the_payload_normalises_garbage_to_none():
   assert M.next_limit_payload(17.8816, 1078.04, 5.0) == {"sl": 17.882, "d": 1078.0, "ts": 5.0}
   for n, d in ((0.0, 500.0), (17.9, 0.0), (float("nan"), 10.0), (17.9, float("inf")), (-1.0, 5.0)):
     assert M.next_limit_payload(n, d, 7.0) == {"sl": 0.0, "d": 0.0, "ts": 7.0}
+
+
+def test_no_posted_limit_is_not_a_145_km_h_limit(monkeypatch):
+  """mapd v2.5.0 publishes maxspeed=none as 145 km/h. CES and VTSC read MapSpeedLimit as posted, so the bridge says "none"."""
+  steps = [(i * 0.05, [("mapdOut", {"speedLimit": v})]) for i, v in enumerate((145 / 3.6, 85 * MPH))]
+  assert [float(v) for _, v in _writes(R.run(monkeypatch, steps), "MapSpeedLimit")] == pytest.approx([0.0, 85 * MPH])

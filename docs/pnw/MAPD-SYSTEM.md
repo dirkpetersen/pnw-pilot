@@ -1,20 +1,39 @@
 ---
-updated: 2026-08-15          # git-derived; bump when you edit this file
+updated: 2026-12-28          # git-derived; bump when you edit this file
 status: unreviewed     # current | drifted | superseded | unreviewed
 ---
 
 # MAPD-SYSTEM.md — the AS-DEPLOYED mapd architecture (PNW production)
 
-> # 🟢 DEPLOYED — `mapdstate2pnw` branch (`~/gh/comma/pnw/pnw-pilot`)
-> **Updated 2026-09-13 (`mapdlog2pnw`/`mapddocs2pnw`): the stock pin bumped to v2.3.1** (`848f900403`,
-> `mapd_release.json`). **The truck runs a custom override build, sha `77bad867`** — upstream `main`
-> `f374b2b` (= v2.3.1 + FrogAi #101/#103/#105/#107/#116) plus our tile-validation commit `aa04ba4`,
-> held in place by `/data/mapd/.override` (see "Known gotchas" below — the installer silently ignores
-> a pin bump while that flag is set). Downloaded-at-launch to a persistent path, publishing
+> # 3devpnw (openpilot 0.11.3)
+> **Updated 2026-12-28 (`mapd250pnw`): mapd v2.5.0, our own build `v2.5.0-r25`** from the branch `pnw-pilot` of
+> `dirkpetersen/mapd`; its `PNW.md` says what differs from upstream and how to build it. See "The mapd of 0.11.3" below.
+> 2devpnw (openpilot 0.11.1) keeps its own mapd in `/data/mapd/mapd`. Downloaded-at-launch to a persistent path, publishing
 > everything over **cereal** (`mapdOut` / `mapdExtendedOut`), with a `mapd_configd` bridge that
 > re-exports the legacy in-memory params CES/VTSC/overlays still read AND drives the map-DOWNLOAD
 > policy: GPS-driven, on-demand, whole-STATE. Speed-limit **display** works as soon as maps are on
 > disk; speed/curve **control** is opt-in and defaults OFF.
+
+## The mapd of 0.11.3
+
+- **File:** `/data/mapd/mapd-r25`. `mapd_release.json` has its version, address, size and sha256. `installer.py --run` tests the
+  sha256 before every start and downloads the pinned file when it is different.
+- **Msgq:** mapd reads the number of reader slots and the queue sizes from this tree (`MAPD_OPENPILOT_DIR`,
+  `MAPD_MSGQ_QUEUE_SIZE=0`). If they are missing, or a live queue has another size, it stops with exit code 78, says why, and
+  changes no queue. `refused_sha256` has the 15-reader builds of 2devpnw, which would write into live queues.
+- **Way back:** `v2.3.1-r25`, also with 25 readers, sha256 `0922b60b49438ca9901bab6657c63ac0159896d70b2dbb4f3a93809e548165fc`,
+  21734672 bytes, release `v2.3.1-r25` of `dirkpetersen/mapd`. Revert the commit of the pin; the installer does the rest. It is not
+  in `refused_sha256`, and a test keeps it out.
+- **Different from v2.3.1:** a road point that is almost straight has a curve speed now. Before it had none (25 % of the points in
+  45 recorded drives), and real curves beside such a point were not seen. Needless map slowdowns in the replay of the same drives:
+  truck 21 before and 20 now, Tesla 9 and 11.
+- **Limits:** map tiles made since 2026-12 give `maxspeed=none` as 145 km/h. `mapd_configd` writes `MapSpeedLimit` 0 (no limit) above
+  90 mph, so CES, VTSC and Speed Limit Assist see no limit. The sign on the screen reads `mapdOut` itself and shows it.
+  Implied limits (such as `DE:urban`) come with the same tiles; there are none for the US.
+- **`mapd_download_menu.json`** at the root replaces mapd's own menu. v2.5.0 downloads only the cells along the outline of a state,
+  but `coverage.py` asks for the smallest box around the car, which can be the box of a neighbour state. The file has the full
+  boxes of v2.3.1, the same as `regions.json`.
+- The tile format did not change. Tiles that are on the device stay valid.
 
 ## Download policy (mapdstate2pnw, supersedes the fixed-state auto-download below)
 
@@ -40,7 +59,7 @@ Those docs describe an **obsolete** architecture and should not be trusted for t
 | Old (MAPD2XNOR / MAPD2PNW) | Now (this doc) |
 |---|---|
 | `sunnypilot/mapd/mapd_manager.py` bridge + `coverage.py`/`regions.json` | `system/mapd/mapd_configd.py` bridge; `system/mapd/coverage.py` + `regions.json` (re-ported, mapdstate2pnw) resolve GPS -> region + download key in openpilot; the binary still owns tile storage/download protocol and `tileLoaded` |
-| Bundled ~9.4 MB **v1** binary in `third_party/mapd_pfeiferj/mapd` (committed to git) | **v2 binary** (stock pin **v2.3.1**; device runs override build `77bad867`) NOT in git; downloaded-at-launch, sha256-verified, pinned in `mapd_release.json` |
+| Bundled ~9.4 MB **v1** binary in `third_party/mapd_pfeiferj/mapd` (committed to git) | **v2 binary** (our build of **v2.5.0**) NOT in git; downloaded-at-launch, sha256-verified, pinned in `mapd_release.json` |
 | Wrote `liveMapDataSP` (cereal `CustomReserved8 → LiveMapDataSP`) | Publishes `mapdOut` / `mapdExtendedOut`; **legacy `liveMapDataSP` removed** (`cereal/services.py:109`) |
 | Path: `sunnypilot/mapd/` | Path: `system/mapd/` (symlinked into the `openpilot` package on-device) |
 | Sunnypilot coverage writer computed map coverage in Python | `mapdOut.tileLoaded` still tells `mapd_configd` whether the current fix is covered; `mapd_configd` now ALSO decides (in Python, via `coverage.py`) which state/nation to request or delete when it isn't |
@@ -52,7 +71,7 @@ Everything below reflects the code actually on the branch. Where the code is amb
 ## Architecture
 
 ```
-mapd_release.json  ──(url+sha256)──►  installer.py  ──►  /data/mapd/mapd   (persistent binary)
+mapd_release.json  ──(url+sha256)──►  installer.py  ──►  /data/mapd/mapd-r25   (persistent binary)
                                                               │
                                         manager execs it (NativeProcess "mapd")
                                                               │  cereal pub/sub
@@ -77,7 +96,7 @@ repo root pins `version` / `url` / `sha256` / `size` / `install_path`. `ensure_m
 
 - Resolves paths from the file's **realpath**, not `BASEDIR`, because `system/` is a symlink into the
   `openpilot` package on-device (`installer.py:26-32`).
-- Installs to a **persistent path OUTSIDE the git tree**: `MAPD_BINARY = /data/mapd/mapd` when `/data`
+- Installs to a **persistent path OUTSIDE the git tree**: `MAPD_BINARY = /data/mapd/mapd-r25` when `/data`
   is writable, else the legacy in-tree `selfdrive/mapd` fallback for dev/CI (`installer.py:54-58`).
   This is deliberate — an auto-update's `git clean -xdff` would delete an untracked in-tree binary and
   force a flaky boot re-download (the 2026-06-29 incident, `installer.py:40-47`).
@@ -93,7 +112,7 @@ repo root pins `version` / `url` / `sha256` / `size` / `install_path`. `ensure_m
 `installer.py --run`: it tests the checksum, downloads the pinned file until it is right (10 s to 5 min between tries),
 and then becomes mapd in the same pid. So a new pin starts without a reboot, and the manager has no download thread.
 
-### 2. The binary — pfeiferj `mapd` (stock pin v2.3.1; device runs override build `77bad867`)
+### 2. The binary — pfeiferj `mapd` (our build of v2.5.0)
 
 Registered as a `NativeProcess` (`process_config.py:121`):
 
@@ -212,7 +231,7 @@ binary's `settings/const.go` `QUEUE_SIZE_MEDIUM`:
 
 ## On-device deploy / persistence
 
-- **The binary lives at `/data/mapd/mapd`** — persistent, outside the git working tree — so it survives
+- **The binary lives at `/data/mapd/mapd-r25`** — persistent, outside the git working tree — so it survives
   every auto-update (`git clean -xdff`) and reboot. No re-download unless the pin changes. This is the
   central design fix vs. the old in-tree binary.
 - **To upgrade mapd:** bump `version` + `url` + `sha256` + `size` in `mapd_release.json` (get the sha

@@ -193,8 +193,8 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   First built on 2026-06-01 on the older xnor base (branch auto2xnor); in this line since 2026-06-22. Last change 2026-06-22. Commits f7a8c5cd. Code `desire_helper.py:AUTO_LANE_CHANGE_DELAY`. Tags auto2pnw auto2xnor.
 
 - **F230 Map program mapd** (changed, both cars, Maps and location)  
-  The map program mapd gives speed limits, road names and curve speeds from OpenStreetMap. This version has its own build of mapd v2.3.1, because the message system of 0.11.3 has 25 reader slots and not 15. The version and the checksum are fixed. *Note:* Changed: new file name mapd-r25 beside the old one. The old program is refused, because it would damage the messages of this version.  
-  First written on an older branch on 2026-06-01, moved to this line on 2026-06-22. Last change 2026-09-13. Commits 4ce88205 7df335de 4f191ee8 8f944c89 848f9004 35282a24 60550eee. Code `mapd/installer.py:start_refusal`. Tags mapd2pnw mapd220-2pnw mapd230pin2pnw mapd231pin2pnw.
+  The map program mapd gives speed limits, road names and curve speeds from OpenStreetMap. This version has its own build of mapd v2.5.0, which reads the size of the message queues from openpilot and does not start when they do not fit. The version and the checksum are fixed. *Note:* Changed: new file name mapd-r25 beside the old one. The old program is refused, because it would damage the messages of this version. Since v2.5.0 almost straight road points have a curve speed too, so the car sees more real curves in the map.  
+  First written on an older branch on 2026-06-01, moved to this line on 2026-06-22. Last change 2026-12-28. Commits 4ce88205 7df335de 4f191ee8 8f944c89 848f9004 35282a24 60550eee. Code `mapd/installer.py:start_refusal`. Tags mapd2pnw mapd220-2pnw mapd230pin2pnw mapd231pin2pnw mapd250pnw.
 
 #### 2026-06-08
 
@@ -3369,8 +3369,8 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-06-23 to 2026-08-15. Code `mapd/installer.py:ensure_mapd`.
 
 - <a id="f230"></a>**F230 Map program mapd** (changed, both cars)  
-  The map program mapd gives speed limits, road names and curve speeds from OpenStreetMap. This version has its own build of mapd v2.3.1, because the message system of 0.11.3 has 25 reader slots and not 15. The version and the checksum are fixed. *Note:* Changed: new file name mapd-r25 beside the old one. The old program is refused, because it would damage the messages of this version.  
-  2026-06-01 to 2026-09-13 (First written on an older branch on 2026-06-01, moved to this line on 2026-06-22). Code `mapd/installer.py:start_refusal`.
+  The map program mapd gives speed limits, road names and curve speeds from OpenStreetMap. This version has its own build of mapd v2.5.0, which reads the size of the message queues from openpilot and does not start when they do not fit. The version and the checksum are fixed. *Note:* Changed: new file name mapd-r25 beside the old one. The old program is refused, because it would damage the messages of this version. Since v2.5.0 almost straight road points have a curve speed too, so the car sees more real curves in the map.  
+  2026-06-01 to 2026-12-28 (First written on an older branch on 2026-06-01, moved to this line on 2026-06-22). Code `mapd/installer.py:start_refusal`.
 
 - <a id="f231"></a>**F231 Map program restarts when it is silent** (ported, both cars)  
   If the map program sends nothing for about 45 s, it is started again.  
