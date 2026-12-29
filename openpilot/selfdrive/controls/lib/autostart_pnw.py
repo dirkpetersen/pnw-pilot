@@ -145,6 +145,7 @@ class AutoStart:
     """lost_hold: a close car that is lost while it stands holds a start. For a car without NearCar (stopnear_pnw), which does that for the Lightning."""
     self.close = CamLead() if lost_hold else None   # the car in front of us, also when only the radar or only the camera sees it now
     self.lost_s = math.inf          # since we saw it stand, inf = there is none, or it was seen to leave
+    self.lost_d = math.nan          # m, how far ahead of us it stood
     self.detector = GreenLightDetector()
     self.path: str | None = None    # what the running GO started by
     self.roll = False               # ... behind a car that never stood
@@ -186,12 +187,14 @@ class AutoStart:
     d = lead.dRel if lead.present and (car.met or lead.modelProb >= MIN_MODEL_PROB) else math.nan
     car.update(d, v_ego, dt, v, lead.yRel if lead.present else math.nan, True)
     car.met |= car.dist is not None and lead.modelProb >= MIN_MODEL_PROB   # another object begins with False
-    if car.dist is None or not car.stood():
+    self.lost_d -= v_ego * dt
+    # one tick of the camera's own place, up to 5 m nearer, makes it a new object that never stood: its place says that it is the same car
+    if car.dist is not None and car.grows() and car.last - (car.places[-1] - min(car.places)) <= self.lost_d + JUMP:
+      self.lost_s = math.inf
+    elif car.dist is None or not car.stood():
       self.lost_s += dt
     elif v < CAM_V:
-      self.lost_s = 0.0
-    elif car.grows():
-      self.lost_s = math.inf
+      self.lost_s, self.lost_d = 0.0, car.last
 
   def event(self, dt, v_ego, gas, model_stop, end_x, lead, source=1) -> str | None:
     """source: which model's path end_x is, None = a lost message: no open and no closed path now, and the last known source stays."""
@@ -246,6 +249,8 @@ class AutoStart:
     for who, d in ((self.ford, ford), (self.cam, cam[0])):
       if obstacle or (self.path is None and (v_ego >= START_V or d > FORD_FAR_M)):
         who._new()   # driving: the next stop needs its own object
+    if self.close is not None and self.path is None and v_ego >= START_V:
+      self.close._new()   # not when openpilot is off or with the gas: a car that is lost then still stands there
     far_prev = self.ford.prev if self.path == "cam" and self.ford.last > FORD_FAR_M else None
     # a car that never stood may pass a light that is red for us, or creep on in a queue: then the path ends near
     self.far_s = self.far_s + dt if self.path_x >= PATH_GO_M and not (stale or obstacle) else 0.0
@@ -254,6 +259,8 @@ class AutoStart:
     if far_prev is not None:
       self.ford.prev = far_prev   # a far car is nothing to compare the next one with
     cam_leaves = self.cam.update(cam[0], v_ego, dt, *cam[1:]) and (far or self.cam.stood())
+    if cam_leaves:
+      self.lost_s = math.inf   # the camera and the radar saw it leave
     if v_ego >= START_V and active and not (gas or stale or obstacle):
       for who in (self.ford, self.cam):
         who.met = who.last <= FORD_FAR_M   # nan = there is none

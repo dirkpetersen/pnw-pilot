@@ -152,7 +152,9 @@ plan asked for only +0.08 to +0.25 m/s², and the car did not move with that for
 - **A close car that is lost** (`carLost`, teslahold3pnw, 2026-12-29). The Lightning has `near_car` for this (STOPNEAR2PNW.md). On the other cars: the radar and the
   camera can both lose a car that still stands in front of us. The alert takes that for a departure, and nothing else holds the car. So a car that stood within 14 m for
   1 s, and that the camera saw, counts as still there for 4 s (`LOST_S`) after it was last seen standing: no `lead`, `green` or `greenPath` start, and a running GO ends. The
-  alert waits. When the car was seen to drive off (over 0.5 m/s for 0.3 s and farther away) nothing is held. Another lead farther away is not that car. A car that turned
+  alert waits. When the car was seen to drive off (over 0.5 m/s for 0.3 s and farther away) nothing is held. That also counts for a new object at
+  most 2 m farther than where the car stood: one tick of the camera's own place (up to 5 m nearer) makes the same car a new object. It delays a start by at most 0.35 s.
+  Another lead farther away is not that car. A car that turned
   off and was not seen to move delays the start to 4 s after it was last seen. After 4 s a car that is still there is not known: then only the model and the driver stop us.
 
 **Why 4 s.** Tesla recordings, standing in Drive behind a car: 684 s of rlogs (Nov 20 to Dec 28, cars that the camera saw) and 2110 s of qlogs (Sep 28 to Oct 2, 10 rows a

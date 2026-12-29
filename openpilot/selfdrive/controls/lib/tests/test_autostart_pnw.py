@@ -999,13 +999,64 @@ def test_a_close_car_that_was_seen_to_leave_holds_nothing(lp, monkeypatch, tmp_p
       assert ticks[0] == ticks[1] is not None
 
 
-def test_a_running_start_ends_when_the_car_stands_again_and_is_lost(lp, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("v", [1.5, 4.])
+@pytest.mark.parametrize("d", [1., 3.])
+@pytest.mark.parametrize("at", [-10, -1, 0, 1, 2, 3, 5, 8, 12, 20])
+def test_one_tick_of_the_cameras_own_place_costs_no_start(lp, monkeypatch, tmp_path, v, d, at):  # noqa: F811
+  """The camera alone has the car nearer for one tick, before it leaves or on its way (at = tick of the departure)."""
+  first = {}
+  for hold in (True, False):
+    p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+    if not hold:
+      p.autostart.close = None
+    seq, k, out = STANDS * 2 + leaves(6., v, 3.), len(STANDS * 2), []
+    for i, one in enumerate(seq):
+      blip = i == k + at
+      out += _run(p, [(d, one[1])] if blip else [one], x=56. if i >= k else 5., stop=i < k, radar=not blip)
+    first[hold] = next(i for i, floor in enumerate(out) if floor is not None)
+    assert all(floor is not None for floor in out[first[hold]:]) and p.autostart.n == 1, "and it goes on"
+  assert 0 <= first[True] - first[False] <= 7, "at most 0.35 s later"
+
+
+def test_the_next_car_that_drives_off_does_not_free_the_lost_one(lp, monkeypatch, tmp_path):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5.) is None
+  assert _close(p, leaves(12., 1.5, 3.)) is None and p.autostart.why == "carLost"
+
+
+def test_the_place_of_the_lost_car_stays_when_we_roll():
+  a = au.AutoStart(lost_hold=True)
+  for d, vl, v in [(6., 0., 0.)] * 40 + [(math.nan, 0., 2.)] * 30 + [(7.5 + 1.5 * i * DT, 1.5, 0.) for i in range(20)]:   # the next car was at 10.5 m
+    a.event(DT, v, False, True, 5., lead(d=d, vl=vl, status=d == d))
+  assert a.lost and a.lost_d == pytest.approx(3.)
+
+
+def test_a_car_that_camera_and_radar_saw_leave_is_not_lost():
+  a = au.AutoStart(lost_hold=True)
+  a.clear_s = a.no_car_s = au.CLEAR_S
+  cam(CAM_STOOD, a)
+  a.lost_s = DT
+  assert cam(CAM_OFF, a)[0] is not None and a.path == "cam" and not a.lost
+
+
+def test_a_car_of_an_earlier_stop_does_not_count(lp, monkeypatch, tmp_path):  # noqa: F811
+  """We follow the same car. At the next stop it stands for a moment, and it must stand for 1 s again."""
+  p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+  assert _close(p, STANDS * 2, stop=True, x=5.) is None and p.autostart.close.stood()
+  _run(p, [(6., 2.)] * 100, x=5., v_ego=2.)
+  assert not p.autostart.close.stood() and not p.autostart.close.met
+  _run(p, [(6., 0.)] * 10, x=5.)
+  assert not p.autostart.lost_s < au.LOST_S
+
+
+@pytest.mark.parametrize("v", [0., .8])
+def test_a_running_start_ends_when_the_car_stands_again_and_is_lost(lp, monkeypatch, tmp_path, v):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
   assert _close(p, STANDS * 2, stop=True, x=5.) is None
   assert _close(p, leaves(6., 1.5, .6), radar=False) is not None and p.autostart.path == "lead"
-  _close(p, [(6.9, 0.)] * 5, radar=False)
+  _close(p, [(6.9 - v * i * DT, 0.) for i in range(5)], radar=False, v_ego=v)
   assert p.autostart.path == "lead"
-  assert _run(p, GONE, x=56., stop=False) == [None] and p.autostart.end == "carLost"
+  assert _run(p, GONE, x=56., stop=False, v_ego=v) == [None] and p.autostart.end == "carLost"
   assert _close(p, GONE * 200) is None, "one start per stop"
 
 
