@@ -427,14 +427,15 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
       assert T.TogglesLayout._brake_lamp_suffix(me).startswith("\n\nStatus: error toggle file missing or damaged")
 
 
-@pytest.mark.parametrize("car,op_long,want", [("tesla", True, False), ("lightning", True, True), ("lightning", False, False)])
+@pytest.mark.parametrize("car,op_long,want", [("tesla", True, True), ("tesla", False, False), ("lightning", True, True), ("lightning", False, False)])
 def test_auto_start_row(monkeypatch, car, op_long, want):
-  """autostart2pnw: opt-out, default OFF = the truck starts by itself, no restart, greyed with a reason elsewhere"""
+  """autostart2pnw: opt-out, default OFF = the car starts by itself, no restart, greyed with a reason without openpilot's speed control"""
   from openpilot.common.params import Params
   monkeypatch.setattr(ui_state, "sm", ui_sm())
   me, params = run_update(monkeypatch, car, op_long=op_long)
   assert me._toggles["DisableAutoStart"].enabled is want and params.writes == []
-  assert me._grey_reason["DisableAutoStart"] == (None if want else "F-150 Lightning with Alpha Long only")
+  assert me._grey_reason["DisableAutoStart"] == (None if want else "openpilot longitudinal control only")
+  assert "truck" not in T.DESCRIPTIONS["DisableAutoStart"] and "Lightning" not in T.DESCRIPTIONS["DisableAutoStart"]
   assert Params().get("DisableAutoStart", return_default=True) is False
   if not want:
     assert T.TogglesLayout._auto_start_suffix(me) == ""

@@ -173,9 +173,9 @@ DESCRIPTIONS = {
   ),
   # autostart2pnw: runs by default, read by plannerd; this is the opt-OUT toggle.
   "DisableAutoStart": tr_noop(
-    "By default the truck starts by itself from a stop when the light turns green or the car ahead drives off, in Experimental mode. " +
+    "By default the car starts by itself from a stop when the light turns green or the car ahead drives off, in Experimental mode. " +
     "It can be wrong: watch the road and be ready to brake. The brake or the gas pedal ends the start at once. Turn this ON to " +
-    "disable it. It changes within about a second, also while driving. F-150 Lightning with Alpha Long only."
+    "disable it. It changes within about a second, also while driving. Only with openpilot longitudinal control."
   ),
   # stopnear2pnw: runs by default, read by plannerd; this is the opt-OUT toggle (name: owner 2026-12-27).
   "KeepSafeStopDistance": tr_noop(
@@ -393,7 +393,7 @@ CAR_GATED = {
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
-  "DisableAutoStart": (lambda v: v.auto_start, tr_noop("F-150 Lightning with Alpha Long only")),
+  "DisableAutoStart": (lambda v: v.auto_start, tr_noop("openpilot longitudinal control only")),
   "KeepSafeStopDistance": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableSteadyFollowing": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordConvenience": (lambda v: v.ford_convenience, tr_noop("Ford F-150 Lightning only")),
@@ -765,7 +765,7 @@ class TogglesLayout(Widget):
         "speed_limit.png",
         False,
       ),
-      # autostart2pnw: opt-OUT (default OFF = the truck starts by itself); greyed without the capability. No restart: read at ~1 Hz.
+      # autostart2pnw: opt-OUT (default OFF = the car starts by itself); greyed without the capability. No restart: read at ~1 Hz.
       "DisableAutoStart": (
         lambda: tr("Disable Auto Start"),
         DESCRIPTIONS["DisableAutoStart"],

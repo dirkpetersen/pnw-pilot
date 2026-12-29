@@ -2184,13 +2184,13 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   At a standstill the big model is sometimes too careful to start. When it says stop for 5 answers in a row without braking, and the small model says go, the small model starts the car. A big model that brakes is obeyed at once. Above about 2 m/s the big model takes over again.  
   Commits e8b12b8a a9318d04 b1fd33c6 4e57bb79 5a063914 886fa934 90eb9b72 3fca9500 306045e7 02ffa7bd 91c31078. Code `switch.py:START_GO`. Tags jlswitch2pnw.
 
-- **F39 Auto start behind a car that only the camera sees** (ported, Lightning, Speed control, following and stopping)  
-  The comma camera can start the truck too: the lead stood within 14 m for 1 s, is 1 m further, and drives faster than 0.5 m/s. Only a lead in our lane counts. When Ford sees a car within 17 m, that car must move away too.  
+- **F39 Auto start behind a car that only the camera sees** (ported, both cars, Speed control, following and stopping)  
+  The comma camera can start the car too: the lead stood within 14 m for 1 s, is 1 m further, and drives faster than 0.5 m/s. Only a lead in our lane counts. On the Lightning, when Ford sees a car within 17 m, that car must move away too. On the Model S the camera must confirm what the radar sees.  
   Last change 2026-12-27. Commits 142068c8 1d8016df f9568c81 310e8d2d d6578f2e. Code `autostart_pnw.py:CAM_V`. Tags autostartcam2pnw.
 
-- **F41 Auto start from a stop** (ported, Lightning, Speed control, following and stopping)  
-  The truck starts by itself from a stop: when the model's path opens, for example at a green light (from under 20 m to 30 m or more), or when the car ahead moves 1 m further. Ford's own lead object or the comma camera sees the car ahead. The car code reads Ford's object from the truck's camera: only a vehicle at most 1.5 m to the side counts, and a near object that is not a vehicle (within 14 m) stops a start. A start gets at least 1.0 m/s2 (value start_accel in stopnear.json) and ends at 1.3 m/s or after 4 s. Brake, gas, model braking or a closed path end it at once. While the big model drives, its path must be open too. When the driving model changes, what was seen before does not count. *Note:* Needs Alpha Long and Experimental. It does not look at the colour of the light, so the driver must watch. *Row:* "Disable Auto Start" (`DisableAutoStart`, default off).  
-  Last change 2026-12-28. Commits 9bd24d8f 36dd5523 465cbb78 e98a3d5d 7a3d38a0 d2afc3f8 ff774dc9 3d860abc b840d315 0c62e070 00f9dff0 c59d593e 799105e6 8acc7d48 5b72bbbe 87cd781b 299e1d84 44d04589 0ed7ff99. Code `autostart_pnw.py:AutoStart`, `ford/carstate.py:_read_lead_object`. Tags autostart2pnw.
+- **F41 Auto start from a stop** (ported, both cars, Speed control, following and stopping)  
+  The car starts by itself from a stop: when the model's path opens, for example at a green light (from under 20 m to 30 m or more), or when the car ahead moves 1 m further. It works on every car where openpilot controls the speed (until 2026-12-28 the Lightning only: the Model S saw the green light, but asked for too little to move). The comma camera sees the car ahead, and on the Lightning also Ford's own lead object. The car code reads Ford's object from the truck's camera: only a vehicle at most 1.5 m to the side counts, and a near object that is not a vehicle (within 14 m) stops a start. A start gets at least 1.0 m/s2 (on the Lightning the value start_accel in stopnear.json) and ends at 1.3 m/s or after 4 s. Brake, gas, model braking or a closed path end it at once. While the big model drives, its path must be open too. When the driving model changes, what was seen before does not count. *Note:* Needs Experimental, and Alpha Long on the Lightning. It does not look at the colour of the light, so the driver must watch. *Row:* "Disable Auto Start" (`DisableAutoStart`, default off).  
+  Last change 2026-12-28. Commits 9bd24d8f 36dd5523 465cbb78 e98a3d5d 7a3d38a0 d2afc3f8 ff774dc9 3d860abc b840d315 0c62e070 00f9dff0 c59d593e 799105e6 8acc7d48 5b72bbbe 87cd781b 299e1d84 44d04589 0ed7ff99. Code `autostart_pnw.py:AutoStart`, `ford/carstate.py:_read_lead_object`. Tags autostart2pnw autostartall3pnw.
 
 - **F67 Set Speed Assist looks at the confidence of the model that drives** (ported, both cars, Speed control, following and stopping)  
   When the big model on another computer sets the speed, the assist uses the confidence of that model. A lost or bad message counts as the careful case: no lift.  
@@ -2254,8 +2254,8 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The comma tells Windows which USB driver to use. No extra driver tool and no administrator rights are needed on the computer.  
   Commits 418b9e7b. Code `.gitmodules:jetlink_repo`. Tags jetlink.
 
-- **F40 Auto start behind a car that rolled on and never stood** (ported, Lightning, Speed control, following and stopping)  
-  The truck also starts when the car ahead was slow but never fully stood. The same car must have been within 14 m, be 1.5 m further, drive 1 m/s or more, and the path must be open for 30 m. *Note:* In a replay of old drives it gave 21 starts in place of 18, with no false one.  
+- **F40 Auto start behind a car that rolled on and never stood** (ported, both cars, Speed control, following and stopping)  
+  The car also starts when the car ahead was slow but never fully stood. The same car must have been within 14 m, be 1.5 m further, drive 1 m/s or more, and the path must be open for 30 m. *Note:* In a replay of old drives it gave 21 starts in place of 18, with no false one.  
   Last change 2026-12-28. Commits 4b298344 35c7f69c 99f23b5c. Code `autostart_pnw.py:ROLL_GAIN`. Tags autoroll2pnw.
 
 - **F42 Brake lights: fewer brake requests from camera noise** (ported, Lightning, Speed control, following and stopping)  
@@ -2596,16 +2596,16 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   The highest acceleration of the plan is 1.6 m/s2 from standstill, 1.5 at 22 mph, 1.4 at 56 mph and 1.2 at 90 mph. Less is allowed while the car turns. It makes merges quicker. *Note:* Upstream 0.11.3 took this table out and lifts the plan with its own AccelBoost. The port keeps the table and does not use AccelBoost.  
   2026-06-28 to 2026-07-06. Code `longitudinal_planner.py:A_CRUISE_MAX_VALS`.
 
-- <a id="f39"></a>**F39 Auto start behind a car that only the camera sees** (ported, Lightning)  
-  The comma camera can start the truck too: the lead stood within 14 m for 1 s, is 1 m further, and drives faster than 0.5 m/s. Only a lead in our lane counts. When Ford sees a car within 17 m, that car must move away too.  
+- <a id="f39"></a>**F39 Auto start behind a car that only the camera sees** (ported, both cars)  
+  The comma camera can start the car too: the lead stood within 14 m for 1 s, is 1 m further, and drives faster than 0.5 m/s. Only a lead in our lane counts. On the Lightning, when Ford sees a car within 17 m, that car must move away too. On the Model S the camera must confirm what the radar sees.  
   2026-12-26 to 2026-12-27. Code `autostart_pnw.py:CAM_V`.
 
-- <a id="f40"></a>**F40 Auto start behind a car that rolled on and never stood** (ported, Lightning)  
-  The truck also starts when the car ahead was slow but never fully stood. The same car must have been within 14 m, be 1.5 m further, drive 1 m/s or more, and the path must be open for 30 m. *Note:* In a replay of old drives it gave 21 starts in place of 18, with no false one.  
+- <a id="f40"></a>**F40 Auto start behind a car that rolled on and never stood** (ported, both cars)  
+  The car also starts when the car ahead was slow but never fully stood. The same car must have been within 14 m, be 1.5 m further, drive 1 m/s or more, and the path must be open for 30 m. *Note:* In a replay of old drives it gave 21 starts in place of 18, with no false one.  
   2026-12-27 to 2026-12-28. Code `autostart_pnw.py:ROLL_GAIN`.
 
-- <a id="f41"></a>**F41 Auto start from a stop** (ported, Lightning)  
-  The truck starts by itself from a stop: when the model's path opens, for example at a green light (from under 20 m to 30 m or more), or when the car ahead moves 1 m further. Ford's own lead object or the comma camera sees the car ahead. The car code reads Ford's object from the truck's camera: only a vehicle at most 1.5 m to the side counts, and a near object that is not a vehicle (within 14 m) stops a start. A start gets at least 1.0 m/s2 (value start_accel in stopnear.json) and ends at 1.3 m/s or after 4 s. Brake, gas, model braking or a closed path end it at once. While the big model drives, its path must be open too. When the driving model changes, what was seen before does not count. *Note:* Needs Alpha Long and Experimental. It does not look at the colour of the light, so the driver must watch. *Row:* "Disable Auto Start" (`DisableAutoStart`, default off).  
+- <a id="f41"></a>**F41 Auto start from a stop** (ported, both cars)  
+  The car starts by itself from a stop: when the model's path opens, for example at a green light (from under 20 m to 30 m or more), or when the car ahead moves 1 m further. It works on every car where openpilot controls the speed (until 2026-12-28 the Lightning only: the Model S saw the green light, but asked for too little to move). The comma camera sees the car ahead, and on the Lightning also Ford's own lead object. The car code reads Ford's object from the truck's camera: only a vehicle at most 1.5 m to the side counts, and a near object that is not a vehicle (within 14 m) stops a start. A start gets at least 1.0 m/s2 (on the Lightning the value start_accel in stopnear.json) and ends at 1.3 m/s or after 4 s. Brake, gas, model braking or a closed path end it at once. While the big model drives, its path must be open too. When the driving model changes, what was seen before does not count. *Note:* Needs Experimental, and Alpha Long on the Lightning. It does not look at the colour of the light, so the driver must watch. *Row:* "Disable Auto Start" (`DisableAutoStart`, default off).  
   2026-12-26 to 2026-12-28. Code `autostart_pnw.py:AutoStart`, `ford/carstate.py:_read_lead_object`.
 
 - <a id="f42"></a>**F42 Brake lights: fewer brake requests from camera noise** (ported, Lightning)  
@@ -4603,7 +4603,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | CES2 Decision Core (Shadow A/B) | Toggles | `Ces2Core` | off | both cars | [F45](#f45) |
 | CES2 Turn Signal Condition | Toggles | `CESTurns` | off | both cars | [F45](#f45) |
 | Defer HD Video Upload | Toggles | `DeferHDVideoUpload` | off | both cars | [F396](#f396) |
-| Disable Auto Start | Toggles | `DisableAutoStart` | off | Lightning | [F41](#f41) |
+| Disable Auto Start | Toggles | `DisableAutoStart` | off | both cars | [F41](#f41) |
 | Disable Charger Prices | Toggles | `DisableChargerPrices` | off | both cars | [F206](#f206), [F207](#f207) |
 | Disable Cooperative Steering (Tesla) | Toggles | `DisableCoopSteer` | off | Raven | [F146](#f146) |
 | Disable Curve DB Auto-Install | Toggles | `DisableCurveDbAutoInstall` | off | both cars | [F220](#f220) |

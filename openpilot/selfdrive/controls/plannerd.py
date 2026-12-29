@@ -21,8 +21,8 @@ def main():
   # Our extra inputs. Each has its own handling when it is missing, so none of them may make the plan invalid (that ends the drive):
   #   selfdriveStatePnw: Experimental or Chill. Missing = the model's limits stay on, nothing speeds up, logged (LongitudinalPlanner)
   #   mapdOut: mapd's suggested speed. Missing = no cap from it
-  #   carStatePnw: Ford's own lead object, the camera's speed limit and the Tesla's distance dial. Missing = no auto start, no camera limit, and the dial's
-  #     last position stays; logged
+  #   carStatePnw: Ford's own lead object, the camera's speed limit and the Tesla's distance dial. Missing = no auto start in the
+  #     Lightning, no camera limit, and the dial's last position stays; logged
   #   customReserved6: jlball2pnw, does the big model drive, and its confidence. Never sent = the small model drives; lost = no Set Speed Assist, logged
   pnw = ['selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6']
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState

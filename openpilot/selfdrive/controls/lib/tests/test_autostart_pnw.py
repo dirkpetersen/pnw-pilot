@@ -1,4 +1,4 @@
-"""autostart2pnw: the Lightning starts by itself from a stop."""
+"""autostart2pnw: the car starts by itself from a stop."""
 import math
 from types import SimpleNamespace
 
@@ -735,10 +735,10 @@ def _planner(lp, monkeypatch, tmp_path, fp="FORD_F_150_LIGHTNING_MK1", toggle=b"
 LIVE = ("modelV2", "carStatePnw", "radarState", "carState", "controlsState", "selfdriveState")
 
 
-def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False, v_ego=0., big=None):
+def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obstacle=False, v_ego=0., big=None, mp=.9, radar=None):
   out = []
   for d, v in seq:
-    s = _sm(lead(d=d, vl=v, radar=False))
+    s = _sm(lead(d=d, vl=v, radar=not p.CP.radarUnavailable if radar is None else radar, mp=mp))
     s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]), frameId=7)
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
@@ -750,7 +750,7 @@ def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obst
       s.valid["customReserved6"] = True
     if dead:
       getattr(s, dead[0])[dead[1]] = False
-    assert p._stopgo_step(s, 0., False, False) is False
+    assert p._stopgo_step(s, 0., False, False) is False or not p.CP.radarUnavailable
     out.append(p._autostart_step(s, v_ego, active, False, 0., 1., False))
   return out
 
@@ -901,7 +901,51 @@ def test_a_dead_ford_message_in_park_is_not_logged(lp, logs, monkeypatch, tmp_pa
   assert not any("carStatePnw alive=" in r.getMessage() for r in logs.records)
 
 
-def test_the_raven_has_none_of_it(lp, monkeypatch, tmp_path):  # noqa: F811
+# ---------------------------------------------------------------- autostartall3pnw: the cars without Ford's lead object
+
+OTHERS = pytest.mark.parametrize("fp", ["TESLA_MODEL_S_HW3", "HYUNDAI_IONIQ_5", "FORD_F_150_MK14"])
+# what card sends there is no reason for or against anything, whatever it says
+BAD_FORD = pytest.mark.parametrize("o", [NO_CAR, dict(ford=lambda d: 5.), dict(obstacle=True),
+                                         dict(dead=("alive", "carStatePnw")), dict(dead=("valid", "carStatePnw"))])
+
+
+@OTHERS
+@BAD_FORD
+def test_a_start_behind_a_car_needs_nothing_of_fords(lp, logs, monkeypatch, tmp_path, fp, o):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp=fp)
+  assert not any(_run(p, STANDS * 4, **o)) and p.autostart.why == "camNotLeft"
+  assert any(_run(p, leaves(6.), **o)) and p.autostart.last == "cam" and p.autostart.status()["ford"] is None
+  assert not any("carStatePnw" in r.getMessage() for r in logs.records)
+
+
+@OTHERS
+@BAD_FORD
+@pytest.mark.parametrize("stop,last", [(True, "greenPath"), (False, "green")])
+def test_a_start_on_a_free_path_needs_nothing_of_fords(lp, monkeypatch, tmp_path, fp, o, stop, last):  # noqa: F811
+  p = _planner(lp, monkeypatch, tmp_path, fp=fp)
+  monkeypatch.setitem(globals(), "lead", lambda **k: NO)
+  assert not any(_run(p, STANDS * 2, **o))
+  assert any(_run(p, STANDS, x=56., stop=stop, **o)) and p.autostart.last == last
+
+
+def test_a_radar_point_that_the_camera_does_not_confirm_starts_nothing(lp, monkeypatch, tmp_path):  # noqa: F811
+  for mp, radar, goes in ((0., True, False), (sg.MIN_MODEL_PROB, True, True), (.9, False, False)):
+    p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
+    assert any(_run(p, STANDS + leaves(6.), mp=mp, radar=radar)) is goes
+
+
+def test_one_tick_of_the_cameras_own_place_does_not_end_a_go_with_a_radar(lp, monkeypatch, tmp_path):  # noqa: F811
+  """2026-12-21 08:24:40: the radar had the lead at 12.9 m, the camera alone at 8.1 m for one tick."""
   p = _planner(lp, monkeypatch, tmp_path, fp="TESLA_MODEL_S_HW3")
-  assert p.autostart is None
-  assert p._autostart_step(None, 0., True, False, 0., 1., False) is None
+  assert _run(p, STANDS + leaves(6.)[:30])[-1] and p.autostart.last == "cam"
+  d, v = leaves(6.)[30]
+  assert _run(p, [(d - 4.8, v)], radar=False)[0] and all(_run(p, leaves(6.)[31:45]))
+
+
+def test_only_with_openpilot_longitudinal(lp, monkeypatch, tmp_path):  # noqa: F811
+  for fp in ("TESLA_MODEL_S_HW3", "FORD_F_150_LIGHTNING_MK1"):
+    for on in (True, False):
+      veh = lp.PnwVehicle(car.CarParams.new_message(carFingerprint=fp, brand="x", openpilotLongitudinalControl=on))
+      assert veh.auto_start is on and veh.ford_lead_object is (on and fp.startswith("FORD"))
+  p = lp.LongitudinalPlanner(car.CarParams.new_message(carFingerprint="TESLA_MODEL_S_HW3", brand="tesla"))
+  assert p.autostart is None and p._autostart_step(None, 0., True, False, 0., 1., False) is None

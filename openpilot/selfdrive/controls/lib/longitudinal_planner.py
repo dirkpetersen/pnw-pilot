@@ -21,7 +21,7 @@ from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCContro
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
-from openpilot.selfdrive.controls.lib.stopgo_pnw import StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
+from openpilot.selfdrive.controls.lib.stopgo_pnw import MIN_MODEL_PROB, StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
@@ -128,7 +128,7 @@ class LongitudinalPlanner:
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line
     self.stopgo = StopGoHandoff()   # stopgo2pnw: lead-pulling-away-from-a-stop hand-off of the stop decision to the MPC
     self.would_start = WouldStart()   # stopgotruck2pnw: log only, a car without a radar
-    self.autostart = AutoStart() if self.veh.auto_start else None   # autostart2pnw: None on every other car
+    self.autostart = AutoStart() if self.veh.auto_start else None   # autostart2pnw: None without openpilot longitudinal
     self.autostart_on: bool | None = None   # opt-OUT toggle DisableAutoStart, read at 1 Hz. None = not readable = off
     self._autostart_read_t = -1e9
     self._autostart_err_t = -1e9
@@ -242,7 +242,7 @@ class LongitudinalPlanner:
       return False
 
   def _auto_start_on(self) -> bool:
-    # autostart2pnw: it moves the truck, so unreadable = off until it is readable again. The bytes on disk: get_bool() reads a damaged file as False = run
+    # autostart2pnw: it moves the car, so unreadable = off until it is readable again. The bytes on disk: get_bool() reads a damaged file as False = run
     now = time.monotonic()
     if now - self._autostart_read_t >= 1.0:
       self._autostart_read_t = now
@@ -270,7 +270,7 @@ class LongitudinalPlanner:
     return ends
 
   def _autostart_step(self, sm, v_ego, active, force_slow_decel, a_model, a_mpc, stop_mpc, near=False) -> float | None:
-    """autostart2pnw, the least accel of a running GO, None = no GO (always on another car). Any exception is logged and means None.
+    """autostart2pnw, the least accel of a running GO, None = no GO (always without openpilot longitudinal). Any exception is logged and means None.
     near: the near stop runs (the MPC sees the car farther away than it is) or a close car is lost: no GO, as with a stale message."""
     if self.autostart is None:
       return None
@@ -285,15 +285,19 @@ class LongitudinalPlanner:
         event = self.autostart.event(self.dt, v_ego, bool(CS.gasPressed), bool(model.action.shouldStop), end_x, lead,
                                      source=None if math.isnan(end_x) else len(ends))
       ford, obstacle = math.nan, False
-      ford_msg = sm.alive['carStatePnw'] and sm.valid['carStatePnw']   # card always sends it on this car. Without it: no start
-      if ford_msg:
+      has_ford = self.veh.ford_lead_object   # on another car nothing of Ford's holds a start
+      ford_msg = not has_ford or (sm.alive['carStatePnw'] and sm.valid['carStatePnw'])   # card always sends it. Without it: no start
+      if has_ford and ford_msg:
         ford, obstacle = sm['carStatePnw'].fordLeadDist, sm['carStatePnw'].fordObstacle
         self._ford_dead_s = 0.0
-      elif on and active:   # not in Park or while charging, where the camera sleeps
+      elif not ford_msg and on and active:   # not in Park or while charging, where the camera sleeps
         self._ford_dead_s += self.dt
         if FORD_DEAD_S <= self._ford_dead_s < FORD_DEAD_S + self.dt:
           cloudlog.error(f"autostart2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']} for {FORD_DEAD_S:.0f} s: no auto start")
-      cam = (lead.dRel, lead.vLead, lead.yRel, sm.updated['radarState']) if not stale and lead.present else (math.nan, math.nan, math.nan, False)
+      # with a radar, both must see it, as in stopgo_pnw. Else it can be a point that is no car (modelProb 0), and the camera's own place, up to 5 m
+      # nearer for one tick, looks like another car and ends the GO (Tesla, 2026-12-21 08:24:40). Without a radar this changes nothing
+      seen = not stale and lead.present and lead.modelProb >= MIN_MODEL_PROB and (lead.radar or self.CP.radarUnavailable)
+      cam = (lead.dRel, lead.vLead, lead.yRel, sm.updated['radarState']) if seen else (math.nan, math.nan, math.nan, False)
       return self.autostart.step(active and on, stale or near, v_ego, event, ford_msg, ford, obstacle, cam, bool(CS.brakePressed),
                                  bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
     except Exception:
@@ -714,11 +718,16 @@ class LongitudinalPlanner:
       output_a_target, e2e_binds = follow, False
       # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
       self.v_desired_filter.x, self.a_desired = float(v_ego), follow
-    # autostart2pnw: the Lightning only
+    # autostart2pnw: every car with openpilot longitudinal
     floor = self._autostart_step(sm, v_ego_raw, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
                                  output_a_target_mpc, output_should_stop_mpc, near or hold)
+    # the ramp begins when the car is let go: LongControl holds it until the stop is over (Ford's stop mode ends some ticks after our go)
+    held = sm['controlsState'].longControlState in (LongCtrlState.off, LongCtrlState.stopping)
     if floor is not None:
-      floor = max(floor, start_accel)
+      if self.veh.gentle_launch:   # the launch ceiling below makes the ramp
+        floor = max(floor, start_accel)
+      elif not held:   # autostartall3pnw: the same ramp for the floor alone. What the model or the MPC wants by itself stays as it is
+        floor = min(max(floor, self.output_a_target + START_RAMP * self.dt), start_accel)
       output_a_target, plan_stop, e2e_binds = go_plan(floor, a_e2e, output_a_target_mpc, bool(output_should_stop_mpc))
     if hold:
       a_hold = self.near_car.accel(v_ego)
@@ -733,8 +742,6 @@ class LongitudinalPlanner:
     for idx in range(2):
       accel_clip[idx] = np.clip(accel_clip[idx], self.prev_accel_clip[idx] - 0.05, self.prev_accel_clip[idx] + 0.05)
     launch = self.veh.gentle_launch_accel(v_ego)
-    # the ramp begins when the truck is let go: LongControl holds it until Ford's stop mode ends, some ticks after our go
-    held = sm['controlsState'].longControlState in (LongCtrlState.off, LongCtrlState.stopping)
     ramp = launch if held else max(launch, self.output_a_target + START_RAMP * self.dt)
     self.output_a_target = np.clip(output_a_target, accel_clip[0], accel_clip[1])
     # standstillsoft2pnw: the accel_clip[1] jerk-limiter (±0.05/cycle, loop above) lags during a ROLLING

@@ -1,12 +1,15 @@
 ---
-updated: 2026-12-27
-status: on by default on the Lightning with Alpha Long, not driven yet; `cam` is not installed yet; tuning on the road
+updated: 2026-12-28
+status: on by default on every car with openpilot longitudinal (autostartall3pnw, 2026-12-28); on the Tesla not driven yet; tuning on the road
 ---
 
-# autostart2pnw: the Lightning starts by itself from a stop
+# autostart2pnw: the car starts by itself from a stop
 
 **Why.** The model often says "stop" for seconds after the light is green or the car ahead has left, or it says "stop" again while the truck still stands.
 Owner decision 2026-12-26: start by itself, on by default, tune on the road.
+
+**Which cars.** Every car where openpilot controls the speed (owner 2026-12-28: "That feature should be built for all cars"). The text below was written for
+the Lightning; "Other cars" says what is different elsewhere.
 
 **What.** Only in Experimental with openpilot longitudinal (`PnwVehicle.auto_start`). A GO replaces the model's stop. Five ways to start (the last one, `fordRoll` / `camRoll`, has its own part below):
 
@@ -127,5 +130,34 @@ planner only, not to `radard`. Nothing is sent on CAN, the panda is unchanged.
 In the recordings the truck does not move, so a GO runs into its time limit. On the road it ends at 1.3 m/s. At 08:01:12 and 09:34:30 the video shows the light
 turning green in the same half second as the path opens. At 16:10:55 the lamp was
 red until 55.2 and green from 55.7 (video), so the start at 55.99 is right, 8.9 s before the driver's gas.
+
+## Other cars (autostartall3pnw, 2026-12-28)
+
+**Why.** Tesla, 2026-12-28, two red lights without a car ahead: the light turned green, the model took its stop back and the green light alert came. But the
+plan asked for only +0.08 to +0.25 m/s², and the car did not move with that for 3 s and 2.5 s, until the driver's gas. Behind a car the plan gave
++0.8 m/s² and it moved at once. The missing part was the least accel of a GO.
+
+**What is different without Ford's lead object** (`PnwVehicle.ford_lead_object`, the Lightning with openpilot longitudinal only):
+
+- `ford`, `fordRoll`, `fordStands`, `fordCar`, `fordObstacle` and `noFordMsg` do not exist. The planner does not read these fields, so nothing waits for them and nothing is logged.
+- `green`, `lead`, `greenPath`, `cam` and `camRoll` work with the same limits. No other sensor holds a start when a pedestrian or bicycle stands in front: only the model's braking,
+  its path and the MPC do.
+- **`cam` with a radar.** Only a lead that the camera and the radar both see counts, as in the stop and go hand-off. A near radar point that the camera does not
+  confirm (`modelProb` 0) can be anything. The camera's place alone was 5 m nearer than the radar's for one tick (Tesla, 2026-12-21 08:24:40), which looked like another
+  car and ended a GO in the replay. A hole of up to 0.3 s keeps the lead. Behind the car at 21:22:30 the radar's place stayed within 0.1 m and its speed within 0.06 m/s for 24 s.
+- **The launch.** 0.6 m/s² while LongControl still holds the car, then up to 1.0 m/s² by 2 m/s³ (0.2 s). `stopnear.json` and the gentle launch limit are the
+  Lightning's. The ceilings are the MPC (lead, set speed, curve and limit caps), the limit of 1.6 m/s² at low speed and the limit in turns. The model may ask for more than 1.0, and
+  what it asks for by itself is not slowed. After 1.3 m/s the normal plan drives.
+
+**Replay of that drive** (`qlog`: path end 2 to 3 times a second, radar 4 times, held or interpolated to 20 Hz, so the times are right to some tenths; open loop):
+
+| Stop (PT) | Path | GO | Model lets go | Plan | Recorded |
+|---|---|---|---|---|---|
+| 21:21:55 | 0.8 m, 60 m from 59.15 | 21:21:59.60 `greenPath` | 22:00.1 | 0.6, then 1.0 | driver's gas 22:03.3 |
+| 21:22:30 | 55 m | 21:22:55.35 `cam`, the lead at 7.4 m | 55.1 | 0.5, 1.0 at 55.8: the MPC is the ceiling | the car went at 56 |
+| 21:23:23 | 5 m, 60 m from 45.15 | 21:23:45.60 `greenPath` | 45.6 | 0.6, then 1.0 | driver's gas 48.3 |
+
+No other GO in the 99 s of standing in Drive, also not as if openpilot was engaged all the time and without the driver's gas. Behind the standing car the path opened to 40 m
+at 21:22:33.7 (over 30 m for about 1.3 s) and to 28 m at 21:22:44. The model kept its stop, the MPC held the car, and a car ahead blocks `greenPath`.
 
 Constants: top of `selfdrive/controls/lib/autostart_pnw.py`.

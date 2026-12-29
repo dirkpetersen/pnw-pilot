@@ -1121,8 +1121,10 @@ class PnwVehicle:
     self.own_curve_speed: bool = fp in ("FORD_F_150_LIGHTNING_MK1", "TESLA_MODEL_S_HW3")
     # brakelamp2pnw: the motor slows alone while it can (opt-out toggle DisableFordSmootherBrakeLights). Mirrors opendbc/car/pnw_vehicle.py.
     self.motor_first_braking: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
-    # autostart2pnw: starts by itself from a stop (opt-out toggle DisableAutoStart). Mirrors opendbc/car/pnw_vehicle.py.
-    self.auto_start: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
+    # autostart2pnw: starts by itself from a stop (opt-out toggle DisableAutoStart). autostartall3pnw: on every car where openpilot controls the speed
+    self.auto_start: bool = self.op_long
+    # autostart2pnw: card sends Ford's own lead object (0x3D7). The same cars as `auto_start` in opendbc/car/pnw_vehicle.py, which only decides who reads it.
+    self.ford_lead_object: bool = fp == "FORD_F_150_LIGHTNING_MK1" and self.op_long
     self._truck_gap_t: float | None = None   # the T in force, so that a new setting comes in slowly
     # read the tunable ramp ONCE at construction (defensive; defaults when absent = the intended ramp)
     self._curve_cfg = _load_curve_config()

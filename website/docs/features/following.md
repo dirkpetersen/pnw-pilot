@@ -63,7 +63,7 @@ On **both cars** a green banner with a sound says "Light is green" or "Car ahead
 | Driving Personality | Standard | both | With a gap button or dial it does not set the distance any more, only how smoothly gas and brake work. |
 | Disable Steady Following | off | Lightning | On: the old way of following. |
 | Keep Very Safe Distance Behind Cars | off | Lightning | On: the longer distance at a stop. |
-| Disable Auto Start | off | Lightning | On: you start the truck. |
+| Disable Auto Start | off | both cars | On: you start the car. |
 | Disable Model Lead Prediction | off | both | On: the follow control does not use what the model expects from the car ahead. |
 
 ## Limits

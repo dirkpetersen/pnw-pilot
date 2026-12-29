@@ -14,7 +14,7 @@ import pytest
 import openpilot.cereal.messaging as messaging
 from openpilot.selfdrive.controls.lib import longitudinal_planner
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
-from openpilot.selfdrive.controls.lib.tests.stopgo_sim import lead_profile, metrics, run
+from openpilot.selfdrive.controls.lib.tests.stopgo_sim import lead_profile, make_cp, metrics, run
 from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import lightning_cp
 from openpilot.selfdrive.controls.lib.tests.test_setspeed_shadow_pnw import DT, build_sm
 
@@ -161,3 +161,34 @@ def test_a_go_reaches_the_plan_of_the_truck(monkeypatch):
       p.update(sm)
     assert p.output_should_stop is (event is None)
     assert p.output_a_target == pytest.approx(1.0 if event else -0.1, abs=.01)   # start_accel
+
+
+@pytest.mark.parametrize("a_model,let_go,want", [(-0.1, 17, [0.6, 0.6, 0.7, 0.8, 0.9, 1.0, 1.0]), (0.8, 17, [0.8, 0.8, 0.9]), (-0.1, 0, [0.6, 0.7, 0.8])])
+def test_a_go_reaches_the_plan_of_the_tesla(monkeypatch, a_model, let_go, want):
+  """autostartall3pnw: no launch ceiling here, so the floor itself rises by 2 m/s^3 once the car is let go. It adds to what the model wants by itself."""
+  monkeypatch.setattr(longitudinal_planner, "time", CLOCK)
+  p = LongitudinalPlanner(make_cp())
+  p._stopgo_mem = None
+  p._auto_start_on = lambda: True
+  out = []
+  for i in range(22):
+    p.autostart.event = lambda *a, i=i, **k: "green" if i == 15 else None
+    sm = build_sm(v_ego=0., a_model=a_model if i >= 15 else -0.1, should_stop=True, plan_v=0.)
+    sm["controlsState"].longControlState = "stopping" if i < let_go else "pid"
+    p.update(sm)
+    out.append(p.output_a_target)
+    assert p.output_should_stop is (i < 16)   # the debounce of the release, 2 ticks
+  assert out[14] == pytest.approx(-0.1) and out[15:15 + len(want)] == pytest.approx(want)
+
+
+def test_a_go_of_the_rolling_truck_is_under_its_launch_ceiling_at_once(monkeypatch):
+  """autostartall3pnw changes nothing for the truck: its ceiling rises with the speed, so a GO at 0.8 m/s does not begin at 0.6 m/s^2 like the Tesla's."""
+  monkeypatch.setattr(longitudinal_planner, "time", CLOCK)
+  p = LongitudinalPlanner(lightning_cp(), init_v=0.8)
+  p._stopgo_mem = None
+  for i in range(21):
+    p._autostart_step = lambda *a, i=i: 0.6 if i == 20 else None
+    sm = build_sm(v_ego=0.8, a_model=-0.1, should_stop=True, plan_v=0.8)
+    sm["controlsState"].longControlState = "pid"
+    p.update(sm)
+  assert p.output_a_target == pytest.approx(p.veh.gentle_launch_accel(0.8)) and p.output_a_target > 0.7
