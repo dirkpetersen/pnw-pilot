@@ -39,7 +39,7 @@ Where openpilot controls the speed, each drive **starts in Experimental** (orang
 | Yellow | Automatic, CES chose Experimental |
 | Orange | Experimental all the time: the start of a drive, or your choice |
 
-A small box at the lower right gives the mode, warnings and slowdowns, and in automatic also the reason for the mode. In Chill it is hidden. At a stop it opens to a card with all values.
+A small box at the lower right gives three status dots, warnings and slowdowns, and in automatic also the reason for the mode. In Chill it is hidden. At a stop it opens to a card with all values.
 
 ## Settings and defaults
 

@@ -10,14 +10,15 @@ widget never computes the decision itself.
 
 cesui2pnw (driver req 2026-07-12): "dark cockpit" redesign — the box must never grow into the road
 path while moving. Three tiers:
-  moving, all quiet (2 lines):    CES AUTO ● ● ●        dots = map / gps / long health (green=OK)
+  moving, all quiet (1 line):     ● ● ●                 dots = map / gps / long health (green=OK)
   moving, event live (≤5 lines):  + ICBM 75>62 / VTSC slowing / why <reason> / next 34 140m ...
                                   a non-green dot expands into its full text line (map no-data, ...)
-  forced Experimental:            the same box, "EXPERIMENTAL" in place of "CES AUTO", without what only the CES rules give
+  forced Experimental:            the same box without what only the CES rules give. No mode word in either mode (owner
+                                  2026-12-28): the top-right icon shows it
   standstill (<~1 mph):           the full picture as a GROUPED COCKPIT CARD (dumpui2pnw, driver
                                   feedback 2026-07-13: the old one-datum-per-line dump "looks a
                                   little crude"). Structure — alarms (red, full width, on top) /
-                                  a HEADLINE (button identity + the 3 health dots) / the effective
+                                  a HEADLINE (the 3 health dots) / the effective
                                   mode (shadow-aware) / a REASON line (why <trigger/hold>) / a
                                   fixed-slot 3x2 label:value grid (map,DB,gps | vtsc,long,curve —
                                   every slot always present, "--" when idle, so the eye learns where
@@ -172,11 +173,11 @@ def _dl_pct(mdl: str) -> str:
 
 
 def _dots_w(fs: float, n: int) -> float:
-  """Width the health-dot strip adds after a line's text (lead gap + n dots + gaps between)."""
+  """Width of the health-dot strip (n dots + gaps between); its line has no text."""
   if n <= 0:
     return 0.0
   r = fs * 0.19
-  return fs * 0.28 + n * 2 * r + (n - 1) * fs * 0.22
+  return n * 2 * r + (n - 1) * fs * 0.22
 
 
 _logged: set[str] = set()
@@ -575,10 +576,9 @@ class CesStatusRenderer(Widget):
         out.append(line)
 
     forced = self._forced_exp
-    btn = "EXPERIMENTAL" if forced else "CES AUTO"
-    out.append((btn, _C.WHITE, self.font_bold, self._health_dots()))
+    out.append(("", _C.WHITE, self.font_bold, self._health_dots()))
 
-    rain = self._rain_line()   # armed-indicator, right under the identity line
+    rain = self._rain_line()   # armed-indicator, right under the dots
     if rain:
       out.append(rain)
 
@@ -724,17 +724,16 @@ class CesStatusRenderer(Widget):
         rows.append(("full", line[0], line[1], line[2], None))
         alarm_w = max(alarm_w, measure_text_cached(line[2], line[0], fs).x)
 
-    # (2) headline: button identity + the 3 health dots (map / gps / long)
+    # (2) headline: the 3 health dots (map / gps / long)
     forced = self._forced_exp
-    btn = "EXPERIMENTAL" if forced else "CES AUTO"
-    rows.append(("full", btn, _C.WHITE, self.font_bold, self._health_dots()))
+    rows.append(("full", "", _C.WHITE, self.font_bold, self._health_dots()))
 
     # (3) effective mode — shadow-aware (orange EXPERIMENTAL is reserved for real actuation; in
     # shadow nothing actuates so it reads grey; the top-right icon can't show the shadow decision,
     # which is exactly why the card keeps this line).
     is_exp = st.get("mode") == "experimental"
     if forced:
-      pass   # the headline says it
+      pass   # the top-right icon says it
     elif st.get("shadow"):
       rows.append(("full", ">> SHADOW EXP" if is_exp else ">> SHADOW CHILL", _C.GREY, self.font_bold, None))
     else:
@@ -795,13 +794,10 @@ class CesStatusRenderer(Widget):
       r_col_w = r_label_w + _LBL_GAP + r_val_w
       grid_w = l_col_w + _COL_GAP + r_col_w
       line_w = max(measure_text_cached(self.font_bold, s, fs).x for s in _CARD_LINE_EX)
-      line_w = max(line_w, measure_text_cached(self.font_bold, "CES AUTO", fs).x + _dots_w(fs, 3))
       self._card_metrics = (max(grid_w, line_w), l_label_w, l_col_w, r_label_w, r_col_w)
     box_w_inner, l_label_w, l_col_w, r_label_w, r_col_w = self._card_metrics
     # option b: an appearing RED alarm (rare, big event) may widen the resting box so it never clips.
     box_w_inner = max(box_w_inner, alarm_w)
-    if forced:
-      box_w_inner = max(box_w_inner, measure_text_cached(self.font_bold, btn, fs).x + _dots_w(fs, 3))
 
     # (7) active-only tag chips — rain / accel-zone / hwy-gate + no-lowSpd / 4-signal-live. One
     # compact chip row instead of four separate lines (the crudeness the driver flagged); it WRAPS
@@ -870,7 +866,7 @@ class CesStatusRenderer(Widget):
       rl.draw_text_ex(font, text, rl.Vector2(x, y), fs, 0, color)   # right-aligned as a block
       if dots:
         r = fs * 0.19
-        cx = x + tw + fs * 0.28 + r
+        cx = x + tw + r
         cy = y + fs * 0.55
         for dc in dots:
           rl.draw_circle(int(cx), int(cy), r, dc)
@@ -902,12 +898,8 @@ class CesStatusRenderer(Widget):
         text, color, font, dots = rest
         rl.draw_text_ex(font, text, rl.Vector2(x0, y), fs, 0, color)
         if dots:
-          tw = measure_text_cached(font, text, fs).x
           r = _DOT_R
-          # dots hug the right edge so the identity line reads "CES AUTO ........ ● ● ●"
-          n = len(dots)
-          strip_w = n * 2 * r + (n - 1) * fs * 0.22
-          cx = max(x0 + tw + fs * 0.4 + r, right - strip_w + r)
+          cx = right - _dots_w(fs, len(dots)) + r   # dots hug the right edge
           cy = y + fs * 0.55
           for dc in dots:
             rl.draw_circle(int(cx), int(cy), r, dc)

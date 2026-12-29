@@ -26,8 +26,9 @@ ICBM runs only there. CES Mode Off is unchanged: the button is the stock two-sta
 - The first tap out of the start value goes to automatic on both cars, also while moving, and Alpha Long stays on. "No tap" (absent) and a
   tapped 0 are different. From there the cycle is the old one: Experimental, then Chill. On the Lightning with Alpha Long a tap out of a
   tapped Experimental means stock ACC (`is_disable_reach`), and it is refused while moving.
-- The lower right box shows in forced Experimental too (`ces_status.py`), headline `EXPERIMENTAL`, with all warnings. What only the CES
-  rules give (reason, curve %, accel-zone, hwy-gate) is left out. In forced Chill the box stays hidden.
+- The lower right box shows in forced Experimental too (`ces_status.py`), with all warnings. What only the CES
+  rules give (reason, curve %, accel-zone, hwy-gate) is left out. In forced Chill the box stays hidden. In both modes its headline
+  is only the three health dots, without a mode word (owner 2026-12-28).
 
 ### Decisions baked in (per Dirk, this session)
 - **Replaced** the Experimental Mode settings toggle with the **CES master toggle**. Full Experimental

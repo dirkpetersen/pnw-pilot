@@ -265,7 +265,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits eecc900e. Code `policy_pnw.py:noResponseForceDecel`. Tags dmon2pnw.
 
 - **F335 Lower right box: what the automatic Experimental mode does** (ported, both cars, Screen and alerts)  
-  While driving, a small box shows 2 to 5 lines: the mode, three dots for map, GPS and speed control, and only what happens now, such as a slowdown and its reason. At a stop it becomes a card with all values in fixed places, so you can check the system. It also shows when Experimental is on all the time, then without a reason. *Row:* "Hide CES Debug Information" (`HideCESDebug`, default off). *Other settings:* `CESStatus` `VTSCStatus`.  
+  While driving, a small box shows 1 to 5 lines: three dots for map, GPS and speed control, and only what happens now, such as a slowdown and its reason. At a stop it becomes a card with all values in fixed places, so you can check the system. It also shows when Experimental is on all the time, then without a reason. *Row:* "Hide CES Debug Information" (`HideCESDebug`, default off). *Other settings:* `CESStatus` `VTSCStatus`.  
   Last change 2026-12-28. Commits 7006410a 7df335de 6898a399 326e5bd7 05f8a75c 2627be5b 93599d73 c6285c2e 8a692f27 86182b14 118f602a 5d380e97 4816a48a 261cc6ad c7ce7977 379b34c3 cc0c33d7 e694ca58 fbc34dc5 c579bb87 d3c34acc 0e19b44e 720d5eb2 6d3b3e21 3f2da967 9063aae0 73a3149e 31705f50 fe50f2a3 924babf7 b53650cf 16e8ebb5 cf4956e6 6160f0f1 6a89ea96 50666b4b c88ed0e5 84b50fa0. Code `ces_status.py:CesStatusRenderer`. Tags ces2pnw cesui2pnw dumpui2pnw dumpnarrow2pnw.
 
 - **F352 Guest Wi-Fi terms page** (ported, both cars, Wi-Fi, LTE and remote access)  
@@ -3809,7 +3809,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-07-12. Code `ces_status.py:LONG MISMATCH - RESTART`.
 
 - <a id="f335"></a>**F335 Lower right box: what the automatic Experimental mode does** (ported, both cars)  
-  While driving, a small box shows 2 to 5 lines: the mode, three dots for map, GPS and speed control, and only what happens now, such as a slowdown and its reason. At a stop it becomes a card with all values in fixed places, so you can check the system. It also shows when Experimental is on all the time, then without a reason. *Row:* "Hide CES Debug Information" (`HideCESDebug`, default off). *Other settings:* `CESStatus` `VTSCStatus`.  
+  While driving, a small box shows 1 to 5 lines: three dots for map, GPS and speed control, and only what happens now, such as a slowdown and its reason. At a stop it becomes a card with all values in fixed places, so you can check the system. It also shows when Experimental is on all the time, then without a reason. *Row:* "Hide CES Debug Information" (`HideCESDebug`, default off). *Other settings:* `CESStatus` `VTSCStatus`.  
   2026-06-22 to 2026-12-28. Code `ces_status.py:CesStatusRenderer`.
 
 - <a id="f336"></a>**F336 MAX box keeps the driver's own speed during a curve slowdown** (ported, Lightning)  
