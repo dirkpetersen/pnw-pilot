@@ -1621,7 +1621,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 6b741a0e 672ba1c1 252bf043. Code `location_servicesd.py:HeadingTrack`. Tags restfar2pnw.
 
 - **F261 Ford convenience features: one switch turns them all off** (ported, Lightning, Ford F-150 Lightning)  
-  One toggle stops every message to the truck that is not for driving (now this is Pro Power). When the toggle cannot be read, the last good value stays. *Note:* The row can also be set while the comma is in the Tesla. *Row:* "Disable Ford Convenience Features" (`DisableFordConvenience`, default off).  
+  One toggle stops every message to the truck that is not for driving (now this is Pro Power). When the toggle cannot be read, the last good value stays. *Note:* The row is grey while the comma is in the Tesla. *Row:* "Disable Ford Convenience Features" (`DisableFordConvenience`, default off).  
   Last change 2026-10-04. Commits c2bd3fd4 7109dccd 0b3d0012 bf9fb16f 8e517639 f53fbcbb 66bb15bb. Code `lightning_extra_pnw.py:ConvenienceGate`. Tags toggles2pnw.
 
 - **F523 Rules for toggles** (ported, both cars, Documentation)  
@@ -3495,7 +3495,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-11-02 to 2026-11-03. Code `everdrive_pnw.py:mileNetKwh`.
 
 - <a id="f261"></a>**F261 Ford convenience features: one switch turns them all off** (ported, Lightning)  
-  One toggle stops every message to the truck that is not for driving (now this is Pro Power). When the toggle cannot be read, the last good value stays. *Note:* The row can also be set while the comma is in the Tesla. *Row:* "Disable Ford Convenience Features" (`DisableFordConvenience`, default off).  
+  One toggle stops every message to the truck that is not for driving (now this is Pro Power). When the toggle cannot be read, the last good value stays. *Note:* The row is grey while the comma is in the Tesla. *Row:* "Disable Ford Convenience Features" (`DisableFordConvenience`, default off).  
   2026-10-01 to 2026-10-04. Code `lightning_extra_pnw.py:ConvenienceGate`.
 
 - <a id="f262"></a>**F262 Ford lane keeping as fallback when openpilot does not steer** (ported, Lightning)  

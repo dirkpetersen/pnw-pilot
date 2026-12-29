@@ -61,7 +61,7 @@ Stock openpilot toggles keep their stock semantics (see the audit table) and are
 
 - One table, `CAR_GATED` in `selfdrive/ui/layouts/settings/toggles.py`: `param -> (capability predicate on PnwVehicle,
   reason)`. `car_gate(veh, param)` is the pure function behind it; `_update_toggles` applies it. Rows today:
-  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (Lightning), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control), `DisableSmoothSpeedControl` (Lightning with openpilot longitudinal, `smooth_long_p`), `DisableFordSmootherBrakeLights` (the same cars, `motor_first_braking`), `DisableAutoStart` (the same cars, `auto_start`), `KeepSafeStopDistance` and `DisableSteadyFollowing` (the same cars, `truck_gap`), `StartInAutomaticMode` (openpilot longitudinal control),
+  `DisableCoopSteer` (Tesla), `NoFordAngleSteering`, `DisableFordSignSpeedLimit`, `DisableEverDrive`, `DisableFordConvenience` (Lightning), `DisableMapdCarGps` (Lightning, `PnwVehicle.car_gps`), `DisableFordLaneChangeDisplay` (Lightning), `DisableGasSpeedHold` (Tesla with openpilot longitudinal), `DisableSetSpeedAssist` (openpilot longitudinal control), `DisableSmoothSpeedControl` (Lightning with openpilot longitudinal, `smooth_long_p`), `DisableFordSmootherBrakeLights` (the same cars, `motor_first_braking`), `DisableAutoStart` (the same cars, `auto_start`), `KeepSafeStopDistance` and `DisableSteadyFollowing` (the same cars, `truck_gap`), `StartInAutomaticMode` (openpilot longitudinal control),
   `NudgeForLaneChange` (both cars), `DisengageOnBrake` (both cars, plus its MADS-panda condition). The reason is
   appended to the description (`Greyed out: Ford F-150 Lightning only.`).
 - Greying is **display only**. The stored param is never written by it. Two older forced *displays* are kept as they were
@@ -69,17 +69,14 @@ Stock openpilot toggles keep their stock semantics (see the audit table) and are
 - **Unknown car**: `ui_state.CP` comes from the persistent `CarParamsPersistent` param (not the onroad-cleared
   `CarParams`), so while parked at home it is the **last-fingerprinted** car. `PnwVehicle.car_known` is False when it is
   `None` (never fingerprinted), the fingerprint is empty or the brand is `mock`; then **every row is enabled and no
-  display is forced**, so troubleshooting toggles (for example Disable Ford Convenience Features) can always be set.
+  display is forced**, so troubleshooting toggles can always be set.
   A *known* car without the capability (a third car) is greyed.
 
 ## Disable Ford Convenience Features (`DisableFordConvenience`)
 
 A troubleshooting switch (default OFF, no restart): ON = the comma transmits **nothing** on the Ford CAN bus that is not
-driving control. **OWNER-REQUESTED EXCEPTION to the "car-specific toggles are greyed on the other car" rule (2026-10-04):** this
-row is NOT in `CAR_GATED` and is operable on every car, the Tesla and an unknown car included. Why: ONE device moves between the
-cars, and the owner wants a clean environment where the comma never writes to the Ford's CAN. Setting it on the Tesla, before the
-first start in the truck, means that first start sends nothing. The description still says it affects only the F-150 Lightning, and
-adds "Can be set in advance on any car so the comma never sends a convenience frame the first time it starts in the truck."
+driving control. The row is greyed off the Lightning (`PnwVehicle.ford_convenience`), as every car-specific row. Owner 2026-12-28: this ended his
+exception of 2026-10-04, when the row was operable on every car. The stored value is kept.
 
 **Why the first start is clean (traced, `test_convenience_toggle_pnw.py`):** `CarController.__init__` builds the `ConvenienceGate`
 and immediately calls `_conv_disabled()`. The gate's `_read_at` starts `None`, so that first call reads the persistent param
@@ -122,7 +119,7 @@ purpose, which is to rule the comma out when something odd happens on the truck.
 - **Convenience toggle ON then OFF builds a fresh armer:** the 3-press budget and the 15-min window reset and it presses again
   about 9 s later at any standstill, including in Drive and engaged at a red light. It is rate-limited only by how fast the toggle is
   flipped; a card restart behaves the same. The setting is persistent: it stays ON while the device sits in the Tesla (where the row is
-  settable too), and Pro Power is not re-armed the next time it is in the Lightning until it is turned OFF.
+  greyed), and Pro Power is not re-armed the next time it is in the Lightning until it is turned OFF.
 - **Read failure of `DisableFordConvenience`** (opendbc side): before any successful read the features run (fail-open, logged); after
   a successful read the last good value is kept, so a transient read error cannot re-enable CAN writes during troubleshooting.
 - **No network link** (Tailscale row) means two consecutive `NetworkType.none` reads (about 60 s) -- also what a NetworkManager read
@@ -154,7 +151,7 @@ Bool toggles in `TogglesLayout._toggle_defs`. "Default" is the `params_keys.h` v
 | `DisableJetlink` | 0 | opt-OUT (jltoggle2pnw, owner 2026-12-27): OFF = with a computer on the USB-C port the big driving model steers and brakes when it is ready, inside rails around the small one (see `JETLINK2PNW.md`, `JLSWITCH2PNW.md`). ON = no process, no USB change, no JL mark. Replaces `Jetlink`, `JetlinkDrive` and `JetlinkSwitchTest`. Lightning only (`PnwVehicle.jetlink`); on the Tesla the black panda uses that port | yes | onroad only in Park at standstill with openpilot and MADS off, tested again at the tap, no confirmation; the row says who drives and when to plug in the computer; a second lock in the process start condition, because the param is stored across cars |
 | `DeferHDVideoUpload` | 0 | both | yes | opt-in |
 | `DisableMapdCarGps` (mapdcargpsdefault2pnw, 2026-10-04) | 0 | Lightning only (greyed elsewhere, `car_gps`) | yes | opt-out of the truck-GPS-for-maps relay, which is ON by default; replaces `MapdUseCarGps` (default 0, no UI); gates only the START of the relay, applies at the next start of the comma |
-| `DisableFordConvenience` (new, phase 3) | 0 | Lightning only, but operable on EVERY car (owner exception 2026-10-04, never greyed) | yes | troubleshooting switch, see below |
+| `DisableFordConvenience` (new, phase 3) | 0 | Lightning only (greyed elsewhere, `ford_convenience`; since 2026-12-28) | yes | troubleshooting switch, see below |
 | `DisableCurveDbAutoInstall` (curvedbpull2pnw, 2026-10-19) | 0 | both, device-wide (never greyed) | yes | opt-out of the device pulling the approved curve-DB table; the row shows the live `CurveDbAutoInstallStatus`; see CURVEDB-AUTOINSTALL.md |
 | `DisableGasSpeedHold` (gashold2pnw, 2026-12-24) | 0 | Tesla with openpilot longitudinal (greyed elsewhere, `gas_speed_hold`) | yes | opt-out of holding the release speed after gas during a speed-limit slowdown |
 | `DisableSetSpeedAssist` (ssaactive2pnw, 2026-12-24) | 0 | openpilot longitudinal: Tesla, Lightning with Alpha Long (greyed with stock ACC, `op_long`) | yes | opt-out by design (owner 2026-12-24): by default the plan speeds up toward the set speed in Experimental; unreadable = no lift until it can be read again (it speeds the car up); every car logs the lift whatever the toggle says |

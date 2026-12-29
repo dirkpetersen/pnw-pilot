@@ -368,8 +368,7 @@ DESCRIPTIONS = {
     "For troubleshooting. Stops the comma from re-arming Pro Power Onboard (the only non-driving CAN write it makes on the " +
     "truck today; chimes and tailgate settings are not comma CAN writes). With this ON, Pro Power goes back to the truck's own " +
     "behaviour (its keep-on setting may reset at ignition). Takes effect within about a second. Steering, cruise and " +
-    "buttons are never touched. F-150 Lightning only. " +
-    "Can be set in advance on any car so the comma never sends a convenience frame the first time it starts in the truck."
+    "buttons are never touched. F-150 Lightning only."
   ),
   "DeferHDVideoUpload": tr_noop(
     "Hold back the large HD video files (road/wide camera) from uploading while ON; " +
@@ -383,9 +382,6 @@ DESCRIPTIONS = {
 # never written by this table). By capability, not fingerprint. An UNKNOWN car (car_known False: no last-known
 # CarParams) leaves every row enabled -- see car_gate(). Rows with extra panda/forcing logic (DisengageOnBrake) keep it
 # in _update_toggles but take their car half from here.
-# EXCEPTION (owner 2026-10-04): DisableFordConvenience is deliberately NOT in this table. It only affects the Lightning, but it must
-# be settable on ANY car (the Tesla included) so it can be switched ON before the comma first starts in the truck, which then never
-# sends a convenience frame. See docs/pnw/TOGGLE-CONVENTIONS.md.
 CAR_GATED = {
   "DisableCoopSteer": (lambda v: v.coop_steer, tr_noop("Tesla Model S HW3 only")),
   "TeslaCommaOverridesFsd": (lambda v: v.fsd_guard, tr_noop("Tesla Model S HW3 only")),
@@ -398,6 +394,7 @@ CAR_GATED = {
   "DisableAutoStart": (lambda v: v.auto_start, tr_noop("F-150 Lightning with Alpha Long only")),
   "KeepSafeStopDistance": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableSteadyFollowing": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
+  "DisableFordConvenience": (lambda v: v.ford_convenience, tr_noop("Ford F-150 Lightning only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
   "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
@@ -856,7 +853,7 @@ class TogglesLayout(Widget):
         "network.png",
         True,
       ),
-      # toggles2pnw: opt-OUT, no restart (opendbc re-reads it at ~1 Hz). Operable on EVERY car, by owner request (not in CAR_GATED).
+      # toggles2pnw: opt-OUT, no restart (opendbc re-reads it at ~1 Hz). Greyed (CAR_GATED) off the Lightning.
       "DisableFordConvenience": (
         lambda: tr("Disable Ford Convenience Features"),
         DESCRIPTIONS["DisableFordConvenience"],
@@ -1326,7 +1323,8 @@ class TogglesLayout(Widget):
     for param in ("DisableCoopSteer", "TeslaCommaOverridesFsd", "DisableFordSignSpeedLimit", "DisableEverDrive", "DisableMapdCarGps",
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
-                  "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing", "StartInAutomaticMode"):
+                  "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing", "StartInAutomaticMode",
+                  "DisableFordConvenience"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 
