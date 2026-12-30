@@ -116,7 +116,7 @@ All entries with the state changed or dropped, the most important for the driver
 45. [AGNOS package overlay for openpilot 0.11.1](#f406) (dropped, device): Not needed: 0.11.3 is made for the packages of its own AGNOS version. The page AGNOS19-COMPAT.md stays for the old version, the script is gone. The folder stays on the device for the way back.
 46. [Badges and prebuilt jobs once a day](#f479) (dropped, device): comma removed both jobs in 0.11.3.
 47. [Large model files in parts](#f491) (dropped, device): The base removed it and nothing uses it.
-48. [Uploads only when you switch them on](#f529) (changed, both cars): New on 0.11.3. Before, uploads were on from the start.
+48. [Uploads: a switch to stop them](#f529) (changed, both cars): New on 0.11.3. Uploads run by default, as before, and one toggle stops all of them.
 
 ## View 1: by date
 
@@ -305,7 +305,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-07-09. Commits 8144fdbb 6122bef6 0ad255cd 4b5cdac8 c591b1f0. Code `sidebar.py:FirehoseSpeed`, `uploader.py:_firehose_network_guard`. Tags connect-upload-status connect2pnw.
 
 - **F392 Uploads go to the owner's own storage** (ported, both cars, Uploads and recording)  
-  When "Upload My Drives" is on, all drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
+  All drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
   Last change 2026-07-13. Commits d089369d 91bd6717. Code `common/api.py:API_HOST`. Tags connect2pnw.
 
 - **F399 Uploads: one HD video between small files** (retired, both cars, Uploads and recording)  
@@ -1023,7 +1023,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 41a60a16. Code `selfdrived.py:LOCATIOND_INVALID_FRAMES`. Tags locdebounce2pnw.
 
 - **F381 Firehose page: the real upload state** (ported, both cars, Uploads and recording)  
-  The page says ACTIVE only when files can really upload now, else that uploads are off or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
+  The page says ACTIVE only when files can really upload now, else that uploads are disabled or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
   Last change 2026-12-26. Commits d8282512 a27bc7d3. Code `mici/layouts/settings/firehose.py:upload_pause_reason`. Tags uploadgate2pnw2 uploadpref2pnw.
 
 #### 2026-08-21
@@ -2370,9 +2370,9 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   With the car off, the home screen shows the Bigfoot badge instead of "Upgrade Now", "CHILL MODE ON" and "Finish Setup". The buttons for updates and alerts stay. *Note:* The button with the driving mode is gone; pairing is in Settings, Device.  
   New in 3devpnw. No own commit in the list. Code `layouts/home.py:LOGO`. Tags homelogo3pnw.
 
-- **F529 Uploads only when you switch them on** (changed, both cars, Uploads and recording)  
-  A new install sends nothing by itself: drives, videos, logs and the reports about the device stay on the comma until this toggle is ON. The title of the row says "off" and how many files wait. When it is ON, the files go to the server of "Connect Backend", and the server that is set there by default is the private one of the owner of this fork. Updates, maps and police alerts work without it. *Note:* New on 0.11.3. Before, uploads were on from the start. *Row:* "Upload My Drives" (`UploadMyDrives`, default off). *Other settings:* `UploadsWaiting`.  
-  New in 3devpnw. No own commit in the list. Code `uploader.py:uploads_on`. Tags uploadoptin3pnw.
+- **F529 Uploads: a switch to stop them** (changed, both cars, Uploads and recording)  
+  Every install uploads its drives by default: road video, logs with the GPS position and device logs. They go to the server of "Connect Backend", and the one that is set there by default is the private server of the owner of this fork. It accepts only devices that he has enrolled. The files of another device stay on the comma, and the row says "server refused". With this toggle ON nothing is sent, and the row says how many files wait. Updates, maps and police alerts work without uploads. *Note:* New on 0.11.3. From 2026-12-28 to 2026-12-30 uploads were off until the user switched them on. *Row:* "Disable Uploads" (`DisableUploads`, default off). *Other settings:* `UploadsWaiting`.  
+  New in 3devpnw. No own commit in the list. Code `uploader.py:uploads_on`. Tags uploadoptin3pnw uploadsdefault3pnw.
 
 ## View 2: by group
 
@@ -3879,7 +3879,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `athenad.py:note_hold`.
 
 - <a id="f381"></a>**F381 Firehose page: the real upload state** (ported, both cars)  
-  The page says ACTIVE only when files can really upload now, else that uploads are off or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
+  The page says ACTIVE only when files can really upload now, else that uploads are disabled or that it waits for a preferred Wi-Fi. An error is shown as UNKNOWN and not as active. *Note:* The upload rules themselves are in the upload entries.  
   2026-08-20 to 2026-12-26. Code `mici/layouts/settings/firehose.py:upload_pause_reason`.
 
 - <a id="f382"></a>**F382 Full disk: alert when unsent recordings are deleted** (ported, both cars)  
@@ -3923,7 +3923,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `uploader.py:nice`.
 
 - <a id="f392"></a>**F392 Uploads go to the owner's own storage** (ported, both cars)  
-  When "Upload My Drives" is on, all drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
+  All drive files go to our own server by default, also when the setting is lost after a new install. With comma's address the files would be marked as sent without being stored.  
   2026-06-23 to 2026-07-13. Code `common/api.py:API_HOST`.
 
 - <a id="f393"></a>**F393 Uploads of the full logs and the HD road video** (ported, both cars)  
@@ -3966,9 +3966,9 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   A review found small faults in the uploader, for example in its messages. They are fixed. *Note:* The commit also has small fixes for steering and alerts.  
   2026-12-27. Code `uploader.py:_pnw_log_note`.
 
-- <a id="f529"></a>**F529 Uploads only when you switch them on** (changed, both cars)  
-  A new install sends nothing by itself: drives, videos, logs and the reports about the device stay on the comma until this toggle is ON. The title of the row says "off" and how many files wait. When it is ON, the files go to the server of "Connect Backend", and the server that is set there by default is the private one of the owner of this fork. Updates, maps and police alerts work without it. *Note:* New on 0.11.3. Before, uploads were on from the start. *Row:* "Upload My Drives" (`UploadMyDrives`, default off). *Other settings:* `UploadsWaiting`.  
-  2026-12-28. Code `uploader.py:uploads_on`.
+- <a id="f529"></a>**F529 Uploads: a switch to stop them** (changed, both cars)  
+  Every install uploads its drives by default: road video, logs with the GPS position and device logs. They go to the server of "Connect Backend", and the one that is set there by default is the private server of the owner of this fork. It accepts only devices that he has enrolled. The files of another device stay on the comma, and the row says "server refused". With this toggle ON nothing is sent, and the row says how many files wait. Updates, maps and police alerts work without uploads. *Note:* New on 0.11.3. From 2026-12-28 to 2026-12-30 uploads were off until the user switched them on. *Row:* "Disable Uploads" (`DisableUploads`, default off). *Other settings:* `UploadsWaiting`.  
+  2026-12-28 to 2026-12-30. Code `uploader.py:uploads_on`.
 
 - <a id="f403"></a>**F403 Uploads: wait for the right time** (ported, both cars)  
   Uploads start only when the clock is valid, because a wrong time gives a wrong signature. After 10 minutes with a wrong clock the screen says so.  
@@ -4502,6 +4502,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disable Smoother Speed Control | Toggles | `DisableSmoothSpeedControl` | off | Lightning | [F69](#f69) |
 | Disable Speed Assist | Toggles | `DisableSetSpeedAssist` | off | both cars | [F68](#f68) |
 | Disable Steady Following | Toggles | `DisableSteadyFollowing` | off | Lightning | [F73](#f73) |
+| Disable Uploads | Toggles | `DisableUploads` | off | both cars | [F529](#f529) |
 | Disengage on Accelerator Pedal | Toggles | `DisengageOnAccelerator` | off | both cars | [F343](#f343) |
 | Disengage on brake | Toggles | `DisengageOnBrake` | off | both cars | [F171](#f171), [F174](#f174), [F177](#f177) |
 | Display slow Level 2 chargers | Toggles | `EvIncludeLevel2` | off | both cars | [F212](#f212) |
@@ -4520,7 +4521,6 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Refresh this location map | Toggles | `RefreshLocationMap` | off | both cars | [F242](#f242) |
 | Start in Automatic Mode (CES) | Toggles | `StartInAutomaticMode` | off | both cars | [F337](#f337) |
 | Tesla: Comma overrides FSD | Toggles | `TeslaCommaOverridesFsd` | off | Raven | [F276](#f276) |
-| Upload My Drives | Toggles | `UploadMyDrives` | off | both cars | [F529](#f529) |
 | Use Metric System | Toggles | `IsMetric` | off | both cars | [F343](#f343) |
 | Cabin Camera | Device |  | button | both cars | [F343](#f343) |
 | Change Language | Device | `LanguageSetting` | en | both cars | [F343](#f343) |

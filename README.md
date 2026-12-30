@@ -125,8 +125,9 @@ commaai/openpilot          upstream
 - **Networking** — perpetual tethering with a NAT fix, priority-WiFi switching, GPS-gated WiFi
   scanning with a Set Home Location button, captive-portal auto-login for visitor hotspots, and an
   LTE throttle guard.
-- **Uploads are off by default** (`3devpnw`) — turn on **Upload My Drives** to send drives to the server you
-  chose under Connect Backend; the default one is the private server of this fork's owner.
+- **Uploads are on by default** — drives, including road video and GPS position, go to the server chosen under
+  Connect Backend. The default one is the private server of this fork's owner and accepts only devices that he has
+  enrolled. **Disable Uploads** (`3devpnw`) stops all of it.
 - **Smarter drive upload** — two-pass upload (small log files automatically on any network, HD
   video only on real non-metered WiFi), an optional **Defer HD Video Upload** toggle, and a deleter
   that never removes anything not yet uploaded.

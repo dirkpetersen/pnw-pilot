@@ -37,12 +37,13 @@ To use another channel, put its name at the end of the address.
 
 ## Right after the installation
 
-1. **Decide about uploads.** It depends on the channel:
-    - `3devpnw` uploads no drive, video or log until you turn on **Upload My Drives** (**Settings**, **Toggles**).
-    - **All other channels, also `3testpnw`, do not have this switch and upload by themselves** as soon as there is a network: small device logs on any network, drives on a Wi-Fi of your list.
+1. **Decide about uploads. They are on by default.** Your drives, **including road video and GPS position**, are uploaded to the server of this project, which is the private server of its owner. He can see them. Small device logs
+    go over any network. Drives go over a Wi-Fi in your list of preferred networks; the older channels, also `3testpnw`, use every Wi-Fi that is not marked as metered.
+    - **To switch it off in `3devpnw`:** turn on **Disable Uploads** (**Settings**, **Toggles**). It works at once.
+    - **To switch it off in all other channels, also `3testpnw`:** they do not have this switch. Choose *Offline* in **Network**, **Connect Backend**, then restart.
+    - **To use another server:** choose *Konik* or your own server in **Connect Backend**, then restart.
 
-    The files go to the server in **Network**, **Connect Backend**. The default *PNW* is the private server of the owner of this fork. If you do not want that, take *Konik*, your own server or *Offline*, then
-    restart. The page [Network and uploads](features/network.md) says what is sent.
+    The server accepts only devices that the project owner has enrolled. It refuses the files of all other devices, and these stay on the comma. The page [Network and uploads](features/network.md) says what is sent.
 2. **Look through the [settings](settings.md).** Many features run by default, and each has a switch to stop it.
 3. **Drive the first miles on a quiet road in daylight.** The camera calibrates first.
 

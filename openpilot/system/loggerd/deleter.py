@@ -155,8 +155,8 @@ def report_unuploaded_loss(seg: str, files: list[str], nbytes: int, totals: dict
   try:
     # lazy: alertmanager pulls in selfdrived's event tables; an import failure must not stop the deleter
     from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-    # uploadoptin3pnw: whoever keeps uploads off loses nothing here, the oldest drives just make room. Only a clear "off" counts
-    if Params().get(UPLOAD_PARAM) is not False:
+    # uploadoptin3pnw: whoever keeps uploads off loses nothing here, the oldest drives just make room. Only a clear switch-off counts
+    if Params().get(UPLOAD_PARAM) is not True:
       set_offroad_alert(LOSS_ALERT, True, extra_text=(f"{totals['n_log']} segments' logs lost, {totals['n_hd']} HD-stripped, " +
                                                             f"{(totals['b_log'] + totals['b_hd']) / 1e6:.0f} MB since boot"))
   except Exception:

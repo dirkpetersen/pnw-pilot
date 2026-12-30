@@ -109,7 +109,6 @@ class TestAthenadMethods(OpenpilotTestCase):
     for k, v in self.default_params.items():
       self.params.put(k, v, block=True)
     self.params.put_bool("GsmMetered", True, block=True)
-    self.params.put_bool("UploadMyDrives", True, block=True)   # uploadoptin3pnw: off by default
     self.params.put_bool("OnPriorityNetwork", True, block=True)   # uploadpref2pnw: uploads go only on a preferred Wi-Fi
 
     athenad.upload_queue = queue.PriorityQueue()

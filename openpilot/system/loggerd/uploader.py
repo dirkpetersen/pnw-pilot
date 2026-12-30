@@ -277,26 +277,27 @@ MAX_UPLOAD_SIZES = {
 }
 
 
-# uploadoptin3pnw (owner, 2026-12-28): nothing of the user leaves the device until he turns "Upload My Drives" ON. The default server is the
-# one of the owner of this fork, so a new install of another person must not send to it.
-UPLOAD_PARAM = "UploadMyDrives"
+# uploadsdefault3pnw (owner, 2026-12-30): uploads run by default on every install, "Disable Uploads" stops them. This reverses the opt-in of
+# 2026-12-28 (UploadMyDrives). The default server refuses a device that its owner has not enrolled (401: nothing is marked as uploaded).
+UPLOAD_PARAM = "DisableUploads"
 UPLOADS_OFF = "uploads_off"
 WAITING_COUNT_S = 300.0   # how often the waiting files are counted while uploads are off
 _uploads_state: str | None = None   # as last logged
 
 
 def uploads_on(params) -> bool:
-  """THE opt-in for every path that sends the user's data. A setting that is missing or cannot be read = off. Logged once per change."""
+  """THE switch for every path that sends the user's data. Missing = the default, on. A read that fails = off until it works again: the user
+  may have switched uploads off, and files that wait are not lost. Logged once per change."""
   global _uploads_state
   try:
     value = params.get(UPLOAD_PARAM)
-    state = "missing or unreadable, counts as off" if value is None else "on" if value is True else "off"
+    state = "not set, uploads are on" if value is None else "uploads are off" if value else "uploads are on"
   except Exception as e:   # any error must mean "do not send"
-    state = f"unreadable ({type(e).__name__}), counts as off"
+    state = f"unreadable ({type(e).__name__}), uploads are off"
   if state != _uploads_state:
     _uploads_state = state
-    (cloudlog.warning if state in ("on", "off") else cloudlog.error)(f"{UPLOAD_PARAM}: {state}")
-  return state == "on"
+    (cloudlog.error if state.startswith("unreadable") else cloudlog.warning)(f"{UPLOAD_PARAM}: {state}")
+  return state.endswith("on")
 
 
 def upload_pause_reason(network_type: int, at_home: bool) -> str | None:
@@ -559,7 +560,7 @@ class Uploader:
     if n != self._waiting:
       self._waiting = n
       self.params.put("UploadsWaiting", n)
-      cloudlog.warning(f"uploader: {UPLOAD_PARAM} is off, nothing is sent, {n} files wait on the device")
+      cloudlog.warning(f"uploader: {UPLOAD_PARAM} is on, nothing is sent, {n} files wait on the device")
 
   def clock_valid(self) -> bool:
     # uploadauth2pnw (finding F2): the 3X's RTC is dead, so before NTP/GPS the clock sits at the systemd

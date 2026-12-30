@@ -404,7 +404,7 @@ class Updater:
       return
     from openpilot.system.loggerd.uploader import uploads_on
     if not uploads_on(self.params):   # uploadoptin3pnw: the table still installs, only the report about this device is not sent
-      self.log("report", "not_sent", "Upload My Drives is off")
+      self.log("report", "not_sent", "Disable Uploads is on")
       return
     key = (res.state, res.text, self.ctx.get("live_sha"), self.ctx.get("pointer_sha"), self.ctx.get("loaded"))   # loaded flips -> report now
     if key == self.rep_key and self.mono() - self.rep_at < REPORT_EVERY_S:

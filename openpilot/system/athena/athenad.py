@@ -301,7 +301,7 @@ hold_reason: str | None = None   # why queued files wait, as last logged
 
 
 def holds(reason: str | None, item: UploadItem) -> bool:
-  # uploadoptin3pnw: allow_cellular is about the link, it never overrules the user's opt-in
+  # uploadoptin3pnw: allow_cellular is about the link, it never overrules Disable Uploads
   return reason == UPLOADS_OFF or (reason is not None and not item.allow_cellular)
 
 
@@ -712,7 +712,7 @@ def uploadFileToUrl(fn: str, url: str, headers: dict[str, str]) -> UploadFilesTo
 def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlResponse:
   if not uploads_on(Params()):   # uploadoptin3pnw: the one who asks gets the reason, and nothing is queued for later
     cloudlog.event("athena.uploadFilesToUrls.uploads_off", files=len(files_data), error=True)
-    raise Exception("uploads are off on this device: turn on the setting Upload My Drives")
+    raise Exception("uploads are off on this device: turn off the setting Disable Uploads")
 
   files = map(UploadFile.from_dict, files_data)
 

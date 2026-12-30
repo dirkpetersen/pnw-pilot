@@ -99,13 +99,12 @@ def test_git_sha_is_clamped_to_the_gateway_charset(env, monkeypatch):
   validate(posted(env)[0])
 
 
-@pytest.mark.parametrize("value", [False, None])
-def test_no_report_without_the_opt_in_but_the_table_installs(env, value):
-  env.params.d["UploadMyDrives"] = value
+def test_no_report_with_uploads_disabled_but_the_table_installs(env):
+  env.params.d["DisableUploads"] = True
   env.record(env.old_sha)
   env.u.cycle()
   assert env.live_sha() == env.new_sha
   assert env.http.n("POST") == 0
-  env.params.d["UploadMyDrives"] = True
+  env.params.d["DisableUploads"] = False
   env.u.cycle()
   assert env.http.n("POST") == 1

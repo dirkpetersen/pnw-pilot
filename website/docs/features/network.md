@@ -18,16 +18,16 @@ It can also accept the terms page of a known guest Wi-Fi, and log in again when 
 
 ## What it sends, and when
 
-**Nothing, until you turn on "Upload My Drives"** (**Settings**, **Toggles**). It is off after a new installation: drives, videos and logs then stay on the comma, and the oldest are deleted when the disk is full. The row says how
-many files wait. This switch is only in the channel `3devpnw`; the older channels upload by themselves.
-
-When it is on:
+**Your drives are uploaded by default**, with road video and GPS position. This is so on every installation and in every channel. To stop it, turn on **Disable Uploads** (**Settings**, **Toggles**): then drives, videos and
+logs stay on the comma, and the oldest are deleted when the disk is full. The row says if uploads are on, if the server refused the device, and how many files wait. The switch is only in the channel `3devpnw`. In the
+older channels, choose *Offline* in **Network**, **Connect Backend** and restart.
 
 | Data | When |
 |---|---|
-| Small device logs | On any network. On a paid link at most 50 MB per day. |
+| Small device logs, some with your position | On any network. On a paid link at most 50 MB per day. |
 | Drive logs and small video | Only on a Wi-Fi in your list of **preferred networks** that is not marked as metered, driving or parked |
-| Full logs, then HD road video | The same, after the small files |
+| Full logs with your position, then HD road video | The same, after the small files |
+| System log of the device | On the same Wi-Fi, but to the connect service: with *PNW* that is comma, not the server of this project |
 | Cabin video | Never by itself |
 
 A file counts as sent only when the server says so. When the network is lost, a running upload stops within about a second. If the disk is full, files that were sent go first. If a drive must be deleted before its upload, the
@@ -38,8 +38,10 @@ home screen says so.
 ## Where the data goes
 
 !!! warning "The default server belongs to the owner of this project"
-    On the page Network, **Connect Backend** is *PNW* by default. That is the private server of the owner of this fork: the registration and the pairing of the device go there, and your drives too when you turn on
-    Upload My Drives. If this is not your car, choose another server before you do that.
+    On the page Network, **Connect Backend** is *PNW* by default. That is the private server of the owner of this fork. Your drives go there by default, and he can see them.
+
+    The server accepts only devices that the owner has enrolled. It refuses all others before any file is sent: their drives stay on the comma, and the row Disable Uploads says "server refused". The comma asks again every
+    few minutes, and each question has the device number, the name of a file and the address in the local network. If your device is not enrolled, turn on Disable Uploads or choose another server.
 
 | Choice | Effect |
 |---|---|
@@ -61,7 +63,7 @@ It is on by default, but does nothing until you put your own Tailscale key on th
 
 | Setting | Default | Effect |
 |---|---|---|
-| Upload My Drives | off | On: drives, videos and logs go to the server of Connect Backend. |
+| Disable Uploads | off | On: no drive, video or log is uploaded. |
 | Connect Backend | PNW | See above. |
 | Priority Networks, Add Network Here | empty | Your preferred networks. Without one, no drive is uploaded. |
 | Defer HD Video Upload | off | On: HD video stays on the device for now. |
@@ -71,14 +73,15 @@ It is on by default, but does nothing until you put your own Tailscale key on th
 
 ## What works without uploads
 
-With Upload My Drives off, the comma still talks to servers, because the functions need it:
+With Disable Uploads on, the comma still talks to servers, because the functions need it:
 
-- The server of Connect Backend: the registration once (serial number, modem number, public key), then the state of the pairing, and the check for a new curve table.
+- The registration, once (serial number, modem number, public key): with *PNW* it goes to comma, with *Konik* and *Custom* to that server.
+- The server of Connect Backend: the state of the pairing, and the check for a new curve table.
 - The connect service, for the live connection. A person who has paired the device can still ask for its state, a clip or the live camera.
 - The police server gets the position while you drive at 45 mph or more, see [Police alerts](police.md). **Disable Location Services** stops it.
 - Updates, maps and charger prices are downloads.
 
-*Offline* in Connect Backend stops the first two.
+*Offline* in Connect Backend stops the first three.
 
 ## Limits
 

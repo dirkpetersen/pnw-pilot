@@ -7,10 +7,11 @@ Every other link counts as metered, whatever NetworkManager says about its cost,
 **Why:** the owner took the phone out of the list. NetworkManager had it as "not metered", so the comma still sent 20 Mbit/s of
 video over it while driving.
 
-## The opt-in comes first (`uploadoptin3pnw`, owner 2026-12-28)
+## The switch comes first (`uploadsdefault3pnw`, owner 2026-12-30)
 
-`uploader.uploads_on(params)` reads `UploadMyDrives` (default `"0"`, row "Upload My Drives"). Off, missing or unreadable = nothing of the user is
-sent, on any link, and each change is logged once. `UploadLink.pause_reason()` returns `uploads_off` before it looks at the link.
+Uploads run by default on every install. `uploader.uploads_on(params)` reads `DisableUploads` (default `"0"`, row "Disable Uploads"). ON = nothing of the
+user is sent, on any link. Not set = the default, uploads run. A read that fails = nothing is sent until it works again. Each change is logged once.
+`UploadLink.pause_reason()` returns `uploads_off` before it looks at the link. This reverses `uploadoptin3pnw` (2026-12-28, `UploadMyDrives`, default off).
 
 | Path | With uploads off |
 |---|---|
@@ -20,15 +21,24 @@ sent, on any link, and each change is logged once. `UploadLink.pause_reason()` r
 | `curvedb_updated`: the report about this device | not sent; the curve table still installs |
 | Deleter | same order; the alert "Drive data lost" is not shown when the setting is a clear 0; the log line and the `deleterLoss` record stay |
 
-**Not gated**, they still talk to the server of Connect Backend: registration (`v2/pilotauth`: IMEI, serial, public key), pairing and prime state,
+**Not gated**: with the PNW backend the registration (`v2/pilotauth`: IMEI, serial, public key) goes to comma, because the PNW gateway has no such route; with
+Konik and Custom it goes to that server. These still talk to the server of Connect Backend: pairing and prime state,
 notifications, firehose statistics, the pointer of the curve table, and navigation (`v1/nav`, position and destination, only with `NavigationEnabled`).
 The police proxy is on the same gateway with an own fixed address: position and device id. `ATHENA_HOST` is comma's server with the PNW backend; the live connection stays, so
 `getMessage`, `listDataDirectory`, clips and the live stream still answer a paired user.
 
-**A device that uploaded before must get `UploadMyDrives=1`**, there is no migration in the code (a public repository must not know a device).
-A params file of a key that the running version does not know is deleted by `clearAll()` at each ignition-on, onroad and offroad change and at a
-manager start. The start after the update already runs the new version, so a file that is written just before the restart, with the car off,
-stays. Check it after the restart; if it is 0, turn the toggle ON. Files are not lost while they wait, only a full disk deletes them.
+**No migration.** `UploadMyDrives` is not a key any more and its file is deleted at the next manager start. A device with `UploadMyDrives=1` keeps uploading. A
+device with 0 starts to upload: the manager had written that 0 as the default, so it does not say what the user chose. He must turn Disable Uploads ON.
+
+## A server that refuses the device (401)
+
+The PNW gateway accepts only enrolled devices: the device id must be in its allow list, and the token must be signed with the key that is stored for it. Another
+device gets 401 on `upload_url`, before any file data is sent. The request itself has the device id, the file name and the address in the local network.
+
+- The file is NOT marked as uploaded and is not tried again for 15 minutes. The wait between two files doubles after each failure, up to 120 to 240 s.
+- `LastUploadError` = `HTTP 401`: the row says "uploads on, server refused (HTTP 401)" and the debug box on the road view says UP ERR, until a file goes through
+  or the comma starts again. A new error takes its place.
+- The files stay until the disk is full. Then the deleter removes the oldest and shows "Drive data lost". Disable Uploads ON, or another server, ends that.
 
 ## The one decision
 
