@@ -1,7 +1,9 @@
 """jlmark2pnw: a "JL" at the bottom right of the driving screen, with the state of Jetlink (docs/pnw/JETLINK2PNW.md).
 
 The view draws the CES box and the EverDrive box `lift` px higher while the mark is there. An alert leaves only _MARGIN (40 px) free at the bottom:
-then the mark is small, and also when a full CES box needs the place. A full-screen alert is drawn after it and covers it. Display only: it takes no touches."""
+then the mark is small, and also when a full CES box needs the place. A full-screen alert is drawn after it and covers it. Display only: it takes no touches.
+
+voltmark2pnw: left of it the 12 V supply of the car as the comma measures it, only where the computer is fed from it (the Tesla)."""
 import time
 
 import raylib_nb as rl
@@ -35,6 +37,14 @@ DIM = 0.35   # of its alpha. Never gone: the driver must see that the mark is th
 # the letters in a box that is filled with the state's colour. All other states are an outline
 LETTERS = {"drives": rl.Color(0, 40, 10, 255), "runs": rl.Color(255, 255, 255, 255)}
 
+# voltmark2pnw: the two limits, in V. The colour follows the number on the screen, so 12.2 is still white
+VOLTS_ORANGE = 12.2
+VOLTS_RED = 11.8
+VOLTS_COLOR_RED = rl.Color(255, 70, 70, 255)
+VOLTS_AVG_S = 5.0    # time constant of the average
+VOLTS_STEP = 0.08    # the average must be this far from the number on the screen to change it. More than half of the last digit, so it cannot jump to and fro
+VOLTS_GAP, VOLTS_PAD = 8, 14   # to the mark, and inside its box
+
 
 class JetlinkMarkRenderer(Widget):
   def __init__(self):
@@ -50,6 +60,11 @@ class JetlinkMarkRenderer(Widget):
     self._half = 0       # of the blinking, by the clock
     self._dim = False    # in this half
     self._logged = ""
+    self._volts_on = False   # voltmark2pnw: there is a mark, and the computer is fed from the 12 V of the car
+    self._volts_avg: float | None = None
+    self._volts_t = 0.0
+    self._volts: float | None = None   # on the screen. None: "-- V"
+    self._volts_logged = False
     self._font = gui_app.font(FontWeight.BOLD)
 
   @property
@@ -71,6 +86,8 @@ class JetlinkMarkRenderer(Widget):
       state = jetlink.ui_mark(ui_state.params)
       self._color = None if state is None else COLORS[state]
       self._every = DRIVE_REFRESH_S if state is not None else REFRESH_S
+      # "net" is the Tesla. The truck ("usb") feeds the computer from its 120 V
+      self._volts_on = state is not None and jetlink.link_kind(ui_state.params) == "net"
       self._drives, self._letters, self._blinks = state == "drives", LETTERS.get(state), state in BLINKS
       self._logged = ""   # the same error later is a new one
     except Exception as e:   # any error of the read: it must not take the UI down, and it must not look like "no link"
@@ -78,6 +95,22 @@ class JetlinkMarkRenderer(Widget):
       if repr(e) != self._logged:
         self._logged = repr(e)
         cloudlog.exception("jetlink: the state for the JL mark cannot be read")
+
+  def _update_volts(self, now: float):
+    sm = ui_state.sm
+    pandas = sm["pandaStates"] if sm.alive["pandaStates"] else []
+    volts = pandas[0].voltage / 1000 if len(pandas) else 0.   # only the first, internal panda: the external one reads 4.5 to 23 V
+    if volts <= 0:
+      self._volts_avg = self._volts = None
+      if not self._volts_logged:
+        self._volts_logged = True
+        cloudlog.warning("jetlink mark: no 12 V value from the panda")
+      return
+    self._volts_logged = False
+    dt, self._volts_t = now - self._volts_t, now
+    self._volts_avg = volts if self._volts_avg is None else self._volts_avg + (volts - self._volts_avg) * dt / (VOLTS_AVG_S + dt)
+    if self._volts is None or abs(self._volts_avg - self._volts) >= VOLTS_STEP:
+      self._volts = round(self._volts_avg, 1)
 
   def _render(self, rect: rl.Rectangle):
     if self._color is None:
@@ -94,3 +127,18 @@ class JetlinkMarkRenderer(Widget):
     rl.draw_rectangle_rounded_lines_ex(inner, 0.4, 6, line, color)
     size = measure_text_cached(self._font, TEXT, font_size)
     rl.draw_text_ex(self._font, TEXT, rl.Vector2(box.x + (w - size.x) / 2, box.y + (h - size.y) / 2), font_size, 0, self._letters or color)
+    if self._volts_on:
+      self._update_volts(time.monotonic())
+      self._render_volts(box, font_size)
+
+  def _render_volts(self, mark: rl.Rectangle, font_size: int):
+    if self._volts is None:
+      text, color = "-- V", COLORS["no link"]
+    else:
+      text = f"{self._volts:.1f} V"
+      color = VOLTS_COLOR_RED if self._volts < VOLTS_RED else COLORS["dropped"] if self._volts < VOLTS_ORANGE else rl.WHITE
+    size = measure_text_cached(self._font, text, font_size)
+    w = size.x + 2 * VOLTS_PAD
+    box = rl.Rectangle(mark.x - VOLTS_GAP - w, mark.y, w, mark.height)
+    rl.draw_rectangle_rounded(box, 0.4, 6, BG)
+    rl.draw_text_ex(self._font, text, rl.Vector2(box.x + VOLTS_PAD, box.y + (box.height - size.y) / 2), font_size, 0, color)

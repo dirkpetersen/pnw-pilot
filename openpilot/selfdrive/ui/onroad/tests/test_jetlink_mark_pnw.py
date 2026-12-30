@@ -6,10 +6,11 @@ import raylib_nb as rl
 import pytest
 
 from opendbc.car.structs import car
+from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.onroad import alert_renderer, augmented_road_view as view, ces_status, confidence_ball, everdrive_status, jetlink_mark as M
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.jetlink_pnw import adapter as J
+from openpilot.system.jetlink_pnw import adapter as J, net
 from openpilot.system.ui.lib.application import gui_app
 
 LIGHTNING = ("ford", "FORD_F_150_LIGHTNING_MK1")
@@ -531,3 +532,118 @@ def test_before_the_first_status_of_jetlinkd_it_is_grey(world, monkeypatch, tmp_
     gadget.STATUS.write_text(json.dumps({"pid": 1, "at": J.time.monotonic() - 60, "error": None, "present": True} | record))
   J.READY.unlink()
   assert set(seconds(world, monkeypatch, 2)) == {look} and world.lines == []
+
+
+# -- voltmark2pnw: the 12 V supply next to the mark, Tesla only
+
+WHITE, RED, UNKNOWN = rl.WHITE, M.VOLTS_COLOR_RED, ("-- V", M.COLORS["no link"])
+
+
+@pytest.fixture
+def tesla(world, monkeypatch):
+  set_car(world.params, TESLA)
+  monkeypatch.setattr(net, "find", lambda: "eth1")
+  monkeypatch.setattr(M.cloudlog, "warning", world.lines.append, raising=False)
+  world.sm = PandaMsg()
+  world.sm.mv = [12600, 23000]   # the second one is the external panda
+  monkeypatch.setattr(ui_state, "sm", world.sm)
+  return world
+
+
+class PandaMsg:
+  """What the real SubMaster gives for pandaStates, from a real message."""
+  def __init__(self):
+    self.alive = {"pandaStates": True}
+    self.mv = []
+
+  def __getitem__(self, name):
+    msg = messaging.new_message("pandaStates", len(self.mv))
+    for panda, mv in zip(msg.pandaStates, self.mv, strict=True):
+      panda.voltage = mv
+    return msg.as_reader().pandaStates
+
+
+def volts(w, monkeypatch, seconds=1., screen=SCREENS[0]):
+  """Frames at 20 fps; the text next to the mark in the last one, with its colour."""
+  for _ in range(round(seconds * 20)):
+    w.now[0] += .05
+    w.mark._update_state()
+    calls = []
+    with monkeypatch.context() as m:
+      rec = Recorder()
+      rec.draw_text_ex = lambda *args, calls=calls: calls.append(args)
+      m.setattr(M, "rl", rec)
+      m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(len(text) * size / 2, size))
+      w.mark._render(screen)
+    w.boxes = rec.boxes
+  others = [(args[1], args[-1]) for args in calls if args[1] != "JL"]
+  assert len(others) <= 1
+  return others[0] if others else None
+
+
+@pytest.mark.parametrize("mv, text, col", [(13222, "13.2 V", WHITE), (12600, "12.6 V", WHITE), (12200, "12.2 V", WHITE), (12100, "12.1 V", ORANGE),
+                                           (11800, "11.8 V", ORANGE), (11700, "11.7 V", RED)])
+def test_volts_and_their_colour(tesla, monkeypatch, mv, text, col):
+  tesla.sm.mv[0] = mv
+  assert volts(tesla, monkeypatch, .05) == (text, col), "at once with the mark"
+  assert volts(tesla, monkeypatch) == (text, col) and tesla.lines == []
+
+
+def test_no_volts_in_the_truck_or_without_the_mark(tesla, monkeypatch):
+  assert volts(tesla, monkeypatch) == ("12.6 V", WHITE)
+  monkeypatch.setattr(net, "find", lambda: None)
+  assert volts(tesla, monkeypatch) is None and tesla.mark._color is None
+  monkeypatch.setattr(net, "find", lambda: "eth1")
+  assert volts(tesla, monkeypatch) == ("12.6 V", WHITE)
+  tesla.params.put_bool("DisableJetlink", True, block=True)
+  assert volts(tesla, monkeypatch) is None
+  tesla.params.put_bool("DisableJetlink", False, block=True)
+  set_car(tesla.params, LIGHTNING)
+  assert volts(tesla, monkeypatch) is None and tesla.mark._color is not None
+  assert tesla.lines == []
+
+
+def test_volts_are_averaged_and_do_not_flicker(tesla, monkeypatch):
+  assert volts(tesla, monkeypatch) == ("12.6 V", WHITE)
+  tesla.sm.mv[0] = 11000   # a short dip, as when a motor starts
+  assert volts(tesla, monkeypatch, .2) == ("12.6 V", WHITE)
+  tesla.sm.mv[0] = 12600
+  volts(tesla, monkeypatch, 30)
+  seen = set()
+  for i in range(120):   # noise around the change from 12.2 to 12.1
+    tesla.sm.mv[0] = 12300 if i % 2 else 12000
+    text, _ = volts(tesla, monkeypatch, .5)
+    if i >= 60:   # the average has settled
+      seen.add(text)
+  assert len(seen) == 1, seen
+  tesla.sm.mv[0] = 11000   # and it follows a real change
+  assert volts(tesla, monkeypatch, 30) == ("11.0 V", RED)
+
+
+@pytest.mark.parametrize("what", ["stale", "no panda", "zero"])
+def test_no_value_is_shown_and_logged_once(tesla, monkeypatch, what):
+  assert volts(tesla, monkeypatch) == ("12.6 V", WHITE)
+  good = tesla.sm.mv
+  if what == "stale":
+    tesla.sm.alive["pandaStates"] = False
+  else:
+    tesla.sm.mv = [] if what == "no panda" else [0, 5000]
+  assert volts(tesla, monkeypatch, 3) == UNKNOWN and len(tesla.lines) == 1
+  tesla.sm.alive["pandaStates"], tesla.sm.mv = True, [12000]
+  assert volts(tesla, monkeypatch, .05) == ("12.0 V", ORANGE), "not averaged with the value of before"
+  tesla.sm.mv = good
+
+
+@pytest.mark.parametrize("screen", SCREENS)
+@pytest.mark.parametrize("small", [False, True])
+def test_the_volts_are_left_of_the_mark_and_below_the_boxes(tesla, monkeypatch, screen, small):
+  tesla.mark.small = small
+  volts(tesla, monkeypatch, screen=screen)
+  mark, _, box = tesla.boxes
+  assert box.x + box.width < mark.x and (box.y, box.height) == (mark.y, mark.height)
+  assert box.y >= screen.y + screen.height - 40 - (0 if small else tesla.mark.lift), "the CES and EverDrive boxes and the alerts end above it"
+  assert box.x > screen.x + screen.width * .75, "far from the box at the lower left"
+
+
+def test_the_ui_has_the_message_already():
+  assert "pandaStates" in ui_state.sm.data

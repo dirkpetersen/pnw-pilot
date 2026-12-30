@@ -150,6 +150,11 @@ of the plug, but not sooner than 5 s after its last try. A try that fails with s
 While it is there, the CES box and the EverDrive box are 30 px higher. While an openpilot alert is up it has half the size, so that it fits below the alert. The same when a full CES box at a stop would come up
 to the wheel button; then the boxes do not move.
 
+**The 12 V supply next to it** (`voltmark2pnw`, 2026-12-30): only in the Tesla, where the computer is fed from the 12 V of the car, and only while the mark is there. For example "12.6 V", as the
+panda in the comma measures it (`pandaStates[0].voltage`; the external panda reads 4.5 to 23 V), averaged over 5 s. White; orange below 12.2 V, red below 11.8 V (`VOLTS_ORANGE`, `VOLTS_RED` in
+`jetlink_mark.py`); grey "-- V" and one log line when there is no value. The number changes when the average is 0.08 V away from it, so it does not flicker, and the colour follows the number.
+Measured on 2026-12-29 in a drive of 7.5 min with the car on: 12.35 to 13.24 V, median 12.84 V, the average never under 12.7 V. In the truck there is no number.
+
 Dark green does not say that every answer is in time. The counts of missed and late frames, and the reason for grey, are under the toggle.
 
 ## `DisableJetlink` ON
