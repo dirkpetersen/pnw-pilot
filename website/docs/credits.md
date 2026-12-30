@@ -9,7 +9,7 @@
 | [openpilot](https://github.com/commaai/openpilot) by comma.ai | The driver assistance system that everything here builds on, and the driving models |
 | [xnor-tech](https://github.com/xnor-tech) | The direct base of this fork: support for older Teslas and for two pandas |
 | [sunnypilot](https://github.com/sunnypilot) | Cruise button control (ICBM), steering-only mode (MADS), the green light alert, much of the turn speed control |
-| [BluePilot](https://github.com/BluePilotDev) | Steering for Ford, the Ford version of ICBM, the choice of a connect server |
+| [BluePilot](https://github.com/BluePilotDev) | Steering for Ford, the Ford version of ICBM, the displays in the Ford cluster, Ford's lane keeping as a fallback, the brake module warning, Lightning firmware versions, the choice of a connect server |
 | [FrogPilot](https://github.com/FrogAi) | The idea to change to Experimental only when it is needed |
 | [StarPilot](https://github.com/firestar5683) | Lane centering |
 | [zoompilot](https://github.com/zoompilot/zoompilot) | Set Speed Assist and Jetlink |

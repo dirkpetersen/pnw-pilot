@@ -6,29 +6,29 @@ These need the hardware or the network messages of the truck. The other two colu
 
 <div class="wide" tabindex="0" role="region" aria-label="Hardware features of the Ford F-150 Lightning" markdown="1">
 
-| Feature | pnw-pilot | openpilot (comma) | BluePilot |
-|---|---|---|---|
-| The 2025 Lightning Flash is in the firmware list | yes | no | yes |
-| Path angle steering | yes | no | yes, a setting, still in development |
-| Steering with all four values of Ford's steering message | yes | no | yes |
-| openpilot lets go when you turn sharply | yes | no | yes |
-| "Take Control" when the steering computer of the truck is at its limit | yes | no: only a general steering limit warning | yes |
-| Steering-only mode after a brake | yes | no | yes |
-| Cruise control comes back by itself after a brake | yes | no | no |
-| Press the accelerator to set a new cruise speed after a brake | yes | no | no |
-| openpilot changes Ford's set speed with button presses | yes | no (only cancel and resume) | yes |
-| Set speed is right when the cluster shows km/h | yes | no (only Fords without CAN FD) | yes |
-| Speed limit from the sign camera of the truck | yes | no | yes |
-| GPS of the truck | yes | no | partly: only when the comma has no GPS fix |
-| Blue hands-free display in the cluster | yes | no | yes, a setting, off by default |
-| openpilot messages in the cluster, such as "Resume Control" | yes | partly: only the hands-on-wheel warning | no |
-| Lane changes shown in the cluster | yes | no | yes |
-| Ford's lane keeping while openpilot does not steer | yes, off by default | no | yes |
-| Motor braking first, fewer brake light flashes (Alpha Long) | yes | no | partly: a regen setting, off by default |
-| The motor brakes less hard at small gas (Alpha Long) | yes | no | no |
-| Warning when the brake module refuses to brake (Alpha Long) | yes | no | no |
-| Turns the power outlets of the truck on again | yes | no | no |
-| Battery energy, range and charging power on the screen | yes | no | partly: battery values and a fast charge screen |
+| Feature | pnw-pilot | openpilot (comma) | BluePilot | Came from |
+|---|---|---|---|---|
+| The 2025 Lightning Flash is in the firmware list | yes | no | yes | BluePilot |
+| Path angle steering | yes | no | yes, a setting, still in development | BluePilot, changed by us |
+| Steering with all four values of Ford's steering message | yes | no | yes | BluePilot, changed by us |
+| openpilot lets go when you turn sharply | yes | no | yes | BluePilot |
+| "Take Control" when the steering computer of the truck is at its limit | yes | no: only a general steering limit warning | yes | BluePilot, changed by us |
+| Steering-only mode after a brake | yes | no | yes | sunnypilot, changed by us |
+| Cruise control comes back by itself after a brake | yes | no | no | our own |
+| Press the accelerator to set a new cruise speed after a brake | yes | no | no | our own |
+| openpilot changes Ford's set speed with button presses | yes | no (only cancel and resume) | yes | our own code, idea from sunnypilot and BluePilot |
+| Set speed is right when the cluster shows km/h | yes | no (only Fords without CAN FD) | yes | our own |
+| Speed limit from the sign camera of the truck | yes | no | yes | our own |
+| GPS of the truck | yes | no | partly: only when the comma has no GPS fix | our own |
+| Blue hands-free display in the cluster | yes | no | yes, a setting, off by default | BluePilot |
+| openpilot messages in the cluster, such as "Resume Control" | yes | partly: only the hands-on-wheel warning | no | BluePilot |
+| Lane changes shown in the cluster | yes | no | yes | BluePilot |
+| Ford's lane keeping while openpilot does not steer | yes, off by default | no | yes | BluePilot |
+| Motor braking first, fewer brake light flashes (Alpha Long) | yes | no | partly: a regen setting, off by default | our own |
+| The motor brakes less hard at small gas (Alpha Long) | yes | no | no | our own |
+| Warning when the brake module refuses to brake (Alpha Long) | yes | no | no | BluePilot |
+| Turns the power outlets of the truck on again | yes | no | no | our own |
+| Battery energy, range and charging power on the screen | yes | no | partly: battery values and a fast charge screen | our own |
 
 </div>
 
@@ -38,26 +38,28 @@ A Raven Model X has no separate type in the code. It uses the type of the Raven 
 
 <div class="wide" tabindex="0" role="region" aria-label="Hardware features of the Tesla Raven" markdown="1">
 
-| Feature | pnw-pilot | openpilot (comma) | xnor |
-|---|---|---|---|
-| openpilot drives the Raven | yes | no | yes |
-| Radar of the car for the car ahead | yes | no (newer Teslas only, with extra wiring) | yes |
-| Second panda in the car | yes | no | yes |
-| Steering-only mode after a brake | yes | no | no |
-| The dial on the stalk sets the following distance | yes | no | no |
-| Push and pull of the speed stalk work as buttons | yes | no | no |
-| Guard against Tesla's own Autosteer or FSD | yes | no (newer Teslas only, not the Model X) | no |
-| Blind spot warning of the car stops a lane change | yes, Raven | no (newer Teslas only) | no: only the older Model S with hardware 1 |
-| Turn rate (yaw rate) from the car | yes | no | no |
-| Very short steering faults are ignored | yes | no | no |
-| A brake signal with no valid value ends control | yes | no (newer Teslas only, in the safety code) | no |
-| The wheel gives way to your hands | yes | no | no |
-| Battery level and energy in the log | yes | no | no |
+| Feature | pnw-pilot | openpilot (comma) | xnor | Came from |
+|---|---|---|---|---|
+| openpilot drives the Raven | yes | no | yes | xnor |
+| Radar of the car for the car ahead | yes | no (newer Teslas only, with extra wiring) | yes | xnor |
+| Second panda in the car | yes | no | yes | xnor |
+| Steering-only mode after a brake | yes | no | no | sunnypilot, changed by us |
+| The dial on the stalk sets the following distance | yes | no | no | our own |
+| Push and pull of the speed stalk work as buttons | yes | no | no | our own |
+| Guard against Tesla's own Autosteer or FSD | yes | no (newer Teslas only, not the Model X) | no | our own |
+| Blind spot warning of the car stops a lane change | yes, Raven | no (newer Teslas only) | no: only the older Model S with hardware 1 | our own |
+| Turn rate (yaw rate) from the car | yes | no | no | our own |
+| Very short steering faults are ignored | yes | no | no | our own |
+| A brake signal with no valid value ends control | yes | no (newer Teslas only, in the safety code) | no | our own |
+| The wheel gives way to your hands | yes | no | no | Penduras, changed by us |
+| Battery level and energy in the log | yes | no | no | our own |
 
 </div>
 
 !!! note "Only a Model S has been driven"
     No Model X was driven with this build. An X is found only if its firmware version is in the list.
+
+*Came from* says where the code or the method comes from, as the commit history records it. *Our own* means that no commit or note names another source. More on [credits](credits.md).
 
 Checked in the code on 2026-12-29: pnw-pilot `28e1eb9ae`, xnor `a5b29fc59`, BluePilot `6752d6f424`, standard openpilot `47e995718a`.
 

@@ -19,6 +19,7 @@ back. That one has no recorded drive on the new version.
 
 When you turn the wheel far by yourself, openpilot lets go and comes back after the turn. Before a very sharp turn where the lines are hard to see, the screen asks you to keep your hands ready. If the steering computer of
 the truck is at its limit and the truck runs wide, openpilot tells you to take control.
+Letting go in your turn and this message also come from BluePilot.
 
 ## Tesla Model S
 

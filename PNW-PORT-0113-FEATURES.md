@@ -171,7 +171,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 #### 2026-05-31
 
 - **F292 F-150 Lightning 2025: the truck is recognised** (ported, Lightning, Car detection and panda safety)  
-  The firmware list has the brake computer TL38-2D053-AD and the radar RB5T-14D049-AB of the 2025 Lightning Flash. Without them openpilot showed "dashcam" on this truck.  
+  The firmware list has the brake computer TL38-2D053-AD and the radar RB5T-14D049-AB of the 2025 Lightning Flash. Without them openpilot showed "dashcam" on this truck. *Note:* Code from BluePilot.  
   First made on 2026-05-31 on an older branch (commit 09ae61394b), added to this line on 2026-07-10. Last change 2026-07-10. Commits 027aa721 f13922e6. Code `ford/fingerprints.py:TL38-2D053-AD`. Tags lightning2pnw.
 
 - **F421 Processor cores that are switched off cannot stop a program** (changed, device, Updates, start and system)  
@@ -565,7 +565,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 #### 2026-07-10
 
 - **F119 ICBM: curve slowdown with the truck's own cruise** (ported, Lightning, Curves)  
-  With Ford's own cruise control openpilot cannot brake. So the comma lowers the set speed with button presses before a curve, one step of the cluster (1 mph or 1 km/h) per press, and back up after it. One press is 100 ms, the next one comes 300 ms later at the earliest. It presses only while cruise is on and ignores a command older than 2 s. It runs with CES on. *Note:* Used with stock cruise. With Alpha Long the speed plan does the slowdown. *Row:* "CES Mode" (`CESMode`, default Off). *Other settings:* `IcbmTarget`.  
+  With Ford's own cruise control openpilot cannot brake. So the comma lowers the set speed with button presses before a curve, one step of the cluster (1 mph or 1 km/h) per press, and back up after it. One press is 100 ms, the next one comes 300 ms later at the earliest. It presses only while cruise is on and ignores a command older than 2 s. It runs with CES on. *Note:* The idea comes from sunnypilot; BluePilot brought it to Ford. Used with stock cruise. With Alpha Long the speed plan does the slowdown. *Row:* "CES Mode" (`CESMode`, default Off). *Other settings:* `IcbmTarget`.  
   Last change 2026-08-11. Commits 63132bb7 7ea3dfd8 432c9981 db8b3913 7a8248a0 379b34c3 801c77e6 c65152b7 5ba5e080. Code `ces_pnw.py:_icbm_step`, `icbm_pnw.py:decide_press`. Tags icbm2pnw.
 
 - **F277 Raven blind spot warning from the car** (ported, Raven, Tesla Model S (Raven))  
@@ -631,19 +631,19 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-12-27. Commits 14b0caac 19ad2728 deba3bd4 723e6b29 4353661e ea93519d 98956eca ec8cfad2. Code `lateral_curv_pnw.py:LateralCurvExt`. Tags fordsafety2pnw.
 
 - **F151 Human turn: openpilot lets go when the driver turns sharply** (ported, Lightning, Steering and lane changes)  
-  When the driver turns the wheel more than 45 degrees for 1.5 s, openpilot stops its steering request and starts again after the turn. If the wheel was already turned that far, the time is 3 s. *Note:* Angle steering uses this file. The simpler Ford steering uses HumanTurnHold in fordlat_pnw.py.  
+  When the driver turns the wheel more than 45 degrees for 1.5 s, openpilot stops its steering request and starts again after the turn. If the wheel was already turned that far, the time is 3 s. *Note:* Code from BluePilot. Angle steering uses this file. The simpler Ford steering uses HumanTurnHold in fordlat_pnw.py.  
   Commits 0ce08fb6 c772c6be. Code `human_turn_pnw.py:HumanTurnDetector`. Tags fordlat2pnw.
 
 - **F160 Predicted curvature: less late steering out of a turn** (ported, Lightning, Steering and lane changes)  
-  The command is a mix of 60 % of the curvature that the planner wants and 40 % of the one that the model expects 0.2 s later. It works above 9 m/s. *Note:* Idea from BluePilot. It is now a reserve: it runs only when both angle steering and the four-signal steering are not active.  
+  The command is a mix of 60 % of the curvature that the planner wants and 40 % of the one that the model expects 0.2 s later. It works above 9 m/s. *Note:* Code from BluePilot. It is now a reserve: it runs only when both angle steering and the four-signal steering are not active.  
   Commits 2baaeec0 bbe5e89f. Code `ford/carcontroller.py:PC_BLEND_RATIO = 0.40`. Tags fordlat2pnw.
 
 - **F269 Truck cluster: blue BlueCruise display** (ported, Lightning, Ford F-150 Lightning)  
-  When openpilot steers, the cluster shows the blue hands-free display of BlueCruise.  
+  When openpilot steers, the cluster shows the blue hands-free display of BlueCruise. *Note:* The method comes from BluePilot (alan-polk).  
   Commits ccbce016 07c60d09. Code `fordcan_pnw.py:status = 7`. Tags bluecruise2pnw.
 
 - **F271 Truck cluster: messages such as Resume Control and hands on wheel** (ported, Lightning, Ford F-150 Lightning)  
-  openpilot's alerts also show in the cluster: "Cancelled", "Resume Control", hands-on requests and lane departure. It is display only.  
+  openpilot's alerts also show in the cluster: "Cancelled", "Resume Control", hands-on requests and lane departure. It is display only. *Note:* Code from BluePilot.  
   Commits 38979a5d b4783d19. Code `fordcan_pnw.py:compute_dm_msg_values`. Tags fordlat2pnw.
 
 - **F290 Car detection: a damaged memory is repaired** (ported, both cars, Car detection and panda safety)  
@@ -851,7 +851,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 #### 2026-07-19
 
 - **F142 Angle steering: short release when the steering motor is stuck** (ported, Lightning, Steering and lane changes)  
-  The Ford steering computer can stay stuck at its limit. After 0.5 s openpilot lets go for 300 ms, at most 3 times, with 2 s between them. It does not do this in a curve (path angle above 0.10 rad).  
+  The Ford steering computer can stay stuck at its limit. After 0.5 s openpilot lets go for 300 ms, at most 3 times, with 2 s between them. It does not do this in a curve (path angle above 0.10 rad). *Note:* Code from BluePilot.  
   Last change 2026-09-05. Commits 05938869 534d4486 e8a361e7. Code `lateral_angle_pnw.py:_STALL_BLIP_FRAMES`. Tags blipguard2pnw.
 
 - **F144 Angle steering: tuning file on the device** (ported, Lightning, Steering and lane changes)  
@@ -889,7 +889,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 #### 2026-08-10
 
 - **F140 Angle steering: correct curvature report while the driver steers** (ported, Lightning, Steering and lane changes)  
-  Angle mode sends a hidden "shadow" curvature that the panda checks. While the driver steers, this value now comes from the measured curvature, so steering comes back without a blocked message.  
+  Angle mode sends a hidden "shadow" curvature that the panda checks. While the driver steers, this value now comes from the measured curvature, so steering comes back without a blocked message. *Note:* Code from BluePilot.  
   Commits 4d98ae7b 883ad608 2f594c62. Code `fordcan_pnw.py:shadow_curvature`.
 
 - **F154 Lane centering: small correction to the middle of the lane** (ported, both cars, Steering and lane changes)  
@@ -1723,7 +1723,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 #### 2026-11-24
 
 - **F145 Bad model output never steers the Ford** (ported, Lightning, Steering and lane changes)  
-  A model message with an invalid number, or a dead or short one, is dropped. For at most 5 frames (0.25 s) the last good one is used, then steering goes neutral. It is logged.  
+  A model message with an invalid number, or a dead or short one, is dropped. For at most 5 frames (0.25 s) the last good one is used, then steering goes neutral. It is logged. *Note:* Code from BluePilot.  
   Commits 7d1f61f5 8c438411 2f15a049. Code `fordlat_pnw.py:FiniteModelGate`. Tags bp71items2pnw.
 
 - **F158 Lane change: not toward the edge of the road** (ported, both cars, Steering and lane changes)  
@@ -1751,7 +1751,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits bfa60f77 1aa58c87. Code `fordcan.py:create_button_msg`. Tags setgate2pnw.
 
 - **F311 Panda: Set and Resume presses need permission** (ported, Lightning, Car detection and panda safety)  
-  The panda lets openpilot send Resume and SET- only while steering or cruise is allowed. The other set buttons need full cruise permission.  
+  The panda lets openpilot send Resume and SET- only while steering or cruise is allowed. The other set buttons need full cruise permission. *Note:* Code from BluePilot.  
   Commits 6c0886ea d54cba25. Code `ford.h:CcAslButtnSetDecPress`. Tags setgate2pnw.
 
 #### 2026-11-29
@@ -1909,7 +1909,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits a9e131d5 ff53052e. Code `ford/carcontroller.py:own_lka_frame_wanted`. Tags lkafwd2pnw.
 
 - **F164 Steering limit: Take Control when the truck's steering computer is at its limit** (ported, Lightning, Steering and lane changes)  
-  The Ford steering computer reports itself when it can give no more steering. When it does and the truck is really running wide (0.4 m/s2 less than asked for 0.5 s, or 0.1 m from the outer line for 0.3 s), openpilot tells the driver to take control. *Note:* Idea from BluePilot.  
+  The Ford steering computer reports itself when it can give no more steering. When it does and the truck is really running wide (0.4 m/s2 less than asked for 0.5 s, or 0.1 m from the outer line for 0.3 s), openpilot tells the driver to take control. *Note:* Code from BluePilot, changed by us.  
   Commits 7ee696b7 159f1aa9 c966ccd9 0207585d 9b7bf132. Code `steer_limit_pnw.py:SteerLimitPnw`, `card.py:pscmLatCtlLim`. Tags pscmtakecontrol2pnw.
 
 - **F219 Calibration: bad camera poses are not used** (ported, both cars, Maps and location)  
@@ -1925,23 +1925,23 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 1c20aeed. Code `locationd.py:_validate_sensor_time`. Tags locodo2pnw locd2pnw.
 
 - **F262 Ford lane keeping as fallback when openpilot does not steer** (ported, Lightning, Ford F-150 Lightning)  
-  With this option, the truck's own lane keeping message passes from the camera to the steering while openpilot does not steer. It is off by default. The row shows what the running drive has. *Row:* "Allow Ford lane keeping as fallback" (`AllowFordLkaFallback`, default off).  
+  With this option, the truck's own lane keeping message passes from the camera to the steering while openpilot does not steer. It is off by default. The row shows what the running drive has. *Note:* Code from BluePilot. *Row:* "Allow Ford lane keeping as fallback" (`AllowFordLkaFallback`, default off).  
   Last change 2026-12-21. Commits 5d2efb2b 48c79e14 ff53052e e417af9f 2245acd2 9421b045 e180fb24 619189d1 694b6a9c. Code `ford/interface.py:lka_fallback_allowed`. Tags lkafwd2pnw panda2pnw.
 
 - **F264 Lane centering switch: openpilot turns the truck's own mode off reliably** (ported, Lightning, Ford F-150 Lightning)  
-  openpilot presses the truck's lane centering button to turn the truck's own steering off. The press is now 0.1 s, once every 1.1 s, and never inside another cruise button press. With openpilot speed control it is not sent.  
+  openpilot presses the truck's lane centering button to turn the truck's own steering off. The press is now 0.1 s, once every 1.1 s, and never inside another cruise button press. With openpilot speed control it is not sent. *Note:* Code from BluePilot.  
   Commits 6bb8aeb0 c9641105 57280b2a. Code `ford/values.py:TJA_PRESS_FRAMES`. Tags cardbc2pnw tjapress2pnw.
 
 - **F267 Speed on the screen is the speed of the truck cluster** (ported, Lightning, Ford F-150 Lightning)  
-  openpilot shows the same speed as the truck's own cluster.  
+  openpilot shows the same speed as the truck's own cluster. *Note:* Code from BluePilot.  
   Commits 6bb8aeb0 c9641105. Code `ford/carstate.py:vEgoCluster`. Tags cardbc2pnw.
 
 - **F268 Stability control active: the right reason** (ported, Lightning, Ford F-150 Lightning)  
-  openpilot also sees when the stability control brakes a single wheel. The driver gets the right alert.  
+  openpilot also sees when the stability control brakes a single wheel. The driver gets the right alert. *Note:* From BluePilot and comma.  
   Commits 6bb8aeb0 c9641105. Code `ford/carstate.py:StabCtlBrkActv`. Tags cardbc2pnw.
 
 - **F273 Truck cluster: stays in standby when openpilot does not steer** (ported, Lightning, Ford F-150 Lightning)  
-  When openpilot does not steer, the cluster shows the camera's own state and messages. openpilot's own texts, such as "Cancelled", still win.  
+  When openpilot does not steer, the cluster shows the camera's own state and messages. openpilot's own texts, such as "Cancelled", still win. *Note:* Code from BluePilot.  
   Commits 66986df2. Code `fordcan.py:tja_status_not_steering`. Tags clusterstock2pnw cardbc2pnw.
 
 - **F280 Raven: no jerk after a gas press above the set speed** (ported, Raven, Tesla Model S (Raven))  
@@ -1949,15 +1949,15 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 6bb8aeb0. Code `teslacan_legacy.py:ravensetspeed2pnw`. Tags ravensetspeed2pnw cardbc2pnw.
 
 - **F306 Panda: passes the camera's lane keeping message** (ported, Lightning, Car detection and panda safety)  
-  The panda forwards the camera's lane keeping message only with the option on, without steering permission, and when openpilot's own message stopped. It holds the forward for 7 camera frames and needs a steering status not older than 150 ms.  
+  The panda forwards the camera's lane keeping message only with the option on, without steering permission, and when openpilot's own message stopped. It holds the forward for 7 camera frames and needs a steering status not older than 150 ms. *Note:* Code from BluePilot.  
   Commits 5d2efb2b 48c79e14 ff53052e. Code `ford.h:ford_fwd_hook`. Tags lkafwd2pnw.
 
 - **F308 Panda: rate limit for Ford steering messages** (ported, Lightning, Car detection and panda safety)  
-  The panda checks how fast the Ford steering command changes, and how many messages come per second, also in angle mode.  
+  The panda checks how fast the Ford steering command changes, and how many messages come per second, also in angle mode. *Note:* Code from BluePilot.  
   Commits 5d2efb2b. Code `ford.h:rt_curvature_rate_limit_check`. Tags lmcrate2pnw panda2pnw.
 
 - **F309 Panda: rule for the lane change display message (0x4D6)** (ported, Lightning, Car detection and panda safety)  
-  The panda has its own rule for the lane change message. It is allowed only when openpilot asks for it with a safety flag at the start of the drive.  
+  The panda has its own rule for the lane change message. It is allowed only when openpilot asks for it with a safety flag at the start of the drive. *Note:* Code from BluePilot.  
   Commits 5d2efb2b. Code `ford.h:FORD_LaneChange_Disp`. Tags panda2pnw.
 
 - **F317 Siren when the comma loses power while it drives** (changed, device, Car detection and panda safety)  
@@ -2019,7 +2019,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 679c3d13. Code `speedadjust_controller.py:_cap_impl`. Tags capwind2pnw.
 
 - **F247 Brake module refuses to brake: the driver is told** (ported, Lightning, Ford F-150 Lightning)  
-  When the truck's brake module refuses or withdraws openpilot's braking, openpilot reports a cruise fault. It works with openpilot speed control only.  
+  When the truck's brake module refuses or withdraws openpilot's braking, openpilot reports a cruise fault. It works with openpilot speed control only. *Note:* Code from BluePilot.  
   Commits 771521d7 31efd7e4. Code `ford/carstate.py:AccBrkDeny`. Tags brakefault2pnw.
 
 - **F248 Camera message at a fixed rate** (ported, Lightning, Ford F-150 Lightning)  
@@ -2031,11 +2031,11 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 424128c4. Code `everdrive_status.py:_shown_kwh`. Tags everdrive131pnw.
 
 - **F270 Truck cluster: lane change display** (ported, Lightning, Ford F-150 Lightning)  
-  The truck's cluster shows openpilot's lane changes as BlueCruise does, from 20 mph up. The panda permits this message only when the option is on. The row shows if the running panda has it. *Row:* "No Lane Change Display" (`DisableFordLaneChangeDisplay`, default off).  
+  The truck's cluster shows openpilot's lane changes as BlueCruise does, from 20 mph up. The panda permits this message only when the option is on. The row shows if the running panda has it. *Note:* Code from BluePilot (John Christman). *Row:* "No Lane Change Display" (`DisableFordLaneChangeDisplay`, default off).  
   Commits a22f86cf d24ea23f ded7ec81 3009efa8 31efd7e4 89092dba 924953c8 73527346 01811d2c. Code `lane_change_ui_pnw.py:LaneChangeUi`. Tags lanechgui2pnw.
 
 - **F272 Truck cluster: no false takeover alarm (checksum)** (ported, Lightning, Ford F-150 Lightning)  
-  The checksum of the cluster message now covers the warning that openpilot sends. Before, the cluster could raise a takeover alarm after about 1 s.  
+  The checksum of the cluster message now covers the warning that openpilot sends. Before, the cluster could raise a takeover alarm after about 1 s. *Note:* Code from BluePilot.  
   Commits 9d5a9c2c 31efd7e4. Code `fordcan_pnw.py:HaDsply_No_Cs`. Tags hudchecksum2pnw.
 
 - **F425 Screen drawing: a Wi-Fi search does not slow it** (ported, both cars, Updates, start and system)  
@@ -2849,7 +2849,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-07-11. Code `lib/pnw_vehicle.py:curve_speed_penalty_ms`.
 
 - <a id="f119"></a>**F119 ICBM: curve slowdown with the truck's own cruise** (ported, Lightning)  
-  With Ford's own cruise control openpilot cannot brake. So the comma lowers the set speed with button presses before a curve, one step of the cluster (1 mph or 1 km/h) per press, and back up after it. One press is 100 ms, the next one comes 300 ms later at the earliest. It presses only while cruise is on and ignores a command older than 2 s. It runs with CES on. *Note:* Used with stock cruise. With Alpha Long the speed plan does the slowdown. *Row:* "CES Mode" (`CESMode`, default Off). *Other settings:* `IcbmTarget`.  
+  With Ford's own cruise control openpilot cannot brake. So the comma lowers the set speed with button presses before a curve, one step of the cluster (1 mph or 1 km/h) per press, and back up after it. One press is 100 ms, the next one comes 300 ms later at the earliest. It presses only while cruise is on and ignores a command older than 2 s. It runs with CES on. *Note:* The idea comes from sunnypilot; BluePilot brought it to Ford. Used with stock cruise. With Alpha Long the speed plan does the slowdown. *Row:* "CES Mode" (`CESMode`, default Off). *Other settings:* `IcbmTarget`.  
   2026-07-10 to 2026-08-11. Code `ces_pnw.py:_icbm_step`, `icbm_pnw.py:decide_press`.
 
 - <a id="f120"></a>**F120 ICBM: the driver's set speed comes back after the curve** (ported, Lightning)  
@@ -2937,7 +2937,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 ### Steering and lane changes
 
 - <a id="f140"></a>**F140 Angle steering: correct curvature report while the driver steers** (ported, Lightning)  
-  Angle mode sends a hidden "shadow" curvature that the panda checks. While the driver steers, this value now comes from the measured curvature, so steering comes back without a blocked message.  
+  Angle mode sends a hidden "shadow" curvature that the panda checks. While the driver steers, this value now comes from the measured curvature, so steering comes back without a blocked message. *Note:* Code from BluePilot.  
   2026-08-10. Code `fordcan_pnw.py:shadow_curvature`.
 
 - <a id="f141"></a>**F141 Angle steering: full lock never goes to the wrong side** (ported, Lightning)  
@@ -2945,7 +2945,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27. Code `lateral_angle_pnw.py:FORD_DBC_PATH_ANGLE_MAX = 0.5`.
 
 - <a id="f142"></a>**F142 Angle steering: short release when the steering motor is stuck** (ported, Lightning)  
-  The Ford steering computer can stay stuck at its limit. After 0.5 s openpilot lets go for 300 ms, at most 3 times, with 2 s between them. It does not do this in a curve (path angle above 0.10 rad).  
+  The Ford steering computer can stay stuck at its limit. After 0.5 s openpilot lets go for 300 ms, at most 3 times, with 2 s between them. It does not do this in a curve (path angle above 0.10 rad). *Note:* Code from BluePilot.  
   2026-07-19 to 2026-09-05. Code `lateral_angle_pnw.py:_STALL_BLIP_FRAMES`.
 
 - <a id="f143"></a>**F143 Angle steering: smoother exit from curves** (ported, Lightning)  
@@ -2957,7 +2957,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-07-19. Code `angle_tuning_pnw.py:load_angle_tuning`.
 
 - <a id="f145"></a>**F145 Bad model output never steers the Ford** (ported, Lightning)  
-  A model message with an invalid number, or a dead or short one, is dropped. For at most 5 frames (0.25 s) the last good one is used, then steering goes neutral. It is logged.  
+  A model message with an invalid number, or a dead or short one, is dropped. For at most 5 frames (0.25 s) the last good one is used, then steering goes neutral. It is logged. *Note:* Code from BluePilot.  
   2026-11-24. Code `fordlat_pnw.py:FiniteModelGate`.
 
 - <a id="f146"></a>**F146 Cooperative steering: the wheel gives way when you push** (ported, Raven)  
@@ -2981,7 +2981,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-10-23. Code `sharp_turn_pnw.py:SharpTurnHands`.
 
 - <a id="f151"></a>**F151 Human turn: openpilot lets go when the driver turns sharply** (ported, Lightning)  
-  When the driver turns the wheel more than 45 degrees for 1.5 s, openpilot stops its steering request and starts again after the turn. If the wheel was already turned that far, the time is 3 s. *Note:* Angle steering uses this file. The simpler Ford steering uses HumanTurnHold in fordlat_pnw.py.  
+  When the driver turns the wheel more than 45 degrees for 1.5 s, openpilot stops its steering request and starts again after the turn. If the wheel was already turned that far, the time is 3 s. *Note:* Code from BluePilot. Angle steering uses this file. The simpler Ford steering uses HumanTurnHold in fordlat_pnw.py.  
   2026-07-11. Code `human_turn_pnw.py:HumanTurnDetector`.
 
 - <a id="f152"></a>**F152 Invalid numbers never reach the steering** (changed, both cars)  
@@ -3017,7 +3017,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-20. Code `ford/carcontroller.py:own_lka_frame_wanted`.
 
 - <a id="f160"></a>**F160 Predicted curvature: less late steering out of a turn** (ported, Lightning)  
-  The command is a mix of 60 % of the curvature that the planner wants and 40 % of the one that the model expects 0.2 s later. It works above 9 m/s. *Note:* Idea from BluePilot. It is now a reserve: it runs only when both angle steering and the four-signal steering are not active.  
+  The command is a mix of 60 % of the curvature that the planner wants and 40 % of the one that the model expects 0.2 s later. It works above 9 m/s. *Note:* Code from BluePilot. It is now a reserve: it runs only when both angle steering and the four-signal steering are not active.  
   2026-07-11. Code `ford/carcontroller.py:PC_BLEND_RATIO = 0.40`.
 
 - <a id="f161"></a>**F161 Side force limit: more steering in curves at lower speed** (ported, both cars)  
@@ -3033,7 +3033,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-10-14. Code `selfdrived.py:steer_sat_verdict`.
 
 - <a id="f164"></a>**F164 Steering limit: Take Control when the truck's steering computer is at its limit** (ported, Lightning)  
-  The Ford steering computer reports itself when it can give no more steering. When it does and the truck is really running wide (0.4 m/s2 less than asked for 0.5 s, or 0.1 m from the outer line for 0.3 s), openpilot tells the driver to take control. *Note:* Idea from BluePilot.  
+  The Ford steering computer reports itself when it can give no more steering. When it does and the truck is really running wide (0.4 m/s2 less than asked for 0.5 s, or 0.1 m from the outer line for 0.3 s), openpilot tells the driver to take control. *Note:* Code from BluePilot, changed by us.  
   2026-12-20. Code `steer_limit_pnw.py:SteerLimitPnw`, `card.py:pscmLatCtlLim`.
 
 ### Steering-only mode (MADS)
@@ -3331,7 +3331,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `ford/carstate.py:_read_batt_limit`.
 
 - <a id="f247"></a>**F247 Brake module refuses to brake: the driver is told** (ported, Lightning)  
-  When the truck's brake module refuses or withdraws openpilot's braking, openpilot reports a cruise fault. It works with openpilot speed control only.  
+  When the truck's brake module refuses or withdraws openpilot's braking, openpilot reports a cruise fault. It works with openpilot speed control only. *Note:* Code from BluePilot.  
   2026-12-24. Code `ford/carstate.py:AccBrkDeny`.
 
 - <a id="f248"></a>**F248 Camera message at a fixed rate** (ported, Lightning)  
@@ -3391,7 +3391,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-10-01 to 2026-10-04. Code `lightning_extra_pnw.py:ConvenienceGate`.
 
 - <a id="f262"></a>**F262 Ford lane keeping as fallback when openpilot does not steer** (ported, Lightning)  
-  With this option, the truck's own lane keeping message passes from the camera to the steering while openpilot does not steer. It is off by default. The row shows what the running drive has. *Row:* "Allow Ford lane keeping as fallback" (`AllowFordLkaFallback`, default off).  
+  With this option, the truck's own lane keeping message passes from the camera to the steering while openpilot does not steer. It is off by default. The row shows what the running drive has. *Note:* Code from BluePilot. *Row:* "Allow Ford lane keeping as fallback" (`AllowFordLkaFallback`, default off).  
   2026-12-20 to 2026-12-21. Code `ford/interface.py:lka_fallback_allowed`.
 
 - <a id="f263"></a>**F263 Gear: unknown until the truck has sent it** (ported, Lightning)  
@@ -3399,7 +3399,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-09-14 to 2026-09-19. Code `ford/carstate.py:_gear_from_can`.
 
 - <a id="f264"></a>**F264 Lane centering switch: openpilot turns the truck's own mode off reliably** (ported, Lightning)  
-  openpilot presses the truck's lane centering button to turn the truck's own steering off. The press is now 0.1 s, once every 1.1 s, and never inside another cruise button press. With openpilot speed control it is not sent.  
+  openpilot presses the truck's lane centering button to turn the truck's own steering off. The press is now 0.1 s, once every 1.1 s, and never inside another cruise button press. With openpilot speed control it is not sent. *Note:* Code from BluePilot.  
   2026-12-20. Code `ford/values.py:TJA_PRESS_FRAMES`.
 
 - <a id="f265"></a>**F265 Pro Power Onboard turns itself on again** (ported, Lightning)  
@@ -3411,31 +3411,31 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-09-14. Code `ford/carstate.py:_cluster_unit`.
 
 - <a id="f267"></a>**F267 Speed on the screen is the speed of the truck cluster** (ported, Lightning)  
-  openpilot shows the same speed as the truck's own cluster.  
+  openpilot shows the same speed as the truck's own cluster. *Note:* Code from BluePilot.  
   2026-12-20. Code `ford/carstate.py:vEgoCluster`.
 
 - <a id="f268"></a>**F268 Stability control active: the right reason** (ported, Lightning)  
-  openpilot also sees when the stability control brakes a single wheel. The driver gets the right alert.  
+  openpilot also sees when the stability control brakes a single wheel. The driver gets the right alert. *Note:* From BluePilot and comma.  
   2026-12-20. Code `ford/carstate.py:StabCtlBrkActv`.
 
 - <a id="f269"></a>**F269 Truck cluster: blue BlueCruise display** (ported, Lightning)  
-  When openpilot steers, the cluster shows the blue hands-free display of BlueCruise.  
+  When openpilot steers, the cluster shows the blue hands-free display of BlueCruise. *Note:* The method comes from BluePilot (alan-polk).  
   2026-07-11. Code `fordcan_pnw.py:status = 7`.
 
 - <a id="f270"></a>**F270 Truck cluster: lane change display** (ported, Lightning)  
-  The truck's cluster shows openpilot's lane changes as BlueCruise does, from 20 mph up. The panda permits this message only when the option is on. The row shows if the running panda has it. *Row:* "No Lane Change Display" (`DisableFordLaneChangeDisplay`, default off).  
+  The truck's cluster shows openpilot's lane changes as BlueCruise does, from 20 mph up. The panda permits this message only when the option is on. The row shows if the running panda has it. *Note:* Code from BluePilot (John Christman). *Row:* "No Lane Change Display" (`DisableFordLaneChangeDisplay`, default off).  
   2026-12-24. Code `lane_change_ui_pnw.py:LaneChangeUi`.
 
 - <a id="f271"></a>**F271 Truck cluster: messages such as Resume Control and hands on wheel** (ported, Lightning)  
-  openpilot's alerts also show in the cluster: "Cancelled", "Resume Control", hands-on requests and lane departure. It is display only.  
+  openpilot's alerts also show in the cluster: "Cancelled", "Resume Control", hands-on requests and lane departure. It is display only. *Note:* Code from BluePilot.  
   2026-07-11. Code `fordcan_pnw.py:compute_dm_msg_values`.
 
 - <a id="f272"></a>**F272 Truck cluster: no false takeover alarm (checksum)** (ported, Lightning)  
-  The checksum of the cluster message now covers the warning that openpilot sends. Before, the cluster could raise a takeover alarm after about 1 s.  
+  The checksum of the cluster message now covers the warning that openpilot sends. Before, the cluster could raise a takeover alarm after about 1 s. *Note:* Code from BluePilot.  
   2026-12-24. Code `fordcan_pnw.py:HaDsply_No_Cs`.
 
 - <a id="f273"></a>**F273 Truck cluster: stays in standby when openpilot does not steer** (ported, Lightning)  
-  When openpilot does not steer, the cluster shows the camera's own state and messages. openpilot's own texts, such as "Cancelled", still win.  
+  When openpilot does not steer, the cluster shows the camera's own state and messages. openpilot's own texts, such as "Cancelled", still win. *Note:* Code from BluePilot.  
   2026-12-20. Code `fordcan.py:tja_status_not_steering`.
 
 - <a id="f274"></a>**F274 Truck GPS: the "estimated position" flag** (ported, Lightning)  
@@ -3515,7 +3515,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-07-10 (A first idea was written down in June 2026). Code `card.py:fingerprint2pnw`.
 
 - <a id="f292"></a>**F292 F-150 Lightning 2025: the truck is recognised** (ported, Lightning)  
-  The firmware list has the brake computer TL38-2D053-AD and the radar RB5T-14D049-AB of the 2025 Lightning Flash. Without them openpilot showed "dashcam" on this truck.  
+  The firmware list has the brake computer TL38-2D053-AD and the radar RB5T-14D049-AB of the 2025 Lightning Flash. Without them openpilot showed "dashcam" on this truck. *Note:* Code from BluePilot.  
   2026-05-31 to 2026-07-10 (First made on 2026-05-31 on an older branch (commit 09ae61394b), added to this line on 2026-07-10). Code `ford/fingerprints.py:TL38-2D053-AD`.
 
 - <a id="f293"></a>**F293 F-150 Lightning: five more firmware versions from BluePilot** (ported, Lightning)  
@@ -3575,7 +3575,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27. Code `ford.h:ford_expire_references`.
 
 - <a id="f306"></a>**F306 Panda: passes the camera's lane keeping message** (ported, Lightning)  
-  The panda forwards the camera's lane keeping message only with the option on, without steering permission, and when openpilot's own message stopped. It holds the forward for 7 camera frames and needs a steering status not older than 150 ms.  
+  The panda forwards the camera's lane keeping message only with the option on, without steering permission, and when openpilot's own message stopped. It holds the forward for 7 camera frames and needs a steering status not older than 150 ms. *Note:* Code from BluePilot.  
   2026-12-20. Code `ford.h:ford_fwd_hook`.
 
 - <a id="f307"></a>**F307 Panda: Pro Power message only at standstill** (ported, Lightning)  
@@ -3583,11 +3583,11 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-09-07 to 2026-09-09. Code `ford.h:ford_pro_power_check`.
 
 - <a id="f308"></a>**F308 Panda: rate limit for Ford steering messages** (ported, Lightning)  
-  The panda checks how fast the Ford steering command changes, and how many messages come per second, also in angle mode.  
+  The panda checks how fast the Ford steering command changes, and how many messages come per second, also in angle mode. *Note:* Code from BluePilot.  
   2026-12-20. Code `ford.h:rt_curvature_rate_limit_check`.
 
 - <a id="f309"></a>**F309 Panda: rule for the lane change display message (0x4D6)** (ported, Lightning)  
-  The panda has its own rule for the lane change message. It is allowed only when openpilot asks for it with a safety flag at the start of the drive.  
+  The panda has its own rule for the lane change message. It is allowed only when openpilot asks for it with a safety flag at the start of the drive. *Note:* Code from BluePilot.  
   2026-12-20. Code `ford.h:FORD_LaneChange_Disp`.
 
 - <a id="f310"></a>**F310 Panda: safety values are kept twice** (upstream, both cars)  
@@ -3595,7 +3595,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27. Code `board/main.c:safety_redundancy_fault`.
 
 - <a id="f311"></a>**F311 Panda: Set and Resume presses need permission** (ported, Lightning)  
-  The panda lets openpilot send Resume and SET- only while steering or cruise is allowed. The other set buttons need full cruise permission.  
+  The panda lets openpilot send Resume and SET- only while steering or cruise is allowed. The other set buttons need full cruise permission. *Note:* Code from BluePilot.  
   2026-11-28. Code `ford.h:CcAslButtnSetDecPress`.
 
 - <a id="f312"></a>**F312 Panda: siren never delays the safety code** (changed, device)  
