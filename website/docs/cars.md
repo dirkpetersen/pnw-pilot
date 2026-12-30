@@ -2,26 +2,26 @@
 
 ## Only on the Ford <span class="keep">F-150</span> Lightning
 
-These need the hardware or the network messages of the truck. [Standard openpilot](https://github.com/commaai/openpilot) does not have them. The other two columns are [xnor](https://github.com/xnor-tech/openpilot) (branch `xnor-dev`) and [BluePilot](https://github.com/BluePilotDev/bluepilot) (branch `bp-dev`).
+These need the hardware or the network messages of the truck. The other two columns are [standard openpilot](https://github.com/commaai/openpilot) from comma (branch `master`) and [BluePilot](https://github.com/BluePilotDev/bluepilot) (branch `bp-dev`).
 
 <div class="wide" tabindex="0" role="region" aria-label="Hardware features of the Ford F-150 Lightning" markdown="1">
 
-| Feature | pnw-pilot | xnor | BluePilot |
+| Feature | pnw-pilot | openpilot (comma) | BluePilot |
 |---|---|---|---|
 | The 2025 Lightning Flash is in the firmware list | yes | no | yes |
 | Path angle steering | yes | no | yes, a setting, still in development |
 | Steering with all four values of Ford's steering message | yes | no | yes |
 | openpilot lets go when you turn sharply | yes | no | yes |
-| "Take Control" when the steering computer of the truck is at its limit | yes | no | yes |
+| "Take Control" when the steering computer of the truck is at its limit | yes | no: only a general steering limit warning | yes |
 | Steering-only mode after a brake | yes | no | yes |
 | Cruise control comes back by itself after a brake | yes | no | no |
 | Press the accelerator to set a new cruise speed after a brake | yes | no | no |
-| openpilot changes Ford's set speed with button presses | yes | no | yes |
-| Set speed is right when the cluster shows km/h | yes | no | yes |
+| openpilot changes Ford's set speed with button presses | yes | no (only cancel and resume) | yes |
+| Set speed is right when the cluster shows km/h | yes | no (only Fords without CAN FD) | yes |
 | Speed limit from the sign camera of the truck | yes | no | yes |
 | GPS of the truck | yes | no | partly: only when the comma has no GPS fix |
 | Blue hands-free display in the cluster | yes | no | yes, a setting, off by default |
-| openpilot messages in the cluster, such as "Resume Control" | yes | no | no |
+| openpilot messages in the cluster, such as "Resume Control" | yes | partly: only the hands-on-wheel warning | no |
 | Lane changes shown in the cluster | yes | no | yes |
 | Ford's lane keeping while openpilot does not steer | yes, off by default | no | yes |
 | Motor braking first, fewer brake light flashes (Alpha Long) | yes | no | partly: a regen setting, off by default |
@@ -34,23 +34,23 @@ These need the hardware or the network messages of the truck. [Standard openpilo
 
 ## Only on the Tesla Raven Model S and X
 
-A Raven Model X has no separate type in the code. It uses the type of the Raven Model S (hardware 3), so these features are also for the X. Standard openpilot cannot drive a Raven at all.
+A Raven Model X has no separate type in the code. It uses the type of the Raven Model S (hardware 3), so these features are also for the X. [Standard openpilot](https://github.com/commaai/openpilot) from comma cannot drive a Raven at all. "Newer Teslas" means the Model 3, the Model Y and the newest Model X. [xnor](https://github.com/xnor-tech/openpilot) is the branch `xnor-dev`.
 
 <div class="wide" tabindex="0" role="region" aria-label="Hardware features of the Tesla Raven" markdown="1">
 
-| Feature | pnw-pilot | xnor | BluePilot |
+| Feature | pnw-pilot | openpilot (comma) | xnor |
 |---|---|---|---|
-| openpilot drives the Raven | yes | yes | no |
-| Radar of the car for the car ahead | yes | yes | no |
-| Second panda in the car | yes | yes | no |
+| openpilot drives the Raven | yes | no | yes |
+| Radar of the car for the car ahead | yes | no (newer Teslas only, with extra wiring) | yes |
+| Second panda in the car | yes | no | yes |
 | Steering-only mode after a brake | yes | no | no |
 | The dial on the stalk sets the following distance | yes | no | no |
 | Push and pull of the speed stalk work as buttons | yes | no | no |
-| Guard against Tesla's own Autosteer or FSD | yes | no | no |
-| Blind spot warning of the car stops a lane change | yes, Raven | no: only the older Model S with hardware 1 | no |
+| Guard against Tesla's own Autosteer or FSD | yes | no (newer Teslas only, not the Model X) | no |
+| Blind spot warning of the car stops a lane change | yes, Raven | no (newer Teslas only) | no: only the older Model S with hardware 1 |
 | Turn rate (yaw rate) from the car | yes | no | no |
 | Very short steering faults are ignored | yes | no | no |
-| A brake signal with no valid value ends control | yes | no | no |
+| A brake signal with no valid value ends control | yes | no (newer Teslas only, in the safety code) | no |
 | The wheel gives way to your hands | yes | no | no |
 | Battery level and energy in the log | yes | no | no |
 
@@ -59,7 +59,7 @@ A Raven Model X has no separate type in the code. It uses the type of the Raven 
 !!! note "Only a Model S has been driven"
     No Model X was driven with this build. An X is found only if its firmware version is in the list.
 
-BluePilot drives the Model 3, the Model Y and the newest Model X, not the Raven. Checked in the code on 2026-12-29: pnw-pilot `28e1eb9ae`, xnor `a5b29fc59`, BluePilot `6752d6f424`, standard openpilot `47e995718a`.
+Checked in the code on 2026-12-29: pnw-pilot `28e1eb9ae`, xnor `a5b29fc59`, BluePilot `6752d6f424`, standard openpilot `47e995718a`.
 
 <p class="lead">One comma 3X moves between two cars and finds out by itself which one it is in. Each car gets only the parts that it can use.</p>
 
