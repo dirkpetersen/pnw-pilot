@@ -26,7 +26,7 @@ Letting go in your turn and this message also come from BluePilot.
 **A wheel that gives way.** Push the wheel, and openpilot moves its line toward your push. It does not hold against your hands. This starts at 0.5 Nm and is full at 3.0 Nm. A push of more than about 3.1 Nm still switches the steering off.
 The idea comes from Penduras.
 
-**One system steers.** If Tesla's own Autosteer or FSD is selected, openpilot does not start. The screen says what to do.
+**One system steers.** openpilot reads the Autopilot setting of the car. With *Traffic-Aware Cruise* it starts. With *Autosteer* or *FSD* selected it does not, and the screen says what to do. If the setting cannot be read, openpilot does not start either, and says that.
 
 **Wheel weights cost steering.** A weight on the wheel takes away steering to one side. openpilot sees it on straight roads, says so, and takes curves to that side more slowly.
 

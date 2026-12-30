@@ -242,9 +242,9 @@ struct CarStatePnw @0xb057204d7deadf3f {
   enum TeslaAutopilot {
     unavailable @0;    # this car does not decode it
     taccOnly @1;       # the only state openpilot may engage in
-    selected @2;       # Autosteer/FSD is selected or the state is unclear; stock is not steering
+    selected @2;       # Autosteer/FSD is selected on the car's screen (0x218); stock is not steering
     stockSteering @3;  # the stock system is steering
-    missing @4;        # 0x399 or 0x488 missing or stale
+    missing @4;        # 0x218 or 0x488 missing or stale, or a value of the setting that was never seen
   }
   enum SpeedUnit {
     unknown @0;
