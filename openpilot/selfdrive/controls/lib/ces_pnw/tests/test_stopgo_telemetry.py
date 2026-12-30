@@ -22,7 +22,8 @@ BLOB = {"eng": True, "lAct": True, "e2eStop": True, "mpcA": 0.55, "mpcStop": Fal
         "gapSet": 3, "gapOk": True, "gapT": 1.6,   # fordgap2pnw
         "stopNear": {"on": True, "nearer": 3.5, "why": "", "stop": {"n": 1, "rest": 2.6, "why": {"wait": 0.5}}, "set": {"gap1_ft": 6.0}},   # stopnear2pnw
         "follow": {"on": True, "why": "", "a": -0.2, "need": 0.1},   # followgap2pnw
-        "fullStop": {"on": True, "state": "stop", "n": 1, "end": ""}}   # fullstop3pnw
+        "fullStop": {"on": True, "state": "stop", "n": 1, "end": ""},   # fullstop3pnw
+        "sonar": {"d": 2.4, "hold": True, "block": True, "n": 1, "stuck": False}}   # usshold3pnw
 
 
 class _Mem:

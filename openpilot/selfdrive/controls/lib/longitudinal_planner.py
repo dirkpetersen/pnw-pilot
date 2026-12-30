@@ -24,6 +24,7 @@ from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # 
 from openpilot.selfdrive.controls.lib.stopgo_pnw import MIN_MODEL_PROB, StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
 from openpilot.selfdrive.controls.lib.fullstop_pnw import FullStop  # fullstop3pnw
+from openpilot.selfdrive.controls.lib.usshold_pnw import SonarHold  # usshold3pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
@@ -139,6 +140,8 @@ class LongitudinalPlanner:
     self.full_stop = FullStop() if self.veh.op_long else None   # fullstop3pnw
     self.full_stop_on: bool | None = None   # opt-OUT toggle DisableFullStop, read at 1 Hz. None = not readable = off
     self._full_stop_read_t = self._full_stop_err_t = self._full_stop_fail_t = -1e9
+    self.sonar = SonarHold() if self.veh.front_sonar else None   # usshold3pnw: None on every other car
+    self._sonar_fail_t = -1e9
     self.stopnear_tuning = Tuning()   # /data/pnw/stopnear.json
     self.stopnear = StopNear(self.dt, self.stopnear_tuning) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
     self._stopnear_logged = False
@@ -303,6 +306,20 @@ class LongitudinalPlanner:
         cloudlog.exception("fullstop3pnw: step FAILED, no full stop at this stop")
       return a_plan, plan_stop
 
+  def _sonar_step(self, sm, v_ego, active) -> None:
+    """usshold3pnw: is something close in front while we stand. An exception is logged and means no hold."""
+    if self.sonar is None:
+      return
+    try:
+      d = sm['carStatePnw'].frontSonar if sm.alive['carStatePnw'] and sm.valid['carStatePnw'] else math.nan
+      lead = sm['radarState'].leadOne if sm.alive['radarState'] and sm.valid['radarState'] else None
+      self.sonar.step(active and not sm['carState'].gasPressed, v_ego, d, lead, self.dt)
+    except Exception:
+      self.sonar = SonarHold()
+      if time.monotonic() - self._sonar_fail_t >= 60.:
+        self._sonar_fail_t = time.monotonic()
+        cloudlog.exception("usshold3pnw: step FAILED, the front sensors hold no start")
+
   @staticmethod
   def _path_ends(sm) -> list[float]:
     """m, the path ends of the models that must agree: the small one's, and with Jetlink the big one's while it drives. NaN = not known, also who drives."""
@@ -343,7 +360,8 @@ class LongitudinalPlanner:
       seen = not stale and lead.present and lead.modelProb >= MIN_MODEL_PROB and (lead.radar or self.CP.radarUnavailable)
       cam = (lead.dRel, lead.vLead, lead.yRel, sm.updated['radarState']) if seen else (math.nan, math.nan, math.nan, False)
       return self.autostart.step(active and on, stale or near, v_ego, event, ford_msg, ford, obstacle, cam, bool(CS.brakePressed),
-                                 bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt)
+                                 bool(CS.gasPressed), bool(force_slow_decel), a_model, a_mpc, bool(stop_mpc), self.dt,
+                                 sonar=self.sonar is not None and self.sonar.near)
     except Exception:
       self.autostart.error()
       if time.monotonic() - self._autostart_fail_t >= STOPGO_ERR_LOG_S:
@@ -485,6 +503,7 @@ class LongitudinalPlanner:
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
         "stopNear": None if self.stopnear is None else self.stopnear.status() | {"hold": self.near_car.hold},
         "fullStop": None if self.full_stop is None else self.full_stop.status() | {"on": self.full_stop_on},
+        "sonar": None if self.sonar is None else self.sonar.status(),
         "follow": None if self.follow is None else self.follow.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
@@ -763,6 +782,7 @@ class LongitudinalPlanner:
       output_a_target, e2e_binds = follow, False
       # the MPC starts from what the truck does, not from its own plan that nobody drives: for the collision warning, and no jump when it takes over
       self.v_desired_filter.x, self.a_desired = float(v_ego), follow
+    self._sonar_step(sm, v_ego_raw, long_active)
     # autostart2pnw: every car with openpilot longitudinal
     floor = self._autostart_step(sm, v_ego_raw, long_active and experimental and mode_known, force_slow_decel, output_a_target_e2e,
                                  output_a_target_mpc, output_should_stop_mpc, near or hold)
@@ -783,6 +803,8 @@ class LongitudinalPlanner:
     a_before = output_a_target
     output_a_target, plan_stop = self._full_stop_step(sm, v_ego_raw, long_active and experimental and mode_known and floor is None and not (near or hold),
                                                       output_a_target, plan_stop, output_a_target_mpc)
+    if self.sonar is not None:   # usshold3pnw: after everything that can start the car
+      output_a_target, plan_stop = self.sonar.plan(output_a_target, plan_stop)
     e2e_binds = e2e_binds and output_a_target == a_before
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(plan_stop)

@@ -227,9 +227,11 @@ class AutoStart:
     settled = self.detector._stopped_s >= GL_MIN_STOP_S and self.detector._lead_absent_s >= GL_NO_LEAD_S
     return "greenPath" if self.open_s >= PATH_GO_S - 1e-6 and settled else None
 
-  def step(self, active, stale, v_ego, event, ford_msg, ford, obstacle, cam, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt) -> float | None:
+  def step(self, active, stale, v_ego, event, ford_msg, ford, obstacle, cam, brake, gas, force_decel, a_model, a_mpc, stop_mpc, dt,
+           sonar=False) -> float | None:
     """ford_msg: carStatePnw is alive and valid. ford: m, Ford's object, NaN = none. obstacle: Ford has a near one that is not a vehicle.
     cam: the camera's lead: dRel, vLead, yRel (NaN = none), and if its message is new.
+    sonar: we stand and the front ultrasonic sensors see something close (usshold_pnw). The alert waits for as long.
     -> the least accel to ask for (the MPC still limits it), None = no GO: today's plan."""
     if not math.isfinite(v_ego):
       stale, v_ego = True, 0.0
@@ -238,7 +240,7 @@ class AutoStart:
     if event in (GL_EV_GREEN, GL_EV_LEAD):
       self.pending, self.pend_s = event, 0.0
     elif self.pending is not None:
-      self.pend_s += 0. if self.lost else dt   # it waits until the lost car counts as gone
+      self.pend_s += 0. if self.lost or sonar else dt   # it waits until the lost car counts as gone
       if self.pend_s > PEND_S + 1e-6:
         self.pending = None
     if not active or gas or v_ego > REARM_V:
@@ -274,8 +276,8 @@ class AutoStart:
       self.open_s = 0.0
     block = ("off" if not active else "gas" if gas else "brake" if brake else "forceDecel" if force_decel else "stale" if stale else
              "noFordMsg" if not ford_msg else "fordObstacle" if obstacle else
-             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "mpc" if stop_mpc or not a_mpc >= 0. else "")
-    if block not in ("", "mpc"):
+             "modelBrakes" if not a_model >= MODEL_BRAKE_A else "mpc" if stop_mpc or not a_mpc >= 0. else "sonar" if sonar else "")
+    if block not in ("", "mpc", "sonar"):
       self.pending = None
     self.clear_s = 0.0 if block else self.clear_s + dt
     block = block or ("released" if not v_ego < RELEASE_V else "")

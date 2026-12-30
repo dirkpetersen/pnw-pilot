@@ -237,6 +237,7 @@ struct CarStatePnw @0xb057204d7deadf3f {
   speedLimitSign @6 :Float32;                # fordtsr2pnw, the number on the sign, not converted. 0 unless speedLimitSignStatus is valid
   speedLimitSignStatus @7 :SpeedLimitSignStatus;
   gapSetting @8 :UInt8;   # tesladial2pnw: 1 to 7, the distance dial of the Tesla's stalk. 0: no valid value, or another car (the Lightning's is in FordLatStatus)
+  frontSonar @9 :Float32 = nan;   # usshold3pnw: m, the Tesla's front centre ultrasonic sensors (0x20E). inf: they see nothing. NaN: no message, or another car
 
   enum TeslaAutopilot {
     unavailable @0;    # this car does not decode it

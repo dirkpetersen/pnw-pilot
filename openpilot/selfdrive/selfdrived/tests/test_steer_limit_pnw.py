@@ -440,7 +440,8 @@ def _stub(value, send=None):
   sent = []
   return SimpleNamespace(pm=SimpleNamespace(send=send or (lambda name, msg: sent.append((name, msg)))), _dial_gap=False, _cspnw_err=0,
                          _pscmlim_err=0, _pscmlim=SimpleNamespace(value=value),
-                         CI=SimpleNamespace(CS=SimpleNamespace(lead_object_dist=12.5, lead_obstacle=True, tesla_autopilot="unavailable",
+                         CI=SimpleNamespace(CS=SimpleNamespace(lead_object_dist=12.5, lead_obstacle=True, front_sonar=float("nan"),
+                                                                       tesla_autopilot="unavailable",
                                                                speed_cluster_unit="unknown", speed_limit_sign=0., speed_limit_sign_status="unavailable"))), sent
 
 

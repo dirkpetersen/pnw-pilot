@@ -190,7 +190,7 @@ class _StepCar(_StubCar):
     self._dial_gap = dial_gap
     self.calls: list = []
     self.sent: list = []
-    self.CI = SimpleNamespace(CS=SimpleNamespace(lead_object_dist=float("nan"), lead_obstacle=False, tesla_autopilot="taccOnly",
+    self.CI = SimpleNamespace(CS=SimpleNamespace(lead_object_dist=float("nan"), lead_obstacle=False, front_sonar=float("inf"), tesla_autopilot="taccOnly",
                                                  speed_cluster_unit="mph", speed_limit_sign=35., speed_limit_sign_status="valid"))
     self.pm = SimpleNamespace(send=lambda name, msg: self.sent.append((name, msg)))   # pscmtakecontrol2pnw: carStatePnw
 
@@ -215,6 +215,7 @@ def test_card_step_ticks_the_logger_with_this_ticks_carstate_and_skips_it_when_a
   cs = msg.carStatePnw
   assert name == "carStatePnw" and car._cspnw_err == 0 and not cs.pscmLatCtlLimSeen
   assert (str(cs.teslaAutopilot), str(cs.speedClusterUnit), cs.speedLimitSign, str(cs.speedLimitSignStatus)) == ("taccOnly", "mph", 35., "valid")
+  assert cs.frontSonar == float("inf")                      # usshold3pnw
   assert cs.gapSetting == 0                                 # tesladial2pnw: no dial on this car
   for pos, want in ((5, 5), (None, 0)):
     car = _StepCar(None, dial_gap=True)

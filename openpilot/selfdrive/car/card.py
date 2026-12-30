@@ -628,6 +628,7 @@ class Car:
       msg.carStatePnw.pscmLatCtlLim = 0 if val is None else val
       msg.carStatePnw.fordLeadDist = self.CI.CS.lead_object_dist   # autostart2pnw
       msg.carStatePnw.fordObstacle = self.CI.CS.lead_obstacle
+      msg.carStatePnw.frontSonar = self.CI.CS.front_sonar   # usshold3pnw
       msg.carStatePnw.teslaAutopilot = self.CI.CS.tesla_autopilot   # fsdguard2pnw
       msg.carStatePnw.speedClusterUnit = self.CI.CS.speed_cluster_unit   # truckdecode2pnw
       msg.carStatePnw.speedLimitSign = self.CI.CS.speed_limit_sign   # fordtsr2pnw
@@ -639,7 +640,7 @@ class Car:
       self._cspnw_err += 1
       if self._cspnw_err == 1 or self._cspnw_err % 6000 == 0:
         cloudlog.exception(f"pscmtakecontrol2pnw: carStatePnw send FAILED ({self._cspnw_err} ticks) -- PSCM-limit Take Control, " +
-                         "auto start, the FSD guard, the sign speed limit and the distance dial are DARK")
+                         "auto start, the FSD guard, the sign speed limit, the distance dial and the front sensors are DARK")
 
   def _log_pscm_limit(self, CS) -> bool:
     """pscmlimlog2pnw: one logger tick; True if it ran. An exception is logged (first, then every 6000 ticks) and never

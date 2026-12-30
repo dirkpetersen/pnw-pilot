@@ -34,6 +34,10 @@ wherever available.
 - The legacy-Tesla effort builds on years of earlier community Tesla ports (e.g. BogGyver's
   pre-AP/legacy Tesla work, visible in the sunnypilot fork history) and contributors.
 
+### Tesla front ultrasonic sensors (`usshold3pnw`)
+- **[@davidadamjeff](https://github.com/davidadamjeff)** — found the layout of the ultrasonic message 0x20E and had the idea to use the front
+  sensors behind a standing car (`ussfront_se.py`, MIT). PNW-pilot's hold of an automatic start is our own code.
+
 ### ICBM — Intelligent Cruise Button Management (stock-ACC button control)
 - **[@sunnyhaibin](https://github.com/sunnyhaibin)** (Jason Wen, sunnypilot) — invented ICBM;
   landed in sunnypilot 2025-09-18 ("Intelligent Cruise Button Management (ICBM)", sunnypilot PR

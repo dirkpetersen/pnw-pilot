@@ -155,7 +155,7 @@ plan asked for only +0.08 to +0.25 m/s², and the car did not move with that for
   alert waits. When the car was seen to drive off (over 0.5 m/s for 0.3 s and farther away) nothing is held. That also counts for a new object at
   most 2 m farther than where the car stood: one tick of the camera's own place (up to 5 m nearer) makes the same car a new object. It delays a start by at most 0.35 s.
   Another lead farther away is not that car. A car that turned
-  off and was not seen to move delays the start to 4 s after it was last seen. After 4 s a car that is still there is not known: then only the model and the driver stop us.
+  off and was not seen to move delays the start to 4 s after it was last seen. After 4 s a car that is still there is not known: then only the model and the driver stop us, on the Tesla also the front ultrasonic sensors (USSHOLD2PNW.md).
 
 **Why 4 s.** Tesla recordings, standing in Drive behind a car: 684 s of rlogs (Nov 20 to Dec 28, cars that the camera saw) and 2110 s of qlogs (Sep 28 to Oct 2, 10 rows a
 second, any lead). The lead was gone for over 0.3 s and then back at the same place 7 and 8 times; the longest 2.05 s and 3.8 s. Leads at 14 to 15 m, where the distance only
