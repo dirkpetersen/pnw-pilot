@@ -287,6 +287,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ces2Core", {PERSISTENT, BOOL, "0"}},    // ces2core2pnw: CES2 decision core LIVE (1) vs shadow-only (0, DEFAULT: v1 decides byte-identically, CES2 logs ces2* fields to ces_events)
     // ces2xnor: the driver's tap of this drive, 0=CES 1=Chill 2=Exp. expdefault3pnw: no default here, absent = no tap = the start value (read_ces_button)
     {"CESButtonState", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, INT}},
+    {"DisableFullStop", {PERSISTENT, BOOL, "0"}},  // fullstop3pnw: opt-OUT, default 0 = no rolling stop, the car stops completely and then drives off slowly (FULLSTOP2PNW.md). Read at 1 Hz
     {"StartInAutomaticMode", {PERSISTENT, BOOL, "0"}},  // expdefault3pnw: opt-out, a drive starts in automatic (CES) and not in Experimental
     {"CESStatus", {CLEAR_ON_MANAGER_START, JSON}},  // ces2xnor: live telemetry (selfdrived -> UI overlay)
     {"IcbmTarget", {CLEAR_ON_MANAGER_START, JSON}}, // icbm2pnw: stock-ACC set-speed target (ces brain -> ford carcontroller executor), mem-param

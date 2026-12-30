@@ -177,6 +177,13 @@ DESCRIPTIONS = {
     "It can be wrong: watch the road and be ready to brake. The brake or the gas pedal ends the start at once. Turn this ON to " +
     "disable it. It changes within about a second, also while driving. Only with openpilot longitudinal control."
   ),
+  # fullstop3pnw: runs by default, read by plannerd; this is the opt-OUT toggle.
+  "DisableFullStop": tr_noop(
+    "By default the car does not roll through a stop at walking pace: with no car ahead it stops completely, waits about a second, and then " +
+    "drives off slowly by itself if the driving model still wants to go, in Experimental mode. It does not look for cross traffic: watch the " +
+    "road and be ready to brake. It cannot stop where the car does not slow to walking pace. The gas pedal ends it at once. Turn this ON to " +
+    "disable it. It changes within about a second, also while driving. Only with openpilot longitudinal control."
+  ),
   # stopnear2pnw: runs by default, read by plannerd; this is the opt-OUT toggle (name: owner 2026-12-27).
   "KeepSafeStopDistance": tr_noop(
     "By default, with the truck's gap setting 1, the truck aims to stop about 5 ft behind a car that stands, often a few feet more, only in " +
@@ -401,6 +408,7 @@ CAR_GATED = {
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordSmootherBrakeLights": (lambda v: v.motor_first_braking, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableAutoStart": (lambda v: v.auto_start, tr_noop("openpilot longitudinal control only")),
+  "DisableFullStop": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "KeepSafeStopDistance": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableSteadyFollowing": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordConvenience": (lambda v: v.ford_convenience, tr_noop("Ford F-150 Lightning only")),
@@ -778,6 +786,13 @@ class TogglesLayout(Widget):
       "DisableAutoStart": (
         lambda: tr("Disable Auto Start"),
         DESCRIPTIONS["DisableAutoStart"],
+        "speed_limit.png",
+        False,
+      ),
+      # fullstop3pnw: opt-OUT (default OFF = full stop); greyed without the capability. No restart: read at 1 Hz.
+      "DisableFullStop": (
+        lambda: tr("Disable Full Stop"),
+        DESCRIPTIONS["DisableFullStop"],
         "speed_limit.png",
         False,
       ),
@@ -1354,7 +1369,7 @@ class TogglesLayout(Widget):
                   "DisableSharpTurnHandsAlert", "DisableModelLeadPrediction", "AllowFordLkaFallback", "DisableFordLaneChangeDisplay",
                   "DisableGasSpeedHold", "DisableSetSpeedAssist", "DisableSmoothSpeedControl", "DisableFordSmootherBrakeLights",
                   "DisableAutoStart", "KeepSafeStopDistance", "DisableSteadyFollowing", "StartInAutomaticMode",
-                  "DisableFordConvenience"):
+                  "DisableFordConvenience", "DisableFullStop"):
       if param in self._toggles:
         self._toggles[param].action_item.set_enabled(car_ok[param])
 

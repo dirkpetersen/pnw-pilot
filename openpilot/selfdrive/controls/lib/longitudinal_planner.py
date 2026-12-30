@@ -23,6 +23,7 @@ from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import MIN_MODEL_PROB, StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
+from openpilot.selfdrive.controls.lib.fullstop_pnw import FullStop  # fullstop3pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
@@ -135,6 +136,9 @@ class LongitudinalPlanner:
     self._autostart_err_t = -1e9
     self._autostart_fail_t = -1e9   # its own throttle, so no other log hides a failure
     self._ford_dead_s = 0.0
+    self.full_stop = FullStop() if self.veh.op_long else None   # fullstop3pnw
+    self.full_stop_on: bool | None = None   # opt-OUT toggle DisableFullStop, read at 1 Hz. None = not readable = off
+    self._full_stop_read_t = self._full_stop_err_t = self._full_stop_fail_t = -1e9
     self.stopnear_tuning = Tuning()   # /data/pnw/stopnear.json
     self.stopnear = StopNear(self.dt, self.stopnear_tuning) if self.veh.truck_gap else None   # stopnear2pnw: None on every other car
     self._stopnear_logged = False
@@ -259,6 +263,45 @@ class LongitudinalPlanner:
           self._autostart_err_t = now
           cloudlog.exception("autostart2pnw: DisableAutoStart unreadable, auto start is off until it can be read")
     return bool(self.autostart_on)
+
+  def _full_stop_on(self) -> bool:
+    # fullstop3pnw: it moves the car, so unreadable = off. The bytes on disk, as in _auto_start_on
+    now = time.monotonic()
+    if now - self._full_stop_read_t >= 1.0:
+      self._full_stop_read_t = now
+      try:
+        with open(self._params.get_param_path("DisableFullStop"), "rb") as f:
+          on = {b"0": True, b"1": False}[f.read(2)]
+        if on is not self.full_stop_on:
+          cloudlog.warning(f"fullstop3pnw: full stop on = {on}")
+        self.full_stop_on = on
+      except Exception:
+        self.full_stop_on = None
+        if now - self._full_stop_err_t >= 60.:
+          self._full_stop_err_t = now
+          cloudlog.exception("fullstop3pnw: DisableFullStop unreadable, no full stop until it can be read")
+    return bool(self.full_stop_on)
+
+  def _full_stop_step(self, sm, v_ego, active, a_plan, plan_stop, a_mpc) -> tuple[float, bool]:
+    """fullstop3pnw: (accel, shouldStop) in place of the plan's. An exception is logged and means the plan's, and nothing more at this stop."""
+    if self.full_stop is None:
+      return a_plan, plan_stop
+    try:
+      on = self._full_stop_on()
+      active = active and on and all(sm.alive[s] and sm.valid[s] for s in ('modelV2', 'radarState', 'carState', 'controlsState', 'selfdriveState'))
+      if not active:
+        return self.full_stop.off(a_plan, plan_stop, v_ego)
+      CS, lead = sm['carState'], sm['radarState'].leadOne
+      # a point that only the radar sees is often no car at an empty crossing
+      lead_d = lead.dRel if lead.present and lead.modelProb >= MIN_MODEL_PROB else math.inf
+      return self.full_stop.step(bool(CS.gasPressed or CS.brakePressed), v_ego, CS.steeringAngleDeg, lead_d, sm['modelV2'].action.desiredAcceleration,
+                                 plan_stop, float(np.min(self._path_ends(sm))), a_plan, a_mpc, float(self.output_a_target), self.dt)
+    except Exception:
+      self.full_stop = FullStop()
+      if time.monotonic() - self._full_stop_fail_t >= 60.:
+        self._full_stop_fail_t = time.monotonic()
+        cloudlog.exception("fullstop3pnw: step FAILED, no full stop at this stop")
+      return a_plan, plan_stop
 
   @staticmethod
   def _path_ends(sm) -> list[float]:
@@ -441,6 +484,7 @@ class LongitudinalPlanner:
         "gapOk": self.truck_gap_ok if self.dial is None else self.dial.ok,
         "gapT": None if self.t_follow is None else round(float(self.t_follow), 2),
         "stopNear": None if self.stopnear is None else self.stopnear.status() | {"hold": self.near_car.hold},
+        "fullStop": None if self.full_stop is None else self.full_stop.status() | {"on": self.full_stop_on},
         "follow": None if self.follow is None else self.follow.status()})
     except Exception:
       self._stopgo_log_err("StopGoStatus publish")
@@ -735,6 +779,11 @@ class LongitudinalPlanner:
       e2e_binds = e2e_binds and output_a_target <= a_hold
       # under vEgoStopping only: LongControl's stopping state brakes with a slow ramp
       output_a_target, plan_stop = min(output_a_target, a_hold), plan_stop or v_ego < self.veh.long_tuning.v_ego_stopping
+    # fullstop3pnw: last, so it sees the whole plan. A GO or a near stop is behind a car or at a green light: not ours
+    a_before = output_a_target
+    output_a_target, plan_stop = self._full_stop_step(sm, v_ego_raw, long_active and experimental and mode_known and floor is None and not (near or hold),
+                                                      output_a_target, plan_stop, output_a_target_mpc)
+    e2e_binds = e2e_binds and output_a_target == a_before
     # stophold2pnw: ported from sunnypilot b12d75706a. After the stopgo combine, so a hand-off release is debounced too.
     self.output_should_stop = self.stop_hold.update(plan_stop)
     if e2e_binds:
