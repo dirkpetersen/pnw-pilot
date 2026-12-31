@@ -133,8 +133,8 @@ class JetlinkMarkRenderer(Widget):
     self._cpu_t = now
     usage = list(ui_state.sm["deviceState"].cpuUsagePercent) if ui_state.sm.alive["deviceState"] else []
     loads = [usage[core] for core in CPU_CORES if core < len(usage)]
-    # hardwared writes 0 for a core that is offline. In a drive none of these has a load of 0
-    if len(loads) < len(CPU_CORES) or 0 in loads:
+    # hardwared writes 0 for a core that is offline, and an idle core rounds to 0 too: one 0 is only a low load, all 0 is no value
+    if len(loads) < len(CPU_CORES) or not any(loads):
       self._cpu = self._cpu_avg = None
       for cores in self._cpu_over.values():
         cores.clear()

@@ -39,6 +39,6 @@ At the bottom right, for example "CPU 93% (1)", in every car, always on the driv
 - The number is the highest load of cores 0, 4, 5, 6 and 7 (`deviceState.cpuUsagePercent`, each core averaged with a time constant of 5 s). In brackets: how many of the five
   are over 90 %; no brackets at zero.
 - White; orange while one is over 90 %; red while one is over 95 %. A core counts until it is 2 % under the limit, and the number moves when the average is 0.8 away from it.
-- Grey "CPU --" when one of the five is offline (hardwared writes 0) or `deviceState` is old.
+- Grey "CPU --" when all five read 0 or `deviceState` is old. One 0 is only a low load: hardwared writes 0 for an offline core, and an idle core rounds to 0 too.
 - Small while an alert is up or a full CES box needs the place, as the mark. The CES and EverDrive boxes are now 30 px higher in every car, also without a JL mark.
 - **Expect orange nearly always while driving:** core 4 (card, controlsd, selfdrived) had a median of 91 % and a peak of 98 % in the Tesla on 2026-12-31.

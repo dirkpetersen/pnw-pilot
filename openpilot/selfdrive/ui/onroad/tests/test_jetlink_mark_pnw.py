@@ -720,14 +720,24 @@ def test_the_load_is_averaged_and_does_not_flicker(cpu, monkeypatch):
   assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 87%", WHITE)
 
 
-@pytest.mark.parametrize("what", ["stale", "offline", "short"])
-def test_an_offline_core_or_an_old_message_is_no_number(cpu, monkeypatch, what):
+def test_a_core_at_0_neither_hides_the_others_nor_starts_the_average_again(cpu, monkeypatch):
+  """An idle online core rounds to 0 %, and an offline one is written as 0."""
+  load(cpu, c4=93)
+  assert cpu_text(cpu, monkeypatch) == ("CPU 93% (1)", ORANGE)
+  load(cpu, c4=60, c6=0)
+  assert cpu_text(cpu, monkeypatch, .6)[0] in [f"CPU {n}% (1)" for n in range(88, 93)], "still averaged"
+  cpu.sm.usage = [40, 40, 40, 40, 0, 0, 0, 0]
+  assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 40%", WHITE)
+
+
+@pytest.mark.parametrize("what", ["stale", "all 0", "short"])
+def test_an_old_message_or_no_load_at_all_is_no_number(cpu, monkeypatch, what):
   load(cpu, c4=97)
   assert cpu_text(cpu, monkeypatch)[1] == RED
   if what == "stale":
     cpu.sm.alive["deviceState"] = False
   else:
-    cpu.sm.usage = [40, 40, 40, 40, 0, 0, 0, 0] if what == "offline" else [40, 40, 40, 40]
+    cpu.sm.usage = [0] * 8 if what == "all 0" else [40, 40, 40, 40]
   assert cpu_text(cpu, monkeypatch, .6) == ("CPU --", GREY)
   cpu.sm.alive["deviceState"] = True
   load(cpu)
