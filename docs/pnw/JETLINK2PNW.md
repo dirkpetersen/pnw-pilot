@@ -224,6 +224,16 @@ port goes into the port, the panda and a network cable to the computer into the 
 - **modeld looks for the adapter once, at its start.** A hub that is plugged in later needs the toggle ON and OFF in Park; the Status line says so.
 - The limits and the choice are the same as in the truck (`JLSWITCH2PNW.md`). They were measured in the truck.
 
+**The UI is on core 1, not 0** (`uicore3pnw`, 2026-12-30, always and in both cars). The USB controller (`a600000`, irq 992) interrupts on core 0, and its network and
+panda work runs there too. The UI renderer (`SCHED_FIFO` 51, about 79 % of the core with the car on) held that work back. Measured in Park: 202 Mbit/s out of `eth0` with the
+UI on core 0, 900 with the UI stopped, 975 with the car off; an answer took 66 ms, the limit is 50. Do not move irq 992: `eth0` then sent nothing. The result on core 1 is
+**not yet measured**. Check on the comma, car on, screen on:
+
+    pid=$(pgrep -of 'selfdrive[.]ui[.]ui'); taskset -pc $pid; ps -L -o tid,psr,cls,rtprio,pcpu,comm -p $pid
+
+The first line must end in `1`, and the thread with `FF 51` must show PSR 1. The log has "ui: renderer not pinned" when the call failed; the UI then runs on, without
+real-time priority if that was at its start.
+
 Datagrams are off, so one frame of 400 KB takes about 3.5 ms at 1 Gbit/s and 35 ms at 100 Mbit/s: the second one is too slow.
 
 ## The current limit, or: plug in last
@@ -338,14 +348,14 @@ Read from the code on 2026-12-27, **nothing measured**. Upstream moved plannerd 
 
 | Core | Upstream 0.11.3 on a 3X | With our port |
 |---|---|---|
-| 0 to 3 | locationd, calibrationd, paramsd, torqued, lagd, dmonitoringd (5); 2: sensord (10); 3: pandad (54), encoderd (52); loggerd, uploader | the same, and the UI renderer on 0 as today |
+| 0 to 3 | locationd, calibrationd, paramsd, torqued, lagd, dmonitoringd (5); 2: sensord (10); 3: pandad (54), encoderd (52); loggerd, uploader | the same, and the UI renderer on 1 (on 0 until 2026-12-30); the USB interrupt is on 0 |
 | 4 | card, controlsd, selfdrived (53) | the same |
 | 5 | UI (53) | `jetlink_shadowd` alone, normal priority |
 | 6 | camerad (normal), plannerd, radard (51) | the same |
 | 7 | modeld (54), dmonitoringmodeld (5) | the same, and the frame copy |
 
-- The answer must be back 46 ms after the camera's end of frame. A UI frame at priority 53 on core 5 holds `jetlink_shadowd` for its whole length, so the UI stays on
-  core 0. `test_nothing_real_time_is_on_our_core` fails when any real-time process comes to core 5.
+- The answer must be back 46 ms after the camera's end of frame. A UI frame at priority 53 on core 5 holds `jetlink_shadowd` for its whole length, so the UI stays off
+  it, on core 1. `test_nothing_real_time_is_on_our_core` fails when any real-time process comes to core 5.
 - Core 6 is no way out: `jetlink_shadowd` would take time from camerad, which has normal priority too, and a late camera frame makes both models late.
 
 **Must be measured on the comma before `JetlinkDrive` is turned ON again**, because the UI, the driver monitoring model (bigger, on the same GPU and core 7) and the cores of

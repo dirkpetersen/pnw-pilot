@@ -1,4 +1,4 @@
-"""uiprio2pnw: only the ui renderer is realtime, pinned to core 0; its helper threads are neither.
+"""uiprio2pnw: only the ui renderer is realtime, pinned to core 1; its helper threads are neither.
 
 Priorities are mocked (they need privileges). Core masks are the real ones of real threads."""
 import gc
@@ -15,7 +15,7 @@ from openpilot.system.ui.lib import helper_cores
 from openpilot.system.ui.lib import wifi_manager
 from openpilot.system.ui.lib.wifi_manager import WifiManager
 
-RENDERER, HELPERS = {0}, {0, 1, 2, 3}
+RENDERER, HELPERS = {1}, {0, 1, 2, 3}
 
 
 def mask_in_new_thread():
@@ -76,7 +76,13 @@ def test_startup_threads_get_helper_cores_then_renderer_is_pinned_then_realtime(
   device.log.exception.assert_not_called()
 
 
-def test_priority_call_fails_still_pinned_to_core_0(device):
+def test_core_is_never_offline_and_has_no_other_pinned_work():
+  usb_interrupt, sensord, pandad, power_save = {0}, {2}, {3}, {4, 5, 6, 7}
+  assert len(ui.RENDER_CORES) == 1
+  assert not ui.RENDER_CORES & (usb_interrupt | sensord | pandad | power_save)
+
+
+def test_priority_call_fails_still_pinned(device):
   device.setscheduler.side_effect = PermissionError(1, "Operation not permitted")
   ui.main()
   assert device.frames == [RENDERER] * 6

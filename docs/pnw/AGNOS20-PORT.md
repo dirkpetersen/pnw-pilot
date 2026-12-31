@@ -193,7 +193,7 @@ Clock cap: AGNOS 19.7's `comma.sh` wrote `scaling_max_freq` 1689600 for both clu
 `set_power_save(False)` now does (upstream `c01b8be96`).
 
 Core use that changes with 20.8 (not changed by us, tests 5 and 6 in 6.2):
-- **The UI stays on core 0**, which AGNOS now gives to its background services and IRQs. `ui.py` starts on core 0 and
+- **The UI stays on core 0** (core 1 since 2026-12-30, `JETLINK2PNW.md`), which AGNOS now gives to its background services and IRQs. `ui.py` starts on core 0 and
   asks for core 5 on each frame, but `set_core_affinity()` (`common/realtime.py`, pnw patch) filters the request with
   the process's current mask ({0}), not with the online cores, so the move never happens. Same on 19.7, where core 0
   was an ordinary core. Not changed here: the fix puts the UI on the core of plannerd and radard (owner decision 7.9).

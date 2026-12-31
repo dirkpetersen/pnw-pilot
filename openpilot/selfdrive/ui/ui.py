@@ -15,7 +15,9 @@ from openpilot.selfdrive.ui.mici.layouts.main import MiciMainLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 BIG_UI = gui_app.big_ui()
-RENDER_CORES = {0}
+# uicore3pnw: not 0, where the USB controller's interrupt and its network and panda work run: at FIFO 51 we cut the USB network from 900 to 202 Mbit/s.
+# 2: sensord, 3: pandad's SPI, 5: jetlink_shadowd, 4-7: controls and models, and offline in power save
+RENDER_CORES = {1}
 _pin_failed = False
 
 
@@ -26,13 +28,13 @@ def pin_renderer() -> bool:
     _pin_failed = False
   except OSError:
     if not _pin_failed:  # the render loop retries on each frame
-      cloudlog.exception("ui: renderer not pinned to core 0 (at startup: no realtime priority either)")
+      cloudlog.exception(f"ui: renderer not pinned to {RENDER_CORES}, stays on {os.sched_getaffinity(0)} (at startup: no realtime priority either)")
     _pin_failed = True
   return not _pin_failed
 
 
 def make_renderer_realtime() -> None:
-  # pin first: at FIFO 51 on cores 1-3 we would delay sensord (core 2) and the SPI thread of pandad (core 3).
+  # pin first: at FIFO 51 on cores 0-3 we would delay USB (core 0), sensord (core 2) and the SPI thread of pandad (core 3).
   # RESET_ON_FORK: at our priority a helper could hold us off the CPU with the GPU driver lock held, which stalls the driving model
   if pin_renderer():
     try:

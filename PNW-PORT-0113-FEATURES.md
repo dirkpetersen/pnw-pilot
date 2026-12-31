@@ -521,8 +521,8 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 59a96e02. Code `application.py:vblank_control`. Tags upstream2pnw.
 
 - **F428 Screen drawing: main thread on its own core, helpers with low priority** (changed, both cars, Updates, start and system)  
-  Only the drawing thread of the screen has high priority and runs on core 0. Its helper threads, the Wi-Fi ones too, run on cores 0 to 3 with normal priority, so they cannot delay the driving model and the picture stays smooth. *Note:* 0.11.3 has an own solution on core 5. We kept ours, because it was measured on this device.  
-  Last change 2026-12-24. Commits 00e274e7 342f2fac. Code `ui/ui.py:make_renderer_realtime`, `helper_cores.py:use_helper_cores`. Tags uiprio2pnw uicore2pnw.
+  Only the drawing thread of the screen has high priority and runs on core 1. Its helper threads, the Wi-Fi ones too, run on cores 0 to 3 with normal priority, so they cannot delay the driving model and the picture stays smooth. *Note:* 0.11.3 has an own solution on core 5. We kept ours, because it was measured on this device (on core 0). It is on core 1 since 2026-12-30, so that the screen does not slow the USB network to the computer with the big model.  
+  Last change 2026-12-30. Commits 00e274e7 342f2fac. Code `ui/ui.py:make_renderer_realtime`, `helper_cores.py:use_helper_cores`. Tags uiprio2pnw uicore2pnw uicore3pnw.
 
 - **F436 System files are read without a shell** (upstream, device, Updates, start and system)  
   A small security fix from openpilot for reading protected files.  
@@ -4073,8 +4073,8 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25. Code `camera_phase.py:CameraPhase`.
 
 - <a id="f428"></a>**F428 Screen drawing: main thread on its own core, helpers with low priority** (changed, both cars)  
-  Only the drawing thread of the screen has high priority and runs on core 0. Its helper threads, the Wi-Fi ones too, run on cores 0 to 3 with normal priority, so they cannot delay the driving model and the picture stays smooth. *Note:* 0.11.3 has an own solution on core 5. We kept ours, because it was measured on this device.  
-  2026-07-08 to 2026-12-24. Code `ui/ui.py:make_renderer_realtime`, `helper_cores.py:use_helper_cores`.
+  Only the drawing thread of the screen has high priority and runs on core 1. Its helper threads, the Wi-Fi ones too, run on cores 0 to 3 with normal priority, so they cannot delay the driving model and the picture stays smooth. *Note:* 0.11.3 has an own solution on core 5. We kept ours, because it was measured on this device (on core 0). It is on core 1 since 2026-12-30, so that the screen does not slow the USB network to the computer with the big model.  
+  2026-07-08 to 2026-12-30. Code `ui/ui.py:make_renderer_realtime`, `helper_cores.py:use_helper_cores`.
 
 - <a id="f429"></a>**F429 Screen: a slow system service at start does not stop it** (ported, both cars)  
   When the system bus or the Wi-Fi service answers late at start, or a Wi-Fi thread fails, the screen program logs it and goes on.  
