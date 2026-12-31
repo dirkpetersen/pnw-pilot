@@ -7,6 +7,7 @@ voltmark2pnw: left of it the 12 V supply of the car as the comma measures it, on
 
 cpumark3pnw: left of those the load of the comma's critical cores, always and in every car (docs/pnw/COREPLAN2PNW.md)."""
 import time
+from pathlib import Path
 
 import raylib_nb as rl
 
@@ -49,6 +50,7 @@ TEXT_GAP, TEXT_PAD = 8, 14   # of the text boxes: to the box on the right, and i
 
 # cpumark3pnw: "CPU 93% (1)", the highest load of these cores, and how many are over CPU_ORANGE. Not 1 (the screen itself) and not 2 and 3
 CPU_CORES = (0, 4, 5, 6, 7)
+CPU_SYS = Path("/sys/devices/system/cpu")
 CPU_ORANGE, CPU_RED = 90., 95.
 CPU_BACK = 2.        # a core counts as over a limit until it is this far under it, so that nothing flickers
 CPU_AVG_S = 5.0      # time constant of the average
@@ -79,6 +81,7 @@ class JetlinkMarkRenderer(Widget):
     self._cpu_avg: list[float] | None = None   # by core, as CPU_CORES
     self._cpu_over: dict[float, set[int]] = {CPU_ORANGE: set(), CPU_RED: set()}
     self._cpu: int | None = None   # on the screen. None: "CPU --"
+    self._cpu_logged = False
     self._font = gui_app.font(FontWeight.BOLD)
 
   @property
@@ -133,12 +136,20 @@ class JetlinkMarkRenderer(Widget):
     self._cpu_t = now
     usage = list(ui_state.sm["deviceState"].cpuUsagePercent) if ui_state.sm.alive["deviceState"] else []
     loads = [usage[core] for core in CPU_CORES if core < len(usage)]
-    # hardwared writes 0 for a core that is offline, and an idle core rounds to 0 too: one 0 is only a low load, all 0 is no value
-    if len(loads) < len(CPU_CORES) or not any(loads):
+    # hardwared writes the cores that are online, then a 0 for each other one: with one offline, all after it are at a wrong place. An idle core is 0 too
+    try:
+      online, present = ((CPU_SYS / file).read_text().strip() for file in ("online", "present"))
+    except OSError as e:
+      online, present = repr(e), ""
+    if len(loads) < len(CPU_CORES) or not any(loads) or online != present:
+      if not self._cpu_logged:
+        self._cpu_logged = True
+        cloudlog.warning(f"cpu mark: no value. deviceState {'has ' + str(usage) if usage else 'is old'}, cores online: {online}")
       self._cpu = self._cpu_avg = None
       for cores in self._cpu_over.values():
         cores.clear()
       return
+    self._cpu_logged = False
     if self._cpu_avg is None:
       self._cpu_avg = loads
     self._cpu_avg = [avg + (load - avg) * dt / (CPU_AVG_S + dt) for avg, load in zip(self._cpu_avg, loads, strict=True)]

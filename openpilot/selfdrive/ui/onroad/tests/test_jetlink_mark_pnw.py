@@ -673,14 +673,18 @@ class DeviceMsg:
 
 
 @pytest.fixture
-def cpu(monkeypatch):
-  now = [100.0]
+def cpu(monkeypatch, tmp_path):
+  now, lines = [100.0], []
+  for file in ("online", "present"):
+    (tmp_path / file).write_text("0-7\n")
+  monkeypatch.setattr(M, "CPU_SYS", tmp_path)
+  monkeypatch.setattr(M, "cloudlog", SimpleNamespace(warning=lines.append, exception=lines.append))
   monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
   monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
   monkeypatch.setattr(J, "ui_mark", lambda params: None)
   sm = DeviceMsg()
   monkeypatch.setattr(ui_state, "sm", sm)
-  return SimpleNamespace(now=now, sm=sm, mark=M.JetlinkMarkRenderer())
+  return SimpleNamespace(now=now, sm=sm, lines=lines, mark=M.JetlinkMarkRenderer())
 
 
 def cpu_text(w, monkeypatch, seconds=.05, screen=SCREENS[0]):
@@ -720,28 +724,34 @@ def test_the_load_is_averaged_and_does_not_flicker(cpu, monkeypatch):
   assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 87%", WHITE)
 
 
-def test_a_core_at_0_neither_hides_the_others_nor_starts_the_average_again(cpu, monkeypatch):
-  """An idle online core rounds to 0 %, and an offline one is written as 0."""
+def test_an_idle_core_neither_hides_the_others_nor_starts_the_average_again(cpu, monkeypatch):
+  """An idle online core rounds to 0 %."""
   load(cpu, c4=93)
   assert cpu_text(cpu, monkeypatch) == ("CPU 93% (1)", ORANGE)
   load(cpu, c4=60, c6=0)
   assert cpu_text(cpu, monkeypatch, .6)[0] in [f"CPU {n}% (1)" for n in range(88, 93)], "still averaged"
-  cpu.sm.usage = [40, 40, 40, 40, 0, 0, 0, 0]
-  assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 40%", WHITE)
 
 
-@pytest.mark.parametrize("what", ["stale", "all 0", "short"])
-def test_an_old_message_or_no_load_at_all_is_no_number(cpu, monkeypatch, what):
+@pytest.mark.parametrize("what", ["stale", "all 0", "short", "0-3,5-7", "0-3", "no file"])
+def test_no_value_is_grey_and_logged_once(cpu, monkeypatch, what):
   load(cpu, c4=97)
-  assert cpu_text(cpu, monkeypatch)[1] == RED
+  assert cpu_text(cpu, monkeypatch)[1] == RED and cpu.lines == []
   if what == "stale":
     cpu.sm.alive["deviceState"] = False
-  else:
+  elif what in ("all 0", "short"):
     cpu.sm.usage = [0] * 8 if what == "all 0" else [40, 40, 40, 40]
+  elif what == "no file":
+    (M.CPU_SYS / "online").unlink()
+  else:   # hardwared has the load of core 5 at the place of 4 then
+    (M.CPU_SYS / "online").write_text(what + "\n")
   assert cpu_text(cpu, monkeypatch, .6) == ("CPU --", GREY)
+  cpu_text(cpu, monkeypatch, 60.)
+  assert len(cpu.lines) == 1 and {"stale": "is old", "no file": "FileNotFoundError"}.get(what, "deviceState has") in cpu.lines[0]
   cpu.sm.alive["deviceState"] = True
+  (M.CPU_SYS / "online").write_text("0-7\n")
   load(cpu)
   assert cpu_text(cpu, monkeypatch, .6) == ("CPU 60%", WHITE), "not averaged with the time before"
+  assert len(cpu.lines) == 1
 
 
 @pytest.mark.parametrize("screen", SCREENS)
