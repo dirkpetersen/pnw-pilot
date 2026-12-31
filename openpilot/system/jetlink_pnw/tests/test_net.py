@@ -658,7 +658,7 @@ def test_with_a_link_it_is_as_in_the_truck(tesla):
   p = tesla.params
   tesla.sys.plug()
   J.tell_refused("")
-  for text, mark in ((J.RUNS, "runs"), (J.GETS_READY, "ready"), (J.SLOW, "slow"), ("not finite", "dropped")):
+  for text, mark in ((J.RUNS, "runs"), (J.GETS_READY, "ready"), (J.SLOW, "slow"), (J.COME_LATE, "slow"), ("not finite", "dropped")):
     J.beat(text)
     assert J.ui_mark(p) == mark and J.ui_text(True, p) == f"the small model drives: connected, {text}"
   tesla.sys.write("eth0", speed=100)
@@ -680,11 +680,13 @@ def test_a_hub_that_came_after_the_start_is_said(tesla):
   assert "after the start" not in J.ui_text(True, tesla.params)
 
 
-@pytest.mark.parametrize("slow, says", [("", "close other programs"), ("the network runs at only 100 Mbit/s", "only 100 Mbit/s")])
-def test_too_slow_names_the_network(slow, says):
+@pytest.mark.parametrize("own, slow, start, says", [(62., "", J.SLOW, "close other programs"), (20., "", J.COME_LATE, "the network 42 ms"),
+                                                    (20., "the network runs at only 100 Mbit/s", J.COME_LATE, "only 100 Mbit/s")])
+def test_too_slow_names_the_network(own, slow, start, says):
   s = shadowd.Shadow(SimpleNamespace(last_timings=(0, 0, 0)), SPEC, J.adapter().model_face())
   s.network, s.too_slow, s.lost, s.usb = slow, True, 50, "usb2"
-  assert s.state().startswith(f"{J.SLOW}, connected over the network: 25 % late answers") and says in s.state() and "USB" not in s.state()
+  s.lates.append((1, 1, own + 42., own))
+  assert s.state().startswith(f"{start}, connected over the network: 25 % late answers") and says in s.state() and "USB" not in s.state()
 
 
 def test_the_capability():

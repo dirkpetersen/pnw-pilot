@@ -38,7 +38,8 @@ USB_KEPT = [Path("/sys/module/policy_engine/parameters/usb_compliance_mode"), Pa
 # the start of the beat() text while the link works; ui_mark() looks for it. All else is an error
 RUNS = "the big model runs"         # answers come, are good, and in time
 GETS_READY = "the big model gets ready"   # no frame yet, or its history is not full
-SLOW = "the computer is too slow"   # Shadow.note() in shadowd.py has the rule
+SLOW = "the computer is too slow"   # Shadow.note() in shadowd.py has the rule, Shadow.state() which of the two it is
+COME_LATE = "answers come late"     # the same, but the time is lost on the comma or on the link
 # the stages of JetlinkProgress in which the computer gets the model ready (jetlink/client.py ensure_engine(), PROGRESS_CODES in status.py)
 LOADS = ("connect", "download", "upload", "patch", "parse", "convert", "compile", "build", "load", "warm")
 # the reasons of switch.py that the mark must know
@@ -545,7 +546,7 @@ def _net_mark(params) -> str:
 
 
 def ui_mark(params) -> str | None:
-  """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (the computer is too slow), "dropped"
+  """"drives" (the big model), "runs" (answers in time), "ready" (it gets ready, nothing to do), "slow" (too many late answers), "dropped"
   (something is wrong, or the big model refuses to drive), "no link", or None: Jetlink is disabled, the car has no Jetlink or is not
   identified yet, or it needs a network adapter and has none. Raises when the state cannot be read. The UI asks up to 5 times a second."""
   if not enabled(params):
@@ -564,7 +565,7 @@ def ui_mark(params) -> str | None:
   elif big := drives():
     return "drives" if big == BIG_DRIVES else "runs"   # filled means that it steers and brakes
   else:
-    state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow")) if text.startswith(start)), "dropped")
+    state = next((s for start, s in ((RUNS, "runs"), (GETS_READY, "ready"), (SLOW, "slow"), (COME_LATE, "slow")) if text.startswith(start)), "dropped")
   if state in ("no link", "dropped"):
     return state
   why = refused()

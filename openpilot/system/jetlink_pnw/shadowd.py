@@ -3,6 +3,7 @@
 It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py). It is its own process,
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import os
+import statistics
 import time
 from collections import deque
 from types import SimpleNamespace
@@ -32,12 +33,13 @@ FRAME_TIMEOUT_MS = 1000
 # first frame, so with 0.2 each new link was given up at that frame, for ever (in the truck, 2026-12-25)
 ANSWER_S = 2.0
 NO_FRAMES = "no frames, modeld is too late or gave up"
-# "The computer is too slow", for the JL mark and the settings row only. modeld has a frame ready for the link about 14 ms after the camera and waits
+# Too many late answers, for the JL mark and the settings row only. modeld has a frame ready for the link about 14 ms after the camera and waits
 # for the answer until 46: a round trip over 35 ms is too late for it. In the drives of 2026-12-26 99 % took 33 ms at most, on 2026-12-27 with
 # a busy laptop 25 % took longer than 35
 LATE_MS = 35.0
+COMPUTER_MS = 30.0              # its own time from which it is the reason: a good link adds 3 to 6. Normal are 17 to 23, and 62 when it stalls
 SLOW_FRAMES = 200               # the memory: 10 s
-SLOW_ON, SLOW_OFF = 20, 10      # frames of it without an answer in time: 10 % and it is too slow, until it is 5 % again
+SLOW_ON, SLOW_OFF = 20, 10      # frames of it without an answer in time: 10 % and the mark says it, until it is 5 % again
 FILL_FRAMES = 3 * HISTORY       # so many frames (15 s) without a full history: it is lost again and again, and that is an error
 SLOW_ANSWERS = 3                # and from so many late answers: one long stop, as when the computer wakes up, is not a slow computer
 
@@ -77,7 +79,7 @@ class Shadow:
     self.rates: list[float] = []   # customReserved7.path
     self.path_end = float("nan")   # customReserved7.pathEnd
     self.longest = 0.0   # round trip in ms, since the last message that was logged
-    self.lates: deque[tuple[int, int]] = deque()   # the late answers in SLOW_FRAMES: frame, and how many frames it took away
+    self.lates: deque[tuple[int, int, float, float]] = deque()   # the late answers in SLOW_FRAMES: frame, how many frames it took away, ms, the computer's part
     self.lost = 0        # the sum of these
     self.too_slow = False
     self.filling = 0     # frames since the history was full. A gap counts for 1 s at most: a longer one is "no frames"
@@ -123,7 +125,7 @@ class Shadow:
       out.serverMs = self.client.last_timings[2] / 1e3
       self.late += out.roundTripMs > FRAME_MS
       self.longest = max(self.longest, out.roundTripMs)
-    self.note(f.frameId, out.roundTripMs)   # not for a lost link
+    self.note(f.frameId, out.roundTripMs, out.serverMs)   # not for a lost link
     if raw is not None and np.isfinite(raw.sum()) and self.read(out, raw, f):
       self.history += 1
     else:
@@ -136,27 +138,32 @@ class Shadow:
     out.missed, out.late, out.bad, out.maxRoundTripMs = self.missed, self.late, self.bad, self.longest
     return msg
 
-  def note(self, frame_id: int, ms: float) -> None:
-    """The one rule for "too slow". Display only: switch.py has its own rules for who drives."""
+  def note(self, frame_id: int, ms: float, server_ms: float) -> None:
+    """The one rule for "too many late answers". Display only: switch.py has its own rules for who drives."""
     while self.lates and self.lates[0][0] <= frame_id - SLOW_FRAMES:
       self.lates.popleft()
     was = self.too_slow
     stays = was and len(self.lates) > 0   # after a restart or a pause it begins again
     if ms > LATE_MS:
-      self.lates.append((frame_id, max(1, int(ms // FRAME_MS))))   # the frames that came while the link was busy are lost too
-    self.lost = sum(frames for _, frames in self.lates)
+      self.lates.append((frame_id, max(1, int(ms // FRAME_MS)), ms, server_ms))   # the frames that came while the link was busy are lost too
+    self.lost = sum(late[1] for late in self.lates)
     self.too_slow = self.lost > SLOW_OFF if stays else self.lost >= SLOW_ON and len(self.lates) >= SLOW_ANSWERS
     if self.too_slow != was:
-      cloudlog.warning(f"jetlink: {self.state()}" if self.too_slow else "jetlink: the computer is fast enough again")
+      cloudlog.warning(f"jetlink: {self.state()}" if self.too_slow else "jetlink: the answers are in time again")
 
   def state(self) -> str:
     """The start of the heartbeat text while answers are good."""
     if self.too_slow:
-      usb = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
-      todo = "use a USB 3 cable and port" if self.usb == "usb2" else "close other programs on it"
+      over = f", connected over {self.usb[:3].upper()} {self.usb[3:]}" if self.usb else ""
+      todo = ", use a USB 3 cable and port" if self.usb == "usb2" else ""
       if self.network is not None:
-        usb, todo = ", connected over the network", self.network or "close other programs on it"
-      return f"{J.SLOW}{usb}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s, {todo}"
+        over, todo = ", connected over the network", self.network and f", {self.network}"
+      late = f"{over}: {min(100, 100 * self.lost // SLOW_FRAMES)} % late answers in the last {SLOW_FRAMES // 20} s"
+      computer = statistics.median(server_ms for *_, server_ms in self.lates)
+      if computer >= COMPUTER_MS:
+        return f"{J.SLOW}{late}, it needs {computer:.0f} ms, close other programs on it"
+      rest = statistics.median(ms - server_ms for *_, ms, server_ms in self.lates)
+      return f"{J.COME_LATE}{late}, the computer needs {computer:.0f} ms, the comma and the {'link' if self.network is None else 'network'} {rest:.0f} ms{todo}"
     if self.filling > FILL_FRAMES:
       return "the big model loses its history again and again"
     return J.RUNS if self.history >= HISTORY else J.GETS_READY

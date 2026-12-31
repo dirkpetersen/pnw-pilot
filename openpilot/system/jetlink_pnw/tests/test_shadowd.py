@@ -701,14 +701,15 @@ def test_jetlinks_own_open_link_runs_over_our_adapter(monkeypatch, tmp_path):
   assert shadow.run(frame(1, pixels=bytes(spec.warped_nbytes))).customReserved15.bigAcceleration > 0
 
 
-# -- "the computer is too slow" ---------------------------------------------------------------
+# -- too many late answers ---------------------------------------------------------------
 
-def feed(shadow, trips, first=1):
-  """Round trips in ms as they are on the road: while the link is busy the frames are lost. Returns the frames at which "too slow" changed."""
+def feed(shadow, trips, first=1, server=lambda ms: ms - 4):
+  """Round trips in ms as they are on the road: while the link is busy the frames are lost. `server`: the computer's part.
+  Returns the frames at which "too slow" changed."""
   frame_id, changes = first, []
   for ms in trips:
     was = shadow.too_slow
-    shadow.note(frame_id, ms)
+    shadow.note(frame_id, ms, server(ms))
     if shadow.too_slow != was:
       changes.append(frame_id)
     frame_id += max(1, int(-(-ms // shadowd.FRAME_MS)))
@@ -740,14 +741,39 @@ def test_a_busy_laptop_is_slow_and_the_text_says_what_to_do(shadow):
   trips = np.random.default_rng(0).choice([25., 40., 92., 135., 325.], 1500, p=[.75, .06, .1, .07, .02])
   at, changes = feed(shadow, trips)
   assert len(changes) == 1 and changes[0] < 200 and shadow.too_slow, "on within 10 s, and it does not jump"
-  assert shadow.state() == f"{J.SLOW}, connected over USB 3: {100 * shadow.lost // 200} % late answers in the last 10 s, close other programs on it"
+  assert re.fullmatch(f"{J.SLOW}, connected over USB 3: {100 * shadow.lost // 200} % late answers in the last 10 s, it needs (88|131) ms, " +
+                      "close other programs on it", shadow.state()), shadow.state()
   shadow.usb = "usb2"
-  assert "connected over USB 2" in shadow.state() and "use a USB 3 cable" in shadow.state()
+  assert "connected over USB 2" in shadow.state() and "cable" not in shadow.state(), "a cable does not make the computer faster"
   shadow.usb = ""
   assert shadow.state().startswith(f"{J.SLOW}: ")
   off = feed(shadow, [24.] * 400, first=at)[1]
   assert len(off) == 1 and off[0] - at <= 200 and shadow.state() == J.RUNS, "10 s without late ones"
-  assert len(shadow.lines) == 2 and J.SLOW in shadow.lines[0] and "fast enough" in shadow.lines[1]
+  assert len(shadow.lines) == 2 and J.SLOW in shadow.lines[0] and "in time again" in shadow.lines[1]
+
+
+@pytest.mark.parametrize("usb, network, says", [
+  ("usb3", None, "over USB 3: 25 % late answers in the last 10 s, the computer needs 20 ms, the comma and the link 24 ms"),
+  ("usb2", None, "over USB 2: 25 % late answers in the last 10 s, the computer needs 20 ms, the comma and the link 24 ms, use a USB 3 cable and port"),
+  ("", "", "over the network: 25 % late answers in the last 10 s, the computer needs 20 ms, the comma and the network 24 ms"),
+  ("", "slow cable", "over the network: 25 % late answers in the last 10 s, the computer needs 20 ms, the comma and the network 24 ms, slow cable")])
+def test_late_answers_of_a_fast_computer_are_not_its_fault(shadow, usb, network, says):
+  """The Tesla, 2026-12-31: the computer took its normal 20 ms, and the Status line told the driver to close programs on it."""
+  shadow.usb, shadow.network = usb, network
+  feed(shadow, [26., 44., 26., 26.] * 100, server=lambda ms: 20.)
+  assert shadow.state() == f"{J.COME_LATE}, connected {says}"
+  assert len(shadow.lines) == 1 and shadow.lines[0].startswith(f"jetlink: {J.COME_LATE}, connected")
+
+
+@pytest.mark.parametrize("own, blamed", [(23., False), (29.9, False), (30., True), (62., True)])
+def test_the_computer_is_blamed_from_30_ms_of_its_own(shadow, own, blamed):
+  feed(shadow, [max(own + 13., 36.)] * 50, server=lambda ms: own)
+  assert shadow.state().startswith(J.SLOW if blamed else J.COME_LATE)
+
+
+def test_one_stall_of_the_computer_does_not_hide_where_the_rest_comes_from(shadow):
+  feed(shadow, [300.] * 2 + [44.] * 30, server=lambda ms: 250. if ms > 200 else 20.)
+  assert shadow.state().startswith(J.COME_LATE) and "needs 20 ms" in shadow.state()
 
 
 def test_the_limits_of_too_slow(shadow):
@@ -783,8 +809,8 @@ def test_the_heartbeat_says_ready_then_runs_then_slow(monkeypatch, tmp_path):
   client.infer = infer
   monkeypatch.setattr(shadowd, "time", SimpleNamespace(perf_counter=lambda: clock[0], monotonic_ns=shadowd.time.monotonic_ns))
   serve(monkeypatch, tmp_path, [message(i) for i in range(1, 201)], client)
-  kinds = [next(k for k in (J.GETS_READY, J.RUNS, J.SLOW) if text.startswith(k)) for text in said]
-  assert kinds == [J.GETS_READY] * (shadowd.HISTORY - 1) + [J.RUNS] * (150 - shadowd.HISTORY + shadowd.SLOW_ON) + [J.SLOW] * (51 - shadowd.SLOW_ON)
+  kinds = [next(k for k in (J.GETS_READY, J.RUNS, J.COME_LATE) if text.startswith(k)) for text in said]
+  assert kinds == [J.GETS_READY] * (shadowd.HISTORY - 1) + [J.RUNS] * (150 - shadowd.HISTORY + shadowd.SLOW_ON) + [J.COME_LATE] * (51 - shadowd.SLOW_ON)
 
 
 @pytest.mark.parametrize("first", [1, 1300])

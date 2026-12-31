@@ -123,7 +123,7 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second
 | none | `DisableJetlink` is ON, the car has no Jetlink, the Tesla has no network adapter, or the car is not identified yet | |
 | grey outline | no computer, also when ADB is on and the port is empty, a USB panda is on the bus, or it has not answered yet. Also at the start of a drive, until `jetlinkd` has written its first status | plug it in |
 | orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, something is in the port but the link failed (also when USB never came up, so also a USB PD charger; a plain charger, `real_type` USB_DCP or USB_HVDCP, stays grey), no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
-| orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | close other programs on the computer |
+| orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | read the Status line: it says if the computer or the comma and the link need the time |
 | green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
 | **dark green, filled**, white letters | connected and ready, but the small model drives for the moment: the two models differ, a lane change, the first 10 s after a drop. Also when the big model only steers | nothing |
 | **bright green, filled**, dark letters | the big model drives. Never blinks, also with a slow computer | |
@@ -132,13 +132,19 @@ The dark green has about a seventh of the brightness of the bright one (owner, 2
 
 It blinks at 1 Hz between bright and 35 % and is never gone. A dim part begins only at a full second of the clock, so a state that jumps does not flash faster.
 
-**"Too slow" is one rule, `Shadow.note()` in `shadowd.py`**, and it only changes the mark and the text; who drives is decided in `switch.py`. An answer is late when its round trip takes more
+**Too many late answers is one rule, `Shadow.note()` in `shadowd.py`**, and it only changes the mark and the text; who drives is decided in `switch.py`. An answer is late when its round trip takes more
 than 35 ms: modeld hands the frame over about 14 ms after the camera and waits until 46. It takes away as many frames as the link was busy (1 for each full 50 ms, at least 1).
 After a restart of the camera or 10 s without late answers the count begins again.
 On: 20 or more of the last 200 frames (10 s, 10 %) are lost in this way, by at least 3 late answers, so one long stop is not enough. Off: 10 or fewer (5 %).
 Data: on 2026-12-26 99 % of the round trips took 33 ms or less, and in the rlogs the worst normal 10 s had 6 lost frames; on 2026-12-27, with a test suite on the laptop,
 25 % took over 35 ms and 17 % over 50. Replayed on the qlogs of these days (only every 5th answer, so an estimate) it is on for 86 % of that drive, and for about 2 % of the time on the day before.
-The Status line then says, for example, "the computer is too slow, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it".
+The Status line then names the part that needs the time, by the medians of these late answers (since 2026-12-31; before, it always blamed the computer):
+
+- the computer's own time (`serverMs`) is 30 ms or more: "the computer is too slow, connected over USB 3: 22 % late answers in the last 10 s, it needs 62 ms, close other programs on it";
+- else: "answers come late, connected over the network: 22 % late answers in the last 10 s, the computer needs 20 ms, the comma and the network 24 ms", with the
+  advice for a USB 2 cable or a slow network when there is one. Time that a busy computer loses before it has read the frame counts here as the link's.
+
+The mark blinks orange for both.
 
 Without a heartbeat (`pnw_jetlink_shadow`) the mark asks the start lock and Jetlink's own `status()`. Only the known loading stages (`LOADS`) are green; any other is orange. There is
 no green and no blinking without the word of a living modeld (`pnw_jetlink_refused`). One exception: the file is not there at all (first drive after a restart of the comma) while the computer loads. In a later drive the file of

@@ -18,6 +18,7 @@ TESLA = ("tesla", "TESLA_MODEL_S_HW3")
 DARK, BRIGHT, ORANGE, GREY, BLINK = (M.COLORS[k] for k in ("runs", "drives", "dropped", "no link", "ready"))
 RUNS = "the big model runs, 24 ms; 0 frames missed, 0 late, 0 bad"
 SLOW = f"{J.SLOW}, connected over USB 3: 22 % late answers in the last 10 s, close other programs on it, 92 ms"
+COME_LATE = f"{J.COME_LATE}, connected over the network: 22 % late answers in the last 10 s, the computer needs 20 ms, the comma and the network 24 ms, 44 ms"
 READY = f"{J.GETS_READY}, 24 ms"
 SCREENS = [rl.Rectangle(30, 30, 2100, 1020), rl.Rectangle(330, 30, 1800, 1020)]   # the content without and with the sidebar
 
@@ -351,6 +352,8 @@ STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
   "history": (READY, "", None, "green", True),
   "history after a long loss": (READY, J.NOT_FULL, None, "green", True),
   "slow": (SLOW, "", None, "orange", True),
+  "late, a fast computer": (COME_LATE, "", None, "orange", True),
+  "late, a fast computer, for long": (COME_LATE, J.LATE, None, "orange", True),
   "slow for long": (SLOW, J.LATE, None, "orange", True),
   "slow, many changes": (SLOW, J.GAVE_UP, None, "orange", True),
   "slow and too far": (SLOW, J.TOO_FAR, None, "orange", True),
