@@ -120,9 +120,9 @@ class TestCarGpsTelemetry:
     assert isinstance(rec["car_gps"], dict)
     assert rec["car_gps"]["lat"] == pytest.approx(47.672952)
 
-  def test_car_gps_is_None_on_a_tesla(self):
-    """THE requested behaviour: empty on the Tesla. No Ford carstate means nothing publishes
-    CarGps, so the field must log as None rather than {} or a zero coordinate."""
+  def test_car_gps_is_None_without_a_publisher(self):
+    """A car whose carstate does not publish CarGps (not the Lightning, not the Tesla HW3):
+    the field must log as None rather than {} or a zero coordinate."""
     assert _record(_car_gps=None)["car_gps"] is None
 
 

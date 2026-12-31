@@ -23,7 +23,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.system.mapd import mapd_configd as M
 from openpilot.system.mapd.tests import configd_replay as R
 from openpilot.system.mapd.tests.test_gps_fix_gate import COLD_START
-from openpilot.system.mapd.tests.test_gps_source_select import DT, LIGHTNING_CP, TESLA_CP, TUNNEL_DEVICE, \
+from openpilot.system.mapd.tests.test_gps_source_select import DT, LIGHTNING_CP, NO_CAR_GPS_CP, TUNNEL_DEVICE, \
   TUNNEL_TRUCK, _cargps, _device_track, _grid, _source_events, _straight
 
 EXT = 'gpsLocationExternal'
@@ -202,10 +202,10 @@ class TestTheGate:
     assert [t for t, _ in _ext(res) if t >= 10.0]
     assert len(_starts(res)) == 1
 
-  def test_the_tesla_never_relays_and_never_reads_a_thing(self, monkeypatch):
+  def test_a_car_without_the_capability_never_relays_and_never_reads_a_thing(self, monkeypatch):
     """Capability, never a fingerprint: without PnwVehicle.car_gps neither CarGps nor the param is even
-    read, so the Raven cannot be affected by this feature at all and mapd keeps its own subscription."""
-    res = _run(monkeypatch, 31.0, TUNNEL_DEVICE, TUNNEL_TRUCK, cp=TESLA_CP)
+    read, so another car cannot be affected by this feature at all and mapd keeps its own subscription."""
+    res = _run(monkeypatch, 31.0, TUNNEL_DEVICE, TUNNEL_TRUCK, cp=NO_CAR_GPS_CP)
     assert _ext(res) == [] and res.pubs == [["mapdIn"]]
     assert "CarGps" not in res.mem.gets
     assert "DisableMapdCarGps" not in res.params.gets

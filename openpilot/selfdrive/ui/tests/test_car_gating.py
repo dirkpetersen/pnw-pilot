@@ -30,7 +30,7 @@ OPERABLE_ON = {
   "DisableFordSignSpeedLimit": {"lightning"},
   "DisableEverDrive": {"lightning"},
   "DisableFordConvenience": {"lightning"},  # owner 2026-12-28: no exception any more
-  "DisableMapdCarGps": {"lightning"},
+  "DisableMapdCarGps": {"lightning", "tesla"},  # teslagps2pnw
   "DisableSharpTurnHandsAlert": {"lightning"},
   "NudgeForLaneChange": {"lightning", "tesla"},
   "DisengageOnBrake": {"lightning", "tesla"},
@@ -248,11 +248,11 @@ def test_ford_convenience_toggle_is_defined_opt_out_and_default_off():
 
 
 def test_mapd_car_gps_row_exists_defaults_off_and_is_registered():
-  """mapdcargpsdefault2pnw: opt-out row, reason names the Lightning, default "0" in params_keys.h, old key gone."""
+  """mapdcargpsdefault2pnw: opt-out row, reason names both cars (teslagps2pnw), default "0" in params_keys.h, old key gone."""
   import re
   from pathlib import Path
   assert "DisableMapdCarGps" in T.DESCRIPTIONS
-  assert T.CAR_GATED["DisableMapdCarGps"][1] == "Ford F-150 Lightning only"
+  assert T.CAR_GATED["DisableMapdCarGps"][1] == "Ford F-150 Lightning and Tesla Model S HW3 only"
   hdr = (Path(__file__).resolve().parents[3] / "common" / "params_keys.h").read_text()
   assert re.search(r'\{"DisableMapdCarGps", \{PERSISTENT, BOOL, "0"\}\}', hdr)
   assert "MapdUseCarGps" not in hdr

@@ -1008,10 +1008,10 @@ class PnwVehicle:
     # gpssel2pnw: the car broadcasts its own GPS fix on CAN (GWM APIMGPS 0x462/0x464, 1 Hz), which the
     # opendbc ford carstate decodes into the /dev/shm CarGps mem-param; mapd_configd may then select
     # it for LastGPSPositionPnw. Verified only on our 2025 Lightning (2026-09-05 probe, 2026-09-12
-    # weekend comparison: 1.6 m vs 3.0 m median cross-track). The Tesla has no such broadcast.
-    # Not mirrored in opendbc/car/pnw_vehicle.py: nothing on the opendbc side consumes it (the
-    # publisher already self-gates on the DBC carrying the messages).
-    self.car_gps: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+    # weekend comparison: 1.6 m vs 3.0 m median cross-track).
+    # teslagps2pnw: the Raven sends its own fix too (0x3D8 and 0x2F8 on the chassis bus, 1 Hz), same CarGps blob
+    # (docs/pnw/TESLAGPS2PNW.md). Mirrored in opendbc/car/pnw_vehicle.py, where it switches the Tesla's publisher.
+    self.car_gps: bool = fp in ("FORD_F_150_LIGHTNING_MK1", "TESLA_MODEL_S_HW3")
 
     # jetlink2pnw: how the big model on a computer can be reached. "usb": the USB-C port is free, so the comma is the computer's USB device.
     # "net" (teslanet3pnw): the external black panda is on that port and carries the speed control, so the comma stays the USB host and the computer

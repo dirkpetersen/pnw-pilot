@@ -76,6 +76,7 @@ the deeper per-feature design/rationale docs.
 | [CHANGELOG-2026-09-15.md](CHANGELOG-2026-09-15.md) | PNW changelog 09-15 — the nine-install night (incl. `behindrun2pnw`, which is what preempts the 09-16 abort rule) |
 | [CHANGELOG-2026-09-14.md](CHANGELOG-2026-09-14.md) | PNW changelog 09-14 overnight (arbiter active-change logging, accdrop STALE_ROUTE_S; in progress: unreadable-read hold, behind-curve gate, police misses, Ford gear unknown, lead-loss review) — updated as items ship |
 | [CHANGELOG-2026-09-13.md](CHANGELOG-2026-09-13.md) | PNW changelog 09-13 (ICBM restore cap, speed-limit zone no-restore, curve-with-lead, MADS quiet chimes, WiFi cost ladder + manual pick, metered updates + backoff + keep-staged, no recording in Park, mapd pin 2.3.1 + logging, ACC dropout diagnostics, lat-accel cap 5.0<50mph) |
+| [TESLAGPS2PNW.md](TESLAGPS2PNW.md) | Tesla: the car's own GPS from CAN feeds the maps when the comma's GPS has no signal; the messages, what the logs show, 2026-12-30 |
 | [FSDGUARD2PNW.md](FSDGUARD2PNW.md) | Tesla: openpilot does not start while Autosteer or FSD is selected; the signal that shows it, 2026-12-30 |
 | [USSHOLD2PNW.md](USSHOLD2PNW.md) | Tesla: the front ultrasonic sensors hold a start while something is close in front; what the logs show about them, 2026-12-30 |
 | [TESLADIAL2PNW.md](TESLADIAL2PNW.md) | Tesla: the distance dial of the cruise stalk (1 to 7) is the time gap, 1.25 to 1.85 s, live values in a file, 2026-12-28 |

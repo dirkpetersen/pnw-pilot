@@ -349,10 +349,10 @@ DESCRIPTIONS = {
     "sending data, so it never shows on the Tesla or on a truck without one. Display-only — never " +
     "affects steering or speed. Turn this ON to hide it."
   ),
-  # mapdcargpsdefault2pnw: the truck's GPS feeding the maps is ON by default on the Lightning; this is the opt-OUT.
+  # mapdcargpsdefault2pnw: the car's own GPS feeding the maps is ON by default (Lightning, Tesla HW3); this is the opt-OUT.
   "DisableMapdCarGps": tr_noop(
-    "Maps use the comma's own GPS instead of the truck's. By default the F-150 Lightning's GPS is used, which keeps " +
-    "maps working when the comma's GPS view is blocked. F-150 Lightning only. Takes effect at the next start of the comma."
+    "Maps use the comma's own GPS instead of the car's. By default the GPS of the car is used, which keeps maps working when " +
+    "the comma's GPS has no signal. F-150 Lightning and Tesla Model S HW3 only. Takes effect at the next start of the comma."
   ),
   # lkafwd2pnw: opt-IN, default OFF.
   "AllowFordLkaFallback": tr_noop(
@@ -414,7 +414,7 @@ CAR_GATED = {
   "DisableSteadyFollowing": (lambda v: v.truck_gap, tr_noop("F-150 Lightning with Alpha Long only")),
   "DisableFordConvenience": (lambda v: v.ford_convenience, tr_noop("Ford F-150 Lightning only")),
   "DisableEverDrive": (lambda v: v.everdrive, tr_noop("Ford F-150 Lightning only")),
-  "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning only")),
+  "DisableMapdCarGps": (lambda v: v.car_gps, tr_noop("Ford F-150 Lightning and Tesla Model S HW3 only")),
   "AllowFordLkaFallback": (lambda v: v.ford_lka_fallback, tr_noop("CAN FD Ford (F-150 Lightning) only")),
   "DisableFordLaneChangeDisplay": (lambda v: v.ford_lane_change_display, tr_noop("F-150 Lightning only")),
   "DisableSharpTurnHandsAlert": (lambda v: v.sharp_turn_hands_alert, tr_noop("Ford F-150 Lightning only")),
@@ -852,7 +852,7 @@ class TogglesLayout(Widget):
       # relayed GPS for the life of the process, so a change applies at the next reboot (needs_restart stays False: that flag
       # cycles onroad, which does not restart mapd).
       "DisableMapdCarGps": (
-        lambda: tr("Disable Ford GPS for Maps"),
+        lambda: tr("Disable Car GPS for Maps"),
         DESCRIPTIONS["DisableMapdCarGps"],
         "speed_limit.png",
         False,

@@ -12,7 +12,7 @@ import pytest
 
 from openpilot.system.mapd import mapd_configd as M
 from openpilot.system.mapd.tests import configd_replay as R
-from openpilot.system.mapd.tests.test_gps_source_select import LIGHTNING_CP, TESLA_CP, DT, _cargps, _device_track, _grid, \
+from openpilot.system.mapd.tests.test_gps_source_select import LIGHTNING_CP, NO_CAR_GPS_CP, DT, _cargps, _device_track, _grid, \
   _source_events, _straight
 
 
@@ -81,9 +81,9 @@ class TestTelemetryOnly:
     assert with_flag.mem.writes == without.mem.writes
     assert {d["src"] for _, d in R.positions(with_flag)} == {"car", "device"}   # the yield really happened
 
-  def test_tesla_never_reads_it(self, monkeypatch):
+  def test_a_car_without_the_capability_never_reads_it(self, monkeypatch):
     truck = _straight(20)
-    tesla = _run(monkeypatch, 20.0, _device_track(20), truck, _flag(lambda i: 1), cp=TESLA_CP)
+    tesla = _run(monkeypatch, 20.0, _device_track(20), truck, _flag(lambda i: 1), cp=NO_CAR_GPS_CP)
     assert "CarGps" not in tesla.mem.gets
     assert not _source_events(tesla)
 

@@ -99,8 +99,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // mapdcargps2pnw: relay the GPS fix mapd_configd already SELECTED (truck CAN fix or comma modem
     // fix) onto gpsLocationExternal, so the mapd binary navigates from the same position as the rest
     // of the system instead of always from the modem. mapd polls gpsLocationExternal first and LATCHES
-    // to it for the life of the process -- it can never fall back. ON by default on the Lightning (owner 2026-10-04);
-    // this is the opt-OUT (Disable Ford GPS for Maps). Lightning only (PnwVehicle.car_gps); on the Tesla it is not even read.
+    // to it for the life of the process -- it can never fall back. ON by default (Lightning: owner 2026-10-04, Tesla HW3: teslagps2pnw);
+    // this is the opt-OUT (Disable Car GPS for Maps). Only with PnwVehicle.car_gps; on another car it is not even read.
     {"DisableMapdCarGps", {PERSISTENT, BOOL, "0"}},
     // mapd2xnor: keys used by the pfeiferj mapd binary + mapd_manager (OSM speed limits + map curve)
     {"MapSpeedLimit", {PERSISTENT, STRING}},
@@ -245,8 +245,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // APIMGPS messages on the camera bus (0x462/0x464) and logged as `car_gps` in ces_events
     // ALONGSIDE the device's own fix -- a side-by-side comparison channel, never a substitute.
     // Measured on-vehicle 2026-09-05: agreed with the device to 5.4 m, 31 sats, HDOP 0.4.
-    // TELEMETRY ONLY; nothing consumes it for control. EMPTY on the Tesla by construction (no
-    // Ford carstate -> no publisher -> the key never appears and car_gps logs as None).
+    // mapd_configd selects it for LastGPSPositionPnw while it is good. The Tesla HW3's carstate publishes
+    // it too, from 0x3D8 and 0x2F8 (teslagps2pnw). On any other car the key never appears.
     {"CarGps", {CLEAR_ON_MANAGER_START, JSON}},
     {"SkipWideCameraUpload", {PERSISTENT, BOOL, "0"}},  // uploadprio2pnw: skip uploading the WIDE road camera (ecamera.hevc) in pass 2 -- half the video bytes of the pass-2 backlog. Skipped-not-marked (never xattr-stamped), so the files upload again as soon as this goes back off -- BUT note the deleter also stops counting ecamera as "un-uploaded" while this is on (uploadable_firehose_files), which is the point (it frees those segments for reclaim), so under disk pressure some skipped ecamera files will have been deleted by then. Destruction of any never-uploaded firehose file is still logged at ERROR. Unlike DeferHDVideoUpload, which is a temporary hold and keeps its full deleter protection. Default OFF (no behaviour change).
     {"LastUploadError", {CLEAR_ON_MANAGER_START, STRING}},  // uploadretry2pnw: last hard upload failure (HTTP status/exc) for the CES overlay, change-only; removed on next success + on startup

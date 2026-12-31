@@ -85,7 +85,7 @@ def gps_fix_state(sm, service: str, now: float) -> str:
 # the truck fix sat 1.6 m vs the device's 3.0 m median from the lane, was usable on 99.98% vs 98.6% of
 # moving ticks, and kept reporting through both cold starts and the SR 99 tunnel.
 MPH_TO_MS = 0.44704
-# The CarGps publisher (opendbc ford/carstate.py _publish_car_gps) publishes ~1 Hz from card. Its
+# The CarGps publisher (opendbc ford/ or tesla/carstate.py _publish_car_gps) publishes ~1 Hz from card. Its
 # `ts` changes on every publish; unchanged for this long = card or the publisher is gone.
 CAR_GPS_SILENT_S = 2.5
 # `age` = seconds since the CAN frame arrived, at publish. 0.00-1.03 s on every one of 68,175 weekend
@@ -654,7 +654,7 @@ def main():
                        prev_duration_s=round(now_fix - fix_state_since, 1), nofix_dropped=nofix_dropped)
         fix_state, fix_state_since, nofix_dropped = cur_fix_state, now_fix, 0
       # gpssel2pnw: SELECT the car's own CAN GPS while it is provably live, else the device fix above.
-      # Capability, never a fingerprint: PnwVehicle(CarParams).car_gps. Without it (the Tesla) the
+      # Capability, never a fingerprint: PnwVehicle(CarParams).car_gps. Without it the
       # CarGps key is never even read, and every write below is the gpsfix2pnw device write, byte for
       # byte. The transport is the CarGps mem-param card ALREADY publishes at ~1 Hz -- no msgq
       # subscription (background-process rule) and no new writer.

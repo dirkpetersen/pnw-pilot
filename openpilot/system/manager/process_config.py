@@ -168,7 +168,7 @@ procs = [
   # is right, sets USE_MSGQ_PREFIX (else gomsgq guesses the /dev/shm names at start and can be deaf all session, I-82
   # 2026-07-06) and then becomes mapd in the same pid. On AND offroad: mapd downloads maps when parked on Wi-Fi.
   NativeProcess("mapd", "openpilot/selfdrive", MAPD_CMD, always_run, enabled=COMMA_HARDWARE),
-  # mapdcargps2pnw: restart_if_crash — with the car-GPS relay on (the default on the Lightning; DisableMapdCarGps=0), mapd_configd is mapd's SOLE GPS source
+  # mapdcargps2pnw: restart_if_crash — with the car-GPS relay on (the default; DisableMapdCarGps=0), mapd_configd is mapd's SOLE GPS source
   # (mapd latches to gpsLocationExternal on the first message and never reads gpsLocation again for the
   # life of the process). A crash here would therefore starve mapd for the rest of the boot — frozen
   # speed limits and map curves, with mapdOut still publishing at 20 Hz so nothing downstream notices —

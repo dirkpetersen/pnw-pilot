@@ -9,7 +9,7 @@ All scenarios run the REAL mapd_configd.main() loop (configd_replay.py) at 20 Hz
 """
 from openpilot.system.mapd import mapd_configd as M
 from openpilot.system.mapd.tests import configd_replay as R
-from openpilot.system.mapd.tests.test_gps_source_select import TESLA_CP, _device_track, _grid, _run, _source_events, _straight
+from openpilot.system.mapd.tests.test_gps_source_select import NO_CAR_GPS_CP, _device_track, _grid, _run, _source_events, _straight
 
 
 def _with_hdop(truck, hdop_of_i):
@@ -132,9 +132,9 @@ def test_ok_detail_names_the_hdop(monkeypatch):
   assert ok and "HDOP 0.4" in ok[-1]["car_detail"]
 
 
-def test_tesla_ignores_a_degraded_cargps_feed(monkeypatch):
+def test_a_car_without_the_capability_ignores_a_degraded_cargps_feed(monkeypatch):
   truck = _with_hdop(_straight(30), lambda i: 3.8)
-  tesla = _run(monkeypatch, 30.0, _device_track(30), truck, cp=TESLA_CP)
+  tesla = _run(monkeypatch, 30.0, _device_track(30), truck, cp=NO_CAR_GPS_CP)
   bare = _run(monkeypatch, 30.0, _device_track(30), (), cp=None)
   assert tesla.mem.writes == bare.mem.writes and R.positions(tesla)
   assert "CarGps" not in tesla.mem.gets

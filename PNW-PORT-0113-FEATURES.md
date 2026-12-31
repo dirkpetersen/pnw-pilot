@@ -1102,9 +1102,9 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Press the brake and only the speed control stops; openpilot keeps steering. The screen says "Steering only" and the border is grey. It works on the Lightning and the Raven. With the toggle ON the brake stops both, as in the base software. The panda safety chip checks the steering on its own the whole time. *Note:* Changed in the port: a speed that does not agree between two messages, a bad checksum or a late message now also ends the steering. When messages from the car are invalid, the state says "late data" and no longer "driver". PandaMadsSafety is set by hand on the device. *Row:* "Disengage on brake" (`DisengageOnBrake`, default off). *Other settings:* `PandaMadsSafety`.  
   Last change 2026-12-27. Commits cd14489d 926c20e6 c6fe44ce 7b7c7367 599947ac aad54601 c53bae6e e18d40cf 86b868a5 c0d12514. Code `mads_pnw.py:MadsPnw`, `mads.h:mads_update_control_state`. Tags mads2pnw madsop2pnw teslamads2pnw onetoggle2pnw.
 
-- **F243 Truck GPS: position source on the Lightning** (ported, Lightning, Maps and location)  
-  openpilot reads position, speed and direction of the truck's own GPS from its network. This GPS gives the position while it is live, because it is about two times more exact. When the truck only estimates (HDOP 3.8 or worse for 10 s) and the car moves, the comma's GPS takes over. It goes back after 5 good seconds. *Note:* The toggle "Disable Ford GPS for Maps" does not change this choice, only what the map program gets (next entry). *Other settings:* `CarGps`.  
-  Last change 2026-09-14. Commits 5f9bb8b3 0c0a1e54 62987f7e 1c5ea1d9 3871d127 cafe8628 6e096a61 951c7725 f75e560e ddb15254 f89c273e 3513ef2d. Code `mapd_configd.py:CarGpsSource`, `ford/carstate.py:_publish_car_gps`. Tags gpssel2pnw gpsdr2pnw gpsdrgate2pnw truckdecode2pnw cargps2pnw cargpsbus2pnw.
+- **F243 GPS of the car: position source** (changed, both cars, Maps and location)  
+  openpilot reads position, speed and direction of the truck's own GPS from its network. This GPS gives the position while it is live, because it is about two times more exact. When the truck only estimates (HDOP 3.8 or worse for 10 s) and the car moves, the comma's GPS takes over. It goes back after 5 good seconds. Since 2026-12-30 the Tesla Model S HW3 does the same with its own GPS (0x3D8 and 0x2F8), see [TESLAGPS2PNW.md](docs/pnw/TESLAGPS2PNW.md). *Note:* The toggle "Disable Car GPS for Maps" does not change this choice, only what the map program gets (next entry). *Other settings:* `CarGps`.  
+  Last change 2026-09-14. Commits 5f9bb8b3 0c0a1e54 62987f7e 1c5ea1d9 3871d127 cafe8628 6e096a61 951c7725 f75e560e ddb15254 f89c273e 3513ef2d. Code `mapd_configd.py:CarGpsSource`, `ford/carstate.py:_publish_car_gps`, `tesla/carstate.py:_publish_car_gps`. Tags gpssel2pnw gpsdr2pnw gpsdrgate2pnw truckdecode2pnw cargps2pnw cargpsbus2pnw.
 
 - **F318 Border is grey in steering only** (ported, both cars, Screen and alerts)  
   When only the steering is on, the border of the driving view is grey and not blue, because the car still steers itself.  
@@ -1300,8 +1300,8 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
 
 #### 2026-09-16
 
-- **F244 Truck GPS: sent to the map program** (ported, Lightning, Maps and location)  
-  The chosen GPS position is also sent to the map program, by default. The toggle turns this off, but only for the next start of the relay. *Row:* "Disable Ford GPS for Maps" (`DisableMapdCarGps`, default off).  
+- **F244 GPS of the car: sent to the map program** (changed, both cars, Maps and location)  
+  The chosen GPS position is also sent to the map program, by default. The toggle turns this off, but only for the next start of the relay. *Row:* "Disable Car GPS for Maps" (`DisableMapdCarGps`, default off).  
   Last change 2026-10-04. Commits 23f0f47d 0afce6f6 975cfbc0 b2c7e40c. Code `mapd_configd.py:car_gps_ext_msg`. Tags mapdcargps2pnw mapdcargpsdefault2pnw.
 
 - **F454 Drive log: learned curve data** (ported, both cars, Logs and measurement)  
@@ -3312,12 +3312,12 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   This toggle deletes the map of the present state and loads it new. It switches itself off after that. *Row:* "Refresh this location map" (`RefreshLocationMap`, default off).  
   2026-08-15. Code `mapd_configd.py:_delete_region_tiles`.
 
-- <a id="f243"></a>**F243 Truck GPS: position source on the Lightning** (ported, Lightning)  
-  openpilot reads position, speed and direction of the truck's own GPS from its network. This GPS gives the position while it is live, because it is about two times more exact. When the truck only estimates (HDOP 3.8 or worse for 10 s) and the car moves, the comma's GPS takes over. It goes back after 5 good seconds. *Note:* The toggle "Disable Ford GPS for Maps" does not change this choice, only what the map program gets (next entry). *Other settings:* `CarGps`.  
-  2026-09-05 to 2026-09-14. Code `mapd_configd.py:CarGpsSource`, `ford/carstate.py:_publish_car_gps`.
+- <a id="f243"></a>**F243 GPS of the car: position source** (changed, both cars)  
+  openpilot reads position, speed and direction of the truck's own GPS from its network. This GPS gives the position while it is live, because it is about two times more exact. When the truck only estimates (HDOP 3.8 or worse for 10 s) and the car moves, the comma's GPS takes over. It goes back after 5 good seconds. Since 2026-12-30 the Tesla Model S HW3 does the same with its own GPS (0x3D8 and 0x2F8), see [TESLAGPS2PNW.md](docs/pnw/TESLAGPS2PNW.md). *Note:* The toggle "Disable Car GPS for Maps" does not change this choice, only what the map program gets (next entry). *Other settings:* `CarGps`.  
+  2026-09-05 to 2026-09-14. Code `mapd_configd.py:CarGpsSource`, `ford/carstate.py:_publish_car_gps`, `tesla/carstate.py:_publish_car_gps`.
 
-- <a id="f244"></a>**F244 Truck GPS: sent to the map program** (ported, Lightning)  
-  The chosen GPS position is also sent to the map program, by default. The toggle turns this off, but only for the next start of the relay. *Row:* "Disable Ford GPS for Maps" (`DisableMapdCarGps`, default off).  
+- <a id="f244"></a>**F244 GPS of the car: sent to the map program** (changed, both cars)  
+  The chosen GPS position is also sent to the map program, by default. The toggle turns this off, but only for the next start of the relay. *Row:* "Disable Car GPS for Maps" (`DisableMapdCarGps`, default off).  
   2026-09-16 to 2026-10-04. Code `mapd_configd.py:car_gps_ext_msg`.
 
 ### Ford F-150 Lightning
@@ -4490,7 +4490,7 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disable EverDrive Display | Toggles | `DisableEverDrive` | off | Lightning | [F254](#f254) |
 | Disable Ford Camera Speed Limit | Toggles | `DisableFordSignSpeedLimit` | off | Lightning | [F136](#f136) |
 | Disable Ford Convenience Features | Toggles | `DisableFordConvenience` | off | Lightning | [F261](#f261), [F265](#f265) |
-| Disable Ford GPS for Maps | Toggles | `DisableMapdCarGps` | off | Lightning | [F244](#f244) |
+| Disable Car GPS for Maps | Toggles | `DisableMapdCarGps` | off | Lightning, Tesla HW3 | [F244](#f244) |
 | Disable Gas Speed Hold | Toggles | `DisableGasSpeedHold` | off | Raven | [F129](#f129) |
 | Disable Jetlink | Toggles | `DisableJetlink` | off | both cars | [F19](#f19), [F528](#f528) |
 | Disable Lane Centering | Toggles | `DisableLaneCentering` | off | both cars | [F154](#f154) |

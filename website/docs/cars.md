@@ -106,7 +106,7 @@ The Tesla always drives with openpilot's own speed control. The Lightning has a 
 | **Data from the car** | | | |
 | Radar for the car ahead | yes | Ford's own only | no, camera |
 | Speed limit from the car's camera | no | yes | yes |
-| GPS of the car for the map | no | yes | yes |
+| GPS of the car for the map | yes, new | yes | yes |
 | **Extras** | | | |
 | Big model on a laptop (Jetlink) | being tested | yes | yes |
 | Keep the power outlets of the truck on | no | yes | yes |

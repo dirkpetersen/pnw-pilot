@@ -4633,7 +4633,7 @@ class CESController:
     self._icbm_k_n = 0
     self._icbm_k_ahead = True
     self._cur_lat = self._cur_lon = self._cur_bearing = None
-    self._car_gps = None       # cargps2pnw: last CarGps dict from the ford carstate (None on Tesla)
+    self._car_gps = None       # cargps2pnw: last CarGps dict from the carstate (Lightning, Tesla HW3)
     self._gps_src = None       # gpssel2pnw: LastGPSPositionPnw "src" -- which receiver lat/lon/bearing came from
     self._gps_fix_ts = None    # gpslag2pnw: LastGPSPositionPnw "fix_ts" (monotonic time the fix was valid)
     self._icbm_gps_age = None  # gpslag2pnw: age (s) of the fix ICBM projected on its last tick; None = no fix / ICBM idle
@@ -5061,12 +5061,11 @@ class CESController:
       self._icbm_k_n = int(kn)
       self._icbm_k_ahead = bool(kahead)
       self._icbm_k_t = time.monotonic()
-    # cargps2pnw: the CAR's own GPS fix (Ford only), published by the ford carstate from the GWM's
+    # cargps2pnw: the CAR's own GPS fix (Lightning, Tesla HW3: teslagps2pnw), published by its carstate, on the Ford from the GWM's
     # APIMGPS messages at 1 Hz. Logged ALONGSIDE the device's own fix above, never instead of it --
     # nothing here or downstream consumes it, this is a side-by-side comparison channel so a drive
     # can show whether the truck's roof antenna actually beats the device's windshield view when it
-    # matters (cold start, urban canyon). EMPTY ON THE TESLA by construction: no Ford carstate, no
-    # publisher, so the key never appears and `car_gps` logs as None.
+    # matters (cold start, urban canyon). On a car without a publisher the key never appears and `car_gps` logs as None.
     try:
       cg = self.mem_params.get("CarGps", return_default=True)
       if isinstance(cg, (bytes, str)):
@@ -5757,8 +5756,8 @@ class CESController:
         "lat": self._cur_lat, "lon": self._cur_lon, "bearing": self._cur_bearing,
         "spdLim": round(self._speed_limit, 1) if self._speed_limit else 0.0,
         # cargps2pnw: the CAR's own GPS, logged ALONGSIDE the device fix (lat/lon/bearing
-        # elsewhere in this record), never instead of it. None on the Tesla -- no Ford
-        # carstate means nothing publishes CarGps, which is the intended "empty" case.
+        # elsewhere in this record), never instead of it. None on a car whose
+        # carstate does not publish CarGps, which is the intended "empty" case.
         "car_gps": self._car_gps,
         "gpsSrc": self._gps_src,   # gpssel2pnw: when "car", lat/lon/bearing ARE the car_gps fix
         # VTSC applied cap + state (from VTSCStatus) — same fields as the enabled-path tick record.
@@ -7056,7 +7055,7 @@ class CESController:
       "lead": tele.get("lead"), "hasLead": tele.get("lead"), "gapS": tele.get("gapS"), "dV": tele.get("dV"),
       "gps": tele.get("gps"), "lat": self._cur_lat, "lon": self._cur_lon, "bearing": self._cur_bearing,
       "spdLim": round(self._speed_limit, 1), "hwy": bool(hwy),
-      "car_gps": self._car_gps,           # cargps2pnw: Ford only; None on the Tesla
+      "car_gps": self._car_gps,           # cargps2pnw: Lightning and Tesla HW3
       "gpsSrc": self._gps_src,            # gpssel2pnw: when "car", lat/lon/bearing ARE the car_gps fix
       # VTSC applied cap + state (from the VTSCStatus mem param) — without this channel the 2026-07-06
       # I-84 gas-override cluster couldn't be attributed (VTSC/MTSC vs CES) from the log alone.

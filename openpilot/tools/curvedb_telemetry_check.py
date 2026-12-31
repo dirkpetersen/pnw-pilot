@@ -64,9 +64,9 @@ WRITERS = {
 # sensor, which is the defect (D1) the whole of Phase 1 is built around.
 NO_ZERO_FIELDS = ("kPeak", "kPoseP", "kPose", "achLatPose", "strTq", "slKActl", "achLat")
 
-# Section 3.7 item 4. car_gps is Ford-only by construction (no Ford carstate -> nothing publishes
-# CarGps); icbmT/icbmSrc only exist on the Lightning's stock-ACC shadow path.
-FORD_ONLY_FIELDS = ("car_gps", "icbmT", "icbmSrc")
+# Section 3.7 item 4. car_gps left this list with teslagps2pnw: the Tesla HW3 publishes it too.
+# icbmT/icbmSrc only exist on the Lightning's stock-ACC shadow path.
+FORD_ONLY_FIELDS = ("icbmT", "icbmSrc")
 
 R_EARTH = 6371000.0
 

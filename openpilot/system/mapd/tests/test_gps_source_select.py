@@ -30,7 +30,8 @@ def _cp(fp, brand):
 
 
 LIGHTNING_CP = _cp("FORD_F_150_LIGHTNING_MK1", "ford")
-TESLA_CP = _cp("TESLA_MODEL_S_HW3", "tesla")
+TESLA_CP = _cp("TESLA_MODEL_S_HW3", "tesla")   # teslagps2pnw: has its own fix on CAN too
+NO_CAR_GPS_CP = _cp("TESLA_MODEL_3", "tesla")
 
 # SR 99 tunnel entry, Tue 2026-09-08, t = s after 19:29:10 PT (ces_events of that drive). The truck's
 # CarGps publishes: (t, lat, lon, hdg, spd MPH, hdop, age). hdop goes 0.4 -> 3.8 as it enters.
@@ -162,7 +163,7 @@ class TestTunnelReplay:
     assert len(dr) == 1 and dr[0]["src"] == "car" and dr[0]["device"] == "silent"
 
   def test_without_the_capability_the_blob_goes_stale_in_the_tunnel_as_before(self, monkeypatch):
-    res = _run(monkeypatch, 31.0, TUNNEL_DEVICE, TUNNEL_TRUCK, cp=TESLA_CP)
+    res = _run(monkeypatch, 31.0, TUNNEL_DEVICE, TUNNEL_TRUCK, cp=NO_CAR_GPS_CP)
     pos = R.positions(res)
     assert pos and all(d["src"] == "device" for _, d in pos)
     assert max(t for t, _ in pos) == pytest.approx(_grid(9.3))
@@ -284,7 +285,7 @@ class TestFreezeFallsBackLoudly:
     assert not any(e["car"] == "frozen" for e in _source_events(res))
 
 
-# --- the Tesla: byte-identical --------------------------------------------------------------------
+# --- a car without the capability: byte-identical -------------------------------------------------
 
 class TestNoCapabilityIsByteIdentical:
   def _scenario(self, monkeypatch, cp, with_cargps):
@@ -293,8 +294,8 @@ class TestNoCapabilityIsByteIdentical:
     truck = COLD_TRUCK + [(r[0] + 20.0,) + r[1:] for r in TUNNEL_TRUCK] if with_cargps else ()
     return _run(monkeypatch, 52.0, device, truck, cp=cp, t_shift=17.0)
 
-  def test_tesla_with_a_stray_cargps_writes_exactly_what_no_cargps_writes(self, monkeypatch):
-    tesla = self._scenario(monkeypatch, TESLA_CP, True)
+  def test_a_stray_cargps_writes_exactly_what_no_cargps_writes(self, monkeypatch):
+    tesla = self._scenario(monkeypatch, NO_CAR_GPS_CP, True)
     bare = self._scenario(monkeypatch, None, False)
     assert tesla.mem.writes == bare.mem.writes
     assert R.positions(tesla), "nothing was written -- the comparison proves nothing"
@@ -303,7 +304,7 @@ class TestNoCapabilityIsByteIdentical:
 
   def test_lightning_without_cargps_writes_the_device_stream_unchanged(self, monkeypatch):
     lightning = self._scenario(monkeypatch, LIGHTNING_CP, False)
-    tesla = self._scenario(monkeypatch, TESLA_CP, False)
+    tesla = self._scenario(monkeypatch, NO_CAR_GPS_CP, False)
     assert R.positions(lightning) == R.positions(tesla)
 
 
@@ -311,7 +312,8 @@ class TestCapability:
   def test_pnw_vehicle(self):
     from openpilot.cereal import messaging
     assert PnwVehicle(messaging.log_from_bytes(LIGHTNING_CP, car.CarParams)).car_gps is True
-    assert PnwVehicle(messaging.log_from_bytes(TESLA_CP, car.CarParams)).car_gps is False
+    assert PnwVehicle(messaging.log_from_bytes(TESLA_CP, car.CarParams)).car_gps is True
+    assert PnwVehicle(messaging.log_from_bytes(NO_CAR_GPS_CP, car.CarParams)).car_gps is False
     assert PnwVehicle(None).car_gps is False
 
   def test_carparams_appearing_mid_run_enables_it_and_is_logged(self, monkeypatch):

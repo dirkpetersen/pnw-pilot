@@ -8,6 +8,9 @@ status: unreviewed     # current | drifted | superseded | unreviewed
 Evidence: `drives/2026-09-12/central-oregon-weekend/GPS_TRUCK_VS_COMMA.md` (workbench, not in this repo).
 Owner decision 2026-09-13: "yes build the truck GPS selection, fix check first".
 
+**2026-12-30, teslagps2pnw:** the Tesla Model S HW3 has the capability `car_gps` too ([TESLAGPS2PNW.md](TESLAGPS2PNW.md)). "Tesla" and "Lightning only" below
+are from before that date.
+
 `system/mapd/mapd_configd.py` is the **only writer** of the `/dev/shm` `LastGPSPosition` blob. Every
 Python GPS consumer reads that blob. The mapd Go binary does **not**: it subscribes to `gpsLocation`
 itself and is untouched by everything here.
