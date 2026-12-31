@@ -12,7 +12,8 @@ from openpilot.system.manager.process import NativeProcess
 from openpilot.system.manager.process_config import managed_processes
 
 NATIVE = {"./camerad": "openpilot/system/camerad/main.cc", "./pandad": "openpilot/selfdrive/pandad/main.cc",
-          "./loggerd": "openpilot/system/loggerd/loggerd.cc", "./encoderd": "openpilot/system/loggerd/encoderd.cc"}
+          "./loggerd": "openpilot/system/loggerd/loggerd.cc", "./encoderd": "openpilot/system/loggerd/encoderd.cc",
+          "mapd": "openpilot/system/mapd/installer.py"}
 OTHER = {   # they set cores too, but are no program of the table
   "openpilot/common/realtime.py", "openpilot/common/util.cc", "openpilot/common/util.h",   # the functions themselves
   "openpilot/system/ui/lib/helper_cores.py",              # the UI's other threads, tested below
@@ -107,6 +108,11 @@ def test_what_drives_the_car_is_never_movable():
   assert {p.kind for p in PROGRAMS.values()} == {FIXED, SCREEN, MOVABLE}
   movable_and_realtime = [name for name, p in PROGRAMS.items() if p.kind == MOVABLE and p.realtime]
   assert movable_and_realtime == ["./encoderd"] and PROGRAMS["./encoderd"].cores <= {2, 3}
+
+
+@pytest.mark.parametrize("name", ["openpilot.system.loggerd.uploader", "mapd", "openpilot.system.mapd.mapd_configd"])
+def test_uploads_and_maps_stay_on_cores_2_and_3(name):
+  assert PROGRAMS[name].cores == {2, 3}, "0: network interrupts, 1: screen, 4-7: driving, and offline in Park"
 
 
 @pytest.mark.parametrize("cmdline, name", [

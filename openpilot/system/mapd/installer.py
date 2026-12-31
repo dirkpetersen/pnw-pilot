@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.request
 
+from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 
 # openpilot/system/mapd/installer.py -> up 4 = repo root. realpath() because openpilot/ can be reached through a symlink.
@@ -117,6 +118,7 @@ def run_mapd() -> None:
   """Test the checksum, download the pinned file until it is right, then exec mapd in this process (same pid, so the
   manager's signals reach it). The download was a thread of the manager: that forks its processes at the same time, and
   mapd was not started any more when a new pin came in after the manager's one start."""
+  set_core_affinity([2, 3])   # upcores3pnw: all threads of mapd inherit it, away from plannerd on core 5. Refused: logged, mapd starts
   backoff = 10
   while (refusal := start_refusal()) is not None:
     msg = f"mapd NOT started: {refusal}"

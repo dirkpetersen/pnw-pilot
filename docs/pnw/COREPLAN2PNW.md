@@ -1,6 +1,6 @@
 ---
 updated: 2026-12-31
-status: built, not reviewed, not measured on the comma
+status: table, CPU display and uploader cores reviewed, map cores not yet; new layout and watcher not in this branch; effect of the core changes not measured on the comma
 ---
 
 # Which program runs on which CPU core (`coreplan3pnw`)
@@ -29,7 +29,7 @@ the one place to read, and `common/tests/test_core_plan_pnw.py` reads the code a
 A program that has no setting takes the cores of its parent, `manager`. In the rlogs of 2026-12-31 these ran on cores 0 to 5, mostly on 5, never on 6 or 7.
 
 The uploader is on cores 2 and 3 in every car (`upcores3pnw`): core 0 handles the network interrupts, also those of the Jetlink USB link, and core 1 is the screen.
-Its thread inherits this and `nice` 19.
+Its thread inherits this and `nice` 19. mapd and mapd_configd are there too, away from plannerd on core 5, at normal priority: curves and speed limits must not wait for uploads.
 
 **Others (fetched 2026-12-31):** commaai `master` df68acc52d, xnor `xnor-dev` 1fb3479cce, sunnypilot `master` 8d2909868f and BluePilot `bp-dev` bc390b4168 have no table and no
 watcher. Each program has its own numbers there, as here. All four keep plannerd and radard on camerad's core 6. BluePilot also has selfdrived there.

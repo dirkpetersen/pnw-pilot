@@ -27,6 +27,7 @@ import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
 from openpilot.common.gps import get_gps_location_service
 from openpilot.common.params import Params
+from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle   # gpssel2pnw: car_gps capability
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.sign_limit import SANE_MAX_SL
@@ -581,6 +582,7 @@ def _maps_on_disk() -> bool:
 
 
 def main():
+  set_core_affinity([2, 3])   # upcores3pnw: as mapd, away from plannerd on core 5
   params = Params()
   mem = Params("/dev/shm/params")   # CES + the on-road overlay read the legacy map params from here
   pm = messaging.PubMaster(['mapdIn'])

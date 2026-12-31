@@ -205,6 +205,15 @@ class TestStart:
     assert started == [b"new pin"]
     assert get.call_count == 4 and [c.args[0] for c in sleep.call_args_list] == [10]
 
+  def test_the_cores_are_set_before_mapd_starts(self, monkeypatch, mocker):
+    monkeypatch.setattr(installer, "start_refusal", lambda: None)
+    monkeypatch.setattr(installer, "_stderr_to_log", lambda: None)
+    calls = mocker.Mock()
+    monkeypatch.setattr(installer, "set_core_affinity", calls.cores)
+    monkeypatch.setattr(installer.os, "execve", calls.execve)
+    installer.run_mapd()
+    assert [c[0] for c in calls.mock_calls] == ["cores", "execve"] and calls.cores.call_args.args == ([2, 3],)
+
   def test_the_command_reaches_run_mapd(self, monkeypatch, mocker):
     assert installer.MAPD_CMD[0] == sys.executable
     run = mocker.patch.object(installer, "run_mapd")
