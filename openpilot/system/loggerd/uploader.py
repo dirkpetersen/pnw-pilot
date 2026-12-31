@@ -1163,7 +1163,7 @@ def main(exit_event: threading.Event | None = None) -> None:
     exit_event = threading.Event()
 
   try:
-    set_core_affinity([0, 1, 2, 3])
+    set_core_affinity([2, 3])   # upcores3pnw: core 0 has the network interrupts of the Jetlink link, core 1 the screen; 2 and 3 are never offline
   except Exception:
     cloudlog.exception("failed to set core affinity")
   if not PC:   # its tests run main() in a thread

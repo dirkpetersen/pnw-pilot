@@ -49,7 +49,7 @@ PROGRAMS: dict[str, Program] = {
 
   "./encoderd": Program(_on(3), MOVABLE, True),
   "./loggerd": Program(SMALL, MOVABLE),
-  "openpilot.system.loggerd.uploader": Program(SMALL, MOVABLE),
+  "openpilot.system.loggerd.uploader": Program(_on(2, 3), MOVABLE),
   "openpilot.system.athena.athenad": Program(SMALL, MOVABLE),   # child of manage_athenad
 
   # no setting of their own
