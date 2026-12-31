@@ -24,12 +24,12 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 | State | Entries | Meaning |
 |---|---|---|
 | ported | 406 | our code is there and does the same |
-| changed | 48 | it is there, but works differently or is new in the port; the note says how |
+| changed | 49 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 34 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
 | pending | 1 | in 3devpnw, but not yet in the merged tree of the port: being ported |
-| all | 513 | |
+| all | 514 | |
 
 | Group | All | ported | changed | upstream | dropped | retired | pending |
 |---|---|---|---|---|---|---|---|
@@ -45,7 +45,7 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 | Ford F-150 Lightning | 30 | 29 |  |  |  | 1 |  |
 | Tesla Model S (Raven) | 11 | 7 | 2 | 2 |  |  |  |
 | Car detection and panda safety | 33 | 17 | 10 | 6 |  |  |  |
-| Screen and alerts | 28 | 22 | 2 | 4 |  |  |  |
+| Screen and alerts | 29 | 22 | 3 | 4 |  |  |  |
 | Sound | 2 | 1 |  |  | 1 |  |  |
 | Wi-Fi, LTE and remote access | 30 | 24 |  | 4 | 1 | 1 |  |
 | Uploads and recording | 26 | 22 | 1 | 1 |  | 2 |  |
@@ -2374,6 +2374,12 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Every install uploads its drives by default: road video, logs with the GPS position and device logs. They go to the server of "Connect Backend", and the one that is set there by default is the private server of the owner of this fork. It accepts only devices that he has enrolled. The files of another device stay on the comma, and the row says "server refused". With this toggle ON nothing is sent, and the row says how many files wait. Updates, maps and police alerts work without uploads. *Note:* New on 0.11.3. From 2026-12-28 to 2026-12-30 uploads were off until the user switched them on. *Row:* "Disable Uploads" (`DisableUploads`, default off). *Other settings:* `UploadsWaiting`.  
   New in 3devpnw. No own commit in the list. Code `uploader.py:uploads_on`. Tags uploadoptin3pnw uploadsdefault3pnw.
 
+#### 2026-12-31
+
+- **F530 CPU load on the driving screen** (changed, both cars, Screen and alerts)  
+  At the bottom right the screen shows the highest load of the five CPU cores that matter for driving, for example "CPU 93% (1)". The number in brackets says how many of them are over 90 %. It is white, orange over 90 % and red over 95 %, as an average of 5 s. "CPU --" means that there is no value. With Jetlink it is to the left of the "JL" mark and of the 12 V value. *Note:* The boxes at the bottom right are 30 px higher than before, also without Jetlink.  
+  New after the port. Code `jetlink_mark.py:_update_cpu`. Tags cpumark3pnw.
+
 ## View 2: by group
 
 The same entries, by group and then by name. Commits and tags are in view 1 only.
@@ -3735,6 +3741,10 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
 - <a id="f346"></a>**F346 Small screen (comma 4): same rules for the settings** (ported, device)  
   The pages for the small screen have the same locks while openpilot steers, the same maximum speed display, the same connect server, and a check of the APN text. *Note:* Our device is a comma 3X, so the small screen was not tested on a device.  
   2026-09-29 to 2026-12-17. Code `network_layout.py:valid_apn`.
+
+- <a id="f530"></a>**F530 CPU load on the driving screen** (changed, both cars)  
+  At the bottom right the screen shows the highest load of the five CPU cores that matter for driving, for example "CPU 93% (1)". The number in brackets says how many of them are over 90 %. It is white, orange over 90 % and red over 95 %, as an average of 5 s. "CPU --" means that there is no value. With Jetlink it is to the left of the "JL" mark and of the 12 V value. *Note:* The boxes at the bottom right are 30 px higher than before, also without Jetlink.  
+  2026-12-31. Code `jetlink_mark.py:_update_cpu`.
 
 ### Sound
 

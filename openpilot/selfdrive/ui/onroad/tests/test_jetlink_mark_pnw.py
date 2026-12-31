@@ -48,6 +48,8 @@ def world(tmp_path, monkeypatch):
   J.beat(RUNS)
   J.tell_refused("")
   monkeypatch.setattr(J, "no_computer", lambda: False)
+  monkeypatch.setattr(M.JetlinkMarkRenderer, "_render_cpu", lambda *args: None)   # its own tests are at the end
+  monkeypatch.setattr(M.JetlinkMarkRenderer, "_update_cpu", lambda *args: None)
   return SimpleNamespace(params=params, now=now, lines=lines, status=status, mark=M.JetlinkMarkRenderer())
 
 
@@ -219,7 +221,7 @@ def drawn(monkeypatch, module, widget, screen):
 
 @pytest.mark.parametrize("screen", SCREENS)
 def test_the_mark_overlaps_nothing(world, monkeypatch, screen):
-  assert world.mark.lift == 0, "no mark yet: the boxes stay where they are without it"
+  assert world.mark.lift == M.LIFT, "also without a mark: the CPU load is always there"
   color(world)
   world.mark.crowded = True   # a full CES box at a stop: as if there were no mark
   assert world.mark.lift == 0 and drawn(monkeypatch, M, world.mark, screen)[0].height == 30
@@ -579,8 +581,8 @@ def volts(w, monkeypatch, seconds=1., screen=SCREENS[0]):
       m.setattr(M, "measure_text_cached", lambda font, text, size: rl.Vector2(len(text) * size / 2, size))
       w.mark._render(screen)
     w.boxes = rec.boxes
-  others = [(args[1], args[-1]) for args in calls if args[1] != "JL"]
-  assert len(others) <= 1
+  w.texts = [(args[1], args[-1]) for args in calls]
+  others = [t for t in w.texts if t[0] != "JL"]
   return others[0] if others else None
 
 
@@ -650,3 +652,105 @@ def test_the_volts_are_left_of_the_mark_and_below_the_boxes(tesla, monkeypatch, 
 
 def test_the_ui_has_the_message_already():
   assert "pandaStates" in ui_state.sm.data
+
+
+# -- cpumark3pnw: the load of the critical cores, always
+
+class DeviceMsg:
+  """What the real SubMaster gives for deviceState, from a real message."""
+  def __init__(self):
+    self.alive = {"deviceState": True, "pandaStates": True}
+    self.usage = [50, 99, 99, 99, 60, 30, 20, 50]   # 1, 2 and 3 do not count
+
+  def __getitem__(self, name):
+    if name == "pandaStates":
+      msg = messaging.new_message(name, 1)
+      msg.pandaStates[0].voltage = 12600
+    else:
+      msg = messaging.new_message(name)
+      msg.deviceState.cpuUsagePercent = self.usage
+    return getattr(msg.as_reader(), name)
+
+
+@pytest.fixture
+def cpu(monkeypatch):
+  now = [100.0]
+  monkeypatch.setattr(type(gui_app), "font", lambda self, weight=None: rl.Font())
+  monkeypatch.setattr(M, "time", SimpleNamespace(monotonic=lambda: now[0]))
+  monkeypatch.setattr(J, "ui_mark", lambda params: None)
+  sm = DeviceMsg()
+  monkeypatch.setattr(ui_state, "sm", sm)
+  return SimpleNamespace(now=now, sm=sm, mark=M.JetlinkMarkRenderer())
+
+
+def cpu_text(w, monkeypatch, seconds=.05, screen=SCREENS[0]):
+  volts(w, monkeypatch, seconds, screen)   # the frames
+  return w.texts[-1]
+
+
+def load(w, **cores):
+  w.sm.usage = [50, 99, 99, 99, 60, 30, 20, 50]
+  for core, value in cores.items():
+    w.sm.usage[int(core[1:])] = value
+
+
+@pytest.mark.parametrize("cores, text, col", [
+  ({}, "CPU 60%", WHITE), ({"c0": 88}, "CPU 88%", WHITE), ({"c4": 90}, "CPU 90%", WHITE), ({"c4": 93}, "CPU 93% (1)", ORANGE),
+  ({"c4": 95, "c0": 91}, "CPU 95% (2)", ORANGE), ({"c4": 97, "c0": 91}, "CPU 97% (2)", RED),
+  ({"c0": 100, "c4": 100, "c5": 100, "c6": 100, "c7": 100}, "CPU 100% (5)", RED)])
+def test_the_highest_critical_core_and_how_many_are_over_90(cpu, monkeypatch, cores, text, col):
+  load(cpu, **cores)
+  assert cpu_text(cpu, monkeypatch) == (text, col), "at once, also without a mark"
+
+
+def test_the_load_is_averaged_and_does_not_flicker(cpu, monkeypatch):
+  assert cpu_text(cpu, monkeypatch) == ("CPU 60%", WHITE)
+  load(cpu, c4=100)
+  assert cpu_text(cpu, monkeypatch, 1.)[1] == WHITE, "a short peak"
+  assert cpu_text(cpu, monkeypatch, 5.)[0] in [f"CPU {n}%" for n in range(80, 91)], "5 s: about two thirds of the way"
+  assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 100% (1)", RED)
+  load(cpu, c4=90)
+  cpu_text(cpu, monkeypatch, 60.)
+  seen = set()
+  for i in range(120):   # noise around the orange limit
+    load(cpu, c4=94 if i % 2 else 87)
+    seen.add(cpu_text(cpu, monkeypatch, .5))
+  assert len({col for _, col in seen}) == 1 and len(seen) <= 2, seen
+  load(cpu, c4=87)
+  assert cpu_text(cpu, monkeypatch, 60.) == ("CPU 87%", WHITE)
+
+
+@pytest.mark.parametrize("what", ["stale", "offline", "short"])
+def test_an_offline_core_or_an_old_message_is_no_number(cpu, monkeypatch, what):
+  load(cpu, c4=97)
+  assert cpu_text(cpu, monkeypatch)[1] == RED
+  if what == "stale":
+    cpu.sm.alive["deviceState"] = False
+  else:
+    cpu.sm.usage = [40, 40, 40, 40, 0, 0, 0, 0] if what == "offline" else [40, 40, 40, 40]
+  assert cpu_text(cpu, monkeypatch, .6) == ("CPU --", GREY)
+  cpu.sm.alive["deviceState"] = True
+  load(cpu)
+  assert cpu_text(cpu, monkeypatch, .6) == ("CPU 60%", WHITE), "not averaged with the time before"
+
+
+@pytest.mark.parametrize("screen", SCREENS)
+@pytest.mark.parametrize("small", [False, True])
+@pytest.mark.parametrize("kind", [None, "usb", "net"])
+def test_the_row_from_right_to_left_is_mark_volts_cpu(cpu, monkeypatch, screen, small, kind):
+  monkeypatch.setattr(J, "ui_mark", lambda params: kind and "runs")
+  monkeypatch.setattr(J, "link_kind", lambda params: kind)
+  load(cpu, c4=100)
+  cpu.now[0] += M.REFRESH_S
+  cpu.mark.small = small
+  assert cpu_text(cpu, monkeypatch, screen=screen) == ("CPU 100% (1)", RED)
+  assert [text for text, _ in cpu.texts] == {None: [], "usb": ["JL"], "net": ["JL", "12.6 V"]}[kind] + ["CPU 100% (1)"]
+  row = [box for box in cpu.boxes if box.height == (30 if small else 60)]
+  assert len(row) == len(cpu.texts) and row[0].x + row[0].width == screen.x + screen.width - M.RIGHT
+  assert all(b.x + b.width + 8 == a.x and a.y == b.y for a, b in zip(row, row[1:], strict=False))
+  assert row[0].y >= screen.y + screen.height - 40 - (0 if small else cpu.mark.lift), "the CES and EverDrive boxes and the alerts end above it"
+  assert row[-1].x > screen.x + screen.width / 2
+
+
+def test_the_ui_has_the_device_state_already():
+  assert "deviceState" in ui_state.sm.data

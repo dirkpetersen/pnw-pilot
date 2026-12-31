@@ -30,3 +30,15 @@ A program that has no setting takes the cores of its parent, `manager`. In the r
 
 **Others (fetched 2026-12-31):** commaai `master` df68acc52d, xnor `xnor-dev` 1fb3479cce, sunnypilot `master` 8d2909868f and BluePilot `bp-dev` bc390b4168 have no table and no
 watcher. Each program has its own numbers there, as here. All four keep plannerd and radard on camerad's core 6. BluePilot also has selfdrived there.
+
+## The CPU load on the driving screen (`cpumark3pnw`)
+
+At the bottom right, for example "CPU 93% (1)", in every car, always on the driving screen, with or without Jetlink. From right to left: JL mark, 12 V, CPU
+(`selfdrive/ui/onroad/jetlink_mark.py`).
+
+- The number is the highest load of cores 0, 4, 5, 6 and 7 (`deviceState.cpuUsagePercent`, each core averaged with a time constant of 5 s). In brackets: how many of the five
+  are over 90 %; no brackets at zero.
+- White; orange while one is over 90 %; red while one is over 95 %. A core counts until it is 2 % under the limit, and the number moves when the average is 0.8 away from it.
+- Grey "CPU --" when one of the five is offline (hardwared writes 0) or `deviceState` is old.
+- Small while an alert is up or a full CES box needs the place, as the mark. The CES and EverDrive boxes are now 30 px higher in every car, also without a JL mark.
+- **Expect orange nearly always while driving:** core 4 (card, controlsd, selfdrived) had a median of 91 % and a peak of 98 % in the Tesla on 2026-12-31.

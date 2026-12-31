@@ -106,7 +106,7 @@ class AugmentedRoadView(CameraView):
     self.ces_status_renderer._bottom_offset = self.everdrive_status_renderer.stack_height
     top = self._content_rect.height - 40 - self.everdrive_status_renderer.stack_height - self.ces_status_renderer.box_height   # 40: their _MARGIN
     self.jetlink_mark_renderer.crowded = top - LIFT < UI_CONFIG.border_size + UI_CONFIG.button_size + 6   # the lower end of the wheel button
-    # jlmark2pnw: lift is 0 without the "JL" mark (always on the Tesla), so both boxes are then where they were
+    # cpumark3pnw: the row with the CPU load and the "JL" mark is always there, so both boxes are always lifted, but for a full CES box (lift 0)
     boxes = rl.Rectangle(self._content_rect.x, self._content_rect.y, self._content_rect.width, self._content_rect.height - self.jetlink_mark_renderer.lift)
     self.ces_status_renderer.render(boxes)  # ces2xnor
     self.everdrive_status_renderer.render(boxes)  # everdrive2pnw (lower-right, below CES)
