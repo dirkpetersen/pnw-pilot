@@ -20,10 +20,10 @@ The Tesla uses a network adapter in place of the USB link: [The Tesla](#the-tesl
 
 1. modeld runs the small model. Before its answer is ready (the early hand-over, `JLSWITCH2PNW.md`), or after it has published, `FrameTap.send()` (`system/jetlink_pnw/tap.py`) copies the warped
    frame and the small inputs into `customReserved16` (about 400 KB, never logged). No second warp, no GPU work. The wait for the answer is in `switch.py`.
-2. `jetlink_shadowd` (`shadowd.py`), its own process on core 5 without real-time priority, takes the newest frame, sends it over
+2. `jetlink_shadowd` (`shadowd.py`), its own process on core 6 without real-time priority, takes the newest frame, sends it over
    the link, waits at most 2 s (`ANSWER_S`), and logs `customReserved15`. Jetlink's own limit of 0.2 s is for a model that drives: a computer that was
    idle takes 0.2 to 1.4 s for its first frame, so after one loss the shadow never came back (in the truck, 2026-12-25).
-   Core 5 (`take_core()`, since 2026-12-26) is faster than 0 to 3 and has no real-time process, see [Cores](#cores-on-0113). It is checked when
+   Core 6 (`take_core()`; 5 until 2026-12-31) is faster than 0 to 3 and has no real-time process, see [Cores](#cores-on-0113). It is checked when
    the link comes up, while there is no link and no frame, and every 3 s, for all threads. When the core is offline or the call fails, one error line and the settings row say so, and it uses cores 0 to 3.
 3. `jetlinkd` (`adapter.py`) holds the USB port and its current limit. Only `adapter.py`, `shadowd.py` and the tests import Jetlink.
 
@@ -346,19 +346,34 @@ big answer in a frame, and the big model's own cold start before it may take ove
 
 ## Cores on 0.11.3
 
-Read from the code on 2026-12-27, **nothing measured**. Upstream moved plannerd and radard from core 5 to 6 and gave core 5 to the UI, at `SCHED_FIFO` 53.
+Upstream 0.11.3 moved plannerd and radard from core 5 to 6 and gave core 5 to the UI, at `SCHED_FIFO` 53. **We do not follow that** (`plancore3pnw`,
+2026-12-31, every car): our UI is on core 1, so plannerd and radard are back on core 5, as in 0.11.1.
 
 | Core | Upstream 0.11.3 on a 3X | With our port |
 |---|---|---|
 | 0 to 3 | locationd, calibrationd, paramsd, torqued, lagd, dmonitoringd (5); 2: sensord (10); 3: pandad (54), encoderd (52); loggerd, uploader | the same, and the UI renderer on 1 (on 0 until 2026-12-30); the USB interrupt is on 0 |
 | 4 | card, controlsd, selfdrived (53) | the same |
-| 5 | UI (53) | `jetlink_shadowd` alone, normal priority |
-| 6 | camerad (normal), plannerd, radard (51) | the same |
+| 5 | UI (53) | plannerd, radard (51); also free for normal work (mapd, `proclogd` ...), and the display and touch interrupts |
+| 6 | camerad (normal), plannerd, radard (51) | camerad and `jetlink_shadowd`, both normal priority, and the camera interrupts |
 | 7 | modeld (54), dmonitoringmodeld (5) | the same, and the frame copy |
 
-- The answer must be back 46 ms after the camera's end of frame. A UI frame at priority 53 on core 5 holds `jetlink_shadowd` for its whole length, so the UI stays off
-  it, on core 1. `test_nothing_real_time_is_on_our_core` fails when any real-time process comes to core 5.
-- Core 6 is no way out: `jetlink_shadowd` would take time from camerad, which has normal priority too, and a late camera frame makes both models late.
+- **Why:** plannerd starts when modelV2 comes and takes 6 to 7 ms of each frame. On camerad's core, a late modelV2 makes camerad wait at the end of the next frame, so that frame
+  starts late, its modelV2 too, and so on. Tesla with the big model, 2026-12-31, 3 min: modelV2 later than 46 ms in 24 to 40 % of the frames, and the big model drove 52 % of the time.
+  A simulation of this layout gives 82 %. **Not yet measured on the comma.**
+- **No priority was changed. Never give camerad or `ksoftirqd` a real-time priority:** a parked test with camerad at one crashed the comma's kernel (2026-12-31).
+- `jetlink_shadowd` was moved because plannerd on its core would hold up the answers. It now shares core 6 with camerad at the same priority, which the scheduler divides:
+  a late answer (47 to 55 ms after the end of frame) can still delay camerad by its 2 to 4 ms of work. In four truck segments of 2026-12-26 and 12-27 that was 0 to 0.7 % of the answers
+  (answer 38 ms after the end of frame), in the Tesla before this change 11 to 13 %.
+- The truck drove with plannerd, radard and `jetlink_shadowd` all on core 5 in 0.11.1: modelV2 later than 46 ms in 0.7 to 1.9 % of the frames.
+- `test_nothing_real_time_is_on_our_core` fails when a real-time process comes to core 6, or anything but plannerd and radard to core 5.
+
+| Load, % of one core, by process (rlogs) | Core 5 before | after (sum) | Core 6 before | after (sum) |
+|---|---|---|---|---|
+| Lightning with the big model (0.11.1: camerad alone on 6) | 55 to 65 | 48 to 58 | 9 | 16 |
+| Tesla with the big model, 0.11.3 | 36 | 46 | 24 | 14 |
+| Tesla without Jetlink, 0.11.3 | 21 | 35 | 23 | 9 |
+
+"Before" is measured, "after" is only the sum of the processes that move. The truck's "before" is 0.11.1, with plannerd and radard on 5; there is no local log of the truck with the big model on 0.11.3.
 
 **Must be measured on the comma before `JetlinkDrive` is turned ON again**, because the UI, the driver monitoring model (bigger, on the same GPU and core 7) and the cores of
 plannerd and radard are new:
@@ -366,7 +381,7 @@ plannerd and radard are new:
 1. Park, driving screen on, practice mode (`JetlinkSwitchTest`), laptop quiet: `measure_early` with the limits of `JLSWITCH2PNW.md` ("Parked, before the road"). Compare with "Measured in Park"
    there: answer for the same frame by 46 ms 98.0 %, `modelV2` 39.2 ms, driver monitoring 31.6 ms, warp ready 10.3 ms (all but the first 99 %).
 2. The same again with the screen off, 2 minutes. If the answers are more than 2 points better, the UI still disturbs the link.
-3. `top -H -d 1` for one minute: `jetlink_shadowd` and its USB reader on core 5 (column P), no other busy thread there.
+3. `top -H -d 1` for one minute: `jetlink_shadowd` and its USB reader on core 6 (column P), no other busy thread there but camerad; plannerd and radard on core 5.
 4. Then `JetlinkDrive` ON in Park, and the 6 points of "Before the first road test".
 
 ## Chestnut is off

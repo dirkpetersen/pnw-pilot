@@ -555,8 +555,8 @@ def test_all_threads_go_to_the_fast_core_and_a_failure_is_logged(monkeypatch, fa
 
 
 def test_nothing_real_time_is_on_our_core():
-  """port0113: jetlink_shadowd has normal priority, so a real-time process on its core makes answers late, with no error anywhere. Upstream's
-  UI is one: it renders on core 5 at SCHED_FIFO 53."""
+  """jetlink_shadowd and camerad have normal priority, so a real-time process on their core makes answers and camera frames late, with no error
+  anywhere. Upstream's plannerd and radard are two: core 6 at SCHED_FIFO 51 (plancore3pnw)."""
   files = subprocess.run(["git", "ls-files", "openpilot/*.py", "openpilot/*.cc"], cwd=BASEDIR, capture_output=True, text=True, check=True).stdout.split()
   users: dict[str, set[int]] = {}
   for f in files:
@@ -566,7 +566,37 @@ def test_nothing_real_time_is_on_our_core():
     for found in re.findall(r"(?:config_realtime_process\(|set_core_affinity\(|\b(?:RENDER_CORES|cores) = )(\d+|[\[{][\d, ]+)", path.read_text()):
       users.setdefault(f, set()).update(map(int, re.findall(r"\d+", found)))
   assert {f"openpilot/selfdrive/{f}" for f in ("ui/ui.py", "modeld/modeld.py", "controls/plannerd.py", "controls/radard.py", "car/card.py")} <= set(users)
-  assert {f: c for f, c in users.items() if shadowd.CORE in c} == {}
+  assert shadowd.CORE == 6 and {f: c for f, c in users.items() if 6 in c} == {"openpilot/system/camerad/main.cc": {6}}
+  assert {f for f, c in users.items() if 5 in c} == {f"openpilot/selfdrive/controls/{f}.py" for f in ("plannerd", "radard")}, "upstream has its UI there"
+  priority = re.compile(r"set_realtime_priority|setscheduler|config_realtime_process")
+  camerad = [f for f in files if f.startswith("openpilot/system/camerad/") and priority.search((Path(BASEDIR) / f).read_text())]
+  assert camerad == [], "camerad at a real-time priority crashed the kernel (2026-12-31)"
+
+
+@pytest.mark.parametrize("name", ["plannerd", "radard"])
+def test_the_planner_is_on_core_5_and_goes_on_without_it(monkeypatch, name):
+  """plancore3pnw, by the real main() up to its wait for CarParams. A core that is offline is logged and ends nothing."""
+  import importlib
+  from openpilot.common import realtime
+  module, calls, lines = importlib.import_module(f"openpilot.selfdrive.controls.{name}"), [], []
+
+  def refuse(pid, cores):
+    calls.append(("cores", list(cores)))
+    raise OSError(22, "Invalid argument")
+
+  def wait(self, key, block=False):
+    calls.append((key, block))
+    raise Done
+  monkeypatch.setattr(realtime, "PC", False)
+  monkeypatch.setattr(realtime, "gc", SimpleNamespace(disable=lambda: None))
+  monkeypatch.setattr(realtime, "os", SimpleNamespace(sched_setaffinity=refuse, sched_getaffinity=lambda pid: {0, 1}, SCHED_FIFO=os.SCHED_FIFO,
+                      sched_param=int, sched_setscheduler=lambda pid, policy, param: calls.append((policy, param))))
+  monkeypatch.setattr(realtime, "cloudlog", SimpleNamespace(exception=lines.append))
+  monkeypatch.setattr(module, "Params", lambda: SimpleNamespace(get=lambda *a, **kw: wait(None, *a, **kw)))
+  with pytest.raises(Done):
+    module.main()
+  assert calls == [(os.SCHED_FIFO, 51), ("cores", [5]), ("CarParams", True)]
+  assert len(lines) == 1 and "set_core_affinity([5]) failed" in lines[0] and "stays on cores [0, 1]" in lines[0]
 
 
 def test_the_core_is_looked_at_while_there_is_no_link(monkeypatch, tmp_path):

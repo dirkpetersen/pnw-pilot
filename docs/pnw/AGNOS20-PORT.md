@@ -588,7 +588,7 @@ not draw on 20.x, analysis section 1.2).
 9. UI core (3.6). The fix is to drop the filter in `set_core_affinity()` (ask for the cores, ignore the error when they
    are offline, as upstream does). It moves the UI from core 0 to core 5, where plannerd and radard run at the same
    real-time priority, so a long UI frame can delay them. Upstream saw that end in a soft disable (radarState below 16 Hz) and moved
-   those two to core 6 (`d0800d005e`): do both changes or none. Decide after the bench test shows the UI and plannerd timing on core 0.
+   those two to core 6 (`d0800d005e`): do both changes or none (none since 2026-12-31: UI on core 1, plannerd and radard on 5, `JETLINK2PNW.md`). Decide after the bench test shows the UI and plannerd timing on core 0.
 
 ## 8. Not verified (off-device limits)
 

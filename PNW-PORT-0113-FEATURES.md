@@ -2119,7 +2119,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 84b50fa0 b39a3c15 0de99f61 b57e6935 2e2ac45e. Code `switch.py:RAIL_LAT`. Tags jlswitch2pnw.
 
 - **F20 Jetlink uses its own processor core** (ported, Lightning, Driving model and Jetlink)  
-  The program that talks to the computer runs on core 5, away from the model, the camera and the 100 Hz car loop. If that core is off, it uses a slow core and tries again.  
+  The program that talks to the computer runs on core 6, with the camera program and away from the model and the 100 Hz car loop. The planner and the radar program run on core 5 (since 2026-12-31, both cars), so a late model cannot delay the camera. If that core is off, it uses a slow core and tries again.  
   Commits 19c77d39 09ce895e. Code `shadowd.py:take_core`. Tags jlswitch2pnw.
 
 - **F28 Jetlink: the small model starts the car from a standstill** (ported, Lightning, Driving model and Jetlink)  
@@ -2445,7 +2445,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-27. Code `adapter.py:TOGGLE = "DisableJetlink"`.
 
 - <a id="f20"></a>**F20 Jetlink uses its own processor core** (ported, Lightning)  
-  The program that talks to the computer runs on core 5, away from the model, the camera and the 100 Hz car loop. If that core is off, it uses a slow core and tries again.  
+  The program that talks to the computer runs on core 6, with the camera program and away from the model and the 100 Hz car loop. The planner and the radar program run on core 5 (since 2026-12-31, both cars), so a late model cannot delay the camera. If that core is off, it uses a slow core and tries again.  
   2026-12-26. Code `shadowd.py:take_core`.
 
 - <a id="f21"></a>**F21 Jetlink: a big driving model on a computer** (ported, Lightning)  
