@@ -13,6 +13,7 @@ that a car has them, and `PnwVehicle.speed_limit_gaps_only` that the limit is on
 
 - The same value as the last limit goes on without a break.
 - Another value, lower or higher, counts after 10 s without a limit in our map. Until then the last limit stays. With no last limit it is 3 s.
+  When the car's value is not usable for a moment, the wait for a lower value starts again, and our old limit ends after the 5 s that speedadjust always holds it.
 - Under 15 mph, older than 2 s, or not in a US state: not used.
 - When our map has a limit again, it counts at once, or after the 2 s (lower) or 3 s (higher) that speedadjust waits at each change.
 

@@ -19,9 +19,10 @@ teslalimit2pnw (owner 2026-12-31): on the Tesla Model S HW3 the same fields carr
 MAP and not a camera (docs/pnw/TESLALIMIT2PNW.md). With gaps_only it only fills the gaps of our map:
   map known ............................................ map, always           "mapKnown"
   not use_camera (the Disable toggle is ON) ............ map, also in a gap    "toggleOff"
-  map unknown .......................................... the no-map rules below, but a value LOWER than prev waits for
-                                                         SIGN_RAISE_S of map-unknown time too (until then prev: "heldLower"),
-                                                         so a short dropout of the map brakes nothing
+  map unknown .......................................... the no-map rules below, but a value LOWER than the last limit waits
+                                                         for SIGN_RAISE_S of map-unknown time too (until then prev: "heldLower"),
+                                                         so a short dropout of the map brakes nothing. An unusable read starts
+                                                         that wait again, and prev is then 0: the old limit does not come back
 
 Rules, per read (~1 Hz). "held" = how long the camera has shown its current value (any change or invalid read restarts
 it). "prev" = what this returned last time (the working limit it may not raise). "agreed" = the last value on which the
@@ -105,6 +106,7 @@ class SignLimitSelector:
     self._cam_v = 0.0            # the camera value being timed (m/s), 0 = none
     self._cam_t = None           # when it was first read
     self._out = 0.0              # the last returned limit (m/s)
+    self._ref = 0.0              # gaps_only: the last limit returned that was not 0. An unusable read in a gap sets _out to 0, but not this
     self._raise_t = None         # when the current no-map raise (gaps_only: any change) became eligible (map unknown, camera above prev)
     self._raise_v = 0.0          # ...and the camera value it is for
     self._agreed = 0.0           # the last value the known map and the camera agreed on (m/s), 0 = none yet
@@ -158,8 +160,8 @@ class SignLimitSelector:
     elif self._gaps_only and (map_known or not use_camera):
       out, src, why = map_sl, "map", "mapKnown" if use_camera else "toggleOff"
     elif not map_known:
-      lower = self._gaps_only and cam < prev - SIGN_EQ_TOL
-      if prev > 0.0 and (cam > prev + SIGN_EQ_TOL or lower):
+      lower = self._gaps_only and cam < self._ref - SIGN_EQ_TOL
+      if lower or (prev > 0.0 and cam > prev + SIGN_EQ_TOL):
         if self._raise_t is None or abs(cam - self._raise_v) > SIGN_EQ_TOL:
           self._raise_t, self._raise_v = now, cam
         wait = "heldLower" if lower else "heldHigher"
@@ -213,6 +215,7 @@ class SignLimitSelector:
     if (src, why) != (prev_src, self.why) or (why == "stale" and cam_status != prev_st):   # stale -> notAlive is news too
       self._log(why, out, cam, map_sl, map_fresh, held)
     self._out, self.src, self.why = out, src, why
+    self._ref = out or self._ref
     return out
 
   def _log(self, why, out, cam, map_sl, map_fresh, held) -> None:

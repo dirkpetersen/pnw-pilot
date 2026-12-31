@@ -125,3 +125,31 @@ def test_only_in_a_us_state(monkeypatch):
   car = Tesla(monkeypatch)
   car.r.mem.pos = (49.28, -123.12)
   assert car.drive(30, 0, 35) == (0, "region")
+
+
+@pytest.mark.parametrize("blip", ["region", "stale", "noSign", "lotSign"])
+@pytest.mark.parametrize("at", [0, 1, 6])
+def test_an_unusable_read_in_a_gap_does_not_shorten_the_wait(monkeypatch, blip, at):
+  car = Tesla(monkeypatch)
+  car.drive(30, 65, 55)
+  car.drive(at, 0, 55)
+  pos = car.r.mem.pos
+  if blip == "region":
+    car.r.mem.pos = None
+  car.drive(1, 0, 55)                         # a missing message is stale after 2 s
+  car.drive({"stale": 3}.get(blip, 1), 0, {"stale": None, "noSign": 0, "lotSign": 10}.get(blip, 55))
+  assert car.r.c._sign.why == blip
+  car.r.mem.pos = pos
+  t = car.r.trace[-1][0]
+  car.drive(9, 0, 55)
+  assert car.r.c._sign.why == "heldLower" and outs(car.r) == {75}
+  assert {round(lim) for x, lim, _, _ in car.r.trace if x > t + 5} == {0}, "the old limit does not come back"
+  assert car.drive(6, 0, 55) == (55, "noMap")
+
+
+def test_an_old_limit_is_not_held_longer_when_the_car_has_no_value(monkeypatch):
+  car = Tesla(monkeypatch)
+  car.drive(30, 65, 55)
+  car.drive(2, 0, 55)
+  assert car.drive(4, 0, 0) == (65, "noSign")
+  assert car.drive(3, 0, 0) == (0, "noSign")   # the 5 s of speedadjust
