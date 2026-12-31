@@ -136,11 +136,11 @@ DESCRIPTIONS = {
   # fordtsr2pnw / teslalimit2pnw: the car's own speed limit (Lightning: sign camera, Tesla: the car's map), weighed against the map limit by
   # Auto speed reduce. ON by default in behaviour; this is the opt-OUT toggle of both cars. The key keeps its old name, so no setting is lost.
   "DisableFordSignSpeedLimit": tr_noop(
-    "By default the car's own speed limit is used together with the map of openpilot. The F-150 Lightning reads signs with its camera. " +
-    "The Tesla Model S HW3 does not read signs: its limit comes from the Tesla's own map, which can be old. When the two limits " +
-    "disagree for a few seconds, the car's limit wins as long as it does not raise the limit. With no limit in the map of openpilot, the " +
-    "car's limit is always used, even with this ON. Affects Auto speed reduce only. Turn this ON to ignore the car's limit while the map " +
-    "has one. In BC / km/h countries turn this ON (mainland BC already uses only the map). Ford F-150 Lightning and Tesla Model S HW3 only."
+    "By default openpilot also uses the speed limit that the car itself sends. F-150 Lightning: its camera reads signs. A lower sign wins " +
+    "over the map after a few seconds, and where the map has no limit the sign is always used, even with this ON. Tesla Model S HW3: the " +
+    "limit comes from the Tesla's own map and is used only where our map has no limit. Affects Auto speed reduce only. Turn this ON to " +
+    "ignore it: on the Lightning while the map has a limit, on the Tesla always. In BC / km/h countries turn this ON. " +
+    "Ford F-150 Lightning and Tesla Model S HW3 only."
   ),
   # gashold2pnw: the gas pedal declines a speed-limit slowdown (speedadjust). Runs by default; this is the opt-OUT toggle.
   "DisableGasSpeedHold": tr_noop(

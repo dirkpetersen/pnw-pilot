@@ -124,7 +124,7 @@ class LongitudinalPlanner:
       self._params = None
     # speedadjust2pnw: limit-drop + police cruise cap, default OFF. fordtsr2pnw: told by capability whether the car's own
     # traffic-sign camera limit may be weighed against the map limit.
-    self.speedadjust = SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit)
+    self.speedadjust = SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit, sign_gaps_only=self.veh.speed_limit_gaps_only)
     self.leadloss = LeadLossHoldShadow()   # leadloss2pnw: SHADOW-only lead-dropout detector (logs, never actuates)
     self._leadloss_err_t = None   # leadlossr2pnw: monotonic time of the last logged detector failure (None = never)
     self._leadloss_err_n = 0      # leadlossr2pnw: detector failures since that log line

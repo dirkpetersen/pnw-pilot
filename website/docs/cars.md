@@ -105,7 +105,7 @@ The Tesla always drives with openpilot's own speed control. The Lightning has a 
 | Messages in the car's own cluster | no | yes | yes |
 | **Data from the car** | | | |
 | Radar for the car ahead | yes | Ford's own only | no, camera |
-| Speed limit from the car itself | yes, new: from its map | yes, its camera | yes, its camera |
+| Speed limit from the car itself | yes, new: only where our map has none | yes, its camera | yes, its camera |
 | GPS of the car for the map | yes, new | yes | yes |
 | **Extras** | | | |
 | Big model on a laptop (Jetlink) | being tested | yes | yes |

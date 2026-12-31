@@ -301,9 +301,10 @@ def _police_key(rep):
 
 
 class SpeedAdjustController:
-  def __init__(self, CP, params=None, sign_limit=False):
+  def __init__(self, CP, params=None, sign_limit=False, sign_gaps_only=False):
     """sign_limit: fordtsr2pnw -- the car's own traffic-sign speed limit may be weighed against the map limit
-    (PnwVehicle.camera_speed_limit, passed by the planner). False -> the map limit alone, exactly as before."""
+    (PnwVehicle.camera_speed_limit, passed by the planner). False -> the map limit alone, exactly as before.
+    sign_gaps_only: teslalimit2pnw -- it is used only where the map has no limit (PnwVehicle.speed_limit_gaps_only)."""
     import platform
     self.CP = CP
     if params is not None:
@@ -431,7 +432,7 @@ class SpeedAdjustController:
     self._la_ev_n = 0            # telemetry: look-ahead decisions logged so far (each one is a cloudlog event)
     self._la_zone_restore = None # F2: after an aborted look-ahead that a real drop joined, restore up to that zone's speed
     # fordtsr2pnw: the camera speed limit (see sign_limit.py). None on a car without the capability: nothing below runs.
-    self._sign = SignLimitSelector() if sign_limit else None
+    self._sign = SignLimitSelector(sign_gaps_only) if sign_limit else None
     self._sign_sm = None         # the SubMaster of the current cap() call (its carStatePnw carries the camera value)
     self._map_fresh = False      # mapd is publishing: NextMapSpeedLimit was fresh on the last read
     self._sign_on = True         # NOT DisableFordSignSpeedLimit (default: camera used), read at READ_S

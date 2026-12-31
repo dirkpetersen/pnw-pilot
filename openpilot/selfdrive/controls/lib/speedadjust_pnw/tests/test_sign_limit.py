@@ -101,7 +101,7 @@ class _SM:
 class Rig:
   """One controller, a fake clock and the world it reads. run() steps cap() at 20 Hz."""
 
-  def __init__(self, monkeypatch, sign=True, op_long=True, set_mph=75.0, with_sign=True, **pkw):
+  def __init__(self, monkeypatch, sign=True, gaps_only=False, op_long=True, set_mph=75.0, with_sign=True, **pkw):
     _Clock.t = 1000.0
     monkeypatch.setattr(sa, "time", _Clock)
     self.events, self.errors, self.warnings = [], [], []
@@ -113,7 +113,7 @@ class Rig:
       monkeypatch.setattr(mod.cloudlog, "warning", lambda msg, *a, **kw: self.warnings.append(str(msg)))
     self.p = _P(**pkw)
     self.c = sa.SpeedAdjustController(types.SimpleNamespace(openpilotLongitudinalControl=op_long), params=self.p,
-                                      sign_limit=sign)
+                                      sign_limit=sign, sign_gaps_only=gaps_only)
     self.c.mem_params = self.mem = _Mem()
     self.sm = _SM(set_mph, with_sign)
     self.set = set_mph * MPH
@@ -161,7 +161,7 @@ class TestCapability:
     """The planner is the one place that constructs speedadjust: it must hand it the capability, not a constant."""
     from pathlib import Path
     src = (Path(sa.__file__).resolve().parents[1] / "longitudinal_planner.py").read_text()
-    assert "SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit)" in src
+    assert "SpeedAdjustController(CP, sign_limit=self.veh.camera_speed_limit, sign_gaps_only=self.veh.speed_limit_gaps_only)" in src
 
 
 class TestMisread:

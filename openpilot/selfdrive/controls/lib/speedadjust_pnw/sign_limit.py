@@ -15,8 +15,13 @@ The output is a RAW reading. speedadjust's own machinery still runs on it unchan
 confirm, the 5 s dropout hold, and the look-ahead's option 2 (a drop the live look-ahead announced skips the confirm).
 Police (limit + 5) and the owner's rules 1/1b apply to whatever this returns.
 
-teslalimit2pnw (2026-12-30): on the Tesla Model S HW3 the same fields carry the car's own limit, which is in effect a second
-MAP and not a camera. The rules below are the same for it (docs/pnw/TESLALIMIT2PNW.md); read "camera" as "the car".
+teslalimit2pnw (owner 2026-12-31): on the Tesla Model S HW3 the same fields carry the car's own limit, which is in effect a second
+MAP and not a camera (docs/pnw/TESLALIMIT2PNW.md). With gaps_only it only fills the gaps of our map:
+  map known ............................................ map, always           "mapKnown"
+  not use_camera (the Disable toggle is ON) ............ map, also in a gap    "toggleOff"
+  map unknown .......................................... the no-map rules below, but a value LOWER than prev waits for
+                                                         SIGN_RAISE_S of map-unknown time too (until then prev: "heldLower"),
+                                                         so a short dropout of the map brakes nothing
 
 Rules, per read (~1 Hz). "held" = how long the camera has shown its current value (any change or invalid read restarts
 it). "prev" = what this returned last time (the working limit it may not raise). "agreed" = the last value on which the
@@ -95,11 +100,12 @@ def canada_override(lat: float, lon: float) -> bool:
 
 
 class SignLimitSelector:
-  def __init__(self):
+  def __init__(self, gaps_only=False):
+    self._gaps_only = gaps_only
     self._cam_v = 0.0            # the camera value being timed (m/s), 0 = none
     self._cam_t = None           # when it was first read
     self._out = 0.0              # the last returned limit (m/s)
-    self._raise_t = None         # when the current no-map raise became eligible (map unknown, camera above prev)
+    self._raise_t = None         # when the current no-map raise (gaps_only: any change) became eligible (map unknown, camera above prev)
     self._raise_v = 0.0          # ...and the camera value it is for
     self._agreed = 0.0           # the last value the known map and the camera agreed on (m/s), 0 = none yet
     self._hold_t = None          # when the current hold against a lower map began
@@ -134,7 +140,7 @@ class SignLimitSelector:
       self._cam_v, self._cam_t = cam, now
     held = now - self._cam_t if self._cam_t is not None else 0.0
     prev, prev_src = self._out, self.src
-    map_known = map_sl > 0.0 and map_fresh
+    map_known = map_sl > 0.0 and (map_fresh or self._gaps_only)
 
     def pending(why):
       if prev_src in ("camera", "hold") and prev > 0.0:
@@ -149,11 +155,14 @@ class SignLimitSelector:
       out, src, why = map_sl, "map", "region"
     elif cam <= 0.0:
       out, src, why = map_sl, "map", ("lotSign" if lot else "noSign" if cam_status == "noLimit" else "stale")
+    elif self._gaps_only and (map_known or not use_camera):
+      out, src, why = map_sl, "map", "mapKnown" if use_camera else "toggleOff"
     elif not map_known:
-      if prev > 0.0 and cam > prev + SIGN_EQ_TOL:
+      lower = self._gaps_only and cam < prev - SIGN_EQ_TOL
+      if prev > 0.0 and (cam > prev + SIGN_EQ_TOL or lower):
         if self._raise_t is None or abs(cam - self._raise_v) > SIGN_EQ_TOL:
           self._raise_t, self._raise_v = now, cam
-        wait = "heldHigher"
+        wait = "heldLower" if lower else "heldHigher"
         held = now - self._raise_t           # a raise is timed only while the map is unknown
         need = SIGN_RAISE_S
       else:
@@ -197,7 +206,7 @@ class SignLimitSelector:
 
     if not holding:
       self._hold_t = None                    # a hold is one continuous stretch
-    if why != "heldHigher" or map_known:
+    if why not in ("heldHigher", "heldLower") or map_known:
       self._raise_t = None                   # a no-map raise must be continuous
     if why == "agree":
       self._agreed = map_sl
