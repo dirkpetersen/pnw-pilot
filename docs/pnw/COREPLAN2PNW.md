@@ -1,0 +1,32 @@
+---
+updated: 2026-12-31
+status: built, not reviewed, not measured on the comma
+---
+
+# Which program runs on which CPU core (`coreplan3pnw`)
+
+One plan for the comma 3X, the same in every car. Four commits, each works and can be taken back alone: the table, the CPU display, the new layout, the watcher.
+
+**Hard rules, from two crashes and near misses of 2026-12-30 and 12-31:** no program changes its scheduling priority or policy for this plan (camerad at a real-time priority
+crashed the kernel; `ksoftirqd` would do the same). Nothing here writes `/proc/irq` or the network's `rps` settings.
+
+## The table
+
+`openpilot/common/core_plan_pnw.py`: program, cores, kind, real-time or not. The programs still set their cores themselves, in about 20 places, as in upstream. The table is
+the one place to read, and `common/tests/test_core_plan_pnw.py` reads the code and fails when
+
+- code and table differ, in Python or C++, or a file sets cores and is not in the table;
+- a real-time program is on the core of camerad (6), or camerad gets a real-time priority;
+- anything but the screen is put on core 1;
+- a process in `process_config.py` has no row.
+
+| Kind | Meaning |
+|---|---|
+| fixed | driving depends on it: only reported |
+| screen | the render thread of the UI, alone on core 1: only reported |
+| movable | sounds, recording, video, maps, uploads, updates, police and weather data, Wi-Fi management, logs, remote access |
+
+A program that has no setting takes the cores of its parent, `manager`. In the rlogs of 2026-12-31 these ran on cores 0 to 5, mostly on 5, never on 6 or 7.
+
+**Others (fetched 2026-12-31):** commaai `master` df68acc52d, xnor `xnor-dev` 1fb3479cce, sunnypilot `master` 8d2909868f and BluePilot `bp-dev` bc390b4168 have no table and no
+watcher. Each program has its own numbers there, as here. All four keep plannerd and radard on camerad's core 6. BluePilot also has selfdrived there.
