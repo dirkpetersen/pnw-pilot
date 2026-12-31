@@ -360,6 +360,8 @@ class SelfdriveD:
     self.attentive_err = False  # dmgate2pnw: the attention read failed (logged once)
     self.locationd_invalid_frames = 0  # locdebounce2pnw: consecutive deviceMotion frames with inputsOK False
     self.not_running_prev = None
+    self.not_running: set[str] = set()
+    self.not_running_frame = -1  # recv_frame of the managerState that not_running is from
     self.experimental_mode = False
     self.manual_experimental_mode = False     # ces2xnor: the ExperimentalMode-param baseline
     # stophold2pnw (C): construction was UNWRAPPED — a CESController.__init__ raise took down
@@ -715,8 +717,11 @@ class SelfdriveD:
     # tailscale2pnw: tailscale_pnw (remote SSH) is likewise non-essential, and curvedb_updated (curve table download)
     NON_ESSENTIAL_PROCS = {"mapd", "mapd_configd", "location_servicesd", "curvedb_updated", "tailscale_pnw", "jetlinkd", "jetlink_shadowd",
                            "updated", "network_arbiterd"}  # updates and the Wi-Fi/LTE choice: no control process reads them
-    not_running = {p.name for p in self.sm['managerState'].processes
-                   if not p.running and p.shouldBeRunning and p.name not in NON_ESSENTIAL_PROCS}
+    if self.sm.recv_frame['managerState'] != self.not_running_frame:  # a 2 Hz message, read in a 100 Hz loop
+      self.not_running_frame = self.sm.recv_frame['managerState']
+      self.not_running = {p.name for p in self.sm['managerState'].processes
+                          if not p.running and p.shouldBeRunning and p.name not in NON_ESSENTIAL_PROCS}
+    not_running = self.not_running
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)

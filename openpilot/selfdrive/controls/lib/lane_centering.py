@@ -297,8 +297,8 @@ class LaneCenteringController:
 
   This class holds two independent pieces of state: `self._correction` (the smoothed correction
   itself, carried tick-to-tick so it can ramp instead of stepping) and `self._tuning` (the current
-  sanitized tuning dict, refreshed from disk at most once a second). Nothing else persists across
-  calls.
+  sanitized tuning dict, refreshed from disk at most once a second). Of the model message only the
+  arrays of the newest one are kept, so that they are built once.
 
   `self.status` is a THIRD, TELEMETRY-ONLY piece of state: a plain dict snapshot of "what happened
   this tick" (the applied correction, whether it's actively acting, why not if it isn't, and the
@@ -314,6 +314,14 @@ class LaneCenteringController:
     path: this car's own tuning file (PnwVehicle.lane_centering_file), None = TUNING_PATH."""
     self._path = path or TUNING_PATH
     self._defaults = _sanitize_tuning(dict(car_tuning or {}))
+    # The arrays of one model message: 20 Hz, read in a 100 Hz loop. The message itself is kept, not its id(), which a later
+    # message can have again. A received message never changes.
+    self._path_model = None
+    self._path_arrays: list[np.ndarray] = []
+    self._path_ok = False
+    self._std_model = None
+    self._std_array: np.ndarray | None = None
+    self._std_ok = False
     self._correction = 0.0
     # Telemetry-only (see `status` below): how many ticks the correction_roc cap has actually
     # clipped since this controller was constructed. Deliberately NOT reset by reset() -- it is a
@@ -724,14 +732,13 @@ class LaneCenteringController:
       if np.any(stds[[1, 2]] < 0.0) or np.any(stds[[1, 2]] > t["max_lane_std"]):
         return False, 0.0
 
-      left_x = np.asarray(lane_lines[1].x, dtype=float)
-      left_y = np.asarray(lane_lines[1].y, dtype=float)
-      right_x = np.asarray(lane_lines[2].x, dtype=float)
-      right_y = np.asarray(lane_lines[2].y, dtype=float)
-      pos_x = np.asarray(model_v2.position.x, dtype=float)
-      pos_y = np.asarray(model_v2.position.y, dtype=float)
-      if not (self._valid_path(left_x, left_y) and self._valid_path(right_x, right_y) and self._valid_path(pos_x, pos_y)):
+      if model_v2 is not self._path_model:
+        self._path_arrays = [np.asarray(v, dtype=float) for line in (lane_lines[1], lane_lines[2], model_v2.position) for v in (line.x, line.y)]
+        self._path_ok = all(self._valid_path(self._path_arrays[i], self._path_arrays[i + 1]) for i in (0, 2, 4))
+        self._path_model = model_v2  # last: a message that raises above is tried again
+      if not self._path_ok:
         return False, 0.0
+      left_x, left_y, right_x, right_y, pos_x, pos_y = self._path_arrays
 
       # Lookahead grows with speed (look further ahead when moving faster), bounded to the tuned
       # [lookahead_min, lookahead_max] band.
@@ -780,9 +787,12 @@ class LaneCenteringController:
       # (partially or fully) instead of fighting it — the E2E path may be avoiding something the
       # simple lane-line midpoint doesn't know about (e.g. a parked car hugging one line).
       try:
-        pos_y_std = np.asarray(model_v2.position.yStd, dtype=float)
-        if self._valid_path(pos_x, pos_y_std):
-          path_std = float(np.interp(lookahead, pos_x, pos_y_std))
+        if model_v2 is not self._std_model:
+          self._std_array = np.asarray(model_v2.position.yStd, dtype=float)
+          self._std_ok = self._valid_path(pos_x, self._std_array)
+          self._std_model = model_v2
+        if self._std_ok:
+          path_std = float(np.interp(lookahead, pos_x, self._std_array))
           # Telemetry only: record regardless of whether the E2E blend below actually engages.
           try:
             self.status["yStd"] = _tele_float(path_std)

@@ -93,7 +93,7 @@ class LongControl:
 
   def update(self, active, CS, a_target, should_stop, accel_limits):
     """Update longitudinal control. This updates the state machine and runs a PID loop"""
-    self.smooth_p_mix += float(np.clip(self.smooth_p_on - self.smooth_p_mix, -DT_CTRL / SMOOTH_P_SWITCH_S, DT_CTRL / SMOOTH_P_SWITCH_S))
+    self.smooth_p_mix += min(max(self.smooth_p_on - self.smooth_p_mix, -DT_CTRL / SMOOTH_P_SWITCH_S), DT_CTRL / SMOOTH_P_SWITCH_S)
     self.pid.neg_limit = accel_limits[0]
     self.pid.pos_limit = accel_limits[1]
 

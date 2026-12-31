@@ -13,6 +13,7 @@ import json
 import numpy as np
 import pytest
 
+from openpilot.cereal import messaging
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib import lane_centering as lc
 from openpilot.selfdrive.controls.lib.lane_centering import DEFAULT_TUNING, LaneCenteringController
@@ -530,3 +531,55 @@ def test_closed_loop_slow_truck(monkeypatch, tmp_path, bend, wish):
   assert np.mean(side * new[in_bend]) < 0.9 * np.mean(side * old[in_bend])
   assert np.abs(new).max() < 0.9 * np.abs(old).max() and np.max(-side * new[t > 28]) < 0.15, "farthest from the centre, and past it after the bend"
   assert np.ptp(new[t > 40]) < 0.05, "it settles"
+
+
+# --- cheapcore3pnw: the arrays are built once per model message -------------------------------
+
+def _raw(ctl, model, v_ego):
+  ctl.status = ctl._new_status()
+  return ctl._raw_correction(model, v_ego, 0.0, 1.0, ctl._tuning), ctl.status
+
+
+def test_every_message_gives_the_result_of_a_new_controller(tmp_path, monkeypatch):
+  """Good and bad messages in a row, each at more than one speed. Each model is freed after its turn, so later ones get its id()."""
+  ctl, rng, ids, results = _ctl(tmp_path, monkeypatch), np.random.default_rng(0), set(), set()
+  for i in range(300):
+    model = _Model(lane_center=rng.uniform(-1, 1), model_y=rng.uniform(-1, 1), path_std=rng.uniform(0, 0.6))
+    if i % 7 == 1:
+      model.laneLines[2].y[5] = np.nan
+    if i % 7 == 3:
+      model.position.yStd = model.position.yStd[:-1]
+    if i % 7 == 5:
+      del model.position.yStd
+    if i % 11 == 1:
+      del model.laneLines[1].y
+    for v_ego in rng.uniform(5, 38, 3):
+      got = _raw(ctl, model, v_ego)
+      assert got == _raw(LaneCenteringController(), model, v_ego), i
+      results.add(got[0])
+    ids.add(id(model))
+    del model
+  assert len(ids) < 300, "no id was used again, so this test did not test that"
+  assert len(results) > 300 and (False, 0.0) in results
+
+
+def test_arrays_are_built_once_per_message(tmp_path, monkeypatch):
+  ctl = _ctl(tmp_path, monkeypatch)
+  a, b = _Model(lane_center=0.3, path_std=0.1), _Model(lane_center=0.3, path_std=0.1)   # equal content
+  first = _raw(ctl, a, 20.0)
+  path, std = ctl._path_arrays, ctl._std_array
+  assert _raw(ctl, a, 25.0) != first, "the speed part runs in every cycle"
+  assert ctl._path_arrays is path and ctl._std_array is std
+  assert _raw(ctl, b, 20.0) == first
+  assert ctl._path_arrays is not path and ctl._std_array is not None and ctl._path_model is b and ctl._std_model is b
+
+
+def test_a_received_message_is_one_object_until_the_next(tmp_path, monkeypatch):
+  """What the cache needs from SubMaster: the same object in every cycle without a new message, another one with it."""
+  sm = messaging.SubMaster(["modelV2"])
+  sm.update_msgs(0., [messaging.new_message("modelV2").as_reader()])
+  model = sm["modelV2"]
+  sm.update_msgs(0., [])
+  assert sm["modelV2"] is model
+  sm.update_msgs(0., [messaging.new_message("modelV2").as_reader()])
+  assert sm["modelV2"] is not model
