@@ -144,11 +144,12 @@ class Rig:
 
 # ---------------------------------------------------------------------------------------------------------------------
 class TestCapability:
-  def test_the_lightning_has_it(self):
-    cp = types.SimpleNamespace(carFingerprint="FORD_F_150_LIGHTNING_MK1", brand="ford", openpilotLongitudinalControl=False)
+  @pytest.mark.parametrize("fp, brand", [("FORD_F_150_LIGHTNING_MK1", "ford"), ("TESLA_MODEL_S_HW3", "tesla")])
+  def test_the_lightning_and_the_tesla_hw3_have_it(self, fp, brand):
+    cp = types.SimpleNamespace(carFingerprint=fp, brand=brand, openpilotLongitudinalControl=False)
     assert PnwVehicle(cp).camera_speed_limit is True
 
-  @pytest.mark.parametrize("fp, brand", [("TESLA_MODEL_S_HW3", "tesla"), ("FORD_F_150_MK14", "ford"), ("MOCK", "mock")])
+  @pytest.mark.parametrize("fp, brand", [("TESLA_MODEL_S_HW1", "tesla"), ("TESLA_MODEL_3", "tesla"), ("FORD_F_150_MK14", "ford"), ("MOCK", "mock")])
   def test_other_cars_do_not(self, fp, brand):
     cp = types.SimpleNamespace(carFingerprint=fp, brand=brand, openpilotLongitudinalControl=False)
     assert PnwVehicle(cp).camera_speed_limit is False
@@ -424,7 +425,7 @@ class TestLookAheadAndPolice:
     assert r.trace[-1][3] == pytest.approx(50, abs=0.1)
 
 
-class TestTeslaUnchanged:
+class TestWithoutTheCapability:
   def _scenario(self, r):
     r.mem.police = {"state": "alert", "dist_mi": 0.1, "key": "p"}
     r.run(10.0, map_mph=70, cam=70)
@@ -638,7 +639,7 @@ class TestToggleRegistration:
     assert src.count('"DisableFordSignSpeedLimit": (\n') == 1 and src.count('"DisableFordSignSpeedLimit": tr_noop(') == 1
     assert '"DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit' in src      # the CAR_GATED row (test_car_gating.py)
     assert 'put_bool("DisableFordSignSpeedLimit"' not in src, "display-only gate: never rewrite the driver's setting"
-    assert "Disable Ford Camera Speed Limit" in src and "BC / km/h countries turn this ON" in src
+    assert "Disable Car Speed Limit" in src and "Ford Camera Speed Limit" not in src and "BC / km/h countries turn this ON" in src
     assert '"FordSignSpeedLimit"' not in src
 
   def test_nothing_reads_the_retired_param(self):

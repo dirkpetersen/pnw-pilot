@@ -1022,9 +1022,10 @@ class PnwVehicle:
     # carStatePnw.speedLimitSign(/Status) (Ford CAN FD 0x3CD Traffic_RecognitnData). Measured only on our
     # 2025 Lightning (drives/2026-09-24/ford-tsr-measure: a limit 99.5 % of driving time, 94 % agreement with mapd).
     # speedadjust weighs it against the map limit only on a car declaring this; everywhere else the carState fields
-    # read `unavailable` and are never looked at (the Tesla is untouched). Not mirrored in opendbc/car/pnw_vehicle.py:
-    # the decode self-gates on CAN FD + the DBC carrying the message.
-    self.camera_speed_limit: bool = fp == "FORD_F_150_LIGHTNING_MK1"
+    # read `unavailable` and are never looked at. The Ford decode self-gates on CAN FD + the DBC carrying the message.
+    # teslalimit2pnw: the Raven sends a limit too (0x399 DAS_fusedSpeedLimit), same fields, same rules. It is in effect the car's own MAP, its
+    # camera part never had a value (docs/pnw/TESLALIMIT2PNW.md). Mirrored in opendbc/car/pnw_vehicle.py, where it switches the Tesla's decode.
+    self.camera_speed_limit: bool = fp in ("FORD_F_150_LIGHTNING_MK1", "TESLA_MODEL_S_HW3")
 
     # teslayaw2pnw: carState.yawRate is a real CAN yaw-rate sensor on this car (positive = left). Every Ford
     # (opendbc ford/carstate.py, Yaw_Data_FD1 -- unconditional for the brand) and the Raven HW3 (tesla/carstate.py,

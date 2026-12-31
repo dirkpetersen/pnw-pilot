@@ -133,16 +133,14 @@ DESCRIPTIONS = {
     "whole state automatically (on any network; the sign shows \"-\" until the download completes). " +
     "Requires a GPS fix to display a limit. Turn this ON to hide the display and warning."
   ),
-  # fordtsr2pnw / toggles2pnw: the Lightning's own traffic-sign speed limit, weighed against the map limit by Auto speed
-  # reduce. ON by default in behaviour; this is the opt-OUT toggle.
+  # fordtsr2pnw / teslalimit2pnw: the car's own speed limit (Lightning: sign camera, Tesla: the car's map), weighed against the map limit by
+  # Auto speed reduce. ON by default in behaviour; this is the opt-OUT toggle of both cars. The key keeps its old name, so no setting is lost.
   "DisableFordSignSpeedLimit": tr_noop(
-    "By default the F-150 Lightning's own traffic-sign camera speed limit is used together with the map. When the two " +
-    "disagree for a few seconds, the camera wins as long as it does not raise the limit (a work zone's lower sign, or a " +
-    "map glitch that drops the limit to the wrong road's). With no map speed limit at all, the camera limit is always " +
-    "used, even with this ON. Affects Auto speed reduce only. Turn this ON to ignore the camera limit while a map limit " +
-    "exists. In BC / km/h countries turn this ON until the camera's km/h limit has been measured (mainland BC is already " +
-    "map-only; where there is no map limit the sign number is still used). " +
-    "F-150 Lightning only."
+    "By default the car's own speed limit is used together with the map of openpilot. The F-150 Lightning reads signs with its camera. " +
+    "The Tesla Model S HW3 does not read signs: its limit comes from the Tesla's own map, which can be old. When the two limits " +
+    "disagree for a few seconds, the car's limit wins as long as it does not raise the limit. With no limit in the map of openpilot, the " +
+    "car's limit is always used, even with this ON. Affects Auto speed reduce only. Turn this ON to ignore the car's limit while the map " +
+    "has one. In BC / km/h countries turn this ON (mainland BC already uses only the map). Ford F-150 Lightning and Tesla Model S HW3 only."
   ),
   # gashold2pnw: the gas pedal declines a speed-limit slowdown (speedadjust). Runs by default; this is the opt-OUT toggle.
   "DisableGasSpeedHold": tr_noop(
@@ -403,7 +401,7 @@ CAR_GATED = {
   "DisableCoopSteer": (lambda v: v.coop_steer, tr_noop("Tesla Model S HW3 only")),
   "TeslaCommaOverridesFsd": (lambda v: v.fsd_guard, tr_noop("Tesla Model S HW3 only")),
   "NoFordAngleSteering": (lambda v: v.stock_acc_buttons, tr_noop("Ford F-150 Lightning only")),
-  "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning only")),
+  "DisableFordSignSpeedLimit": (lambda v: v.camera_speed_limit, tr_noop("Ford F-150 Lightning and Tesla Model S HW3 only")),
   "DisableGasSpeedHold": (lambda v: v.gas_speed_hold, tr_noop("Tesla with openpilot longitudinal only")),
   "DisableSetSpeedAssist": (lambda v: v.op_long, tr_noop("openpilot longitudinal control only")),
   "DisableSmoothSpeedControl": (lambda v: v.smooth_long_p, tr_noop("F-150 Lightning with Alpha Long only")),
@@ -746,11 +744,11 @@ class TogglesLayout(Widget):
         "speed_limit.png",
         False,
       ),
-      # fordtsr2pnw / toggles2pnw: camera speed limit, next to the map speed-limit toggle. Opt-OUT (default OFF = camera
+      # fordtsr2pnw / teslalimit2pnw: the car's own speed limit, next to the map speed-limit toggle. Opt-OUT (default OFF = it is
       # used); greyed on a car without the capability (display only, see _update_toggles). No restart: speedadjust
       # reads it at ~1 Hz.
       "DisableFordSignSpeedLimit": (
-        lambda: tr("Disable Ford Camera Speed Limit"),
+        lambda: tr("Disable Car Speed Limit"),
         DESCRIPTIONS["DisableFordSignSpeedLimit"],
         "speed_limit.png",
         False,
@@ -1357,9 +1355,8 @@ class TogglesLayout(Widget):
     # "no fix", which used to make this button enabled with no fix at all; bug fixed 2026-08-15).
     # It enables only when we're somewhere already covered, so the driver can force a fresh
     # re-download of that region's map.
-    # fordtsr2pnw: operable only on a car whose camera reports the limit (PnwVehicle.camera_speed_limit). DISPLAY ONLY --
-    # no put_bool, for the shared-device reason spelled out under the angle-steering clamp below: on the Tesla this
-    # greys it, and the driver's Lightning setting is left exactly as he set it.
+    # fordtsr2pnw: operable only on a car that reports a limit (PnwVehicle.camera_speed_limit). DISPLAY ONLY --
+    # no put_bool, for the shared-device reason spelled out under the angle-steering clamp below.
     # toggles2pnw: every car-specific pnw toggle is greyed (never hidden) through ONE table, CAR_GATED, with a reason in its
     # description. DISPLAY ONLY -- no put_bool, for the shared-device reason spelled out under the angle-steering clamp
     # below: ONE device moves between the Tesla and the Lightning, so on the other car this greys the row and the

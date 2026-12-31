@@ -265,6 +265,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CESMode", {PERSISTENT, INT, "0"}},  // light-ces-gentle: 3-way master 0=Off 1=Light(gentle) 2=Standard. Source of truth.
     {"AutoSpeedReduce", {PERSISTENT, INT, "0"}},  // speedadjust2pnw: 3-way auto cruise-speed reduction 0=Off 1=Police(ease to limit+5 ~30s ahead) 2=Police+Limits(also cap proportionally on a posted-limit drop). Reduce-only, op-long only, default OFF.
     {"LimitAheadMode", {PERSISTENT, INT, "1"}},  // limitahead2pnw: slow down AHEAD of a lower limit mapd announces (needs AutoSpeedReduce=2). 0=Off 1=Shadow (log what it would do, change nothing; DEFAULT) 2=Live.
+    // teslalimit2pnw: the toggle of BOTH cars ("Disable Car Speed Limit"); the key keeps its old name so that no setting is lost.
     // fordtsr2pnw / toggles2pnw: opt-OUT. The Lightning camera's traffic-sign speed limit (carState.cruiseState.speedLimitSign) is
     // weighed against the map limit in speedadjust BY DEFAULT; ON ignores the camera. Replaces FordSignSpeedLimit (default 1), which is
     // NOT registered any more and NOT migrated (it only ever held the default or a deliberate OFF; nothing reads it). With NO usable

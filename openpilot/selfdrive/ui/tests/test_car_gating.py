@@ -27,7 +27,7 @@ OPERABLE_ON = {
   "DisableCoopSteer": {"tesla"},
   "TeslaCommaOverridesFsd": {"tesla"},
   "NoFordAngleSteering": {"lightning"},
-  "DisableFordSignSpeedLimit": {"lightning"},
+  "DisableFordSignSpeedLimit": {"lightning", "tesla"},  # teslalimit2pnw
   "DisableEverDrive": {"lightning"},
   "DisableFordConvenience": {"lightning"},  # owner 2026-12-28: no exception any more
   "DisableMapdCarGps": {"lightning", "tesla"},  # teslagps2pnw

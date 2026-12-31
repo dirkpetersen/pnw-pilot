@@ -29,6 +29,8 @@ The map gives the limit on both cars. The device loads the map of the state that
 The Lightning also reads signs with **its own camera**, and openpilot takes that value from the car. A lower sign, for example at a work zone, counts after 3 seconds. A higher sign counts only when the
 map had no limit for 10 seconds. This is used in the USA only.
 
+The Tesla Model S HW3 sends a limit too, and the same rules use it. It comes from **the Tesla's own map**, not from signs, and it can be old. Where it is lower than our map, the car slows down for it.
+
 ## Set Speed Assist
 
 In Experimental mode the driving model controls the speed, and it often stays under the speed that you set. The assist lifts the acceleration toward the set speed.
@@ -46,7 +48,7 @@ The idea and the curve come from [Zeph Leggett](https://github.com/zephleggett) 
 |---|---|---|
 | Auto speed reduce | Off | *Police + Limits* turns the slowdown on. *Police* is for [reports](police.md) only. |
 | Disable Gas Speed Hold | off | Model S. On: the car slows again after you let go of the gas. |
-| Disable Ford Camera Speed Limit | off | Lightning. On: only the map counts while the map has a limit. |
+| Disable Car Speed Limit | off | Lightning and Model S HW3. On: only the map counts while the map has a limit. |
 | Disable Speed Assist | off | On: the driving model alone chooses the speed. |
 | No Speed Limit Display/Warning | off | On: no sign and no red banner. |
 

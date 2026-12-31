@@ -15,6 +15,9 @@ The output is a RAW reading. speedadjust's own machinery still runs on it unchan
 confirm, the 5 s dropout hold, and the look-ahead's option 2 (a drop the live look-ahead announced skips the confirm).
 Police (limit + 5) and the owner's rules 1/1b apply to whatever this returns.
 
+teslalimit2pnw (2026-12-30): on the Tesla Model S HW3 the same fields carry the car's own limit, which is in effect a second
+MAP and not a camera. The rules below are the same for it (docs/pnw/TESLALIMIT2PNW.md); read "camera" as "the car".
+
 Rules, per read (~1 Hz). "held" = how long the camera has shown its current value (any change or invalid read restarts
 it). "prev" = what this returned last time (the working limit it may not raise). "agreed" = the last value on which the
 known map and the camera agreed.

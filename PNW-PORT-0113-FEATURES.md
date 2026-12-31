@@ -23,8 +23,8 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 
 | State | Entries | Meaning |
 |---|---|---|
-| ported | 409 | our code is there and does the same |
-| changed | 45 | it is there, but works differently or is new in the port; the note says how |
+| ported | 406 | our code is there and does the same |
+| changed | 48 | it is there, but works differently or is new in the port; the note says how |
 | upstream | 34 | openpilot 0.11.3 (xnor-dev) has it by itself, our own code is not needed |
 | dropped | 6 | not brought to the port; the note gives the reason |
 | retired | 18 | we had removed or replaced it in 3devpnw before the port |
@@ -36,12 +36,12 @@ The features and changes of pnw-pilot on openpilot 0.11.1 and what became of it 
 | Driving model and Jetlink | 35 | 29 | 1 | 2 | 1 | 2 |  |
 | Speed control, following and stopping | 42 | 29 | 5 | 4 |  | 3 | 1 |
 | Curves | 48 | 45 | 1 |  |  | 2 |  |
-| Speed limits | 12 | 12 |  |  |  |  |  |
+| Speed limits | 12 | 11 | 1 |  |  |  |  |
 | Steering and lane changes | 25 | 21 | 4 |  |  |  |  |
 | Steering-only mode (MADS) | 12 | 8 | 2 |  |  | 2 |  |
 | Police alerts | 17 | 14 |  |  |  | 3 |  |
 | Chargers and rest areas | 14 | 14 |  |  |  |  |  |
-| Maps and location | 26 | 20 | 4 | 2 |  |  |  |
+| Maps and location | 26 | 18 | 6 | 2 |  |  |  |
 | Ford F-150 Lightning | 30 | 29 |  |  |  | 1 |  |
 | Tesla Model S (Raven) | 11 | 7 | 2 | 2 |  |  |  |
 | Car detection and panda safety | 33 | 17 | 10 | 6 |  |  |  |
@@ -1484,9 +1484,9 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   The curve brain gives the Model S a speed for the next curves up to 500 m ahead, from the curve database. It can only lower the speed. It uses up to 3.6 m/s2 to the side, or less when the steering limit of the car is lower. *Other settings:* `CurveBrain`.  
   Last change 2026-09-29. Commits 1556124d 3af22956 bd01610f 92495f29 13aed5d5 0b0a347f d411e574 199425b3 59cb0aba 8e3c0b16 2b2c9cc9 9778d34d 8a955b8d 1a2e2994 b966d7b8 9a7d78e8. Code `curve_brain.py:CurveBrain`. Tags curvebrain2pnw curvebrain2b2pnw.
 
-- **F136 Speed limit from the truck's camera (signs)** (ported, Lightning, Speed limits)  
-  The truck's own camera reads speed limit signs, and openpilot takes the value from the car network. It counts beside the map limit: a lower sign after 3 s, a higher one only when the map has no limit for 10 s. A value older than 2 s is not used. It is used in the USA only, and signs under 15 mph are ignored. *Note:* The value moved to the message carStatePnw. When that message is late or invalid, the map limit is used and the log says so. *Row:* "Disable Ford Camera Speed Limit" (`DisableFordSignSpeedLimit`, default off).  
-  Last change 2026-10-01. Commits 1fa40d96 7241248f dcaf2bbe 067b7803 60db827c. Code `sign_limit.py:SignLimitSelector`, `ford/carstate.py:_sign_speed_limit`. Tags fordtsr2pnw.
+- **F136 Speed limit of the car (Lightning: sign camera, Tesla: its map)** (changed, both cars, Speed limits)  
+  The truck's own camera reads speed limit signs, and openpilot takes the value from the car network. It counts beside the map limit: a lower sign after 3 s, a higher one only when the map has no limit for 10 s. A value older than 2 s is not used. It is used in the USA only, and signs under 15 mph are ignored. On the Tesla Model S HW3 the same rules use the speed limit that the car sends. It is in effect the map of the Tesla, not a sign reader ([TESLALIMIT2PNW.md](docs/pnw/TESLALIMIT2PNW.md)). *Note:* The value moved to the message carStatePnw. When that message is late or invalid, the map limit is used and the log says so. *Row:* "Disable Car Speed Limit" (`DisableFordSignSpeedLimit`, default off).  
+  Last change 2026-10-01. Commits 1fa40d96 7241248f dcaf2bbe 067b7803 60db827c. Code `sign_limit.py:SignLimitSelector`, `ford/carstate.py:_sign_speed_limit`, `tesla/carstate.py:_read_speed_limit`. Tags fordtsr2pnw teslalimit2pnw.
 
 - **F490 Golden replay of the curve logic** (ported, both cars, Tests and developer tools)  
   A tool runs recorded drives through the curve logic and compares each number with a stored result. It proves that a change does not alter the curve speed by accident.  
@@ -2918,9 +2918,9 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   A lower zone sets your speed once. At the end of the zone the car does not speed up by itself with the stock cruise. A curve inside the zone goes back to the zone speed. *Row:* "Auto speed reduce" (`AutoSpeedReduce`, default Off).  
   2026-09-13. Code `speedadjust_controller.py:_end_zone`.
 
-- <a id="f136"></a>**F136 Speed limit from the truck's camera (signs)** (ported, Lightning)  
-  The truck's own camera reads speed limit signs, and openpilot takes the value from the car network. It counts beside the map limit: a lower sign after 3 s, a higher one only when the map has no limit for 10 s. A value older than 2 s is not used. It is used in the USA only, and signs under 15 mph are ignored. *Note:* The value moved to the message carStatePnw. When that message is late or invalid, the map limit is used and the log says so. *Row:* "Disable Ford Camera Speed Limit" (`DisableFordSignSpeedLimit`, default off).  
-  2026-09-27 to 2026-10-01. Code `sign_limit.py:SignLimitSelector`, `ford/carstate.py:_sign_speed_limit`.
+- <a id="f136"></a>**F136 Speed limit of the car (Lightning: sign camera, Tesla: its map)** (changed, both cars)  
+  The truck's own camera reads speed limit signs, and openpilot takes the value from the car network. It counts beside the map limit: a lower sign after 3 s, a higher one only when the map has no limit for 10 s. A value older than 2 s is not used. It is used in the USA only, and signs under 15 mph are ignored. On the Tesla Model S HW3 the same rules use the speed limit that the car sends. It is in effect the map of the Tesla, not a sign reader ([TESLALIMIT2PNW.md](docs/pnw/TESLALIMIT2PNW.md)). *Note:* The value moved to the message carStatePnw. When that message is late or invalid, the map limit is used and the log says so. *Row:* "Disable Car Speed Limit" (`DisableFordSignSpeedLimit`, default off).  
+  2026-09-27 to 2026-10-01. Code `sign_limit.py:SignLimitSelector`, `ford/carstate.py:_sign_speed_limit`, `tesla/carstate.py:_read_speed_limit`.
 
 - <a id="f137"></a>**F137 Speed limit sign and red banner on the screen** (ported, both cars)  
   Shows the speed limit of the map beside the set speed. When a lower limit is really there for 2 s and you are more than 30 % over it, a red banner blinks for up to 6 s. After 5 s without the map program the sign goes away. *Row:* "No Speed Limit Display/Warning" (`NoSpeedLimitDisplay`, default off). *Other settings:* `ShowRoadName`.  
@@ -4488,9 +4488,9 @@ Rows without a setting are buttons or text. The small screen is the one of the c
 | Disable Cooperative Steering (Tesla) | Toggles | `DisableCoopSteer` | off | Raven | [F146](#f146) |
 | Disable Curve DB Auto-Install | Toggles | `DisableCurveDbAutoInstall` | off | both cars | [F220](#f220) |
 | Disable EverDrive Display | Toggles | `DisableEverDrive` | off | Lightning | [F254](#f254) |
-| Disable Ford Camera Speed Limit | Toggles | `DisableFordSignSpeedLimit` | off | Lightning | [F136](#f136) |
+| Disable Car Speed Limit | Toggles | `DisableFordSignSpeedLimit` | off | both cars | [F136](#f136) |
 | Disable Ford Convenience Features | Toggles | `DisableFordConvenience` | off | Lightning | [F261](#f261), [F265](#f265) |
-| Disable Car GPS for Maps | Toggles | `DisableMapdCarGps` | off | Lightning, Tesla HW3 | [F244](#f244) |
+| Disable Car GPS for Maps | Toggles | `DisableMapdCarGps` | off | both cars | [F244](#f244) |
 | Disable Gas Speed Hold | Toggles | `DisableGasSpeedHold` | off | Raven | [F129](#f129) |
 | Disable Jetlink | Toggles | `DisableJetlink` | off | both cars | [F19](#f19), [F528](#f528) |
 | Disable Lane Centering | Toggles | `DisableLaneCentering` | off | both cars | [F154](#f154) |

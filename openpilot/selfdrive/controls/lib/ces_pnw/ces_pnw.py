@@ -2835,7 +2835,7 @@ SA_TELE_KEYS = ("mode", "sl", "slRef", "ratio", "cap", "out", "vSet", "vCruise",
                 "icbmHold", "inst",
                 # limitahead2pnw: the speed-limit look-ahead (shadow or live) -- see speedadjust _publish_status
                 "laMode", "laNext", "laNextD", "laLive", "laN", "laTgt", "laPre", "laDs", "laD", "laMat", "laWhy", "laEvN",
-                # fordtsr2pnw: the camera speed limit vs the map (null on the Tesla) -- see speedadjust _publish_status;
+                # fordtsr2pnw, teslalimit2pnw: the car's own speed limit vs the map -- see speedadjust _publish_status;
                 # slWhy includes "region" (not a US state / position unknown: camera off), "holdExpired", "lookAhead"
                 "slCam", "slCamSt", "slMap", "slSrc", "slWhy",
                 # gashold2pnw: held speed, why the last hold ended -- see speedadjust _publish_status
