@@ -198,6 +198,7 @@ def cable(tesla, monkeypatch):
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
   monkeypatch.setattr(tcp, "DEFAULT_PORT", port)
+  monkeypatch.setattr(tcp, "_tune", tcp._tune)   # net_link() replaces it: back again after the test
   monkeypatch.setattr(net, "ADDRESS", "127.0.0.1")
   monkeypatch.setattr(net, "PEERS", net.ipaddress.ip_network("127.0.0.0/8"))
   monkeypatch.setattr(net, "POLL_S", .02)
@@ -267,8 +268,21 @@ def test_one_dial_is_taken_and_then_nobody_listens(cable):
       socket.create_connection(("127.0.0.1", cable.port), timeout=5)
     options = [conn.getsockopt(socket.IPPROTO_TCP, o) for o in (socket.TCP_KEEPIDLE, socket.TCP_KEEPINTVL, socket.TCP_KEEPCNT, socket.TCP_USER_TIMEOUT)]
     assert options == [2, 1, 3, 5000], "a pulled cable is found out"
-    TcpTransport(conn)
-    assert conn.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) and conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), "Jetlink sets them"
+    assert conn.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) and conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), "Jetlink does not here"
+
+
+def test_the_kernel_sizes_the_send_buffer(cable, monkeypatch):
+  """Once set, the size is cut to wmem_max (AGNOS: 458752, about one frame) and does not grow any more."""
+  from jetlink.client import JetlinkClient
+  monkeypatch.setattr(JetlinkClient, "hello", lambda self: None)
+  with taking(cable) as took:
+    wait_for(lambda: cable.waits)
+    cable.dial()
+    wait_for(lambda: took)
+    before = took[0].getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+    monkeypatch.setattr(net, "take_dial", lambda waits: took[0])
+    shadowd.net_link(J._log(), None).open()
+    assert took[0].getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) == before
 
 
 def test_it_listens_on_its_own_address_only(cable):

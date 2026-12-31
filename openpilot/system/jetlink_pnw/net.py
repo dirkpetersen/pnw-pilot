@@ -128,9 +128,14 @@ def _accept(listener: socket.socket, name: str) -> socket.socket | None:
   conn, (peer, _) = listener.accept()
   try:
     if ipaddress.ip_address(peer) in PEERS and came_in_on(conn) == name:
-      # a pulled cable says nothing: without these a wait for the engine would stay on the dead link for half an hour. Jetlink sets SO_KEEPALIVE
+      # a pulled cable says nothing: without these a wait for the engine would stay on the dead link for half an hour
       for option, value in ((socket.TCP_KEEPIDLE, 2), (socket.TCP_KEEPINTVL, 1), (socket.TCP_KEEPCNT, 3), (socket.TCP_USER_TIMEOUT, 5000)):
         conn.setsockopt(socket.IPPROTO_TCP, option, value)
+      # Jetlink's own options (_tune() in its transport/tcp.py) but not SO_SNDBUF: AGNOS cuts its 4 MB to 458752 bytes, about one frame, and a set size
+      # does not grow any more. Without it the kernel goes up to 4 MB (tcp_wmem). shadowd.net_link() keeps Jetlink from setting it
+      conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+      conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+      conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)   # also cut to 458752, but an answer is far smaller
       return conn
     _log().error(f"jetlink: refused a dial from {peer}, it did not come over the network adapter {name}")
   except OSError as e:

@@ -305,7 +305,8 @@ def net_link(log_, waits):
   """Jetlink's Link over the computer's dial. With `dial` set, Jetlink never looks at the USB gadget or asks jetlinkd."""
   from jetlink.client import JetlinkClient
   from jetlink.openpilot.link import Link
-  from jetlink.transport.tcp import DEFAULT_PORT
+  from jetlink.transport import tcp
+  tcp._tune = lambda sock: None   # net._accept() has set the options, without the send buffer size
 
   class NetLink(Link):
     def open(self, deadline=None):
@@ -314,7 +315,7 @@ def net_link(log_, waits):
         self.client.hello()   # at once: the computer drops a connection that stays silent. open_link() sends its own later
         self.log.warning("jetlink: the computer has dialed in")
       return self.client
-  return NetLink(log_, name="shadow", dial=(net.ADDRESS, DEFAULT_PORT))
+  return NetLink(log_, name="shadow", dial=(net.ADDRESS, tcp.DEFAULT_PORT))
 
 
 def run() -> None:

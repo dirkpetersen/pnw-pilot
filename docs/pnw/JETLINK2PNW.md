@@ -218,6 +218,8 @@ port goes into the port, the panda and a network cable to the computer into the 
 - **The computer dials**, port 5599: `jetlink-server serve --usb --dial 169.254.60.1`, with any other address in 169.254.0.0/16 on its own adapter. The comma listens on
   its own address only and refuses a peer from another network or another interface. It listens only while it waits for a dial and says hello at once: the
   computer drops a connection that stays silent for 5 s, so none may wait in a queue. There is no password: who holds the cable is trusted, as with USB.
+- **Send buffer** (`jlsndbuf3pnw`): sized by the kernel, not by Jetlink. Jetlink asks for 4 MB; AGNOS cuts that to 458752 bytes, about one frame, and a set size never grows.
+  Not set, it grows up to 4 MB. `net._accept()` sets Jetlink's other options and `shadowd.net_link()` switches its `_tune()` off.
 - **One connection at a time.** A pulled cable is found out by the 2 s limit for an answer, or after about 5 s when no frame is on its way. The old connection is closed
   before the next dial is taken.
 - **Mark and Status line** as in the truck; without an adapter there is no mark. The Status line says so when the network runs at less than 1 Gbit/s or the adapter is on USB 2.
