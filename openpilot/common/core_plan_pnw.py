@@ -52,6 +52,7 @@ PROGRAMS: dict[str, Program] = {
   "openpilot.system.loggerd.uploader": Program(_on(2, 3), MOVABLE),
   "mapd": Program(_on(2, 3), MOVABLE),   # set by installer.py, which becomes mapd
   "openpilot.system.mapd.mapd_configd": Program(_on(2, 3), MOVABLE),
+  "openpilot.system.location_services.location_servicesd": Program(_on(2, 3), MOVABLE),
   "openpilot.system.athena.athenad": Program(SMALL, MOVABLE),   # child of manage_athenad
 
   # no setting of their own
@@ -77,7 +78,6 @@ PROGRAMS: dict[str, Program] = {
     "openpilot.system.curvedb.curvedb_updated",
     "openpilot.selfdrive.navigation.navd",
     "openpilot.selfdrive.navigation.mapsd",
-    "openpilot.system.location_services.location_servicesd",
     "openpilot.system.updated.updated",
     "openpilot.system.networkd.network_arbiterd",
     "openpilot.system.logmessaged",

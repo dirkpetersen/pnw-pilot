@@ -38,7 +38,7 @@ import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
 from openpilot.common import pnw_log_archive
 from openpilot.common.params import Params
-from openpilot.common.realtime import Ratekeeper
+from openpilot.common.realtime import Ratekeeper, set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import wall_time_valid
 from openpilot.system.location_services import geo
@@ -1871,6 +1871,7 @@ def _pick_ev(items, on_freeway, lat, lon, brg, path):
 
 # ----------------------------- main -----------------------------------------------------------------
 def main():
+  set_core_affinity([2, 3])   # loccore3pnw: away from plannerd and radard on core 5; before the threads below, they inherit it
   params = Params()
   mem = Params("/dev/shm/params")
   static = StaticData()

@@ -110,9 +110,19 @@ def test_what_drives_the_car_is_never_movable():
   assert movable_and_realtime == ["./encoderd"] and PROGRAMS["./encoderd"].cores <= {2, 3}
 
 
-@pytest.mark.parametrize("name", ["openpilot.system.loggerd.uploader", "mapd", "openpilot.system.mapd.mapd_configd"])
-def test_uploads_and_maps_stay_on_cores_2_and_3(name):
+@pytest.mark.parametrize("name", ["openpilot.system.loggerd.uploader", "mapd", "openpilot.system.mapd.mapd_configd",
+                                  "openpilot.system.location_services.location_servicesd"])
+def test_uploads_maps_and_location_services_stay_on_cores_2_and_3(name):
   assert PROGRAMS[name].cores == {2, 3}, "0: network interrupts, 1: screen, 4-7: driving, and offline in Park"
+
+
+def test_location_services_sets_its_cores_before_it_starts_a_thread(mocker):
+  from openpilot.system.location_services import location_servicesd
+  cores = mocker.patch.object(location_servicesd, "set_core_affinity")
+  mocker.patch("threading.Thread.start", side_effect=InterruptedError)   # the first thread ends main()
+  with pytest.raises(InterruptedError):
+    location_servicesd.main()
+  cores.assert_called_once_with([2, 3])
 
 
 @pytest.mark.parametrize("cmdline, name", [
