@@ -95,7 +95,7 @@ VTSC_TELE_KEYS = ("mapRaw", "mapEff", "mapD", "mapFlr", "mapRef", "visK", "visD"
                   "vtscRelDefer",
                   # vtschold2pnw: how the apex hold lowered its frozen cap this tick ("" = frozen as before): env / speed
                   "vtscHoldEnv",
-                  # dbfirst2pnw: which rule decided the map curve (mapSrc db/cap15/mild/notch/osm, "" = none), whether the curve DB covered it
+                  # dbfirst2pnw: which rule decided the map curve (mapSrc db/cap15/mild/notch/osm/gentle, "" = none), whether the curve DB covered it
                   # (mapCov 1/0/?) and the posted-limit cap speed in m/s (mapCap15, null = no limit known)
                   "mapSrc", "mapCov", "mapCap15",
                   # noaccelcurve2pnw: the no-acceleration-toward-a-curve hold (ncOn = state off/noInput/clear/hold/err, ncHold = its cap m/s)

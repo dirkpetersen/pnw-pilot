@@ -61,6 +61,9 @@ LEFT curves; the labels were found inverted on 2026-09-24 (18:12 was a right-han
   premise does not hold. The knob is still settable via `curve.json`.
 - Multipliers clamped ≥ 1 → the penalty only ever GROWS → the target only moves DOWN; total penalty
   hard-capped at `penalty_cap_mph` (15).
+- **Gentle freeway curves (`gentlecurve3pnw`, 2027-01-01, VTSC only):** on a freeway with a posted limit of 60 mph or more, a map curve that
+  only binds through the minimum-slowdown notch and whose raw mapd target is at least 0.90 x the limit gets 1.10 x the limit, without this
+  penalty. All other curves are unchanged. Switch: `curve.json` `lightning.vtsc_gentle_curve` (default on, read at start); log: `mapSrc` `gentle`.
 - Same commit's ICBM high-speed map fixes (500 m far candidate, firm-decel far ramp, `map_scale`
   0.92) are documented in `docs/ICBM2PNW.md`.
 

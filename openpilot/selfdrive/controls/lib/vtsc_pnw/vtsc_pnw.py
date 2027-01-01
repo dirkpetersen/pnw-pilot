@@ -435,7 +435,7 @@ def most_binding_map_curve(points, cur_lat, cur_lon, v_ego: float, horizon_m: fl
                            floor_limit: float = 0.0, floor_depth: float = C.MAP_FLOOR_DEPTH,
                            notch_ref: float | None = None,
                            db_cov: dict | None = None, uncov_cap: float | None = None,
-                           info: dict | None = None):
+                           info: dict | None = None, gentle=None):
   """sharpcurve2pnw: scan pfeiferj map path points {latitude,longitude,velocity} within horizon_m and
   return (v_target, dist, is_sharp) of the curve whose decel-limited brake cap is the LOWEST right now
   — i.e. the one to start slowing for first. This is the distance-based lookahead: a far sharp curve
@@ -460,6 +460,10 @@ def most_binding_map_curve(points, cur_lat, cur_lon, v_ego: float, horizon_m: fl
   src ("db" / "cap15" / "notch" / "osm" / "" = no point looked at) and cov ("1" / "0" / "u" covered-but-unreliable / "?") of the SELECTED point (or the nearest
   covered point skipped, when none was selected), `capped` (the selected point's target is the cap: the caller's meaningful-slowdown gate
   is then a CONFIDENCE_CUT, not MAP_MIN_SLOWDOWN) and `n_db` (covered points skipped). A covered point never ADDS slowing.
+  gentlecurve3pnw (None = today): gentle = (lowest raw target, target, net). A FLOORED point with at least that raw target gets `target` instead
+  of the notch, info src "gentle" and `capped`. These points are kept apart: the others are selected as today, then the gentle one is taken
+  when it is due first. The caller takes its curve penalty off every point but a gentle one, so a real curve is compared at net(target), the
+  speed after that penalty; a point that asks for no slowdown is not (there is nearly always one close ahead, and it would hide the gentle one).
   (0.0, inf, False, 0.0, False) if no point / no data. Pure."""
   if info is not None:                                  # dbfirst2pnw: always filled, also on the no-data return below
     info.update(src="", cov="", capped=False, n_db=0, db_d=float('inf'))
@@ -472,6 +476,7 @@ def most_binding_map_curve(points, cur_lat, cur_lon, v_ego: float, horizon_m: fl
   best_raw = 0.0
   best_floored = False
   best_src, best_cov, best_capped, n_db, db_d = "", "", False, 0, float('inf')   # dbfirst2pnw
+  gentle_cap, gentle_d, gentle_raw = float('inf'), float('inf'), 0.0               # gentlecurve3pnw
   for p in points:
     try:
       d = _haversine_m(cur_lat, cur_lon, p["latitude"], p["longitude"])
@@ -549,6 +554,11 @@ def most_binding_map_curve(points, cur_lat, cur_lon, v_ego: float, horizon_m: fl
         tv_eff = min(tv_scaled, uncov_cap)      # the posted-limit cap replaces the flat notch; never above what the scaled fold allowed
         floored_pt, shallow_floor, pt_src = True, True, "cap15"
         pt_capped = tv_eff < tv_scaled - 1e-9
+    if gentle is not None and floored_pt and tv >= gentle[0]:
+      cap = brake_cap_for_apex(gentle[1], d, v_ego, a_decel, finish_s)
+      if cap < gentle_cap:
+        gentle_cap, gentle_d, gentle_raw = cap, d, tv
+      continue
     if tv_eff <= 0.0:
       continue
     cap = brake_cap_for_apex(tv_eff, d, v_ego, a_decel, finish_s)
@@ -566,6 +576,12 @@ def most_binding_map_curve(points, cur_lat, cur_lon, v_ego: float, horizon_m: fl
       best_floored = floored_pt
       best_raw = tv                            # UNSCALED mapd target for the chosen curve
       best_src, best_cov, best_capped = pt_src, pt_cov, pt_capped
+  if gentle is not None:
+    if 0.0 < best_v < v_cruise_cap - min_slowdown + 1e-6:
+      best_cap = brake_cap_for_apex(gentle[2](best_v), best_d, v_ego, a_decel, finish_s)
+    if gentle_cap < best_cap:
+      best_v, best_d, best_sharp, best_raw, best_floored = gentle[1], gentle_d, False, gentle_raw, True
+      best_src, best_cov, best_capped = "gentle", "", True
   if info is not None:
     info.update(src=best_src if best_src else ("db" if n_db else ""), cov=best_cov if best_src else ("1" if n_db else ""),
                 capped=bool(best_capped), n_db=n_db, db_d=db_d)

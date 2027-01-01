@@ -135,6 +135,14 @@ MAP_FLOOR_DEPTH   = 0.0
 # rollback MUST restore the unflagged b72a613b first. This code loads an unflagged table unchanged (and then frees nothing: every row unreliable).
 UNCOVERED_CURVE_LIMIT_RATIO = 1.15
 
+# gentlecurve3pnw (Lightning, curve.json lightning.vtsc_gentle_curve): the flat notch, minus the truck's curve penalty, took 75 mph down to 60 in
+# interstate curves that needed nothing (2027-01-01: two events, 1.3 to 2.05 m/s^2 at 70+ mph). On a freeway with a known posted limit, a
+# FLOORED point whose raw mapd target is still near that limit gets GENTLE_CURVE_LIMIT_RATIO x the limit instead, without the penalty.
+# A sharper raw target, a lower or unknown limit and any other road keep the notch. The limit is the one at the car, as above.
+GENTLE_CURVE_MIN_LIMIT = 26.8      # m/s (60 mph is 26.82)
+GENTLE_CURVE_RAW_RATIO = 0.90      # not lower: the 2026-08-18 takeover curve (raw 60, limit 70 = 0.86) must keep the notch at every set speed
+GENTLE_CURVE_LIMIT_RATIO = 1.10
+
 # --- sharpcurve2pnw: earlier lookahead + regen-coast slowdown for blind curves -
 # Root cause of the recurring sharp-curve "TAKE CONTROL" (I-90 descents): pfeiferj mapd publishes a
 # FIXED 500 m path horizon (MIN_WAY_DIST in mapd/settings/const.go), but VTSC only scanned

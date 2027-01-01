@@ -539,7 +539,21 @@ class VTSCController:
       self._note_cb_err(time.monotonic(), e, "db-first inputs")
       return None, None
 
-  def _fold_map_curve(self, k_apex, d_apex, v_curve, v_cruise_set, v_ego, horizon_m):
+  def _gentle_curve(self, v_set, pitch):
+    """gentlecurve3pnw (Lightning): the `gentle` rule of most_binding_map_curve for this tick, None = the notch as before. Never slower than
+    the notch minus its penalty, never closer to the set speed than CONFIDENCE_CUT."""
+    limit = self._speed_limit
+    if not (self.veh.vtsc_gentle_curve and self._is_freeway and limit >= C.GENTLE_CURVE_MIN_LIMIT):
+      return None
+    v = min(limit * C.GENTLE_CURVE_LIMIT_RATIO, v_set - C.CONFIDENCE_CUT)
+
+    def net(v_curve):
+      return v_curve - self.veh.curve_speed_penalty_ms(v_curve, pitch_rad=pitch)
+    if v <= net(v_set - C.MAP_MIN_SLOWDOWN):
+      return None
+    return limit * C.GENTLE_CURVE_RAW_RATIO, v, net
+
+  def _fold_map_curve(self, k_apex, d_apex, v_curve, v_cruise_set, v_ego, horizon_m, pitch=None):
     """ces-i90-2pnw (MTSC) + sharpcurve2pnw: fold the upcoming MAP curve into the curve picture, using
     whichever of vision / map is MORE BINDING (needs the lower speed NOW via the decel envelope). Now
     scans the FULL available horizon (mapd's ~500 m) and picks the most-binding curve by envelope, not
@@ -566,12 +580,13 @@ class VTSCController:
     try:
       pts = self._ahead_points(v_ego)
       db_cov, uncov_cap = self._db_first_inputs()   # (None, None) when the switch is off
-      info = {} if db_cov is not None else None
+      gentle = self._gentle_curve(v_cruise_set, pitch)
+      info = {} if (db_cov is not None or gentle is not None) else None
       mv, md, sharp, mv_raw, floored = most_binding_map_curve(
         pts, self._cur_lat, self._cur_lon, v_ego, horizon_m, self.tune['A_DECEL'],
         C.APEX_FINISH_S, C.SHARP_CURVE_V, C.MAP_SPEED_SCALE, v_cruise_set, C.MAP_MIN_SLOWDOWN,
         self._speed_limit if (self._is_freeway and self._speed_limit > 0.0) else 0.0, notch_ref=notch_ref,
-        db_cov=db_cov, uncov_cap=uncov_cap, info=info)
+        db_cov=db_cov, uncov_cap=uncov_cap, info=info, gentle=gentle)
     except Exception as e:
       # foldlog2pnw (Rule 2): this was a bare `except Exception: return`, so a failure silently switched map-curve
       # anticipation off and left only the vision cap. The fallback is unchanged -- no map curve, vision's picture
@@ -606,7 +621,9 @@ class VTSCController:
     min_sd = C.CONFIDENCE_CUT if (info is not None and info.get("capped")) else C.MAP_MIN_SLOWDOWN
     if not (0.0 < mv < v_cruise_set - min_sd + 1e-6) or md <= 0.0:
       return k_apex, d_apex, v_curve, False
-    rsn_vis = brake_cap_for_apex(v_curve, d_apex, v_ego, self.tune['A_DECEL']) if d_apex >= 0.0 else float('inf')
+    is_gentle = info is not None and info["src"] == "gentle"
+    v_vis = gentle[2](v_curve) if is_gentle else v_curve        # only the camera curve loses the penalty then: compare it after that
+    rsn_vis = brake_cap_for_apex(v_vis, d_apex, v_ego, self.tune['A_DECEL']) if d_apex >= 0.0 else float('inf')
     rsn_map = brake_cap_for_apex(mv, md, v_ego, self.tune['A_DECEL'])
     # waysel2pnw telemetry: record WHICH source won and by how much. Without this the log shows a cap
     # but not its author -- the I-5 Tumwater over-slow (2026-09-03) had to be attributed by matching
@@ -616,6 +633,7 @@ class VTSCController:
     if rsn_map < rsn_vis:                       # map curve is the more binding -> use it
       k_map = (self.tune['A_LAT_TARGET'] / (mv * mv)) if mv > 0.0 else 0.0   # equiv curvature, logging only
       self._tele_curve_win = "map"
+      self._gentle_won = is_gentle
       return k_map, md, mv, sharp
     self._tele_curve_win = "vis"
     return k_apex, d_apex, v_curve, False
@@ -713,11 +731,12 @@ class VTSCController:
     if d_apex >= 0.0:
       self._tele_curve_win = "vis"
     sharp_map = False
+    self._gentle_won = False                    # gentlecurve3pnw: True = the curve of this tick takes no curve penalty
     if self._map_curves:                        # ces-i90-2pnw (MTSC) + sharpcurve2pnw
       horizon_m = C.MAP_SOURCE_HORIZON_M        # scan the FULL ~500 m mapd publishes (envelope gates binding)
       # most-binding upcoming map curve over the FULL horizon (earlier detection of blind sharp curves).
       # Thresholds use the true SET speed, so a real curve isn't dismissed by the twisty trim below.
-      k_apex, d_apex, v_curve, sharp_map = self._fold_map_curve(k_apex, d_apex, v_curve, v_cruise_set, v_ego, horizon_m)
+      k_apex, d_apex, v_curve, sharp_map = self._fold_map_curve(k_apex, d_apex, v_curve, v_cruise_set, v_ego, horizon_m, pitch)
       # twisty-section base trim (descent-only): hold a LOWER base cruise through a winding DOWNHILL so we
       # don't re-accelerate to full set between blind curves. Only ever lowers the working cruise.
       # twistyr2pnw (Rule 2): this was `except Exception: pass`, so a failure silently dropped the trim. The fallback is
@@ -766,7 +785,7 @@ class VTSCController:
           self._dir_err_t = now
           self._dir_err_n = 0
       self._tele_dir = "L" if turn_dir > 0 else ("R" if turn_dir < 0 else "")
-    if v_curve != float('inf') and self.veh.lightning_curve_slow:
+    if v_curve != float('inf') and self.veh.lightning_curve_slow and not self._gentle_won:   # gentlecurve3pnw: no penalty on a made-up target
       is_left = turn_dir > 0
       penalty = self.veh.curve_speed_penalty_ms(v_curve, pitch_rad=pitch, is_left=is_left)
       self._tele_pen = float(penalty)
@@ -1231,7 +1250,8 @@ class VTSCController:
         "mapFlr": bool(self._tele_map_floored),
         # dbfirst2pnw: which rule decided the map curve this tick -- mapSrc "db" (curve DB covers it: no OSM fold) / "cap15" (uncovered: posted-limit
         # cap) / "notch" (today's flat notch: limit or coverage unknown, or the covering row is unreliable) / "osm" (a real OSM curve,
-        # unchanged) / "" (not evaluated); mapCov "1" covered / "0" not / "u" covered but the row is unreliable (lower bound) / "r" driven, row
+        # unchanged) / "gentle" (gentlecurve3pnw, Lightning: 1.10 x the posted limit; it set the cap when curveWin is "map") /
+        # "" (not evaluated); mapCov "1" covered / "0" not / "u" covered but the row is unreliable (lower bound) / "r" driven, row
         # refused / "b" driven, branch never recorded / "?" unknown;
         # mapCap15 the cap speed (m/s), null = no limit known.
         # getattr: permissive test stubs build the payload without the state.

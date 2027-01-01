@@ -379,14 +379,14 @@ def _load_curve_config() -> dict:
 
   curveshape2pnw: the string knob icbm_shape is parsed OUTSIDE the numeric loop (which float()s every key it
   visits -- a string there would throw the whole file back to defaults) and carries its own icbm_shape_why."""
-  cfg = dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT)
+  cfg = dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT, gentle_curve=True)
   path = CURVE_CONFIG_PATH
   try:
     st = os.stat(path)
     if not stat.S_ISREG(st.st_mode) or st.st_size > _CURVE_CONFIG_MAX_BYTES:
       cloudlog.error(f"pnw_vehicle: {path} IGNORED (not a regular file, or {st.st_size} B > " +
                      f"{_CURVE_CONFIG_MAX_BYTES} B) -- using the default curve ramp")
-      cfg["stop_go"] = False   # stopgotruck2pnw: as for the Tesla, a file that cannot be read may hold the switch
+      cfg["stop_go"] = cfg["gentle_curve"] = False   # stopgotruck2pnw: as for the Tesla, a file that cannot be read may hold the switch
       return cfg
     with open(path) as f:
       data = json.load(f)
@@ -395,7 +395,7 @@ def _load_curve_config() -> dict:
       cloudlog.error(f"pnw_vehicle: {path} IGNORED (expected {{\"lightning\": {{...}}}}, got {type(data).__name__}" +
                      (f" with lightning={type(light).__name__}" if isinstance(data, dict) else "") +
                      ") -- using the default curve ramp")
-      cfg["stop_go"] = False
+      cfg["stop_go"] = cfg["gentle_curve"] = False
     nan_keys = []
     if isinstance(light, dict):
       for k in _CURVE_DEFAULTS:           # the numeric keys only (curveshape2pnw: icbm_shape is a string)
@@ -412,15 +412,20 @@ def _load_curve_config() -> dict:
         cfg["stop_go"] = isinstance(raw, (int, float)) and raw == 1
         if not (isinstance(raw, (int, float)) and raw in (0, 1)):
           cloudlog.error(f"pnw_vehicle: {path}: lightning.stop_go_handoff {raw!r:.24} is not true/false -> OFF")
+      if "vtsc_gentle_curve" in light:   # gentlecurve3pnw: the same contract, read at start like the numeric keys
+        raw = light["vtsc_gentle_curve"]
+        cfg["gentle_curve"] = isinstance(raw, (int, float)) and raw == 1
+        if not (isinstance(raw, (int, float)) and raw in (0, 1)):
+          cloudlog.error(f"pnw_vehicle: {path}: lightning.vtsc_gentle_curve {raw!r:.24} is not true/false -> OFF")
     if nan_keys:
       cloudlog.warning(f"pnw_vehicle: {path}: NaN ignored for {nan_keys} -- those keys keep their defaults")
   except FileNotFoundError:
-    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT)   # no curve.json: normal
+    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, icbm_shape_why="default", stop_go=STOP_GO_DEFAULT, gentle_curve=True)   # no curve.json: normal
   except Exception as e:
     cloudlog.error(f"pnw_vehicle: {path} unreadable/malformed ({type(e).__name__}: {e}) -- the WHOLE file is " +
                    "ignored, using the default curve ramp")
     # any failure -> defaults, never raise. curveshape2pnw: the stage mode says it came from a failed read.
-    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, stop_go=False,
+    return dict(_CURVE_DEFAULTS, icbm_shape=SHAPE_MODE_DEFAULT, stop_go=False, gentle_curve=False,
                 icbm_shape_why=f"default (curve.json unreadable: {type(e).__name__})")
   clamped = []
   for k, (lo, hi) in _CURVE_BOUNDS.items():
@@ -1248,6 +1253,12 @@ class PnwVehicle:
     this (with a binding curve regen can't make) unlocks the existing SHARP_A_DECEL_MAX friction
     ceiling. 0.0 on non-Lightning (callers also gate on lightning_curve_slow)."""
     return self._curve_cfg["overspeed_margin_mph"] * _MPH_TO_MS if self.lightning_curve_slow else 0.0
+
+  @property
+  def vtsc_gentle_curve(self) -> bool:
+    """gentlecurve3pnw: may VTSC replace the flat map notch by 1.10 x the posted limit in a gentle freeway curve (vtsc_constants
+    GENTLE_CURVE_*)? Lightning only, while curve.json's lightning.vtsc_gentle_curve is not switched off (default on)."""
+    return self.lightning_curve_slow and self._curve_cfg["gentle_curve"]
 
   @property
   def icbm_map_scale(self) -> float:
