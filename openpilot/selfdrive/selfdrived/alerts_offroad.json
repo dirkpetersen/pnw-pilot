@@ -74,6 +74,10 @@
     "severity": 0,
     "_comment": "deleterloss2pnw: set by the deleter; extra field = segments and MB lost since boot."
   },
+  "Offroad_FastcapnpNotInUse": {
+    "text": "Fast message library not in use. CPU load is higher than normal. Driving works as before.",
+    "severity": 0
+  },
   "Offroad_Pairing": {
     "text": "Finish setup. Pair your device with comma connect to view recent drives and bookmarked routes.",
     "severity": -2,

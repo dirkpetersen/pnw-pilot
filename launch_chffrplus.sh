@@ -58,9 +58,11 @@ function agnos_init {
 }
 
 # fastcapnp3pnw: read and write one message with the library of fastcapnp/ in a process of its own. capnp/__init__.py handles an
-# error of the library by itself, but a crash or a hang in it would stop every Python process. Then all of them get pycapnp.
+# error of the library by itself, but a crash or a hang in it would stop every Python process, build.py too. Then all of them get pycapnp.
 function check_fastcapnp {
-  timeout 60 python3 -c 'from openpilot.cereal import log
+  local limit="timeout 60"
+  command -v timeout > /dev/null || { limit=""; echo "!! no 'timeout' program: the fastcapnp test runs without the 60 s limit"; }
+  $limit python3 -c 'from openpilot.cereal import log
 m = log.Event.new_message(logMonoTime=5)
 m.init("carState").vEgo = 2.5
 with log.Event.from_bytes(m.to_bytes()) as r:
@@ -68,7 +70,7 @@ with log.Event.from_bytes(m.to_bytes()) as r:
   local rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "!! fastcapnp test exited $rc (124 = no answer in 60 s): pycapnp for all processes, more CPU time"
-    export PNW_PYCAPNP=1
+    export PNW_PYCAPNP=failed  # any value selects pycapnp; manager shows an alert for this one
   fi
 }
 
@@ -139,10 +141,10 @@ function launch {
 
   # start manager
   cd openpilot/system/manager
+  check_fastcapnp  # before build.py, which loads capnp too
   if [ ! -f "$DIR/prebuilt" ]; then
     ./build.py
   fi
-  check_fastcapnp
   ./manager.py
 
   # if broken, keep on screen error

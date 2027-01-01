@@ -442,6 +442,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"IsOnroad", {CLEAR_ON_MANAGER_START, BOOL}},  // use IsOffroad (opposite value). PERSISTENT in 0.11.1, whose manager writes it at its start: here an old "1" must not stay
     {"IsTakingSnapshot", {CLEAR_ON_MANAGER_START, BOOL}},
     {"LiveParameters", {PERSISTENT, JSON}},
+    {"Offroad_FastcapnpNotInUse", {CLEAR_ON_MANAGER_START, JSON}},  // fastcapnp3pnw: pycapnp is used in its place
     {"Offroad_IsTakingSnapshot", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_NeosUpdate", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_NoFirmware", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, JSON}},

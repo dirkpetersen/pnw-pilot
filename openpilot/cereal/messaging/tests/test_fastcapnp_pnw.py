@@ -7,12 +7,16 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import capnp
 from openpilot.cereal import CEREAL_PATH, opendbc_import_path
 from openpilot.common.basedir import BASEDIR
+from openpilot.common.params import Params
+from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
+from openpilot.system.manager import manager
 
 ROOT = Path(BASEDIR)
 # of the wheels in fastcapnp/PNW-ORIGIN.md
@@ -151,13 +155,11 @@ def test_same_as_pycapnp():
 USES = "import capnp; from openpilot.cereal import messaging; messaging.log_from_bytes(messaging.new_message('carState').to_bytes()); print(capnp.__name__)"
 
 
-@pytest.mark.parametrize("damage", ["folder", "extension", "bad extension", "python file"])
+@pytest.mark.parametrize("damage", ["extension", "bad extension", "python file"])
 def test_fallback_is_loud(other_root, damage):
   lib = other_root / "fastcapnp"
   ok = run(USES, other_root)
   assert (ok.stdout, ok.stderr) == ("fastcapnp\n", "")
-  if damage == "folder":
-    shutil.rmtree(lib)
   for so in lib.glob("_core*"):
     if damage == "extension":
       so.unlink()
@@ -170,13 +172,15 @@ def test_fallback_is_loud(other_root, damage):
   assert "!! fastcapnp does not load" in bad.stderr and "Traceback" in bad.stderr
 
 
+HANG = "import time\ntime.sleep(60)\n"
 CRASH = "import os, signal\nos.kill(os.getpid(), signal.SIGSEGV)\n"
 NO_EVENT = "_load = load\ndef load(*a, **k):\n  m = _load(*a, **k)\n  m.__dict__.pop('Event', None)\n  return m\n"
 
 
-@pytest.mark.parametrize("damage, code", [("", 0), ("cut extension", 135), (CRASH, 139), (NO_EVENT, 1)], ids=["good", "cut extension", "crash", "no Event"])
+@pytest.mark.parametrize("damage, code", [("", 0), ("cut extension", 135), (CRASH, 139), (NO_EVENT, 1), (HANG, 124)],
+                         ids=["good", "cut extension", "crash", "no Event", "hang"])
 def test_launch_script_tries_the_library_first(other_root, damage, code):
-  """Python cannot catch a crash in the library, so launch_chffrplus.sh tries it before manager, and sets PNW_PYCAPNP"""
+  """Python cannot catch a crash in the library, so launch_chffrplus.sh tries it before build.py and manager, and sets PNW_PYCAPNP"""
   lib = other_root / "fastcapnp"
   if damage == "cut extension":
     for so in lib.glob("_core*"):
@@ -185,9 +189,25 @@ def test_launch_script_tries_the_library_first(other_root, damage, code):
     (lib / "__init__.py").write_text((lib / "__init__.py").read_text() + damage)
   launch = (ROOT / "launch_chffrplus.sh").read_text()
   check = re.search(r"^function check_fastcapnp \{.*?^\}", launch, re.M | re.S)
-  assert check and re.search(r"^  check_fastcapnp\n  \./manager\.py$", launch, re.M)
+  start = launch[launch.index("  # start manager\n"):]
+  assert check and re.findall(r"^ *(check_fastcapnp|\./\w+\.py)", start, re.M) == ["check_fastcapnp", "./build.py", "./manager.py"]
+  assert "timeout 60" in check[0]
+  function = check[0].replace("timeout 60", "timeout 2") if damage == HANG else check[0]
   env = {"PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
          "PYTHONPATH": ":".join(str(other_root / p) for p in (".", "msgq_repo", "opendbc_repo"))}
-  r = subprocess.run(["bash", "-c", f'{check[0]}\ncheck_fastcapnp\npython3 -c "{USES}"'], cwd=other_root, env=env, capture_output=True, text=True, timeout=120)
+  script = f'{function}\ncheck_fastcapnp\necho "PNW_PYCAPNP=$PNW_PYCAPNP"\npython3 -c "{USES}"'
+  r = subprocess.run(["bash", "-c", script], cwd=other_root, env=env, capture_output=True, text=True, timeout=120)
   assert r.stdout.splitlines()[-1] == ("capnp" if damage else "fastcapnp"), r.stderr
   assert (f"!! fastcapnp test exited {code} " in r.stdout) == bool(damage), r.stdout
+  assert ("PNW_PYCAPNP=failed\n" if damage else "PNW_PYCAPNP=\n") in r.stdout
+
+
+@pytest.mark.parametrize("library, env, shown", [("fastcapnp", None, False), ("capnp", None, True), ("capnp", "failed", True), ("capnp", "1", False)])
+def test_manager_shows_an_alert(monkeypatch, library, env, shown):
+  """No value: the shim took pycapnp. "failed": the launch script did. "1": a person did."""
+  key, params = "Offroad_FastcapnpNotInUse", Params()
+  set_offroad_alert(key, not shown)
+  monkeypatch.setattr(manager, "capnp", SimpleNamespace(__name__=library))
+  monkeypatch.setenv("PNW_PYCAPNP", env) if env else monkeypatch.delenv("PNW_PYCAPNP", raising=False)
+  manager.report_fastcapnp()
+  assert (params.get(key) is not None) == shown

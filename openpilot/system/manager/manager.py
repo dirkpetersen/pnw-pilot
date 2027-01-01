@@ -16,6 +16,7 @@ from openpilot.common.hardware import HARDWARE
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -190,13 +191,20 @@ def log_boot_failure_markers(paths=BOOT_FAILURE_MARKERS) -> None:
       cloudlog.error(f"boot failure marker {path} exists but is unreadable: {e!r}")
 
 
+def report_fastcapnp() -> None:
+  in_use = capnp.__name__ == "fastcapnp"
+  if not in_use:  # capnp/__init__.py and launch_chffrplus.sh say why on stderr only
+    cloudlog.error("fastcapnp is not in use, all Python processes run on pycapnp: more CPU time, core 4 may lag")
+  by_hand = os.getenv("PNW_PYCAPNP") not in (None, "", "failed")  # "failed" is from launch_chffrplus.sh
+  set_offroad_alert("Offroad_FastcapnpNotInUse", not in_use and not by_hand)
+
+
 def manager_thread() -> None:
   cloudlog.bind(daemon="manager")
   cloudlog.info("manager start")
   cloudlog.info({"environ": os.environ})
   log_boot_failure_markers()
-  if capnp.__name__ != "fastcapnp":  # capnp/__init__.py and launch_chffrplus.sh say why on stderr only
-    cloudlog.error("fastcapnp is not in use, all Python processes run on pycapnp: more CPU time, core 4 may lag")
+  report_fastcapnp()
 
   params = Params()
 
