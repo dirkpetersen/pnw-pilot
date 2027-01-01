@@ -8,7 +8,7 @@ Files: `openpilot/selfdrive/controls/{plannerd,radard}.py`, `lib/longitudinal_pl
 | Experimental | lowest of cruise, leads (MPC), model + CurveSpeed | lowest of MPC (leads and cruise) and the model | see the next row |
 | CurveSpeed | Experimental: up to 0.5 m/s2 less from 2.8 m/s2 of side acceleration in the next 6 s | off for the Lightning and the Raven (`PnwVehicle.own_curve_speed`) | VTSC, the curve brain and CES do this; the Raven's curves are tuned for more than 2.8 |
 | Cruise speed | own candidate, brakes at most 0.5 m/s2 (736f3b1a0, 263e8d196) | an obstacle in the MPC, as in 0.11.1 | curves, posted limits and police lower the cruise speed and need the braking of today |
-| Acceleration limits | ACCEL_MAX and a jerk table | the table of long2pnw, turn limit, coast limit, soft launch | tuned on the road |
+| Acceleration limits | ACCEL_MAX and a jerk table | the table of long2pnw, turn limit (from the vehicle model curvature, upstream: steering angle without understeer), coast limit, soft launch | tuned on the road |
 | AccelBoost | on, by personality | not used | Set Speed Assist does this |
 | Lead model | radar and model blended | the more careful one of the two (lead2pnw) | a wrong model must not shorten the gap |
 | Follow time | relaxed 1.45 s | relaxed 1.75 s; truck gap 1 to 4 by speed (FORDGAP2PNW.md), Tesla dial 1 to 7 (TESLADIAL2PNW.md) | as today |

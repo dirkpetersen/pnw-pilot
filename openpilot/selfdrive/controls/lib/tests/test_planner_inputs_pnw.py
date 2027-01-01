@@ -95,3 +95,46 @@ def test_upstreams_curve_speed_does_not_brake_our_cars(car, experimental):
     out.append(p.output_a_target)
   drop = out[0] - out[1]
   assert drop == pytest.approx(0.5 if car == "another" and experimental else 0., abs=0.02)
+
+
+def _curve(k, angle):
+  """30 m/s with the curvature of controlsState and the steering angle of carState."""
+  sm = build_sm(v_ego=30.)
+  sm['controlsState'].curvature, sm['carState'].steeringAngleDeg = k, angle
+  return sm
+
+
+def _ceiling(sm, p=None):
+  p = p or _planner(_truck())
+  for _ in range(60):   # the ceiling moves 0.05 per frame
+    p.update(sm)
+  return p.prev_accel_clip[1]
+
+
+# 30 m/s: table 1.333, total 2.45 m/s^2. 11.5 deg on the truck is 2.9 m/s^2 without understeer
+STRAIGHT, ANGLE = 4. / 3., 11.5
+
+
+@pytest.mark.parametrize("sign", [1., -1.])
+@pytest.mark.parametrize("a_y,limit", [(1.9, STRAIGHT), (2.3, (2.45 ** 2 - 2.3 ** 2) ** .5), (2.6, 0.)])
+def test_the_turn_limit_uses_the_curvature_of_the_vehicle_model(a_y, limit, sign):
+  assert _ceiling(_curve(sign * a_y / 30. ** 2, -sign * ANGLE)) == pytest.approx(limit, abs=1e-3)
+
+
+@pytest.mark.parametrize("bad", ["alive", "valid", np.nan, np.inf])
+def test_without_a_usable_curvature_the_turn_limit_is_the_strict_one_and_says_so_once(monkeypatch, bad):
+  said = []
+  for level in ("error", "warning"):
+    monkeypatch.setattr(lp.cloudlog, level, lambda m, *a, **k: said.append(m))
+  p, sm = _planner(_truck()), _curve(0., ANGLE)
+  if isinstance(bad, str):
+    setattr(sm, bad, getattr(sm, bad) | {"controlsState": False})
+  else:
+    sm['controlsState'].curvature = bad
+  assert _ceiling(sm, p) == pytest.approx(0., abs=1e-3)
+  assert _ceiling(_curve(0., ANGLE), p) == pytest.approx(STRAIGHT, abs=1e-3)
+  assert ["usable again" in m for m in said if "turnlimit3pnw" in m] == [False, True]
+
+
+def test_the_turn_limit_on_a_straight_road_is_the_table():
+  assert _ceiling(_curve(0., 0.)) == pytest.approx(STRAIGHT, abs=1e-3)

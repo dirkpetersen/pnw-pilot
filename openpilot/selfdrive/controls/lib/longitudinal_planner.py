@@ -85,15 +85,17 @@ def get_max_accel(v_ego):
 def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
-def limit_accel_in_turns(v_ego, angle_steers, a_target, CP):
+def limit_accel_in_turns(v_ego, angle_steers, a_target, CP, curvature=None):
   """
   This function returns a limited long acceleration allowed, depending on the existing lateral acceleration
   this should avoid accelerating when losing the target in turns
   """
-  # FIXME: This function to calculate lateral accel is incorrect and should use the VehicleModel
-  # The lookup table for turns should also be updated if we do this
+  # turnlimit3pnw: curvature is the VehicleModel's, from the measured steering angle. None = without understeer, too high on a fast road
+  # (1.5 times on the Lightning at 70 mph)
+  if curvature is None:
+    curvature = angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
   a_total_max = np.interp(v_ego, _A_TOTAL_MAX_BP, _A_TOTAL_MAX_V)
-  a_y = v_ego ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
+  a_y = v_ego ** 2 * curvature
   a_x_allowed = math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.))
 
   return [a_target[0], min(a_target[1], a_x_allowed)]
@@ -110,6 +112,7 @@ class LongitudinalPlanner:
     self.veh = PnwVehicle(CP)   # standstillsoft2pnw: Lightning gentle standstill-launch accel cap (Tesla -> inf)
     self.curve_speed = CurveSpeed(dt)   # upstream: at most -0.5 m/s^2 on the model's candidate before a sharp curve. Off with veh.own_curve_speed
     self.mode_known = True   # port0113: last state of the selfdriveStatePnw gate, to log its transitions
+    self.turn_curvature_ok = True   # turnlimit3pnw: last state of the controlsState.curvature gate, to log its transitions
     self.model_lead_ok = True  # lead2pnw: last state of the modelV2 alive/valid gate, to log its transitions
     # lead2pnw: opt-out toggle "Disable Model Lead Prediction", re-read at 1 Hz (no restart). A failed read keeps the
     # last value (default False = the feature runs) and is logged.
@@ -638,7 +641,15 @@ class LongitudinalPlanner:
 
     accel_clip = [ACCEL_MIN, get_max_accel(v_ego)]
     steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['vehicleParameters'].angleOffsetDeg
-    accel_clip = limit_accel_in_turns(v_ego, steer_angle_without_offset, accel_clip, self.CP)
+    curvature = sm['controlsState'].curvature
+    curvature_ok = bool(sm.alive['controlsState'] and sm.valid['controlsState'] and math.isfinite(curvature))
+    if curvature_ok != self.turn_curvature_ok:
+      self.turn_curvature_ok = curvature_ok
+      if curvature_ok:
+        cloudlog.warning("turnlimit3pnw: controlsState.curvature usable again for the turn limit")
+      else:
+        cloudlog.error("turnlimit3pnw: controlsState dead or invalid or its curvature not finite, turn limit from the steering angle without understeer")
+    accel_clip = limit_accel_in_turns(v_ego, steer_angle_without_offset, accel_clip, self.CP, curvature if curvature_ok else None)
 
     # standstillsoft2pnw: gentle the accel CEILING out of a standstill so a follow-launch behind a
     # departing lead is a soft ramp, not a ~2.0 m/s^2 lurch (the red-light "lurch forward" fix). REDUCE-
