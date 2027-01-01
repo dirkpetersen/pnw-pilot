@@ -79,11 +79,11 @@ def test_each_condition_off_is_today(rig, change):
 
 
 def test_a_60_mph_limit_is_enough(rig):
-  assert rig().run(**(EVENT | dict(limit=60.0, raw=54.1)))[0] == pytest.approx(66.0)
+  assert rig().run(**(EVENT | dict(limit=60.0, raw=57.1)))[0] == pytest.approx(66.0)
 
 
-def test_the_raw_ratio_border_is_090_and_inclusive(rig):
-  border = 0.90 * 65.0
+def test_the_raw_ratio_border_is_095_and_inclusive(rig):
+  border = 0.95 * 65.0
   assert rig().run(**(EVENT | dict(raw=border - 0.01)))[1] == ""
   assert rig().run(**(EVENT | dict(raw=border + 0.01)))[1] == "gentle"
   r = rig()
@@ -105,16 +105,16 @@ def test_an_unfloored_point_is_untouched(rig):
 
 
 def test_near_the_set_speed_it_keeps_the_confidence_cut(rig):
-  """Set 70 in a 65: 71.5 is above the set speed. The mild target still passes the meaningful-slowdown gate."""
+  """Set 72.3 in a 65: 71.5 is closer to the set speed than the cut. The mild target still passes the meaningful-slowdown gate."""
   r = rig()
-  target, src, _ = r.run(v_set=70.0, v_ego=70.0, limit=65.0, raw=59.0)
-  assert target == pytest.approx(70.0 - C.CONFIDENCE_CUT / MPH) and src == "gentle" and r.ctrl._tele_curve_win == "map"
+  target, src, _ = r.run(v_set=72.3, v_ego=72.3, limit=65.0, raw=61.9)
+  assert target == pytest.approx(72.3 - C.CONFIDENCE_CUT / MPH) and src == "gentle" and r.ctrl._tele_curve_win == "map"
 
 
 def test_never_slower_than_today(rig):
   for v_set in range(66, 100):
     for limit in (60.0, 65.0, 70.0, 75.0, 80.0):
-      kw = dict(v_set=float(v_set), v_ego=float(v_set), limit=limit, raw=0.91 * limit)
+      kw = dict(v_set=float(v_set), v_ego=float(v_set), limit=limit, raw=0.96 * limit)
       on, off = rig().run(**kw)[0], rig({"lightning": {"vtsc_gentle_curve": False}}).run(**kw)[0]
       assert on >= off - 1e-6, kw
 
@@ -126,9 +126,10 @@ def test_woodland_as_recorded_is_not_faster(rig):
   assert r.run(**kw)[:2] == (pytest.approx(today(r, 90.0)), "")
 
 
+@pytest.mark.parametrize("limit", [65.0, 70.0])
 @pytest.mark.parametrize("v_set", range(75, 91))
-def test_woodland_is_todays_target_at_every_set_speed(rig, v_set):
-  kw = dict(v_set=float(v_set), v_ego=float(v_set), limit=70.0, raw=60.0, d=250.0)
+def test_woodland_is_todays_target_at_every_set_speed(rig, v_set, limit):
+  kw = dict(v_set=float(v_set), v_ego=float(v_set), limit=limit, raw=60.0, d=250.0)
   on, off = (r := rig()).run(**kw), rig({"lightning": {"vtsc_gentle_curve": False}}).run(**kw)
   assert on == off and on[0] == pytest.approx(today(r, v_set)) and on[1] == "" and r.ctrl._tele_curve_win == "map"
 

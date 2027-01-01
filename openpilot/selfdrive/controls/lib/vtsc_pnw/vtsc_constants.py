@@ -140,7 +140,9 @@ UNCOVERED_CURVE_LIMIT_RATIO = 1.15
 # FLOORED point whose raw mapd target is still near that limit gets GENTLE_CURVE_LIMIT_RATIO x the limit instead, without the penalty.
 # A sharper raw target, a lower or unknown limit and any other road keep the notch. The limit is the one at the car, as above.
 GENTLE_CURVE_MIN_LIMIT = 26.8      # m/s (60 mph is 26.82)
-GENTLE_CURVE_RAW_RATIO = 0.90      # not lower: the 2026-08-18 takeover curve (raw 60, limit 70 = 0.86) must keep the notch at every set speed
+# not lower: at the border the target takes (1.10 / 0.95)^2 = 1.34 x the lateral acceleration of mapd's own target (0.90: 1.49 x), and the
+# 2026-08-18 takeover curve (raw 60, limit 70) keeps the notch also when the limit at the car reads 65 (0.923)
+GENTLE_CURVE_RAW_RATIO = 0.95
 GENTLE_CURVE_LIMIT_RATIO = 1.10
 
 # --- sharpcurve2pnw: earlier lookahead + regen-coast slowdown for blind curves -
