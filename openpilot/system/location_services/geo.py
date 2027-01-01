@@ -79,26 +79,33 @@ def _project_point_to_polyline(pts_xy, px, py):
   return best_along, best_perp, best_past
 
 
-def ahead(path, cur_lat, cur_lon, cur_bearing, poi_lat, poi_lon,
+def path_to_local(path):
+  """(lat0, lon0, points in local meters about the first point), or None: no usable path."""
+  if not path or len(path) < 2:
+    return None
+  try:
+    lat0, lon0 = float(path[0]['latitude']), float(path[0]['longitude'])
+    return lat0, lon0, [to_local(lat0, lon0, float(p['latitude']), float(p['longitude'])) for p in path]
+  except (KeyError, TypeError, ValueError):
+    return None
+
+
+def ahead(local_path, cur_lat, cur_lon, cur_bearing, poi_lat, poi_lon,
           cone_deg=60.0, max_fallback_m=12 * M_PER_MILE):
   """Where is a POI relative to us along our path? Returns a dict
     {along_m, perp_m, source: 'path'|'cone'}  if the POI is AHEAD (and within fallback range), else None.
 
-  `path`: list of dicts with 'latitude'/'longitude' (mapd MapTargetVelocities), our path ahead — may be
-  empty. `cur_bearing`: our heading deg (may be None). Behind/off-cone -> None (never a phantom hit).
+  `local_path`: path_to_local() of the mapd MapTargetVelocities, our path ahead — may be None.
+  `cur_bearing`: our heading deg (may be None). Behind/off-cone -> None (never a phantom hit).
   """
   # --- path (along-track) branch: trust it while the POI projects onto the polyline interior ---
-  if path and len(path) >= 2:
-    try:
-      lat0, lon0 = float(path[0]['latitude']), float(path[0]['longitude'])
-      pts = [to_local(lat0, lon0, float(p['latitude']), float(p['longitude'])) for p in path]
-      px, py = to_local(lat0, lon0, poi_lat, poi_lon)
-      along, perp, past_end = _project_point_to_polyline(pts, px, py)
-      if not past_end and along > 0.0:
-        return {"along_m": along, "perp_m": perp, "source": "path"}
-      # else fall through to the cone fallback (POI is past the short path's end)
-    except (KeyError, TypeError, ValueError):
-      pass
+  if local_path is not None:
+    lat0, lon0, pts = local_path
+    px, py = to_local(lat0, lon0, poi_lat, poi_lon)
+    along, perp, past_end = _project_point_to_polyline(pts, px, py)
+    if not past_end and along > 0.0:
+      return {"along_m": along, "perp_m": perp, "source": "path"}
+    # else fall through to the cone fallback (POI is past the short path's end)
 
   # --- forward-cone + haversine fallback (no path, or POI past the path end) ---
   if cur_bearing is None:
@@ -120,9 +127,22 @@ def nearest_ahead(path, cur_lat, cur_lon, cur_bearing, pois, max_perp_m=None,
   AHEAD whose perpendicular offset is within max_perp_m (None = no perp limit). (None, None) if none."""
   best = None
   best_along = float('inf')
+  local_path = path_to_local(path)   # once per search, not per POI: ~1800 chargers x a long path took 200 ms
+  box = None
+  if local_path is not None and max_perp_m is not None:
+    lat0, lon0, pts = local_path
+    xs, ys = zip(*pts, strict=True)
+    m = max_perp_m + 1.0             # 1 m: rounding
+    box = min(xs) - m, max(xs) + m, min(ys) - m, max(ys) + m
   for poi in pois:
     try:
-      a = ahead(path, cur_lat, cur_lon, cur_bearing, float(poi['lat']), float(poi['lon']),
+      lat, lon = float(poi['lat']), float(poi['lon'])
+      if box is not None:
+        # outside the box: more than max_perp_m from every part of the path; and too far for the cone: cannot be picked
+        x, y = to_local(lat0, lon0, lat, lon)
+        if (x < box[0] or x > box[1] or y < box[2] or y > box[3]) and haversine_m(cur_lat, cur_lon, lat, lon) > max_fallback_m:
+          continue
+      a = ahead(local_path, cur_lat, cur_lon, cur_bearing, lat, lon,
                 cone_deg=cone_deg, max_fallback_m=max_fallback_m)
     except (KeyError, TypeError, ValueError):
       continue
