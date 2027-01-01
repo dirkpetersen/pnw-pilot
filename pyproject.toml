@@ -130,6 +130,7 @@ skip = "*.po, uv.lock, *.onnx, *.pem, */c_generated_code/*, docs/assets/*, openp
 # https://docs.astral.sh/ruff/configuration/#using-pyprojecttoml
 [tool.ruff]
 indent-width = 2
+extend-exclude = ["fastcapnp"]  # comma's files, unchanged
 lint.select = [
   "E", "F", "W", "PIE", "C4", "ISC", "A", "B",
   "NPY", # numpy

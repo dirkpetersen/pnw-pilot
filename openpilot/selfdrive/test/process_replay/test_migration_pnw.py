@@ -21,8 +21,21 @@ OLD_PANDA_STATES = "1021500201034c04014f1101e751080a0400021024000c10030009"
 OLD_SELFDRIVE_STATE = "100950020103b004018050020304090003"
 
 
+def _unpack(packed):
+  """Cap'n Proto packing, fastcapnp does not have it: a tag byte with one bit per byte that is not 0; 00 + n = n more zero words, ff + n = n plain words"""
+  src, out = iter(bytes.fromhex(packed)), bytearray()
+  for tag in src:
+    out += bytes(next(src) if tag >> i & 1 else 0 for i in range(8))
+    if tag == 0:
+      out += bytes(8 * next(src))
+    elif tag == 0xff:
+      out += bytes(next(src) for _ in range(8 * next(src)))
+  return bytes(out)
+
+
 def _msg(packed):
-  return log.Event.from_bytes_packed(bytes.fromhex(packed)).as_builder().as_reader()
+  with log.Event.from_bytes(_unpack(packed)) as m:
+    return m.as_builder().as_reader()
 
 
 def _init(commit):

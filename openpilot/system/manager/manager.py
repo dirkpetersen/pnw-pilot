@@ -6,6 +6,7 @@ import sys
 import time
 import traceback
 
+import capnp
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 from openpilot.common.utils import atomic_write
@@ -194,6 +195,8 @@ def manager_thread() -> None:
   cloudlog.info("manager start")
   cloudlog.info({"environ": os.environ})
   log_boot_failure_markers()
+  if capnp.__name__ != "fastcapnp":  # capnp/__init__.py and launch_chffrplus.sh say why on stderr only
+    cloudlog.error("fastcapnp is not in use, all Python processes run on pycapnp: more CPU time, core 4 may lag")
 
   params = Params()
 
