@@ -30,6 +30,8 @@ TUNING = {
   "need": (0.45, 0.1, 0.6),         # m/s2: when a car needs more slowing than this, the plan of before brakes
   "lead_s": (0.5, 0.3, 2.0),       # s: new braking of the car ahead counts for this long in need(), then longer while it lasts. 2.0 = in full at once
   "tau": (0.5, 0.05, 2.0),         # s: low pass, the speed from the camera is noisy
+  "calm_s": (3.0, 0.0, 6.0),       # s: low pass of the speed of the car ahead, for the rule only. 0 = the camera's own, as before smoothfollow3pnw
+  "calm_v": (0.5, 0.1, 1.0),       # m/s: the calm speed is never farther than this from the camera's. Its noise is 0.2 to 0.3
   "model_brakes": (-0.30, -0.6, -0.1),   # m/s2: a model that wants less than this decides itself
 }
 MAX_TABLE_S = 4.0     # s, for gap1 to gap4 in the file
@@ -47,6 +49,8 @@ SHORT_M = 3.0         # m: with a gap that is more than this too short the truck
 # nearer than SHORT_S the pull back grows, SHORT_K m for each s: a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer than HOLD_S
 SHORT_S, SHORT_K, HOLD_S = 1.0, 100.0, 0.8
 CAMERA_FAST = 1.5     # m/s
+CALM_BRAKE_S = 0.5    # s: the calm speed may be above the camera's by calm_v less this time of its braking, so not at all from 1 m/s2 on
+SMALL_CAP = 0.6       # m/s: a cap that is not more than this under the set speed is no reason to hand over. VTSC takes 0.5 off at once, far before a curve
 CAPPED = 0.5          # m/s: a cap (curve, speed limit) that is not at least this much over our speed is for the plan of before
 CAP_K = 0.35          # 1/s: toward the set speed
 MODEL_FADE = 0.2      # m/s2: from model_brakes to this over it the model holds back the speeding up, more and more
@@ -110,6 +114,7 @@ class FollowGap:
     self.sure_s = 0.0
     self.quick_s = 0.0              # what is left of QUICK_S
     self.braking = [(math.inf, 0.0)] * 2   # for each lead: its distance (m) and the time (s) that it has been read as braking. See _count_braking
+    self.calm = [(math.inf, 0.0)] * 2      # for each lead: its distance (m) and its calm speed (m/s). See _calm_speed
     self._d = 0.0                   # the distance in the step before
     self.a = 0.0
     self.need = 0.0
@@ -190,6 +195,21 @@ class FollowGap:
       now.append((q.dRel if q.present else math.inf, min(t + self.dt, top) if q.present and q.aLeadK < BRAKE_ON else max(t - self.dt, 0.0)))
     self.braking = now
 
+  def _calm_speed(self, leads) -> None:
+    """smoothfollow3pnw: the lead speed for the rule only. need() keeps the camera's own, so the hand-over to the brakes is as fast as before."""
+    now = []
+    for q in leads:
+      if not q.present or not math.isfinite(q.dRel + q.vLead):
+        now.append((math.inf, 0.0))
+        continue
+      step, v = min((abs(d - q.dRel), v) for d, v in self.calm)
+      if step > SAME_CAR_M:
+        v = q.vLead
+      v += (q.vLead - v) * self.dt / (self.tune["calm_s"] + self.dt)
+      above = max(self.tune["calm_v"] + CALM_BRAKE_S * min(q.aLeadK, 0.0), 0.0)
+      now.append((q.dRel, max(q.vLead - self.tune["calm_v"], min(v, q.vLead + above))))
+    self.calm = now
+
   def _why(self, active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before) -> str:
     if not active:
       return "off"
@@ -224,6 +244,7 @@ class FollowGap:
     danger: any collision warning or a stop of the model. v_cruise: after every cap. capped: that is under the set speed.
     path_y: m, the model's path beside the lead. a_before: the last plan. a_old: the plan of before for this step."""
     self._count_braking(leads)
+    self._calm_speed(leads)
     if enabled:
       why = self._why(active, danger, v_ego, v_cruise, capped, leads, path_y, t_follow, a_model, a_before)
     else:
@@ -244,14 +265,14 @@ class FollowGap:
     q = self.tune
     a = min(q["a_max"], CAP_K * (v_cruise - v_ego),
             a_model + (a_model - q["model_brakes"]) / MODEL_FADE if a_model < q["model_brakes"] + MODEL_FADE else math.inf)
-    for lead in leads:
+    for lead, (_, v_lead) in zip(leads, self.calm, strict=True):
       if lead.present:
         raw = lead.dRel - STOP_DISTANCE - t_follow * v_ego
         error = max(-q["near_m"], min(q["far_m"], raw))
         if raw < -SHORT_M:
           a = min(a, 0.0)
           error -= SHORT_K * max(SHORT_S - lead.dRel / v_ego, 0.0)
-        a = min(a, q["kd"] * error + q["kv"] * (lead.vLead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
+        a = min(a, q["kd"] * error + q["kv"] * (v_lead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
     step = (max(a, q["a_min"]) - a_before) * self.dt / (q["tau"] + self.dt)
     self.a = a_before + max(-JERK * self.dt, min(JERK * self.dt, step))
     return self.a

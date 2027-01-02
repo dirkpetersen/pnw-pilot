@@ -27,7 +27,7 @@ from openpilot.selfdrive.controls.lib.fullstop_pnw import FullStop  # fullstop3p
 from openpilot.selfdrive.controls.lib.usshold_pnw import SonarHold  # usshold3pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
 from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
-from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap  # followgap2pnw
+from openpilot.selfdrive.controls.lib.followgap_pnw import SMALL_CAP, FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.tesladial_pnw import DialGap  # tesladial2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -786,7 +786,7 @@ class LongitudinalPlanner:
       plan_stop = v_ego < self.veh.long_tuning.v_ego_stopping
       self.v_desired_filter.x, self.a_desired = float(v_ego), output_a_target   # as with follow below
     # followgap2pnw: the Lightning only
-    capped = v_cruise < v_cruise_set - 0.1
+    capped = v_cruise < v_cruise_set - SMALL_CAP
     follow = self._follow_step(sm, v_ego_raw, v_cruise, capped, long_active and experimental and mode_known and not (near or hold or force_slow_decel),
                                output_a_target_e2e, output_a_target)
     if follow is not None:

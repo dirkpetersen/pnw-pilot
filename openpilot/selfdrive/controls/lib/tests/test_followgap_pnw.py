@@ -11,7 +11,7 @@ from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib import followgap_pnw as fg
 from openpilot.selfdrive.controls.lib import longitudinal_planner as lp
 from openpilot.selfdrive.controls.lib.followgap_pnw import FollowGap, need
-from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAPS
+from openpilot.selfdrive.controls.lib.pnw_vehicle import TRUCK_GAPS, gap_to_t
 from openpilot.selfdrive.controls.lib.tests.stopgo_sim import make_cp as tesla_cp
 from openpilot.selfdrive.controls.lib.tests.test_fordgap_pnw import DT, lightning_cp
 
@@ -274,6 +274,96 @@ def test_never_the_brakes_and_never_a_jump():
   assert step(on(), a_before=-1.) == pytest.approx(-1. + .6 * DT)
 
 
+# ---------------------------------------------------------------- smoothfollow3pnw: the calm speed of the car ahead
+
+FORD_GAP1, BUILT_IN_GAP1 = [1.57, 1.45, 1.38, 1.28, 1.03], [1.57, 1.45, 1.40, 1.36, 1.30]
+
+
+def follow_a_steady_car(gap1, **tune):
+  """4 min behind a car with 32 m/s. The camera reads it 0.35 too slow, with 0.3 m/s of noise in waves of 7 s.
+  Returns accelerations and gaps of the last 2 min."""
+  f = FollowGap(DT)
+  f.tune |= tune
+  t_follow = gap_to_t(gap1, 32.)
+  v, d, a, out = 32., 6. + t_follow * 32., 0., []
+  for n in range(round(240 / DT)):
+    w = 2 * math.pi * n * DT / 7.
+    car = lead(d, 31.65 + .3 * math.sin(w), a=.3 * 2 * math.pi / 7. * math.cos(w))
+    a = step(f, v_ego=v, v_cruise=36., t_follow=t_follow, leads=(car, NONE), a_before=a) or 0.
+    v += a * DT
+    d += (32. - v) * DT
+    out.append((a, d))
+  assert f.on
+  return [x[0] for x in out[2400:]], [x[1] for x in out[2400:]]
+
+
+@pytest.mark.parametrize("gap1", [FORD_GAP1, BUILT_IN_GAP1])
+def test_the_noise_of_the_camera_does_not_make_the_truck_surge(gap1):
+  (before, d_before), (now, d_now) = follow_a_steady_car(gap1, calm_s=0.), follow_a_steady_car(gap1)
+  assert max(before) - min(before) > .12 and max(now) - min(now) < .6 * (max(before) - min(before))
+  assert sum(d_now) / len(d_now) == pytest.approx(sum(d_before) / len(d_before), abs=.3), "the same gap"
+
+
+def test_the_calm_speed_is_bound_to_the_camera():
+  f = on()
+  for v in (27., 33.):   # 3 m/s slower or faster: 0.5 m/s of it stay out, at once
+    step(f, leads=(lead(v=v), NONE))
+    assert abs(f.calm[0][1] - v) == pytest.approx(.5)
+  f = on()
+  for _ in range(60):   # 3 s: two thirds of a small change
+    step(f, leads=(lead(v=29.7), NONE))
+  assert f.calm[0][1] == pytest.approx(29.7 + .3 * math.exp(-1.), abs=.01)
+
+
+@pytest.mark.parametrize("a, above", [(0., .5), (-.4, .3), (-1., 0.), (-2., 0.)])
+def test_a_car_that_brakes_is_not_read_faster_than_the_camera_reads_it(a, above):
+  f = on()
+  step(f, leads=(lead(v=28., a=a), NONE))
+  assert f.calm[0][1] - 28. == pytest.approx(above)
+
+
+@pytest.mark.parametrize("a", [-.8, -1.5, -2.4, -3.])
+def test_the_hand_over_to_the_brakes_comes_in_the_same_step(a):
+  """need() gets the speed of the camera, not the calm one"""
+  def ticks(calm_s):
+    f, v = on(), 30.
+    f.tune["calm_s"] = calm_s
+    for n in range(200):
+      v += a * DT
+      if step(f, leads=(lead(35., v, a=a), NONE)) is None:
+        return n, f.need
+  assert ticks(3.) == ticks(0.) is not None
+  f = on(leads=(lead(35.), NONE))
+  assert need(30., lead(35., 26.1)) > .45 > need(30., lead(35., 26.6))
+  assert step(f, leads=(lead(35., 26.1), NONE)) is None and f.why == "need" and f.calm[0][1] == pytest.approx(26.6), "no 0.5 m/s of patience here"
+
+
+def test_the_calm_speed_belongs_to_one_car():
+  f = on()
+  for _ in range(20):
+    step(f, leads=(lead(43.5, 30.), lead(60., 25.)))
+  step(f, leads=(lead(60., 25.3), NONE))   # the first one left: the other moves up, with its own calm speed
+  assert 25. < f.calm[0][1] < 25.05 and f.calm[1] == (math.inf, 0.)
+  step(f, leads=(lead(30., 27.), NONE))    # a new car: at once
+  assert f.calm[0] == (30., 27.)
+
+
+@pytest.mark.parametrize("bad", [lead(v=math.nan), lead(d=math.nan), lead(v=math.inf), NONE])
+def test_a_bad_value_does_not_stay_in_the_calm_speed(bad):
+  f = on()
+  assert step(f, leads=(bad, NONE)) is None and f.calm[0] == (math.inf, 0.)
+  step(f, leads=(lead(v=29.), NONE))
+  assert f.calm[0] == (43.5, 29.)
+
+
+def test_calm_s_0_is_the_camera_itself():
+  f = on()
+  f.tune["calm_s"] = 0.
+  for v in (29., 31., 30.2):
+    step(f, leads=(lead(v=v), NONE))
+    assert f.calm[0][1] == pytest.approx(v, abs=1e-9)
+
+
 # ---------------------------------------------------------------- toggle and values on disk
 
 class P:
@@ -337,6 +427,8 @@ def test_values_from_the_file(logs):
   assert read('{"kd": 0.01}') == built_in and "creep" in logs.out[0], "the truck would creep up to a car"
   assert read('{"kd": 0.01, "kv": 0.12}') == built_in | {"kd": .01, "kv": .12}
   assert read('{"near_m": 2}') == built_in and "creep" in logs.out[0]
+  assert read('{"calm_s": 0, "calm_v": 0.8}') == built_in | {"calm_s": 0., "calm_v": .8}
+  assert read('{"calm_s": 6.1, "calm_v": 0.05}') == built_in and "calm_s" in logs.out[0] and "calm_v" in logs.out[0]
   assert read('{"lead_s": 2.0}') == built_in | {"lead_s": 2.} and read('{"lead_s": 0.2}') == read('{"lead_s": 2.1}') == built_in
   assert f.gaps == TRUCK_GAPS and read('{"stop_m": 6}') == built_in and "stop_m" in logs.out[0]
   gap1 = [1.6, 1.5, 1.4, 1.3, 1.1]
@@ -516,6 +608,22 @@ def test_a_cap_near_our_speed_is_for_the_old_plan(monkeypatch):
   assert drive(monkeypatch, change=curve)[0].follow.why == "cap"
 
 
+def cap(v):
+  def change(sm):
+    sm['mapdOut'].suggestedSpeed, sm.valid['mapdOut'], sm.alive['mapdOut'] = v, True, True
+  return change
+
+
+def test_the_small_cut_far_before_a_curve_is_no_hand_over(monkeypatch):
+  """VTSC takes 0.5 m/s off the set speed (33 here) at once. Near the set speed that switched the rule off and on within seconds (2027-01-01)"""
+  p, a = drive(monkeypatch, v=32.2, ld=(60., 32.), change=cap(32.5))
+  assert p.follow.on and a[-1] <= .35 * .3 + 1e-3, "the cap itself holds"
+  p, _ = drive(monkeypatch, v=32.2, ld=(60., 32.), change=cap(32.35))
+  assert p.follow.why == "cap"
+  p, _ = drive(monkeypatch, v=32.9, ld=(60., 32.), change=cap(32.3))
+  assert p.follow.why == "cap"
+
+
 def test_a_fault_is_logged_and_ends_it(monkeypatch):
   out = []
   monkeypatch.setattr(lp.cloudlog, "exception", lambda *a, **k: out.append(a[0]))
@@ -525,6 +633,10 @@ def test_a_fault_is_logged_and_ends_it(monkeypatch):
   assert a == drive(monkeypatch, a_model=-.1, off=b"1")[1]
 
 
-def test_no_other_car(monkeypatch):
-  p, _ = drive(monkeypatch, cp=tesla_cp())
-  assert p.follow is None
+@pytest.mark.parametrize("cp", [tesla_cp, lambda: lightning_cp(alpha_long=False)])
+def test_no_other_car(monkeypatch, cp):
+  """the Tesla, and the Lightning with Ford's own cruise: no rule, and the size of the small cap changes no number"""
+  p, a = drive(monkeypatch, cp=cp(), v=32.2, ld=(45., 31.), change=cap(32.5))
+  monkeypatch.setattr(lp, "SMALL_CAP", .1)
+  q, b = drive(monkeypatch, cp=cp(), v=32.2, ld=(45., 31.), change=cap(32.5))
+  assert p.follow is None and q.follow is None and a == b
