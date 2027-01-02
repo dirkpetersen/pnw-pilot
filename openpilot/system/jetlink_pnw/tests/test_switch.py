@@ -1339,6 +1339,20 @@ def test_the_path_that_the_car_steers_with_is_the_big_models_however_far(v, rate
   assert t.choice.big and t.choice.path == pytest.approx(abs(rate) * v) and not t.dead and rate_of(m) == pytest.approx(rate)
 
 
+@pytest.mark.parametrize("v, rate, fits", [(20., 50., False), (20., .31, False), (20., -.31, False), (20., .29, True), (0., 50., False), (.5, -1.2, False),
+                                           (0., 1., True), (2., .4, True), (5., 1., True), (5.5, 1.08, True), (11., .6, False), (11., .5, True)])
+@pytest.mark.parametrize("point", [0, 9])
+def test_a_path_that_no_car_can_drive_never_reaches_the_steering(v, rate, fits, point):
+  """50 rad/s beside a good action went out. One point is enough; a tight slow turn (0.2 1/m, or 1 rad/s while driving off) is no fault."""
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
+  frames(t, pm, 60, v=v)
+  assert t.choice.big
+  answer(pm, 61, path=[rate * (i == point) for i in range(S.PATH_POINTS)])
+  m = with_frame(t, 61, v)
+  assert t.choice.big is fits and t.choice.reason == ("" if fits else "path out of limits")
+  assert m.orientationRate.z[point] == pytest.approx(rate if fits else 0.)
+
+
 @pytest.mark.parametrize("point", [0, 9])
 def test_each_point_of_the_path_arrives_at_its_place(point):
   """All to 0.79 s. The Ford steering reads up to 0.33 s ahead and logs 0.7, so it never reads over the joint, where the two may be far apart."""

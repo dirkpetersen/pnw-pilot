@@ -43,6 +43,7 @@ small model, "too far", the quick way back after it and the excuse of the turn s
 | Limit (`switch.py`) | Value | Why |
 |---|---|---|
 | lateral acceleration, curvature | 6 m/s2, 0.2 1/m | the largest that openpilot's own limits allow |
+| the 10 points of the path | 6 m/s2 (turn rate x speed), and never over 1.1 rad/s | the car steers with them too. 1.1 rad/s is where the two limits above meet (12 mph): no car turns faster, so a slow turn or a start is never refused |
 | acceleration | -10 to +3 m/s2 | only garbage. If a real emergency stop were refused, the change could let go of the brake |
 | fade to the side, curvature and path | 0.5 s, longer when it would pass 3 m/s3: 2 m/s2 apart is 0.7 s, 6 is 2 s | see [The fade](#the-fade) |
 | fade of the acceleration | 0.5 s, longer when it would pass 3 m/s3 | extra braking of the big model fades in and out. **Braking of the small model is never late.** `shouldStop` is always the new source's |

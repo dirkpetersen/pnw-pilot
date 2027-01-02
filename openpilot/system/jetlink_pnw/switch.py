@@ -33,6 +33,7 @@ RETRY_FRAMES, RETRIES = 12000, 2    # after 10 min it may try again, so often in
 TURN_LAT, TURN_CURVATURE = 1.0, 0.01   # but not in a turn: the small model's curvature x v^2 in m/s2, or a radius under 100 m
 # garbage only. A real emergency stop must stay inside: refused, the change to the small model could let go of the brake
 MAX_LAT_ACCEL, MIN_ACCEL, MAX_ACCEL = 6.0, -10.0, 3.0   # m/s2
+TURN_V = (MAX_LAT_ACCEL / MAX_CURVATURE) ** 0.5   # m/s, 12 mph: where both limits meet. No car turns faster than MAX_LAT_ACCEL / TURN_V rad/s, at any speed
 FADE_S = 0.5            # at a change, from the values of the one model to those of the other in this time, or longer when this jerk would be passed
 FADE_JERK = 3.0         # m/s3, for the acceleration too, which also goes up no faster than this until it is there. No braking of the small model is held back
 STOP_SPEED = 2.0        # m/s: no start from a standstill over this
@@ -92,7 +93,6 @@ class Answer(NamedTuple):
   acceleration: float
   stop: bool
   eof_ns: int   # the camera's end of its frame
-  path: float = 0.0   # path_difference() to the small model's frame before, when it is the answer to that one
   rates: Sequence[float] = ()   # near_rate()
   confidence: float = math.nan   # of the big model in itself. Nothing here chooses by it
   raw: float = math.nan   # the acceleration before modeld's smoothing. NaN: not known
@@ -127,6 +127,9 @@ def unfit(a: Answer, v_ego: float) -> str:
     return "not finite"
   if not (abs(a.curvature) <= MAX_CURVATURE and abs(a.curvature) * v_ego ** 2 <= MAX_LAT_ACCEL and MIN_ACCEL <= a.acceleration <= MAX_ACCEL):
     return "out of limits"
+  # The path that the car steers with has the same two limits. Under TURN_V they allow 1.1 rad/s and not curvature x speed now: the car may be driving off
+  if not max(map(abs, a.rates), default=0.0) * max(v_ego, TURN_V) <= MAX_LAT_ACCEL:
+    return "path out of limits"
   if a.history < HISTORY:
     return NOT_FULL
   return ""
@@ -476,7 +479,6 @@ class ModeldSwitch:
     self.choice, self.loss = Choice(), Loss()
     self.answer: Answer | None = None   # the newest
     self.fresh: list[Answer] = []       # all that came since the frame before
-    self.asked: tuple | None = None   # number, near_rate() and speed of the small model's frame before
     self.small: Values = (0.0, 0.0, False)
     self.changed = False
     self.last_id = -1
@@ -525,7 +527,6 @@ class ModeldSwitch:
         self.could_wait = True
         self.wait(frame_id, eof_ns * 1e-9)
       path = path_difference(self.answer.rates, rate, float(v_ego)) if self.answer is not None and self.answer.rates else math.nan
-      self.asked = frame_id, rate, float(v_ego)
       self.step(frame_id, v_ego, self.small, blocked, good_run >= FULL_FRAMES, eof_ns, path)
       curvature, acceleration, stop, *rates = self.choice.out
       if not all(map(math.isfinite, self.choice.out)):
@@ -616,11 +617,8 @@ class ModeldSwitch:
       rates = () if drop else tuple(both.path)
       if not drop and not (len(rates) == PATH_POINTS and all(map(math.isfinite, rates))):
         rates, drop = (), NOT_WHOLE
-      path = 0.0
-      if rates and self.asked is not None and self.asked[0] == r.frameId:
-        path = path_difference(rates, *self.asked[1:])
       self.answer = Answer(r.frameId, event.logMonoTime, drop, r.history, r.bigCurvature, r.bigAcceleration, r.bigShouldStop,
-                           r.timestampEof, path, rates, r.bigConfidence, r.bigAccelerationRaw, both.pathEnd)
+                           r.timestampEof, rates, r.bigConfidence, r.bigAccelerationRaw, both.pathEnd)
       self.fresh.append(self.answer)
 
   def step(self, frame_id: int, v_ego: float, small, blocked: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:
