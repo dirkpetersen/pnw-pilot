@@ -373,7 +373,8 @@ def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
   assert me._grey_reason["DisableFordSmootherBrakeLights"] == (None if want else "F-150 Lightning with Alpha Long only")
   assert Params().get("DisableFordSmootherBrakeLights", return_default=True) is False
   text = T.DESCRIPTIONS["DisableFordSmootherBrakeLights"]
-  assert all(x in text for x in ("Turn this ON to disable it", "snow or ice", "trailer", "95 % charge", "stay off in light slowing"))
+  assert all(x in text for x in ("Turn this ON to disable it", "snow or ice", "trailer", "95 % charge", "stay off in light slowing",
+                                  "for 5 minutes when the truck slows less than asked"))
   assert "battery" not in text   # coldgone3pnw: no temperature limit
   init = inspect.getsource(T.TogglesLayout.__init__)
   i = init.index('"DisableFordSmootherBrakeLights": (')
@@ -396,6 +397,7 @@ def test_smoother_brake_lights_status_is_what_the_car_controller_runs(monkeypatc
     (False, True, True, "", "on, changing"), (True, False, False, "", "off, changing"),   # tapped, not read yet
     (False, True, False, "", "on, changing"), (True, False, True, "", "off, changing"),   # read, waits for the end of a braking
     (True, False, False, "battery over 95 %", "off (battery over 95 %)"),
+    (True, False, False, "motor slowed less than asked", "off (motor slowed less than asked)"),
     (True, True, False, "battery over 95 %", "on, changing (battery over 95 %)"),
     (False, True, True, "slope unknown", "on, changing"),
     (True, True, True, "slope unknown", "on (slope unknown)"), (True, False, True, "slope unknown", "off, changing (slope unknown)"),

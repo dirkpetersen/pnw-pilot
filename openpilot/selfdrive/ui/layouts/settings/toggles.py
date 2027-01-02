@@ -166,7 +166,8 @@ DESCRIPTIONS = {
     "By default openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
     "weak. The brake lights then flash less: they stay off in light slowing, so the cars behind do not see it, and the brakes are not " +
     "already on before a stronger braking: be ready to brake. Turn this ON to disable it on snow or ice, and with a trailer or a heavy " +
-    "load: it is not tested there. Above 95 % charge it goes off by itself. " +
+    "load: it is not tested there. Above 95 % charge it goes off by itself, and for 5 minutes " +
+    "when the truck slows less than asked. " +
     "It changes within about a second, also while driving; during a slowdown it can wait until " +
     "the brakes are not affected. F-150 Lightning with Alpha Long only."
   ),

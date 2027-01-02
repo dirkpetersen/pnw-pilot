@@ -2146,9 +2146,9 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   openpilot set the brake bit for almost every small slowdown, so the brake lights flashed. Now the bit comes only for a request below -0.5 m/s2, or when the motor cannot brake enough by itself (threshold at most -0.43 m/s2). Below 2 m/s the old rule applies, and from 5 m/s the new one is fully active. It works with openpilot speed control only. *Note:* It started as an opt-in test and was made the default on the same day. *Row:* "Disable Smoother Brake Lights" (`DisableFordSmootherBrakeLights`, default off).  
   Commits ae536e3b e3e6923a 97474314 5c70b404 188ab03d 685403c1 a0918e6a 62a8f5fb 2364ccf7 b3e853b2 56425fad e805829f e302402f 3f92e90a. Code `ford/carcontroller.py:motor_first_brake_bit`. Tags brakelamp2pnw brakelampdefault2pnw.
 
-- **F246 Brake lights: stock rule with a full battery** (ported, Lightning, Ford F-150 Lightning)  
-  A full battery may not take motor braking. Above 95 % charge (until 93 %) the stock brake rule applies. It also applies when the battery message is missing, invalid or older than 5 s. The battery temperature does not count (since 2027-01-01).  
-  Commits 4e7e6cd5 260bdb71 ce318e28 a0918e6a f8f58b3a 8df7bf13 06139b23 79f24499. Code `ford/carstate.py:_read_batt_limit`. Tags brakelamplimits2pnw.
+- **F246 Brake lights: stock rule with a full battery or a weak motor** (ported, Lightning, Ford F-150 Lightning)  
+  A full battery may not take motor braking. Above 95 % charge (until 93 %) the stock brake rule applies. It also applies when the battery message is missing, invalid or older than 5 s. The battery temperature does not count (since 2027-01-01). If the truck slows less than asked while the motor works alone, the brakes come at once and the stock rule applies for 5 minutes.  
+  Commits 4e7e6cd5 260bdb71 ce318e28 a0918e6a f8f58b3a 8df7bf13 06139b23 79f24499 b629b859. Code `ford/carstate.py:_read_batt_limit`, `ford/carcontroller.py:_motor_too_weak`. Tags brakelamplimits2pnw motorshort3pnw.
 
 - **F325 Dialogs close when you start to drive** (ported, both cars, Screen and alerts)  
   A question, keyboard or QR code that is still open closes as "Cancel" when the car leaves Park, moves, or openpilot starts. So it cannot cover the driving view and its alerts.  
@@ -3332,8 +3332,8 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   openpilot set the brake bit for almost every small slowdown, so the brake lights flashed. Now the bit comes only for a request below -0.5 m/s2, or when the motor cannot brake enough by itself (threshold at most -0.43 m/s2). Below 2 m/s the old rule applies, and from 5 m/s the new one is fully active. It works with openpilot speed control only. *Note:* It started as an opt-in test and was made the default on the same day. *Row:* "Disable Smoother Brake Lights" (`DisableFordSmootherBrakeLights`, default off).  
   2026-12-26. Code `ford/carcontroller.py:motor_first_brake_bit`.
 
-- <a id="f246"></a>**F246 Brake lights: stock rule with a full battery** (ported, Lightning)  
-  A full battery may not take motor braking. Above 95 % charge (until 93 %) the stock brake rule applies. It also applies when the battery message is missing, invalid or older than 5 s. The battery temperature does not count (since 2027-01-01).  
+- <a id="f246"></a>**F246 Brake lights: stock rule with a full battery or a weak motor** (ported, Lightning)  
+  A full battery may not take motor braking. Above 95 % charge (until 93 %) the stock brake rule applies. It also applies when the battery message is missing, invalid or older than 5 s. The battery temperature does not count (since 2027-01-01). If the truck slows less than asked while the motor works alone, the brakes come at once and the stock rule applies for 5 minutes.  
   2026-12-26. Code `ford/carstate.py:_read_batt_limit`.
 
 - <a id="f247"></a>**F247 Brake module refuses to brake: the driver is told** (ported, Lightning)  
