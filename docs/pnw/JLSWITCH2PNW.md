@@ -503,6 +503,7 @@ answers between them are a straight line. `GOOD_FRAMES` 20 gives more changes (4
 | Ford steering | the action and the near path of the model that drives, both with the fade |
 | lane centering, lane departure warning, road edges | the small model's, always |
 | VTSC, CES, sharp turn, set speed logic | speed and the far path of the small model. In the first 0.79 s `orientationRate.z` of the model that drives |
+| VTSC also | bigcurve3pnw: the big model's whole path from `customReserved7`. Shadow: only logged, until `curve.json` says `act` (`CURVEBIG3PNW.md`) |
 | CES, set speed logic | read `shouldStop` |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
 | collision warning, leads | the small model's, always. No restart of it is needed |

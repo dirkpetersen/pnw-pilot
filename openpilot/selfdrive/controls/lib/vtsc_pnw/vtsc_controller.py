@@ -33,6 +33,7 @@ from openpilot.selfdrive.controls.lib.vtsc_pnw import vtsc_constants as C
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_pnw import (
   polyline_curvature,
   model_curve_state, brake_cap_for_apex, apply_limits,
+  big_path,                                                     # bigcurve3pnw
   most_binding_map_curve, notch_reference, twisty_section_cap, required_decel,   # sharpcurve2pnw
   apex_turn_direction,                                          # descentcurve2pnw
   ww_map_need)                                                  # wheelweight2pnw stage 2
@@ -40,7 +41,7 @@ from openpilot.selfdrive.controls.lib.ces_pnw import ces_pnw_constants as CES
 from openpilot.selfdrive.controls.lib.ces_pnw.ces_pnw import icbm_passed_points   # vtscpass2pnw: the ONE passed-point geometry
 from openpilot.selfdrive.controls.lib.ces_pnw.curve_brain import (   # curvebrain2b2pnw; dbfirst2pnw: parse_coverage
   parse_entry as parse_curve_brain_entry, parse_coverage, parse_ww)
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, note_fail   # curveslow-lightning
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, curve_file_sig, load_vtsc_big_path, note_fail   # curveslow-lightning
 from openpilot.selfdrive.controls.lib.ww_price_pnw import offset_speed, raven_clamp_vm   # wheelweight2pnw stage 2
 
 # twistyr2pnw (Rule 2): a failing twisty-descent cap is logged -- the first failure at once, then at most one line per
@@ -48,6 +49,9 @@ from openpilot.selfdrive.controls.lib.ww_price_pnw import offset_speed, raven_cl
 # foldlog2pnw: the map-curve fold (_fold_map_curve) logs on the same interval, with its own first-failure/count state.
 # rule2fixes2pnw: so does the apex turn-direction read (apex_turn_direction), again with its own state.
 TWISTY_ERR_LOG_S = 60.0
+# bigcurve3pnw: VTSCController.vision, the fields of vtscState that are named like this
+VISION_OFF = {"visionActs": False, "visionSource": "", "visionWhy": "", "capSmall": math.nan, "capBig": math.nan, "bigAge": math.nan}
+VISION_FIELDS = tuple(VISION_OFF)
 
 
 def _fin(x, nd: int, default: float = 0.0) -> float:
@@ -197,6 +201,13 @@ class VTSCController:
     self._ww_applied = None    # the term's own rate-limited cap (m/s); None = not acting
     self._ww_state = None      # (why, side) last logged, change-only
     self._tele_ww = (None, None, None)   # (wwMapPrice, wwMapDir, wwMapUse) for this tick
+    # bigcurve3pnw: the big driving model's path in place of modelV2's, which is always the small model's. See _vision
+    self._big_mode = load_vtsc_big_path()
+    self._big_sig = curve_file_sig()
+    self._big_held = None      # the last curve of the big model: (curvature, distance now, speed, direction); None = it saw none, or it is over
+    self._big_curve = None     # the same of this tick, for the log
+    self._big_logged, self._big_log_t = None, -1e9
+    self.vision = dict(VISION_OFF)
     # last decision, for the logged vtscState message (read by the planner)
     self.msg = dict(enabled=False, active=False, state="idle", vCruise=0.0, vTarget=0.0,
                     vEgo=0.0, apexDist=-1.0, apexCurvature=0.0, vCurveSafe=0.0, timeToApex=-1.0)
@@ -207,6 +218,9 @@ class VTSCController:
   def _read_enabled(self, now: float) -> None:
     if now - self._last_read >= 1.0:                       # ~1 Hz
       self._last_read = now
+      if (sig := curve_file_sig()) != self._big_sig:   # bigcurve3pnw: the switch works without a restart
+        was, self._big_sig, self._big_mode = self._big_mode, sig, load_vtsc_big_path()
+        cloudlog.warning(f"VTSC: curve.json has changed, vtsc_big_path {was} -> {self._big_mode}")
       try:
         # VTSC rides the CES master selector (CESMode): non-Off -> VTSC on. The mode also picks the
         # tune: Light -> GENTLE_PROFILE (anti-sawtooth), Standard -> DEFAULT_PROFILE. On ANY car.
@@ -292,6 +306,7 @@ class VTSCController:
     self._cb_applied = None     # the brain term's own state must not outlive a CES-off / model-loss gap
     self._nc_hold = self._nc_cap = None   # noaccelcurve2pnw: the same for the no-acceleration hold and its release ramp
     self._ww_applied = None   # wheelweight2pnw stage 2: the same for the wheel-weight term's rate-limited cap
+    self._big_held = None     # bigcurve3pnw: the same for a curve that the big model saw
     self._below = 0
     self._clear = 0
 
@@ -454,6 +469,7 @@ class VTSCController:
     self._cb_applied = None
     self._nc_hold = self._nc_cap = None   # noaccelcurve2pnw: a hold (or its release ramp) from before the driver drove must not apply after re-engage
     self._ww_applied = None   # wheelweight2pnw stage 2: the same for the wheel-weight term's rate-limited cap
+    self._big_held = None     # bigcurve3pnw: the same for a curve that the big model saw
     # the release-later freeze (_rel_defer_t0 / _rel_defer_capped / _rel_latched) needs no line here: cap() clears it on every cycle whose
     # state is not `release`, and the state is idle from here (test_the_release_freeze_state_is_cleared_too pins the outcome)
 
@@ -552,6 +568,50 @@ class VTSCController:
     if v <= net(v_set - C.MAP_MIN_SLOWDOWN):
       return None
     return limit * C.GENTLE_CURVE_RAW_RATIO, v, net
+
+  def _vision(self, sm, v_ego, dt, now, small):
+    """bigcurve3pnw: the curve that the camera sees, (curvature, distance, speed, turn direction or None = from modelV2). `small` is modelV2's and is
+    returned as it is unless curve.json's vtsc_big_path is "act". While the big model drives, its own path gives the curve. When that model or its
+    answer is lost, its last curve stays, counted down by the distance driven to its apex, so the state machine lets go of it as of any curve. The
+    small model's curve takes over at once when it asks for the lower speed. All limits come later. Never raises."""
+    out = (*small, None)
+    self.vision, self._big_curve = dict(VISION_OFF), None
+    if self._big_mode == "off":
+      self._big_held = None
+      return out
+    def cap(curve):
+      return brake_cap_for_apex(curve[2], curve[1], v_ego, self.tune['A_DECEL'])
+    try:
+      path, why, age = big_path(sm, v_ego)
+      source = "small"
+      if path is not None:
+        big = (*model_curve_state(path, math.inf, self.tune['A_LAT_TARGET']), apex_turn_direction(path))   # the set speed is not used
+        self._big_held = big if big[1] >= 0. else None
+        source = "big"
+      elif (big := self._big_held) is not None:
+        big = (big[0], big[1] - v_ego * dt, *big[2:])
+        if big[1] <= 0.:
+          big = None
+        elif cap(big) < cap(out):
+          source = "hold"
+        self._big_held = big
+      self._big_curve = big
+      self.vision = {"visionActs": self._big_mode == "act", "visionSource": source, "visionWhy": why, "bigAge": math.nan if age is None else age,
+                     "capSmall": self._or_nan(cap(out)), "capBig": math.nan if big is None else self._or_nan(cap(big))}
+      if (source, why) != self._big_logged and now - self._big_log_t >= 10.0:   # at a change, and not more often than this when it flickers
+        normal = why in ("", "noJetlink", "smallDrives") and source != "hold"
+        (cloudlog.info if normal else cloudlog.warning)(f"VTSC: the camera curve is from {source} ({self._big_mode}), big model: {why or 'used'}, age {age} s")
+        self._big_logged, self._big_log_t = (source, why), now
+      return big if source != "small" and self._big_mode == "act" else out
+    except Exception:
+      note_fail("vtsc", "the big model's path: the curve speed comes from the small model")
+      self._big_held = None
+      self.vision = {**VISION_OFF, "visionActs": self._big_mode == "act", "visionSource": "small", "visionWhy": "error"}
+      return out
+
+  @staticmethod
+  def _or_nan(x):
+    return float(x) if math.isfinite(x) else math.nan
 
   def _fold_map_curve(self, k_apex, d_apex, v_curve, v_cruise_set, v_ego, horizon_m, pitch=None):
     """ces-i90-2pnw (MTSC) + sharpcurve2pnw: fold the upcoming MAP curve into the curve picture, using
@@ -659,6 +719,7 @@ class VTSCController:
     self._tele_cb = self._cb_tele_blank()   # curvebrain2b2pnw: per tick, like the rest
     self._tele_nc = (None, None)            # noaccelcurve2pnw: per tick, like the rest
     self._tele_ww = (None, None, None)      # wheelweight2pnw stage 2: per tick, like the rest
+    self.vision, self._big_curve = dict(VISION_OFF), None   # bigcurve3pnw: per tick, like the rest
     # vtscgpsage2pnw: TELEMETRY ONLY. Age (s) of the GPS fix the map fold uses on this tick: time.monotonic() minus
     # LastGPSPositionPnw "fix_ts", the clock and timestamp ces_pnw's icbm_project_position uses for icbmGpsAge. Negative
     # (a fix_ts ahead of this clock) is reported as it is. None when the fold uses no position: map curves off or VTSC
@@ -718,7 +779,7 @@ class VTSCController:
       # /dev/shm dict and Python's json emits a bare NaN, which strict consumers reject.
       self._tele_mapk_v = float(mapk_v) if math.isfinite(mapk_v) else 0.0
 
-    k_apex, d_apex, v_curve = model_curve_state(model, v_cruise, self.tune['A_LAT_TARGET'])
+    k_apex, d_apex, v_curve, big_dir = self._vision(sm, v_ego, dt, now, model_curve_state(model, v_cruise, self.tune['A_LAT_TARGET']))
     # vision's own verdict, BEFORE any map fold -- the "independent safety net" claim is only
     # checkable if what vision actually saw is recorded.
     self._tele_vis_k, self._tele_vis_d = float(k_apex), float(d_apex)
@@ -775,7 +836,7 @@ class VTSCController:
       # no left-curve factor, telemetry dir ""); it runs on the Tesla too. Now logged, first failure at once, then at
       # most one line per TWISTY_ERR_LOG_S with the count since the previous line (cap() runs at 20 Hz).
       try:
-        turn_dir = apex_turn_direction(model)
+        turn_dir = apex_turn_direction(model) if big_dir is None else big_dir
       except Exception as e:
         turn_dir = 0
         self._dir_err_n += 1
@@ -1307,4 +1368,14 @@ class VTSCController:
         # wheelweight2pnw stage 2: the binding mapd curve's offset price (m/s), its side, and whether it lowered the cap; null when not
         # priced. getattr for the same reason as above.
         **dict(zip(("wwMapPrice", "wwMapDir", "wwMapUse"), getattr(self, "_tele_ww", (None, None, None)), strict=True)),
+        **self._vision_payload(),   # bigcurve3pnw
       }
+
+  def _vision_payload(self) -> dict:
+    """bigcurve3pnw, for ces_events: the same as in vtscState, and the big model's curve. null = no curve, or not known."""
+    vision = getattr(self, "vision", VISION_OFF)   # getattr: as above
+    k, d, v, _ = getattr(self, "_big_curve", None) or (None,) * 4
+    def num(x, nd):
+      return None if x is None or not math.isfinite(x) else round(x, nd)
+    return {"bigMode": getattr(self, "_big_mode", "off"), "bigSrc": vision["visionSource"], "bigWhy": vision["visionWhy"],
+            **{key: num(vision[key], 2) for key in ("bigAge", "capSmall", "capBig")}, "bigK": num(k, 5), "bigD": num(d, 0), "bigV": num(v, 1)}

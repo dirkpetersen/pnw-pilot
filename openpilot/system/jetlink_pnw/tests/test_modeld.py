@@ -71,14 +71,17 @@ def test_modeld_publishes_the_same_bytes_with_any_link(monkeypatch, tmp_path, fa
   assert {plan(m) for _, m, _ in with_link.of("modelV2")} == {SMALL}
 
 
-def test_nothing_that_drives_reads_the_shadow_message():
-  """customReserved7, 15 and 16 are named in the shadow's own files and the message definitions, nowhere else in the tree."""
+def test_nothing_else_that_drives_reads_the_shadow_message():
+  """customReserved7, 15 and 16 are named in the shadow's own files and the message definitions, and for the curve speed (bigcurve3pnw: customReserved7
+  in plannerd, its ignore list in process_replay and VTSC's big_path()). Nowhere else in the tree."""
   found = subprocess.run(["git", "grep", "-lE", "customReserved(7|15|16)", "--", "*.py", "*.cc", "*.h", "*.capnp"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True).stdout.split()
   allowed = {f"openpilot/{f}" for f in (
     "cereal/log.capnp", "cereal/custom.capnp", "cereal/services.py", "system/jetlink_pnw/shadowd.py", "system/jetlink_pnw/tap.py",
-    "system/jetlink_pnw/measure_early.py", "system/jetlink_pnw/switch.py")}   # jlswitch2pnw: see test_switch.py
-  assert "openpilot/cereal/log.capnp" in found and {f for f in found if "/jetlink_pnw/tests/" not in f} <= allowed
+    "system/jetlink_pnw/measure_early.py", "system/jetlink_pnw/switch.py",
+    "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/vtsc_pnw/vtsc_pnw.py",
+    "selfdrive/test/process_replay/process_replay.py")}   # jlswitch2pnw: see test_switch.py
+  assert "openpilot/cereal/log.capnp" in found and {f for f in found if "/tests/" not in f} <= allowed
   # and what may come back to modeld is only tap.choose(), into the message (test_switch.py)
   assert re.findall(r"\btap\b.*", Path(M.__file__).read_text()) == [
     "tap import FrameTap", "tap = None if demo else jetlink_tap(CP)", "tap is not None:", "tap.arrived(meta_main.timestamp_eof)",

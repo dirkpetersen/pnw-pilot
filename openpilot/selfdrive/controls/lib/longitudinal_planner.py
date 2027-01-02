@@ -17,7 +17,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import Longi
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW  # tightfollow2pnw v2
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
-from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VTSCController  # vtsc
+from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VISION_FIELDS, VTSCController  # vtsc
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
 from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
@@ -847,7 +847,7 @@ class LongitudinalPlanner:
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
 
-    # upstream: every service of plannerd's SubMaster. Ours (selfdriveStatePnw, mapdOut, carStatePnw, customReserved6) are in its ignore lists
+    # upstream: every service of plannerd's SubMaster. Ours (selfdriveStatePnw, mapdOut, carStatePnw, customReserved6 and 7) are in its ignore lists
     plan_send.valid = sm.all_checks()
 
     longitudinalPlan = plan_send.longitudinalPlan
@@ -887,4 +887,6 @@ class LongitudinalPlanner:
     vs.apexCurvature = float(m.get("apexCurvature", 0.0))
     vs.vCurveSafe = float(m.get("vCurveSafe", 0.0))
     vs.timeToApex = float(m.get("timeToApex", -1.0))
+    for field in VISION_FIELDS:   # bigcurve3pnw
+      setattr(vs, field, self.vtsc.vision[field])
     pm.send('vtscState', vtsc_send)

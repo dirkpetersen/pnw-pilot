@@ -93,6 +93,8 @@ e.g. `left_factor` ∈ [1.0, 1.5], `map_scale` ≤ 1.0, penalties ∈ [0, 15] mp
 > ICBM-path floor, not a change to `curve_speed_penalty_ms`. Full evidence:
 > [`ICBMSLOW2PNW.md`](ICBMSLOW2PNW.md).
 
+The top-level key `vtsc_big_path` (`off`, `shadow`, `act`; every car, read again at a change) is not part of `lightning`: `CURVEBIG3PNW.md`.
+
 Read once at construction; unknown keys ignored. **The field-calibrated iteration-3 values are now
 the source DEFAULTS** (`_CURVE_DEFAULTS` in `pnw_vehicle.py`) — the device-local `curve.json` used
 during live calibration was removed once its values were absorbed, so the source defaults rule.

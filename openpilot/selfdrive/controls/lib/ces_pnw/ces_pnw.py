@@ -99,7 +99,11 @@ VTSC_TELE_KEYS = ("mapRaw", "mapEff", "mapD", "mapFlr", "mapRef", "visK", "visD"
                   # (mapCov 1/0/?) and the posted-limit cap speed in m/s (mapCap15, null = no limit known)
                   "mapSrc", "mapCov", "mapCap15",
                   # noaccelcurve2pnw: the no-acceleration-toward-a-curve hold (ncOn = state off/noInput/clear/hold/err, ncHold = its cap m/s)
-                  "ncOn", "ncHold")
+                  "ncOn", "ncHold",
+                  # bigcurve3pnw: the curve speed of the two driving models. bigMode = off / shadow / act; bigSrc = whose curve counts (shadow: would count):
+                  # small / big / hold; bigWhy = why not the big model ("" = it is used); bigAge = s; capSmall / capBig = m/s, null = no curve;
+                  # bigK / bigD / bigV = the big model's curve (1/m, m, m/s)
+                  "bigMode", "bigSrc", "bigWhy", "bigAge", "capSmall", "capBig", "bigK", "bigD", "bigV")
 
 CES_EVENT_LOG = "/data/pnw/ces_events.jsonl"
 CES_EVENT_LOG_MAX_BYTES = 20 * 1024 * 1024   # rotate at 20 MB per generation

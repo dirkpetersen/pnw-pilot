@@ -485,7 +485,7 @@ CONFIGS = [
   ProcessConfig(
     proc_name="plannerd",
     pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters",
-          "selfdriveStatePnw", "mapdOut", "carStatePnw", "customReserved6"],  # port0113: ours
+          "selfdriveStatePnw", "mapdOut", "carStatePnw", "customReserved6", "customReserved7"],  # port0113: ours
     subs=["longitudinalPlan", "driverAssistance"],
     ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.solverExecutionTime"],
     init_callback=get_car_params_callback,

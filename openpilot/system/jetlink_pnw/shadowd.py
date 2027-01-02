@@ -1,6 +1,7 @@
 """jetlink2pnw: jetlink_shadowd sends modeld's frames to the big model on the computer and logs what it would have done.
 
-It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py). It is its own process,
+It publishes customReserved15 for the log and customReserved7 for modeld's choice between the two models (switch.py)
+and the curve speed in plannerd (bigcurve3pnw, VTSC). It is its own process,
 so a slow, lost or broken link costs modeld nothing. It takes the newest frame only: one that arrives while the link is busy is dropped and counted."""
 import os
 import statistics
@@ -78,6 +79,7 @@ class Shadow:
     self.path = True     # put the path into the log
     self.rates: list[float] = []   # customReserved7.path
     self.path_end = float("nan")   # customReserved7.pathEnd
+    self.whole: list[list[float]] = [[], [], []]   # customReserved7: rate, speed and x
     self.longest = 0.0   # round trip in ms, since the last message that was logged
     self.lates: deque[tuple[int, int, float, float]] = deque()   # the late answers in SLOW_FRAMES: frame, how many frames it took away, ms, the computer's part
     self.lost = 0        # the sum of these
@@ -176,7 +178,8 @@ class Shadow:
     if not np.isfinite([action.desiredCurvature, action.desiredAcceleration, plan.sum()]).all():
       return False
     self.prev_action = action   # smoothed over: one that is not finite would stay for good
-    self.rates = plan[:PATH_POINTS, Plan.ORIENTATION_RATE][:, 2].tolist()
+    self.whole = plan[:, [Plan.ORIENTATION_RATE.start + 2, Plan.VELOCITY.start, Plan.POSITION.start]].T.tolist()
+    self.rates = self.whole[0][:PATH_POINTS]
     self.path_end = float(plan[-1, 0])
     out.bigCurvature, out.bigAcceleration = action.desiredCurvature, action.desiredAcceleration
     out.bigShouldStop = action.shouldStop
@@ -186,6 +189,7 @@ class Shadow:
       out.bigConfidence = confidence(outputs["meta"][0])
     if self.path:
       out.bigX, out.bigY, out.bigV = plan[:, [0, 1, 3]].T.tolist()
+      out.bigRate = self.whole[0]
     return True
 
 
@@ -258,6 +262,8 @@ def send(shadow: Shadow, pm, msg) -> None:
   both.customReserved7.answer = msg.customReserved15
   both.customReserved7.path = [] if msg.customReserved15.dropReason else shadow.rates
   both.customReserved7.pathEnd = float("nan") if msg.customReserved15.dropReason else shadow.path_end
+  if not msg.customReserved15.dropReason:
+    both.customReserved7.rate, both.customReserved7.speed, both.customReserved7.x = shadow.whole
   pm.send(ANSWERS, both)
   pm.send("customReserved15", msg)
 

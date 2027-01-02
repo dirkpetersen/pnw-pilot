@@ -11,9 +11,12 @@ ever RETURNS a speed cap <= v_cruise. The longitudinal-planner hook (Phase 2) ap
 Default OFF; the wrapper/toggle live in Phase 2.
 """
 import math
+from types import SimpleNamespace
 
+from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.pnw_vehicle import note_fail
 from openpilot.selfdrive.controls.lib.vtsc_pnw import vtsc_constants as C
+from openpilot.selfdrive.modeld.constants import ModelConstants
 
 
 def v_safe(curvature: float, a_lat: float = C.A_LAT_TARGET) -> float:
@@ -148,6 +151,36 @@ def apex_turn_direction(model, lookahead_max_s: float = C.LOOKAHEAD_MAX_S) -> in
   if best_k < C.CUE_MIN_CURVATURE or best_z == 0.0:
     return 0
   return -1 if best_z > 0.0 else 1          # curvefix2pnw: z > 0 = RIGHT (see the docstring)
+
+
+def big_path(sm, v_ego: float):
+  """bigcurve3pnw: the big model's path when that model drives this frame: (path, why, age in s). `path` has what model_curve_state() and apex_turn_direction()
+  read of a modelV2, moved by the answer's age; None = use modelV2, and `why` says the reason. modelV2 itself always holds the small model's path
+  (docs/pnw/JLSWITCH2PNW.md). Pure."""
+  if not getattr(sm, 'seen', {}).get('customReserved6'):   # no Jetlink on this car, or it is disabled. getattr: the tests' plain dicts
+    return None, "noJetlink", None
+  frame, source = sm['modelV2'].frameId, sm['customReserved6']
+  if source.frameId != frame or not sm.valid['customReserved6']:
+    return None, "sourceUnknown", None
+  if not source.big:
+    return None, "smallDrives", None
+  if not sm.seen['customReserved7'] or not sm.valid['customReserved7']:
+    return None, "noAnswer", None
+  both = sm['customReserved7']
+  if both.answer.dropReason:
+    return None, "dropped", None
+  late = frame - both.answer.frameId
+  age = late * DT_MDL
+  if not 0 <= late <= C.BIG_AGE_FRAMES:
+    return None, "late", age
+  rate, speed, x = list(both.rate), list(both.speed), list(both.x)
+  if not len(rate) == len(speed) == len(x) == ModelConstants.IDX_N:
+    return None, "short", age
+  # only garbage: a tight turn at a crossing is 1 rad/s, and 10 s at 70 m/s are 700 m. NaN is refused too
+  if not all(abs(r) <= 2. and -2. <= v <= 70. and -5. <= d <= 700. for r, v, d in zip(rate, speed, x, strict=True)):
+    return None, "implausible", age
+  return SimpleNamespace(orientationRate=SimpleNamespace(z=rate, t=[t - age for t in ModelConstants.T_IDXS]), velocity=SimpleNamespace(x=speed),
+                         position=SimpleNamespace(x=[d - age * v_ego for d in x])), "", age
 
 
 def _haversine_m(lat1, lon1, lat2, lon2) -> float:

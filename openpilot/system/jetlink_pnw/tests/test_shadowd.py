@@ -393,7 +393,7 @@ def test_the_log_size():
   """docs/pnw/JETLINK2PNW.md states it: per hour at 20 Hz, uncompressed."""
   shadow = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())
   size = sum(len(shadow.run(frame(i)).to_bytes()) for i in range(1, 6)) * 3600 / 1e6
-  assert 8 < size < 12, size
+  assert 11 < size < 14, size
 
 
 class Bus:

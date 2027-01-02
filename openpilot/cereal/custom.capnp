@@ -46,6 +46,9 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
   answer @0 :CustomReserved15;
   path @1 :List(Float32);           # the big model's orientationRate.z at the first switch.PATH_POINTS of T_IDXS. Empty with a dropReason
   pathEnd @2 :Float32 = nan;        # stopnear2pnw: m, the end of its path. NaN with a dropReason
+  rate @3 :List(Float32);           # bigcurve3pnw, for VTSC in plannerd: orientationRate.z, velocity.x and position.x of the big model at all 33 T_IDXS.
+  speed @4 :List(Float32);          # Empty with a dropReason
+  x @5 :List(Float32);
 }
 
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
@@ -111,6 +114,13 @@ struct VtscState @0xa1680744031fdb2d {
   apexCurvature @7 :Float32; # 1/m at that point (0 if straight)
   vCurveSafe @8 :Float32;    # m/s, sqrt(A_LAT_TARGET / curvature) target through the curve
   timeToApex @9 :Float32;    # s, apexDist / vEgo (-1 if none)
+  # bigcurve3pnw: the curve that the two driving models see. In shadow (visionActs false) vTarget comes from the small model, whatever these say
+  visionActs @10 :Bool;             # curve.json vtsc_big_path is "act"
+  visionSource @11 :Text;           # whose curve counts, or would count: "small" | "big" | "hold" (the last one of the big model, lost before the apex); "" = off
+  visionWhy @12 :Text;              # why the big model's path is not used: noJetlink, smallDrives, late, short, ...; "" = it is, or off
+  capSmall @13 :Float32 = nan;      # m/s, the speed that the small model's curve allows now, before penalties, limits and rates. NaN: no curve
+  capBig @14 :Float32 = nan;        # the same for the big model's curve (also a held one)
+  bigAge @15 :Float32 = nan;        # s, the age of the big model's answer against modelV2
 }
 
 # mads2pnw / madsop2pnw: the openpilot-side view of the panda's parallel lateral authority
@@ -284,6 +294,7 @@ struct CustomReserved15 @0xbd443b539493bc68 {
   timestampEof @19 :UInt64;       # jlswitch2pnw: of the same camera frame (customReserved16), modeld counts the answer's age from it
   bigConfidence @20 :Float32 = nan;  # jlball2pnw: the confidence ball's value from the big model's own meta, 0 to 1. NaN: not known
   bigAccelerationRaw @21 :Float32 = nan;  # jlswitch2pnw: bigAcceleration before the smoothing over 0.3 s, what bigShouldStop is made from. NaN: not known
+  bigRate @22 :List(Float32);     # bigcurve3pnw: its orientationRate.z, with bigX. VTSC makes the curve from it, and bigX and bigY do not give it back beyond 8 s
 }
 
 # jetlink2pnw: modeld -> jetlink_shadowd, never logged (about 400 KB): the frame the small model just ran on

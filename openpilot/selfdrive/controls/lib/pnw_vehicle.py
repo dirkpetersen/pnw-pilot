@@ -759,7 +759,7 @@ def _load_tesla_curve_config() -> dict:
   return cfg
 
 
-def _curve_file_sig():
+def curve_file_sig():
   """(mtime_ns, size) of curve.json, None when it does not exist, ("err", errno) when it cannot be stat'ed."""
   try:
     st = os.stat(CURVE_CONFIG_PATH)
@@ -768,6 +768,29 @@ def _curve_file_sig():
     return None
   except OSError as e:
     return ("err", e.errno)
+
+
+BIG_PATH_MODES = ("off", "shadow", "act")
+
+
+def load_vtsc_big_path() -> str:
+  """bigcurve3pnw: curve.json's top-level vtsc_big_path, for every car: may VTSC use the big driving model's path ("act"), only log it ("shadow", the default),
+  or neither ("off")? No file or no key = shadow. Anything that cannot be read = shadow too, logged. Never raises."""
+  path = CURVE_CONFIG_PATH
+  try:
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > _CURVE_CONFIG_MAX_BYTES:
+      raise ValueError(f"not a regular file, or {st.st_size} B")
+    with open(path) as f:
+      mode = json.load(f).get("vtsc_big_path", "shadow")
+    if mode not in BIG_PATH_MODES:
+      raise ValueError(f"vtsc_big_path {mode!r:.24} is none of {BIG_PATH_MODES}")
+    return mode
+  except FileNotFoundError:
+    return "shadow"
+  except Exception as e:
+    cloudlog.error(f"pnw_vehicle: {path}: vtsc_big_path not readable ({type(e).__name__}: {e}) -> shadow, the big model's path changes no speed")
+    return "shadow"
 
 
 def _tesla_cfg_is_honored(cfg: dict) -> bool:
@@ -1150,7 +1173,7 @@ class PnwVehicle:
     # ovrcar2pnw: the platform key this car's per-curve overrides are filed under (curve_brain.Overrides), or None = this car
     # never reads /data/pnw/curve_overrides.json (owner 2026-09-29: only the Tesla and the Lightning use it).
     self.curve_override_platform: str | None = fp if fp in CURVE_OVERRIDE_PLATFORMS else None
-    self._tesla_cfg_sig = _curve_file_sig() if self.curve_brain_vtsc or self._truck_long else None   # curvebrain2b2pnw: hot-reload state
+    self._tesla_cfg_sig = curve_file_sig() if self.curve_brain_vtsc or self._truck_long else None   # curvebrain2b2pnw: hot-reload state
     self._tesla_curve_cfg = _load_tesla_curve_config() if self.curve_brain_vtsc else None
     self._tesla_cfg_good = bool(self.curve_brain_vtsc and _tesla_cfg_is_honored(self._tesla_curve_cfg))
     if self.curve_brain_vtsc:
@@ -1424,7 +1447,7 @@ class PnwVehicle:
       return False
     self._tesla_cfg_poll = now
     try:
-      sig = _curve_file_sig()
+      sig = curve_file_sig()
       if sig == self._tesla_cfg_sig:
         return False
       self._tesla_cfg_sig = sig

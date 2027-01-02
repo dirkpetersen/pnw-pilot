@@ -1609,6 +1609,7 @@ def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path):
     assert str(a) == str(logged_one.customReserved15) and both.logMonoTime == logged_one.logMonoTime
     if a.dropReason:
       assert len(both.customReserved7.path) == 0 and np.isnan(both.customReserved7.pathEnd)
+      assert not len(both.customReserved7.rate) and not len(both.customReserved7.speed) and not len(both.customReserved7.x)
       continue
     assert list(both.customReserved7.path) == pytest.approx([BIG] * S.PATH_POINTS) and np.isfinite(a.bigCurvature)
     assert np.isfinite(both.customReserved7.pathEnd)
@@ -1626,6 +1627,20 @@ def test_the_path_is_the_turn_rate_of_the_first_points(monkeypatch):
   fill_model_msg(m, outputs, ACTION, PublishState(), 0, 0, 0, 0., 0, 0., True)
   assert shadow.rates == pytest.approx(S.near_rate(m.modelV2)), "as modeld's own code fills orientationRate.z"
   assert shadow.path_end == pytest.approx(m.modelV2.position.x[-1]) and shadow.path_end > 0
+  assert [pytest.approx(p) for p in shadow.whole] == [list(m.modelV2.orientationRate.z), list(m.modelV2.velocity.x), list(m.modelV2.position.x)]
+
+
+def test_plannerd_gets_the_whole_path_and_the_log_has_its_turn_rate(monkeypatch):
+  """bigcurve3pnw: rate, speed and x in the answer; the rate in the log with bigX, so that a drive can be replayed."""
+  shadow, sent = shadowd.Shadow(Client(), SPEC, J.adapter().model_face()), []
+  for i in (1, 2):
+    shadow.path = i == 1   # serve() sets it for every 4th
+    shadowd.send(shadow, SimpleNamespace(send=lambda service, msg: sent.append(msg.as_reader())), shadow.run(message(i).customReserved16))
+  both, logged, _, second = sent
+  a = both.customReserved7
+  assert len(a.rate) == len(a.speed) == len(a.x) == 33 and [list(a.rate), list(a.speed), list(a.x)] == shadow.whole
+  assert list(a.rate)[:S.PATH_POINTS] == list(a.path) and a.x[-1] == a.pathEnd
+  assert list(logged.customReserved15.bigRate) == list(a.rate) and not len(second.customReserved15.bigRate)
 
 
 def test_one_point_that_is_not_finite_is_no_answer(monkeypatch):
@@ -3998,14 +4013,15 @@ def test_jetlink_shadowd_sends_each_answer(monkeypatch, tmp_path):
 
 def test_who_reads_the_source():
   """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought.
-  The planner reads pathEnd (stopnear2pnw), only of the same frame: not known or not the same frame = no near stop."""
+  The planner reads pathEnd (stopnear2pnw), only of the same frame: not known or not the same frame = no near stop.
+  VTSC (bigcurve3pnw) takes the big model's path only when it drives the same frame."""
   found = subprocess.run(["git", "grep", "-E", r"^[^#]*customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True)
   assert {f for line in found.stdout.splitlines() if "/tests/" not in (f := line.split(":")[0])} == {   # process_replay: plannerd's ignore list
     f"openpilot/{f}" for f in ("cereal/services.py", "selfdrive/test/process_replay/process_replay.py",
                                "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
                                "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
-                               "selfdrive/controls/lib/longitudinal_planner.py")}
+                               "selfdrive/controls/lib/longitudinal_planner.py", "selfdrive/controls/lib/vtsc_pnw/vtsc_pnw.py")}
 
 
 def test_only_this_directory_names_the_log_of_the_choice():

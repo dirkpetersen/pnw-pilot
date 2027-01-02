@@ -97,7 +97,7 @@ The tap still builds its message field by field, so it does not depend on that v
 
 ## The log
 
-`customReserved15`: every 4th answer (5 Hz) while a link is up, and at once when `dropReason` changes. About **10 MB per hour** before
+`customReserved15`: every 4th answer (5 Hz) while a link is up, and at once when `dropReason` changes. About **13 MB per hour** before
 compression, and at 1 Hz in the qlog.
 
 | Field | Meaning |
@@ -109,7 +109,7 @@ compression, and at 1 Hz in the qlog.
 | `modeldSkipped` | count since modeld started: frames it did not copy, because it was late or the copy was slow |
 | `history` | frames since the big model's history was reset (10 missed in a row reset it, and a camera that starts again). Compare from about 100 on |
 | `smallCurvature`, `smallAcceleration`, `bigCurvature`, `bigAcceleration` | `modelV2.action` of each |
-| `bigX`, `bigY`, `bigV` | the big model's path and speed plan. The small one's is in `modelV2` |
+| `bigX`, `bigY`, `bigV`, `bigRate` | the big model's path, speed plan and turn rate (`CURVEBIG3PNW.md`). The small one's is in `modelV2` |
 
 A step in `missed` is a gap in the big model's history, so do not compare the frames just after one. The big model's acceleration
 is smoothed over its own last value, the same as the small one's.
