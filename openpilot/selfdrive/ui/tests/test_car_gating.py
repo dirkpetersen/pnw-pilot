@@ -373,8 +373,8 @@ def test_smoother_brake_lights_row(monkeypatch, car, op_long, want):
   assert me._grey_reason["DisableFordSmootherBrakeLights"] == (None if want else "F-150 Lightning with Alpha Long only")
   assert Params().get("DisableFordSmootherBrakeLights", return_default=True) is False
   text = T.DESCRIPTIONS["DisableFordSmootherBrakeLights"]
-  assert all(x in text for x in ("Turn this ON to disable it", "snow or ice", "trailer", "95 % charge", "38 F (3.5 C), or 46 F (8 C) above 55 % charge",
-                                  "stay off in light slowing"))
+  assert all(x in text for x in ("Turn this ON to disable it", "snow or ice", "trailer", "95 % charge", "stay off in light slowing"))
+  assert "battery" not in text   # coldgone3pnw: no temperature limit
   init = inspect.getsource(T.TogglesLayout.__init__)
   i = init.index('"DisableFordSmootherBrakeLights": (')
   block = init[i:init.index("\n      ),", i)]

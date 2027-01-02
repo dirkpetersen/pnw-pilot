@@ -123,7 +123,7 @@ Real caps of a curve (4 in the data): the speed over the cap is the same within 
 **Gentle long braking, simulated.** The car ahead goes from 34 to 22 m/s with 0.2, 0.25, 0.3, 0.35 or 0.4 m/s2. With the exact speed the smallest gap is the same as with `calm_s` 0 in all ten cases. With the camera's noise it changes by -0.02 to +0.02 s in the mean
 (16 runs each from 0.3 on, 4 under that), single runs down to -0.06 s.
 
-**The battery was cold in this drive (3 to 6 C).** Then the rule "motor first" of the brake request was off under 8 C (since `coldbrake3pnw`: under 3.5 C, or under 8 C above 55 % charge; [BRAKELAMP2PNW](BRAKELAMP2PNW.md)), so the brake request was on for 52, 90 and 52 % of three steady minutes, mostly with
+**The battery was cold in this drive (3 to 6 C).** Then the rule "motor first" of the brake request was off under 8 C (since `coldgone3pnw` the temperature does not count; [BRAKELAMP2PNW](BRAKELAMP2PNW.md)), so the brake request was on for 52, 90 and 52 % of three steady minutes, mostly with
 an acceleration near 0. That is not changed here. It can be a part of what the owner felt.
 
 ## Values on the device
