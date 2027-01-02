@@ -348,6 +348,50 @@ def test_the_calm_speed_belongs_to_one_car():
   assert f.calm[0] == (30., 27.)
 
 
+@pytest.mark.parametrize("v", [27., 33.])
+def test_a_cut_in_within_8_m_is_at_most_calm_v_wrong(v):
+  """it looks like the same car, so it gets that one's calm speed"""
+  f = on()
+  step(f, leads=(lead(36., v), NONE))
+  assert abs(f.calm[0][1] - v) == pytest.approx(.5)
+
+
+def smallest_gap_s(gap1, brake, **tune):
+  """The car ahead goes from 34 to 22 m/s. Without the rule: a simple plan that brakes what need() asks for"""
+  f = FollowGap(DT)
+  f.tune |= tune
+  v = v_lead = 34.
+  d, a, old, out = 6. + gap_to_t(gap1, v) * v, 0., 0., []
+  for n in range(round((30. + 12. / brake) / DT)):
+    slows = n * DT > 10. and v_lead > 22.
+    v_lead -= brake * DT * slows
+    car, t_follow = lead(d, v_lead - .35, a=-brake * slows), gap_to_t(gap1, v)
+    asks = need(v, car)
+    want = -min(asks + .3, 3.5) if asks > .2 else max(-.5, min(.5, .03 * (d - 6. - t_follow * v) + .4 * (v_lead - v)))
+    old += max(-2. * DT, min(2. * DT, want - old))
+    a = step(f, v_ego=v, v_cruise=40., t_follow=t_follow, leads=(car, NONE), a_model=.3, a_before=a, a_old=old)
+    a = old if a is None else a
+    v += a * DT
+    d += (v_lead - v) * DT
+    out.append(d / v)
+  return min(out)
+
+
+@pytest.mark.parametrize("gap1", [FORD_GAP1, BUILT_IN_GAP1])
+@pytest.mark.parametrize("brake", [.2, .25, .3, .35, .4])
+def test_a_long_gentle_braking_does_not_shorten_the_gap(gap1, brake):
+  """need() stays small here, so the rule is alone. The calm speed is 0.35 to 0.4 m/s above the camera's all the time"""
+  assert smallest_gap_s(gap1, brake) >= smallest_gap_s(gap1, brake, calm_s=0.) - .02
+
+
+def test_the_log_shows_the_calm_speed():
+  f = on()
+  step(f, leads=(lead(v=27.), NONE))
+  assert f.status()["calm"] == 27.5
+  step(f, leads=(NONE, NONE))
+  assert f.status()["calm"] is None
+
+
 @pytest.mark.parametrize("bad", [lead(v=math.nan), lead(d=math.nan), lead(v=math.inf), NONE])
 def test_a_bad_value_does_not_stay_in_the_calm_speed(bad):
   f = on()

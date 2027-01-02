@@ -49,7 +49,7 @@ SHORT_M = 3.0         # m: with a gap that is more than this too short the truck
 # nearer than SHORT_S the pull back grows, SHORT_K m for each s: a camera that reads the car CAMERA_FAST too fast cannot let the truck creep nearer than HOLD_S
 SHORT_S, SHORT_K, HOLD_S = 1.0, 100.0, 0.8
 CAMERA_FAST = 1.5     # m/s
-CALM_BRAKE_S = 0.5    # s: the calm speed may be above the camera's by calm_v less this time of its braking, so not at all from 1 m/s2 on
+CALM_BRAKE_S = 0.5    # s: the calm speed may be above the camera's by calm_v less this time of its braking, so with 0.5 not at all from 1 m/s2 on
 SMALL_CAP = 0.6       # m/s: a cap that is not more than this under the set speed is no reason to hand over. VTSC takes 0.5 off at once, far before a curve
 CAPPED = 0.5          # m/s: a cap (curve, speed limit) that is not at least this much over our speed is for the plan of before
 CAP_K = 0.35          # 1/s: toward the set speed
@@ -272,10 +272,13 @@ class FollowGap:
         if raw < -SHORT_M:
           a = min(a, 0.0)
           error -= SHORT_K * max(SHORT_S - lead.dRel / v_ego, 0.0)
+        if raw < 0.0:   # a gentle, long braking keeps the calm speed above the camera's all the time, and the gap would get up to 0.2 s shorter
+          v_lead = min(v_lead, lead.vLead)
         a = min(a, q["kd"] * error + q["kv"] * (v_lead + min(lead.aLeadK, 0.0) * q["ahead_s"] + SPEED_LOW - v_ego))
     step = (max(a, q["a_min"]) - a_before) * self.dt / (q["tau"] + self.dt)
     self.a = a_before + max(-JERK * self.dt, min(JERK * self.dt, step))
     return self.a
 
   def status(self) -> dict:
-    return {"on": self.on, "why": self.why, "a": round(self.a, 2) if self.on else None, "need": round(min(self.need, 9.0), 2)}
+    return {"on": self.on, "why": self.why, "a": round(self.a, 2) if self.on else None, "need": round(min(self.need, 9.0), 2),
+            "calm": round(self.calm[0][1], 2) if self.calm[0][0] < math.inf else None}

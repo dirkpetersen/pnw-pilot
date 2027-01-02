@@ -40,7 +40,8 @@ brake. And the plan is min(model, MPC): the model slows a little, the gap opens,
 
 **The calm speed (smoothfollow3pnw, 2027-01-01).** The rule does not follow the camera's speed of the car ahead itself but a low pass of it (`calm_s` = 3 s) that is never more than `calm_v` = 0.5 m/s
 away from it. So waves smaller than that are mostly noise and are left out, and a real change of speed comes through at once, less 0.5 m/s (0.12 m/s2 of the plan). While the car ahead is read as braking, the calm speed may
-be above the camera's by 0.5 m/s less half a second of that braking, so not at all from 1 m/s2 on. Only the rule uses it: `necessary` keeps the camera's own speed, so the plan of before takes over in the same step as without it.
+be above the camera's by `calm_v` less half a second of that braking, so with 0.5 not at all from 1 m/s2 on. And while the gap is shorter than wanted, the rule takes the lower of the calm and the camera's speed. Without that a car that
+brakes gently for a long time (0.2 to 0.4 m/s2) came up to 0.2 s nearer, because `necessary` stays small there. Only the rule uses it: `necessary` keeps the camera's own speed, so the plan of before takes over in the same step as without it.
 A new car (a distance step over 8 m) starts with its own speed. `"calm_s": 0` in the file = the rule of before. See "The surge of 2027-01-01" below.
 
 **A small cap is no reason to hand over.** VTSC takes 0.5 m/s off the set speed at once when it sees a curve far ahead. Near the set speed this switched the rule off and on again within seconds. Now a cap counts as a cap only when it
@@ -99,24 +100,28 @@ Closed-loop simulation behind the recorded cars with the recorded noise, the mod
 | | Gap 1 built in: before | now | Gap 1 = Ford's table: before | now |
 |---|---|---|---|---|
 | Steady following, 4.3 min: swings per min (in the truck 4.1) | 5.5 | **3.0** | 6.0 | **2.5** |
-| std of the truck's acceleration | 0.144 | 0.121 | 0.160 | 0.143 m/s2 |
-| the same, only waves of 3 to 12 s (in the truck 0.115) | 0.106 | **0.076** | 0.116 | **0.090** m/s2 |
+| std of the truck's acceleration | 0.144 | 0.125 | 0.160 | 0.145 m/s2 |
+| the same, only waves of 3 to 12 s (in the truck 0.115) | 0.106 | **0.081** | 0.116 | **0.093** m/s2 |
 | median gap | 1.38 | 1.41 | 1.17 | 1.20 s |
-| smallest gap | 0.84 | 0.83 | 0.65 | 0.64 s |
+| smallest gap | 0.84 | 0.84 | 0.65 | 0.65 s |
 | All 8 min with curves and cut-ins: swings per min | 6.1 | 4.8 | 6.4 | 4.5 |
 | brake requests per min | 0.88 | 0.75 | 1.00 | 0.88 |
 | handed over or back because of a cap, per min | 4.3 | 1.0 | 5.0 | 1.0 |
-| 86 min of older drives with the camera's real noise: swings per min | 5.4 | 4.9 | 5.3 | 4.8 |
-| dips of 0.25 m/s2 per min | 4.3 | 3.7 | 4.3 | 3.7 |
-| brake requests per min | 0.93 | 0.80 | 1.18 | 1.04 |
-| median gap | 1.57 | 1.61 | 1.45 | 1.49 s |
+| 86 min of older drives with the camera's real noise: swings per min | 5.4 | 5.0 | 5.3 | 4.8 |
+| dips of 0.25 m/s2 per min | 4.3 | 3.8 | 4.3 | 3.7 |
+| brake requests per min | 0.93 | 0.79 | 1.18 | 1.03 |
+| median gap | 1.57 | 1.61 | 1.45 | 1.50 s |
 
 The tables of the gaps are not changed, but with a noisy camera the truck settles about 0.03 to 0.05 s (1 m) farther back.
 
 **Hard braking, simulated.** The car ahead brakes with 3.0 or 3.5 m/s2 to a stop from 45, 62 and 74 mph, both tables, brakes that act after 0.2 and 0.4 s, the camera 0.35 m/s too low and the filter of `radard`, 8 runs with other noise each:
-the smallest distance changes by -0.10 to +0.39 m in the mean. Single runs change by more in both directions, as they do with other noise and the same code. With the exact speed in place of the camera's all 12 cases are the same to the centimetre.
-12 recorded hard brakings and 86 recorded cut-ins, each after 10 s with the rule: the plan passes -1 m/s2 0.00 s later (median) and 0.10 s at most. Smallest distance: cut-ins at most 0.09 m less, hard brakings at most 0.18 m less (at 24 m).
+the smallest distance changes by -0.09 to +0.40 m in the mean. Single runs change by more in both directions, as they do with other noise and the same code. With the exact speed in place of the camera's all 12 cases are the same to the centimetre.
+12 recorded hard brakings and 86 recorded cut-ins, each from the recorded state 10 s before: the plan passes -1 m/s2 0.00 s later (median) and 0.10 s at most. Smallest distance: cut-ins at most 0.09 m less, hard brakings at most 0.17 m less (at 24 m).
+With 10 s more of the simulated truck's own following before that, so from another gap: 0.20 s later at most, hard brakings at most 0.11 m less (at 26 m), cut-ins at most 0.21 m less with the built-in table (at 34 m) and 0.54 m less with Ford's (at 39 m, plan never under -0.8 m/s2).
 Real caps of a curve (4 in the data): the speed over the cap is the same within 0.1 m/s.
+
+**Gentle long braking, simulated.** The car ahead goes from 34 to 22 m/s with 0.2, 0.25, 0.3, 0.35 or 0.4 m/s2. With the exact speed the smallest gap is the same as with `calm_s` 0 in all ten cases. With the camera's noise it changes by -0.02 to +0.02 s in the mean
+(16 runs each from 0.3 on, 4 under that), single runs down to -0.06 s.
 
 **The battery was cold in this drive (3 to 6 C).** Under 8 C the rule "motor first" of the brake request is off ([BRAKELAMP2PNW](BRAKELAMP2PNW.md)), so the brake request was on for 52, 90 and 52 % of three steady minutes, mostly with
 an acceleration near 0. That is not changed here. It can be a part of what the owner felt.
@@ -140,14 +145,14 @@ A file that cannot be read (a typo, a file that is only half written, no regular
 | `lead_s` | 0.5 | 0.3 to 2.0 | s for which new braking of the car ahead counts at first |
 | `tau` | 0.5 | 0.05 to 2 | s, low pass |
 | `calm_s` | 3.0 | 0 to 6 | s, low pass of the speed of the car ahead, only for this rule. 0 = off |
-| `calm_v` | 0.5 | 0.1 to 1 | m/s, the most that the calm speed may be away from the camera's |
+| `calm_v` | 0.5 | 0.1 to 1 | m/s, the most that the calm speed may be away from the camera's. Over 0.5 it can be above the camera's speed also while the car ahead brakes with 1 m/s2 or more (up to 2 * `calm_v`), as long as the gap is not too short |
 | `model_brakes` | -0.30 | -0.6 to -0.1 | a model that wants less than this decides |
 
-Too many brake requests: `need` up. Brakes too late or too hard: `lead_s` up (2.0 = the braking of the car ahead counts in full at once, as in the first version). Eases off too late: `ahead_s` up. Surges: `calm_v` up to 0.8 first, then `kv` down, then `kd` (a set with `kd` too small for `kv` is refused).
+Too many brake requests: `need` up. Brakes too late or too hard: `lead_s` up (2.0 = the braking of the car ahead counts in full at once, as in the first version). Eases off too late: `ahead_s` up. Surges: `kv` down first, then `kd` (a set with `kd` too small for `kv` is refused).
 
 ## Telemetry
 
-`follow` in the ces_events ticks: `on`, `why`, `a` (the plan of this rule), `need`. `why`: `toggle`, `toggleUnreadable`, `off` (not Experimental, not engaged, a stop, an input not valid), `speed`, `danger`, `need`,
+`follow` in the ces_events ticks: `on`, `why`, `a` (the plan of this rule), `need`, `calm` (the calm speed of the first car, m/s, null without a car; with a gap that is too short the rule uses the camera's speed if that is lower). `why`: `toggle`, `toggleUnreadable`, `off` (not Experimental, not engaged, a stop, an input not valid), `speed`, `danger`, `need`,
 `modelBrakes`, `cap`, `noLead`, `notSure`, `far`, `wait` (all true for less than 0.5 s), `braking` (all true, but the plan of before still brakes), `notFinite`, `error` (an exception, off for this drive). `need` is the last that is tested: with a braking model or a cap at the same time
 `why` names that one. Event `follow_gap` in the log at each change.
 
