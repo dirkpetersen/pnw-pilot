@@ -185,7 +185,8 @@ class Plant:
           'selfdriveState': ss.selfdriveState,
           'selfdriveStatePnw': ss_pnw.selfdriveStatePnw,
           'vehicleParameters': lp.vehicleParameters,
-          'modelV2': model.modelV2}
+          'modelV2': model.modelV2,
+          'radarStatePnw': messaging.new_message('radarStatePnw').radarStatePnw}   # radard always sends it
     # The planner is handed a plain dict here, but pnw code reads SubMaster's `alive`/`valid` maps on
     # it -- longitudinal_planner.py:222 `sm.alive['mapdOut']` (tightfollow2pnw) and :132
     # `sm.valid['carState']` (leadlossgate2pnw). A dict has neither, so every one of the 18

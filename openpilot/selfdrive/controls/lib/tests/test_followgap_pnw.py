@@ -553,6 +553,7 @@ def drive(monkeypatch, cp=None, experimental=True, off=b"0", seconds=3., v=30., 
   md.meta.disengagePredictions = dict(gasPressProbs=[1.] * 6, brakeDisengageProbs=[0.] * 6, steerOverrideProbs=[0.] * 6)
   sm = SM(radarState=radar, carState=cs, selfdriveState=ss, selfdriveStatePnw=sdp, controlsState=ctl, carControl=cc, modelV2=md,
           vehicleParameters=messaging.new_message('vehicleParameters').vehicleParameters, carStatePnw=custom.CarStatePnw.new_message(fordLeadDist=math.nan),
+          radarStatePnw=messaging.new_message('radarStatePnw').radarStatePnw,
           mapdOut=NS(suggestedSpeed=0.), customReserved6=messaging.new_message('customReserved6').customReserved6)
   sm.valid['mapdOut'] = sm.alive['mapdOut'] = False
   jl = sm['customReserved6']
@@ -684,3 +685,60 @@ def test_no_other_car(monkeypatch, cp):
   monkeypatch.setattr(lp, "SMALL_CAP", .1)
   q, b = drive(monkeypatch, cp=cp(), v=32.2, ld=(45., 31.), change=cap(32.5))
   assert p.follow is None and q.follow is None and a == b
+
+
+# ---------------------------------------------------------------- bigdrive3pnw: a car that only the small model sees
+
+CAR = dict(present=True, dRel=45., vRel=-10., vLead=20., vLeadK=20., aLeadK=0., aLeadTau=1.5, modelProb=.99)
+TESLA = lp.car.CarParams.new_message(carFingerprint="TESLA_MODEL_S_HW3", brand="tesla", openpilotLongitudinalControl=True, longitudinalActuatorDelay=.5)
+
+
+def small_lead(one=CAR, big=None):
+  def change(sm):
+    sm['modelV2'].big = True
+    if big is None:
+      sm['radarState'].leadOne = dict(present=False)
+    sm['radarStatePnw'].smallOne = one
+  return change
+
+
+@pytest.mark.parametrize("cp", [None, TESLA])
+@pytest.mark.parametrize("experimental", [False, True])
+def test_a_car_that_only_the_small_model_sees_brakes_as_hard_as_one_of_the_big_model(monkeypatch, cp, experimental):
+  k = dict(cp=cp, experimental=experimental, seconds=1.5)
+  free = drive(monkeypatch, change=small_lead(dict(present=False)), **k)[1]
+  p, alone = drive(monkeypatch, change=small_lead(), **k)
+  both = drive(monkeypatch, ld=(45., 20.), change=small_lead(big=True), **k)[1]
+  only_big = drive(monkeypatch, ld=(45., 20.), **k)[1]
+  assert free[-1] > -.1 and alone[-1] < -2. and alone == pytest.approx(only_big) and both == pytest.approx(only_big)
+
+
+@pytest.mark.parametrize("prob, warns", [(.99, True), (.8, False)])
+def test_it_raises_the_collision_warning(monkeypatch, prob, warns):
+  p, _ = drive(monkeypatch, experimental=False, seconds=.5, change=small_lead(CAR | dict(dRel=12., vLead=5., vLeadK=5., modelProb=prob)))
+  assert p.fcw is warns
+
+
+def test_a_far_small_lead_lets_go_of_nothing(monkeypatch):
+  """The nearer obstacle of the two counts at every time, so no change from one to the other is a step."""
+  near = drive(monkeypatch, ld=(45., 20.), experimental=False)[1]
+  assert drive(monkeypatch, ld=(45., 20.), experimental=False, change=small_lead(CAR | dict(dRel=90., vLead=30.), big=True))[1] == near
+  flicker = iter(range(1000))
+
+  class Sm(SM):
+    def __getitem__(self, k):
+      v = super().__getitem__(k)
+      if k == 'radarStatePnw':
+        v.smallOne.dRel = 45.3 if next(flicker) % 2 else 44.7
+      return v
+  monkeypatch.setitem(globals(), "SM", Sm)
+  a = drive(monkeypatch, ld=(45., 20.), experimental=False, change=small_lead(big=True))[1]
+  assert max(abs(x - y) for x, y in zip(a[1:], a, strict=False)) <= max(abs(x - y) for x, y in zip(near[1:], near, strict=False)) + .1
+
+
+def test_steady_following_looks_at_it_too(monkeypatch):
+  """That rule drives in place of the MPC's plan."""
+  p, a = drive(monkeypatch, a_model=-.1, change=small_lead(dict(present=False), big=True))
+  assert p.follow.on and a[-1] > 0.
+  p, a = drive(monkeypatch, a_model=-.1, change=small_lead(big=True))
+  assert not p.follow.on and p.follow.why == "need" and a[-1] < -1.

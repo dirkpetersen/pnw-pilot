@@ -11,6 +11,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
+from openpilot.selfdrive.controls.radard import LEAD_FIELDS
 from openpilot.system.jetlink_pnw import adapter as J, tap
 from openpilot.system.jetlink_pnw.adapter import GAVE_UP, LATE, NOT_FULL, OLD_FRAME, TOO_MANY_HELD
 
@@ -586,6 +587,7 @@ class ModeldSwitch:
         known = model_confidence(small.meta.disengagePredictions)
         s.smallConfidence = math.nan if known is None else known
         s.smallRate, s.smallSpeed, s.smallX = list(small.orientationRate.z), list(small.velocity.x), list(small.position.x)
+        s.smallLeads = [x for lead in list(small.leadsV3)[:2] for x in (lead.prob, *(getattr(lead, k)[0] for k in LEAD_FIELDS))]
       self.source_pub.send(msg.to_bytes())
       return True
     except Exception:

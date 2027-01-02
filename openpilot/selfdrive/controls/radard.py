@@ -3,6 +3,7 @@ import math
 import numpy as np
 from collections import deque
 from functools import cache
+from types import SimpleNamespace
 from typing import Any
 
 import capnp
@@ -26,6 +27,8 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 BAD_LEAD_RESET_N = round(0.5 / DT_MDL)   # frames
+
+LEAD_FIELDS = ("x", "y", "v", "a", "xStd", "yStd", "vStd")   # what is used of a model lead, beside prob. Also the order in CustomReserved6.smallLeads
 
 # radarvision2pnw: a radar that says it is faulted (blocked by snow, temporarily unavailable, wrong config) makes radard
 # drop its tracks for lead selection and use the vision-only path, until the radar is healthy this long (no flapping).
@@ -150,7 +153,7 @@ def log_bad_lead(what: str) -> None:
 
 def model_lead_ok(lead: capnp._DynamicStructReader) -> bool:
   """Every number that is used of this model lead is there and finite. A NaN would match the first radar track, whatever its lane, and stay in the filters."""
-  lists = (getattr(lead, k) for k in ("x", "y", "v", "a", "xStd", "yStd", "vStd"))
+  lists = (getattr(lead, k) for k in LEAD_FIELDS)
   return math.isfinite(lead.prob) and all(len(v) > 0 and math.isfinite(v[0]) for v in lists)
 
 
@@ -277,15 +280,34 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
   return lead_dict
 
 
+class LeadSlots:
+  """The state of the two leads of one driving model."""
+  def __init__(self, kalman_params: KalmanParams):
+    self.prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
+    # radarless2pnw: one persistent vision-lead filter per lead slot (one/two)
+    self.vision_filters = [VisionLeadFilter(kalman_params) for _ in range(2)]
+    self.bad_n = [0, 0]   # bad model leads in a row
+
+
+def small_leads(sm) -> tuple[list, float] | None:
+  """bigdrive3pnw: the small model's leads (as modelV2.leadsV3, at 0 s only) and its speed, while modelV2 is the big model's. None: not known.
+  modeld sends them right before each modelV2, so the next ones can be here already."""
+  s = sm['customReserved6']
+  if not sm.valid['customReserved6'] or not 0 <= s.frameId - sm['modelV2'].frameId <= 1 or len(s.smallLeads) != 2 * (1 + len(LEAD_FIELDS)) or \
+     not len(s.smallSpeed):
+    return None
+  x, n = list(s.smallLeads), 1 + len(LEAD_FIELDS)
+  return [SimpleNamespace(prob=x[i], **{k: [v] for k, v in zip(LEAD_FIELDS, x[i + 1:i + n], strict=True)}) for i in (0, n)], s.smallSpeed[0]
+
+
 class RadarD:
   def __init__(self, delay: float = 0.0):
     self.tracks: dict[int, Track] = {}
     self.kalman_params = KalmanParams(DT_MDL)
-    self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
-    # radarless2pnw: one persistent vision-lead filter per lead slot (one/two)
-    self.vision_lead_filters = [VisionLeadFilter(self.kalman_params) for _ in range(2)]
-    self.bad_lead_n = [0, 0]   # bad model leads in a row
-    self.big = False   # bigdrive3pnw: modelV2 is the big model's
+    # bigdrive3pnw. big: modelV2 is the big model's. Each model has its own lead state, so the small one's leads go on over every change
+    self.big = False
+    self.slots = {big: LeadSlots(self.kalman_params) for big in (False, True)}
+    self.small: list[dict[str, Any]] = [{'present': False}] * 2   # while the big one fills modelV2: for the planner
 
     self.v_ego = 0.0
     self.v_ego_ok, self.v_ego_seen = True, False   # the newest carState.vEgo is finite; there was a finite one in a valid carState
@@ -367,7 +389,7 @@ class RadarD:
     # radarvision2pnw: card marks radarTracks invalid on ANY radar error. For a fallback reason radard does not use the
     # tracks, so that invalid flag must not invalidate radarState (it would be commIssue + no lead chevron).
     # canError (reasons == []) still invalidates exactly as before.
-    others = [s for s in sm.services if s != 'radarTracks']
+    others = [s for s in sm.services if s != 'radarTracks']   # customReserved6 is ignored: never sent without Jetlink
     self.radar_state_valid = self.v_ego_ok and sm.all_alive() and sm.all_freq_ok() and sm.all_valid(others) and \
                              (sm.valid['radarTracks'] or bool(reasons))
     self.radar_state = log.RadarState.new_message()
@@ -376,48 +398,56 @@ class RadarD:
     # radarvision2pnw: through the recovery hold too, the leads are vision-only (lead.radar=False); radarStatePnw says so
     lead_tracks = {} if self.vision_only else self.tracks
 
-    if len(sm['modelV2'].velocity.x):
-      model_v_ego = sm['modelV2'].velocity.x[0]
-    else:
-      model_v_ego = self.v_ego
+    model = sm['modelV2']
+    if model.big and not self.big:
+      self.slots[True] = LeadSlots(self.kalman_params)   # its own probability counts at once
+    self.big, self.small = model.big, [{'present': False}] * 2
+    if self.big:
+      small = small_leads(sm)
+      if small is None:   # what it saw before says nothing when it is back
+        self.slots[False] = LeadSlots(self.kalman_params)
+      else:
+        self.small, _ = self._leads(self.slots[False], *small, lead_tracks, low_speed_override=False)   # radarState has that one
+    if len(model.leadsV3) > 1:
+      (self.radar_state.leadOne, self.radar_state.leadTwo), blind = self._leads(
+        self.slots[self.big], model.leadsV3, model.velocity.x[0] if len(model.velocity.x) else self.v_ego, lead_tracks)
+      if blind:
+        self.radar_state_valid = False   # blind for this long must be loud: commIssue
+
+  def _leads(self, slots: LeadSlots, leads_v3, model_v_ego: float, lead_tracks: dict[int, Track],
+             low_speed_override: bool = True) -> tuple[list[dict[str, Any]], bool]:
+    """The two leads of one model, and True when one of its leads is bad for BAD_LEAD_RESET_N frames."""
     if not math.isfinite(model_v_ego):
       log_bad_lead("speed of the model: the speed of the car is used")
       model_v_ego = self.v_ego
-    leads_v3 = sm['modelV2'].leadsV3
-    if sm['modelV2'].big != self.big:
-      # The other model fills modelV2 now. Its own probability counts at once: a lead that only the one before saw would stay for some frames, at the
-      # place where this one puts a car that it does not see
-      self.big = sm['modelV2'].big
-      for prob_filter in self.lead_prob_filters:
-        prob_filter.x = 0.0
-    if len(leads_v3) > 1:
-      leads = []
-      for i in range(2):
-        prob_filter, vision_filter = self.lead_prob_filters[i], self.vision_lead_filters[i]
-        if model_lead_ok(leads_v3[i]):
-          self.bad_lead_n[i] = 0
-          # Asymmetric filter on lead prob to keep lead when uncertain
-          lead_prob = leads_v3[i].prob
-          if lead_prob > prob_filter.x:
-            prob_filter.x = lead_prob
-          else:
-            prob_filter.update(lead_prob)
-          lead_prob = prob_filter.x
+    leads, blind = [], False
+    for i in range(2):
+      prob_filter, vision_filter = slots.prob_filters[i], slots.vision_filters[i]
+      if model_lead_ok(leads_v3[i]):
+        slots.bad_n[i] = 0
+        # Asymmetric filter on lead prob to keep lead when uncertain
+        lead_prob = leads_v3[i].prob
+        if lead_prob > prob_filter.x:
+          prob_filter.x = lead_prob
         else:
-          # No model lead in this frame, also no radar track matched to it. The filters keep their state, so it is back with the next good
-          # frame. One frame without a lead eases the braking by 0.2 m/s^2 at most; a held lead could be a car that is gone.
-          log_bad_lead(f"lead {i}: no model lead in such a frame")
-          self.bad_lead_n[i] += 1
-          if self.bad_lead_n[i] >= BAD_LEAD_RESET_N:   # too long: a lead that is gone by now must not come back from the filters
-            prob_filter.x = 0.0
-            vision_filter.reset()
-            self.radar_state_valid = False   # and blind for this long must be loud: commIssue
-            if self.bad_lead_n[i] == BAD_LEAD_RESET_N:
-              cloudlog.error(f"radard: lead {i} of the model is NaN, inf or empty for {BAD_LEAD_RESET_N} frames: radarState is invalid")
-          lead_prob, vision_filter = 0.0, None
-        leads.append(get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[i], model_v_ego, lead_prob, low_speed_override=i == 0,
-                              vision_filter=vision_filter))
-      self.radar_state.leadOne, self.radar_state.leadTwo = leads
+          prob_filter.update(lead_prob)
+        lead_prob = prob_filter.x
+      else:
+        # No model lead in this frame, also no radar track matched to it. The filters keep their state, so it is back with the next good
+        # frame. One frame without a lead eases the braking by 0.2 m/s^2 at most; a held lead could be a car that is gone.
+        log_bad_lead(f"lead {i}: no model lead in such a frame")
+        slots.bad_n[i] += 1
+        if slots.bad_n[i] >= BAD_LEAD_RESET_N:   # too long: a lead that is gone by now must not come back from the filters
+          prob_filter.x = 0.0
+          vision_filter.reset()
+          blind = True
+          if slots.bad_n[i] == BAD_LEAD_RESET_N:
+            cloudlog.error(f"radard: lead {i} of a model is NaN, inf or empty for {BAD_LEAD_RESET_N} frames: no such lead, and radarState is invalid " +
+                           "when that model drives")
+        lead_prob, vision_filter = 0.0, None
+      leads.append(get_lead(self.v_ego, self.ready, lead_tracks, leads_v3[i], model_v_ego, lead_prob, low_speed_override=low_speed_override and i == 0,
+                            vision_filter=vision_filter))
+    return leads, blind
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
@@ -431,7 +461,13 @@ class RadarD:
     pnw_msg.valid = self.radar_state_valid
     pnw_msg.radarStatePnw.visionOnly = self.vision_only
     pnw_msg.radarStatePnw.reasons = self.vision_reasons if self.vision_only else []
+    pnw_msg.radarStatePnw.smallOne, pnw_msg.radarStatePnw.smallTwo = self.small
     pm.send("radarStatePnw", pnw_msg)
+
+
+def make_sm() -> messaging.SubMaster:
+  small = ['customReserved6']   # bigdrive3pnw: the small model's leads beside the big modelV2
+  return messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + small, poll='modelV2', ignore_alive=small, ignore_avg_freq=small, ignore_valid=small)
 
 
 # fuses camera and radar data for best lead detection
@@ -444,7 +480,7 @@ def main() -> None:
   cloudlog.info("radard got CarParams")
 
   # *** setup messaging
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
+  sm = make_sm()
   pm = messaging.PubMaster(['radarState', 'radarStatePnw'])  # radarvision2pnw
 
   RD = RadarD(CP.radarDelay)

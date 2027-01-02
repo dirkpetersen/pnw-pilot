@@ -63,7 +63,8 @@ def build_sm(v_ego=V_EGO, plan_v=None, yaw_rate=0., should_stop=False, lane_chan
   cc = messaging.new_message('carControl').carControl
   cc.orientationNED, cc.longActive = [0., 0., 0.], True
   return SM({'carState': cs, 'modelV2': md, 'radarState': rs, 'controlsState': ctl, 'selfdriveState': sds, 'selfdriveStatePnw': sdp, 'carControl': cc,
-             'vehicleParameters': messaging.new_message('vehicleParameters').vehicleParameters})
+             'vehicleParameters': messaging.new_message('vehicleParameters').vehicleParameters,
+             'radarStatePnw': messaging.new_message('radarStatePnw').radarStatePnw})
 
 
 def green(cls=SetSpeedShadow):

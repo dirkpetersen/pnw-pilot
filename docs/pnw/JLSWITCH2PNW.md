@@ -322,12 +322,14 @@ small model's. All or nothing: no answer, or one that is refused, is the small m
 - This is what comma, BluePilot and zoompilot do (`fill_model_msg` with the output of the model that drives; read on 2027-01-01 after a fetch: `commaai` `df68acc52d`, `bp-dev` `a6a0a57b1e`,
   zoompilot `794133263`). Our difference: the small model runs beside it and may brake.
 - An answer that is held (at most 4 frames old) is the whole old message: its leads are up to 0.2 s old then. The small model's braking is always of this frame.
-- **A car that only the small model sees.** It is not a lead: the leads are the big model's. The small model's own braking for it still counts, through the action, but **only in Experimental mode**. In Chill the planner
-  does not read the action, so then only the big model's leads and the radar brake. That is as at comma, where the small model does not run at all. The Tesla's radar needs the model's lead too, but for near cars at low speed. Ford's own emergency
-  braking is not changed.
+- **A car that only the small model sees brakes too**, also in Chill, and it can raise the collision warning. modeld sends the small model's two leads beside the big `modelV2` (`customReserved6.smallLeads`). `radard`
+  treats them as it treats the big model's (the same radar tracks, its own filters, which go on over every change of the model) and puts them into `radarStatePnw.smallOne` and `smallTwo`. In the MPC they are more obstacles:
+  at every point in time the nearest one counts, so there is no choice between the two leads that could jump. The collision warning needs 0.9 of that lead's own probability, as always.
+  Steady following counts them as more cars ahead, and the near stop does not run when one is over 0.7 m nearer than the car it stops for. `radarState`, and so the car on the screen, is the big model's only.
+  These leads use the radar or the camera's filter alone, without the model's own forecast of the lead (`lead2pnw`).
 - An answer is refused when a number of it is not finite, when its path is not possible (`possible()` in `shadowd.py`: over 2 rad/s, slower than -10 or faster than 70 m/s, nearer than -50 or farther than 700 m), or when the action
   is outside the limits above. A model whose outputs do not have the expected form can not drive at all.
-- The log: `modelV2` has the big model's values and the same size. The small model's path and leads are not in the log while the big one drives; its action is (`customReserved8`).
+- The log: `modelV2` has the big model's values and the same size. The small model's path is not in the log while the big one drives; its leads (`radarStatePnw`, about 2 kB/s more) and its action (`customReserved8`) are.
 
 **Time.** The choice before `modelV2`, with the small model's path for the curves, takes 0.035 ms on the laptop while the big model drives (50 %; 99 % 0.09), where the code before took 0.046 (99 % 0.13). On the comma the choice before took
 0.26 ms (50 %), 0.35 (99 %), 0.70 (largest). So about 0.2 to 0.3 ms is expected there; **not measured**. The limit is 1 ms: more than 5 frames in one minute over it, and the small model drives for the rest of the
@@ -449,7 +451,7 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
 | auto start, near stop | both models must see the way open, or the stop behind the car. In a start by the small model only its own path |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
 | `radard` (leads) | the model that drives. At a change both lead probability filters start at 0, so the new model's own probability counts at once: a car that only the other model saw does not stay for some frames at a wrong place |
-| collision warning | from the leads and the planner, so the model that drives. `hardBrakePredicted`: **either model** |
+| planner (MPC), collision warning, steady following, near stop | **the leads of both models**, the nearest obstacle counts. `hardBrakePredicted`: **either model** |
 | driver monitoring | its own model and camera, as before. The policy reads `brakeDisengageProbs` of `modelV2`, so now of the model that drives, as at comma |
 | confidence ball | the value of `modelV2.meta`, so of the model that drives. While the JL mark is bright green it is bigger, 30 px and not 24 |
 | Set Speed Assist | jlball2pnw: its confidence is that of the model whose speed is in this `modelV2` (the small model's comes in `customReserved6.smallConfidence` then; same frame number; `src` and the count `miss` in the `ssa` log). Up to 3 frames in a row without that message use the lowest of all known values (small model, last value of the big one, value in the newest message), because nobody knows then who drives; after that, or when a value of the big model that counts is not a number from 0 to 1: no lift. After a change it starts from the lower of the two values. In a start by the small model the small model counts |
@@ -490,6 +492,19 @@ The whole message brought only a little more of it. In the first 0.3 s, a path s
    frame after the last answer, `reason` "no answer in time" or "link lost". No `commIssue`, no gap in `modelV2`.
 5. Plug it in again only as JETLINK2PNW.md says. The mark is bright green again after about 7 s.
 6. Do 4 and 5 with MADS on too (in Park it stays off: then this is open, say so).
+
+### What the small model's leads cost
+
+The recordings have no leads of the big model, so this is an upper limit: 67.9 min of moving truck (12-27, 12-31, 01-01) with answers of both. Counted: the small model's lead needs more than that braking, while the big model
+neither brakes (over -0.3 m/s2) nor stops. The big model may see the same car, so the true number is lower.
+
+| Braking that the lead needs | Seconds | Share | Events | of these without a car in Ford's own camera |
+|---|---|---|---|---|
+| over 0.5 m/s2 | 34 | 0.8 % | 34 | 30 |
+| over 1 m/s2 | 19 | 0.5 % | 23 | 20 |
+| over 2 m/s2 | 17 | 0.4 % | 16 | 14 |
+
+About 17 of the 23 events were under 8 m/s, most with a probability just over 0.5 and a car at 6 to 11 m; no event was over 13 m/s. Ford's object is often missing for a real car too, so "without" is not "false".
 
 ### First road test
 

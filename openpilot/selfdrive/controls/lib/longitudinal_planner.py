@@ -27,7 +27,7 @@ from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  #
 from openpilot.selfdrive.controls.lib.fullstop_pnw import FullStop  # fullstop3pnw
 from openpilot.selfdrive.controls.lib.usshold_pnw import SonarHold  # usshold3pnw
 from openpilot.selfdrive.controls.lib.stop_hold import StopHold  # stophold2pnw
-from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NearCar, StopNear, Tuning  # stopnear2pnw
+from openpilot.selfdrive.controls.lib.stopnear_pnw import CAMERA_TO_FRONT, DRIVES_V, NEARER_CAR, NearCar, StopNear, Tuning  # stopnear2pnw
 from openpilot.selfdrive.controls.lib.followgap_pnw import SMALL_CAP, FollowGap  # followgap2pnw
 from openpilot.selfdrive.controls.lib.tesladial_pnw import DialGap  # tesladial2pnw
 from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import SetSpeedShadow  # ssashadow2pnw / ssaactive2pnw
@@ -325,6 +325,12 @@ class LongitudinalPlanner:
         cloudlog.exception("usshold3pnw: step FAILED, the front sensors hold no start")
 
   @staticmethod
+  def _small_leads(sm) -> list:
+    """bigdrive3pnw: the small model's leads that are there while radarState has the big one's. Every rule that brakes for a lead looks at them too."""
+    radar = sm['radarStatePnw']   # radard sends it right after radarState. Never sent: none are present
+    return [radar.smallOne, radar.smallTwo]
+
+  @staticmethod
   def _path_ends(sm) -> list[float]:
     """m, the path ends of the models that must agree: modelV2's, and the small one's while modelV2 is the big one's: either of them can hold a stop.
     In a start by the small model only its own. NaN = not known."""
@@ -443,6 +449,7 @@ class LongitudinalPlanner:
       driver = CS.gasPressed or CS.brakePressed or turns
       ok = active and sm['selfdriveState'].state == log.SelfdriveState.OpenpilotState.enabled and not driver and all(
         sm.alive[s] and sm.valid[s] for s in ('radarState', 'carState', 'modelV2', 'controlsState', 'selfdriveState'))
+      ok = ok and not any(q.present and q.dRel < radar.leadOne.dRel - NEARER_CAR for q in self._small_leads(sm))   # another car, for one of the models
       if ok and not ford_msg and not self._stopnear_logged:
         self._stopnear_logged = True
         cloudlog.error(f"stopnear2pnw: carStatePnw alive={sm.alive['carStatePnw']} valid={sm.valid['carStatePnw']}: no near stop")
@@ -474,7 +481,8 @@ class LongitudinalPlanner:
         if jl.big and jl.frameId == model.frameId and math.isfinite(jl.cutSmall):
           a_model = min(a_model, jl.cutSmall)
       return self.follow.step(bool(self.follow.enabled), active, danger, float(v_ego), float(v_cruise), capped,
-                              (radar.leadOne, radar.leadTwo), path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
+                              (radar.leadOne, radar.leadTwo, *(q for q in self._small_leads(sm) if q.present)),   # the nearest counts
+                              path_y, self.t_follow, a_model, float(self.output_a_target), float(a_old))
     except Exception:
       cloudlog.exception("followgap2pnw: step FAILED, no steady following until the next drive")
       self.follow.fail()
@@ -746,7 +754,8 @@ class LongitudinalPlanner:
         self.model_lead_ok = model_ok
       model_v2 = sm['modelV2'] if model_ok else None
     self.mpc.update(sm['radarState'], v_cruise, personality=sm['selfdriveState'].personality,
-                     t_follow_override=t_follow_override, model_v2=model_v2, nearer=0.0 if self.stopnear is None else self.stopnear.nearer)
+                     t_follow_override=t_follow_override, model_v2=model_v2, nearer=0.0 if self.stopnear is None else self.stopnear.nearer,
+                     small=self._small_leads(sm))
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -864,7 +873,7 @@ class LongitudinalPlanner:
     longitudinalPlan.accels = self.a_desired_trajectory.tolist()
     longitudinalPlan.jerks = self.j_desired_trajectory.tolist()
 
-    longitudinalPlan.hasLead = sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present
+    longitudinalPlan.hasLead = sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present or any(q.present for q in self._small_leads(sm))
     longitudinalPlan.longitudinalPlanSource = self.mpc.source
     longitudinalPlan.fcw = self.fcw
 

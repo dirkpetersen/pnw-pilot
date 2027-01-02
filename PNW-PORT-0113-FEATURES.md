@@ -2115,7 +2115,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 84b50fa0 b39a3c15 d7535bba 09ce895e. Code `switch.py:MINUTE`. Tags jlswitch2pnw.
 
 - **F16 Jetlink safety limits and soft change between the models** (ported, Lightning, Driving model and Jetlink)  
-  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, and in a curve the slower speed of the two counts. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
+  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, in a curve the slower speed of the two counts, and a car ahead that only the small model sees brakes too. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
   Commits 84b50fa0 b39a3c15 0de99f61 b57e6935 2e2ac45e. Code `switch.py:harder_brake`. Tags jlswitch2pnw.
 
 - **F20 Jetlink uses its own processor core** (ported, Lightning, Driving model and Jetlink)  
@@ -2435,7 +2435,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25. Code `process_config.py:JetlinkProcess`.
 
 - <a id="f16"></a>**F16 Jetlink safety limits and soft change between the models** (ported, Lightning)  
-  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, and in a curve the slower speed of the two counts. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
+  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, in a curve the slower speed of the two counts, and a car ahead that only the small model sees brakes too. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
   2026-12-26. Code `switch.py:harder_brake`.
 
 - <a id="f17"></a>**F17 Jetlink start lock and USB port owner** (ported, Lightning)  

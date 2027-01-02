@@ -144,7 +144,7 @@ def run(scn, handoff_on=True, T=30.0, exp_mode='ces', seed=0, verbose=False):
       m.meta.disengagePredictions.gasPressProbs = [1.0] * 6
       sm = SM(
         {'radarState': radar.radarState, 'carState': cs, 'carControl': cc, 'controlsState': ctl, 'selfdriveState': sds, 'selfdriveStatePnw': sdp,
-         'vehicleParameters': lp, 'modelV2': m}
+         'vehicleParameters': lp, 'modelV2': m, 'radarStatePnw': messaging.new_message('radarStatePnw').radarStatePnw}
       )
       pl.update(sm)
       plan_a, plan_stop = float(pl.output_a_target), bool(pl.output_should_stop)

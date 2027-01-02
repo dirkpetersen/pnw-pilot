@@ -17,13 +17,19 @@ HOLD = int(round(RADAR_RECOVER_S / DT_MDL))
 class Feed:
   """One radard tick = one modelV2 + carState + radarTracks, 50 ms apart, through SubMaster.update_msgs."""
   def __init__(self):
-    self.sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
+    self.sm = radard.make_sm()
     self.t = 1.0
 
   def tick(self, rd, v_rel=0.0, bad=None, next_lane=False, v_ego=20.0, model_v=20.0, near=False,
-           missing=(), cs_valid=True, n_leads=2, bad_slots=(0, 1), big=False, **errors):
+           missing=(), cs_valid=True, n_leads=2, bad_slots=(0, 1), big=False, small=None, sent_for=0, **errors):
     model = messaging.new_message('modelV2', valid=True)
-    model.modelV2.big = big
+    model.modelV2.big, model.modelV2.frameId = big, 7
+    own = messaging.new_message('customReserved6', valid=True)   # small: (prob, x, v) of the small model's first lead
+    own.customReserved6.frameId = 7 + sent_for
+    if small is not None:
+      prob, x, v = small
+      own.customReserved6.smallSpeed = [v_ego] * 33
+      own.customReserved6.smallLeads = [prob, x, 0., v, 0., 1., 1., 1.] + [0., 100., 0., 20., 0., 1., 1., 1.]
     model.modelV2.velocity.x = [model_v] * 33
     for i, ld in enumerate(model.modelV2.init('leadsV3', n_leads)):
       ld.prob = 0.9
@@ -44,7 +50,7 @@ class Feed:
     for k, v in errors.items():
       setattr(lt.radarTracks.errors, k, v)
     lt.valid = not any(lt.radarTracks.errors.to_dict().values())   # card.py, verbatim
-    msgs = {'modelV2': model, 'carState': cs, 'radarTracks': lt}
+    msgs = {'customReserved6': own, 'modelV2': model, 'carState': cs, 'radarTracks': lt}
     self.sm.update_msgs(self.t, [m.as_reader() for s, m in msgs.items() if s not in missing])
     self.t += DT_MDL
     rd.update(self.sm, self.sm['radarTracks'])
@@ -259,7 +265,7 @@ def test_a_lead_that_went_away_during_a_long_bad_streak_does_not_come_back(rd, s
   for n in streaks:   # a good frame between two streaks starts the count again
     run(rd, feed, 40, radarFault=True)
     run(rd, feed, n, bad={"x": float("nan")}, radarFault=True)
-  assert (rd.vision_lead_filters[0].kf is not None) == comes_back
+  assert (rd.slots[False].vision_filters[0].kf is not None) == comes_back
   assert feed.tick(rd, bad={"prob": 0.0}, radarFault=True).present == comes_back   # the filter lets a good lead fade, as before
   assert feed.tick(rd, radarFault=True).present
 
@@ -328,3 +334,60 @@ def test_the_same_car_at_a_change_gives_no_jump():
     lead = run(rd, feed, radarFault=True, big=i % 7 > 2, bad={"x": 30. + (.5 if i % 7 > 2 else 0.)})
     if i > 20:
       assert lead.present and abs(lead.vRel) < 1.5 and lead.aLeadK > -1., i
+
+
+GONE, SEEN = {"prob": 0., "x": 4.}, (.9, 30., 20.)
+
+
+@pytest.mark.parametrize("radar", [True, False])
+def test_the_small_models_lead_beside_the_big_modelv2(radar):
+  """bigdrive3pnw: a car that only the small model sees is in radarStatePnw, with the radar's own numbers where there is a radar that sees it."""
+  rd, feed, kw = RadarD(), Feed(), {} if radar else {"radarFault": True}
+  assert not run(rd, feed, 5, big=True, bad=GONE, small=SEEN, **kw).present
+  one, two = published(rd)[1].radarStatePnw.smallOne, published(rd)[1].radarStatePnw.smallTwo
+  assert one.present and one.radar is radar and one.radarTrackId == (7 if radar else -1) and not two.present
+  assert one.dRel == pytest.approx(30. - radard.RADAR_TO_CAMERA) and one.vLead == pytest.approx(20.) and one.modelProb == pytest.approx(.9)
+  assert run(rd, feed, big=True, small=(0., 30., 20.), **kw) is not None and published(rd)[1].radarStatePnw.smallOne.present, "its own filter holds it"
+  run(rd, feed, 20, big=True, small=(0., 30., 20.), **kw)
+  assert not published(rd)[1].radarStatePnw.smallOne.present
+
+
+def test_a_change_of_the_model_keeps_the_small_models_lead():
+  rd, feed = RadarD(), Feed()
+  assert run(rd, feed, 5, radarFault=True).present
+  for i in range(30):
+    big = i % 10 < 5
+    lead = run(rd, feed, big=big, radarFault=True, small=SEEN, bad=GONE if big else None)
+    assert (published(rd)[1].radarStatePnw.smallOne if big else lead).present, i
+  run(rd, feed, 5, big=True, radarFault=True, small=SEEN, bad=GONE)
+  assert run(rd, feed, radarFault=True, bad=dict(prob=0.)).present, "its filter went on: a frame without the car does not let go of it"
+
+
+@pytest.mark.parametrize("kw", [dict(small=None), dict(sent_for=-1), dict(sent_for=2), dict(missing=("customReserved6",)), dict(big=False)])
+def test_no_lead_of_the_small_model_when_it_is_not_known(kw):
+  rd = RadarD()
+  run(rd, Feed(), 5, **dict(big=True, small=SEEN) | kw)
+  rs, pnw = published(rd)
+  assert rs.valid and not pnw.radarStatePnw.smallOne.present and rs.radarState.leadOne.present
+
+
+def test_the_next_message_can_be_here_already():
+  rd = RadarD()
+  run(rd, Feed(), 5, big=True, small=SEEN, sent_for=1)
+  assert published(rd)[1].radarStatePnw.smallOne.present
+
+
+def test_a_small_lead_that_is_not_a_number_is_none_and_the_big_models_stays():
+  rd = RadarD()
+  assert run(rd, Feed(), 15, big=True, small=(.9, float("nan"), 20.)).present
+  rs, pnw = published(rd)
+  assert rs.valid and not pnw.radarStatePnw.smallOne.present
+
+
+def test_the_same_lead_gives_the_same_numbers_from_both_models():
+  rd = RadarD()
+  feed = Feed()
+  for _ in range(20):
+    lead = run(rd, feed, big=True, small=SEEN, radarFault=True)
+  one = published(rd)[1].radarStatePnw.smallOne
+  assert {k: getattr(one, k) for k in one.schema.fields} == pytest.approx({k: getattr(lead, k) for k in one.schema.fields}, abs=1e-6)

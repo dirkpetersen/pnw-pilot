@@ -1146,6 +1146,8 @@ def small_v2():
   """modeld's message with the small model's modelV2."""
   m = v2()
   m.valid, m.modelV2.action = True, ACTION
+  for i, lead in enumerate(m.modelV2.leadsV3):
+    lead.prob, lead.x = .5 - .1 * i, [20. + 10 * i] * 6
   return m
 
 
@@ -1356,6 +1358,8 @@ def test_what_the_small_model_sees_goes_beside_the_big_models_message(monkeypatc
     if sent[s.frameId].big:
       assert got == [list(x) for x in (small.orientationRate.z, small.velocity.x, small.position.x)]
       assert s.smallConfidence == pytest.approx(model_confidence(small.meta.disengagePredictions))
+      assert list(s.smallLeads) == [x for q in list(small.leadsV3)[:2] for x in (q.prob, q.x[0], q.y[0], q.v[0], q.a[0], q.xStd[0], q.yStd[0], q.vStd[0])]
+      assert len(s.smallLeads) == 16
     else:
       assert got == [[], [], []] and math.isnan(s.smallConfidence)
 
@@ -3765,14 +3769,14 @@ def test_jetlink_shadowd_sends_each_answer(monkeypatch, tmp_path):
 
 
 def test_who_reads_the_source():
-  """plannerd, for Set Speed Assist, the path ends and the curve speed, and selfdrived, for the curves in CES: what the small model sees beside the big
-  one. All of them only for the same frame. A new reader in a control process needs its own thought."""
+  """plannerd, for Set Speed Assist, the path ends and the curve speed; selfdrived, for the curves in CES; radard, for the small model's leads: what the
+  small model sees beside the big one. All of them only for the same frame (radard: or the next). A new reader in a control process needs its own thought."""
   found = subprocess.run(["git", "grep", "-E", r"^[^#]*customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True)
   assert {f for line in found.stdout.splitlines() if "/tests/" not in (f := line.split(":")[0])} == {   # process_replay: plannerd's ignore list
     f"openpilot/{f}" for f in ("cereal/services.py", "selfdrive/test/process_replay/process_replay.py",
                                "system/jetlink_pnw/switch.py", "selfdrive/selfdrived/selfdrived.py",
-                               "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
+                               "selfdrive/controls/plannerd.py", "selfdrive/controls/radard.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
                                "selfdrive/controls/lib/longitudinal_planner.py", "selfdrive/controls/lib/vtsc_pnw/vtsc_pnw.py")}
 
 

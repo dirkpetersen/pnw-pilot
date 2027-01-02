@@ -45,6 +45,7 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
   smallRate @6 :List(Float32);      # the small model's orientationRate.z, velocity.x and position.x at all 33 T_IDXS
   smallSpeed @7 :List(Float32);
   smallX @8 :List(Float32);
+  smallLeads @9 :List(Float32);     # its leadsV3[0] and [1] at 0 s, for radard: prob, x, y, v, a, xStd, yStd, vStd of each
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
@@ -235,6 +236,24 @@ struct PandaStatePnw @0x897372de8fe0decd {
 struct RadarStatePnw @0xcd96dafb67a082d0 {
   visionOnly @0 :Bool;
   reasons @1 :List(Text);
+  # bigdrive3pnw: while the big model fills modelV2, radarState has its leads and these are the small model's, for the planner: a car that only the
+  # small one sees brakes too. Else not present
+  smallOne @2 :Lead;
+  smallTwo @3 :Lead;
+
+  struct Lead {                     # the names of RadarState.LeadData: log.capnp cannot be imported here
+    dRel @0 :Float32;
+    yRel @1 :Float32;
+    vRel @2 :Float32;
+    vLead @3 :Float32;
+    vLeadK @4 :Float32;
+    aLeadK @5 :Float32;
+    aLeadTau @6 :Float32;
+    modelProb @7 :Float32;
+    present @8 :Bool;
+    radar @9 :Bool;
+    radarTrackId @10 :Int32 = -1;
+  }
 }
 
 # pscmtakecontrol2pnw: car facts card publishes beside carState that upstream's CarState has no field for. Published

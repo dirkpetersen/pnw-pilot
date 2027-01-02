@@ -481,6 +481,16 @@ def test_the_planner_asks_only_when_all_is_good(spoil):
   assert not drive(secs=2.5, spoil=spoil)[:, 7].any()
 
 
+@pytest.mark.parametrize("nearer, asks", [(.3, True), (1.5, False)])
+def test_no_near_stop_when_the_small_model_sees_a_nearer_car(nearer, asks):
+  def f(sm, t):
+    sm['radarStatePnw'] = messaging.new_message('radarStatePnw').radarStatePnw
+    lead = sm['radarState'].leadOne
+    sm['radarStatePnw'].smallOne = dict(present=True, dRel=lead.dRel - nearer, vLead=lead.vLead, aLeadTau=1.5, modelProb=.95)
+    return sm
+  assert drive(secs=2.5, spoil=f)[:, 7].any() == asks
+
+
 @pytest.mark.parametrize("ford", [math.nan, 40.])
 def test_ford_s_object_is_not_needed(ford):
   assert drive(secs=2.5, spoil=change('carStatePnw', 'fordLeadDist', ford))[:, 7].any()   # 2026-12-27 19:36:23: missing

@@ -404,7 +404,8 @@ class LongitudinalMpc:
 
     return radar_xv
 
-  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None, nearer=0.0):
+  def update(self, radarstate, v_cruise, personality=log.LongitudinalPersonality.standard, t_follow_override=None, model_v2=None, nearer=0.0, small=()):
+    # bigdrive3pnw: small = the small model's leads, one for each slot, while radarstate has the big one's: at every time the nearer obstacle counts
     # tightfollow2pnw: optional per-car override of the personality's T_FOLLOW target (e.g. the
     # Lightning's Aggressive gap vs. its stock ACC). None (every other caller/car) = unchanged
     # upstream behavior; gated at the planner layer via the PnwVehicle capability, never here.
@@ -422,6 +423,14 @@ class LongitudinalMpc:
     # and then treat that as a stopped car/obstacle at this new distance.
     lead_0_obstacle = lead_xv_0[:,0] + get_stopped_equivalence_factor(lead_xv_0[:,1])
     lead_1_obstacle = lead_xv_1[:,0] + get_stopped_equivalence_factor(lead_xv_1[:,1])
+    lead_obstacles, crash_leads = [lead_0_obstacle, lead_1_obstacle], [(fcw_lead_x, radarstate.leadOne)]
+    for i, lead in enumerate(small):
+      if lead.present:
+        xv = self.process_lead(None, lead)
+        lead_obstacles[i] = np.minimum(lead_obstacles[i], xv[:, 0] + get_stopped_equivalence_factor(xv[:, 1]))
+        if i == 0:
+          crash_leads.append((xv[:, 0], lead))
+    lead_0_obstacle, lead_1_obstacle = lead_obstacles
     if nearer:   # stopnear2pnw: m, stop this much nearer than STOP_DISTANCE. The crash count below keeps the real lead
       lead_0_obstacle, lead_1_obstacle = lead_0_obstacle + nearer, lead_1_obstacle + nearer
 
@@ -449,8 +458,7 @@ class LongitudinalMpc:
     self.params[:,5] = LEAD_DANGER_FACTOR
 
     self.run()
-    if (np.any(fcw_lead_x[FCW_IDXS] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and
-            radarstate.leadOne.modelProb > 0.9):
+    if any(np.any(x[FCW_IDXS] - self.x_sol[FCW_IDXS,0] < CRASH_DISTANCE) and lead.modelProb > 0.9 for x, lead in crash_leads):
       self.crash_cnt += 1
     else:
       self.crash_cnt = 0

@@ -9,7 +9,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import N
 from openpilot.selfdrive.controls.lib.tests.test_setspeed_shadow_pnw import _planner, _truck, build_sm
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
-OURS = {'selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6'}
+OURS = {'selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6', 'radarStatePnw'}
 
 
 def test_a_missing_service_of_ours_never_makes_the_plan_invalid(monkeypatch):
