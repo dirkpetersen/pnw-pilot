@@ -1,4 +1,4 @@
-"""jlswitch2pnw: which model drives, the big one (Jetlink) or the small one. ModeldSwitch.choose() writes the result into modelV2, the only
+"""jlswitch2pnw: which model drives, the big one (Jetlink) or the small one. ModeldSwitch.choose() gives modeld the modelV2 to publish, the only
 place that does, says so in customReserved6, and logs it in customReserved8. docs/pnw/JLSWITCH2PNW.md"""
 import math
 import time
@@ -10,11 +10,12 @@ from openpilot.cereal import log, messaging
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.drive_helpers import MAX_CURVATURE
+from openpilot.selfdrive.controls.lib.setspeed_shadow_pnw import model_confidence
 from openpilot.system.jetlink_pnw import adapter as J, tap
 from openpilot.system.jetlink_pnw.adapter import GAVE_UP, LATE, NOT_FULL, OLD_FRAME, TOO_MANY_HELD
 
 SERVICE, ANSWERS = "customReserved8", "customReserved7"
-SOURCE = "customReserved6"   # jlball2pnw: for the confidence ball and Set Speed Assist
+SOURCE = "customReserved6"   # jlball2pnw: for plannerd and selfdrived
 # Jetlink's rules for an answer that is late (jetlink_repo/jetlink/openpilot/model_state.py, HOLD_FRAME to PROVING_FRAMES and _note_hold())
 WAIT_UNTIL_S = 0.046    # wait for the big model until this after the camera's end of frame. The small model's answer is there already
 WAIT_STEP_S = 0.0005    # asleep in between: dmonitoringmodeld needs this core too
@@ -50,7 +51,9 @@ START_BRAKE = -0.3      # m/s2: a big model that wants this, before or after the
 START_WAIT_FRAMES = 20  # 1 s without braking before a new start, when its braking has ended the last one: no start and brake again and again
 FULL_FRAMES = 36        # good frames of the small model after a bad one until its history is full (selfdrive/modeld/helpers.py, SETTLE_FRAMES)
 PATH_POINTS = 10        # of orientationRate, to 0.79 s. The Ford steering (lateral_angle_pnw.py) reads it at most 0.3 s ahead, and logs 0.7
-# From the big model come the action and these points. All the rest of modelV2 stays the small model's (docs/pnw/JLSWITCH2PNW.md)
+# While the big model drives, all of modelV2 is its own (bigdrive3pnw). At a change the action and these points fade, the rest changes in one frame
+# These fields belong to the frame and to modeld, not to a model
+FRAME_FIELDS = ("frameId", "frameIdExtra", "frameAge", "frameDropPerc", "timestampEof", "modelExecutionTime")
 LOG_EVERY = 4           # frames, 5 Hz
 MINUTE = 1200           # frames
 SLOW_S, SLOW_MAX = 0.002, 20   # the choice with its report took longer than this so often in a minute: no more of it in this drive
@@ -97,6 +100,7 @@ class Answer(NamedTuple):
   confidence: float = math.nan   # of the big model in itself. Nothing here chooses by it
   raw: float = math.nan   # the acceleration before modeld's smoothing. NaN: not known
   path_end: float = math.nan   # m, only told to plannerd (stopnear2pnw)
+  whole: bytes = b""   # a serialized Event with its modelV2
 
 
 def in_time(a: Answer, frame_id: int, now_ns: int) -> bool:
@@ -469,7 +473,7 @@ class Loss:
 
 
 class ModeldSwitch:
-  """modeld's side: read the newest answer, run Choice, write its result into modelV2, log it. Never raises. It waits only in wait()."""
+  """modeld's side: read the newest answer, run Choice, make the modelV2 to publish, log it. Never raises. It waits only in wait()."""
   def __init__(self):
     for service in (SERVICE, ANSWERS, SOURCE):
       tap.reserve_queue(service)
@@ -505,10 +509,10 @@ class ModeldSwitch:
     self.parked: bool | None = False   # as in Choice
     J.tell_drives(False)      # from a modeld that was killed
 
-  def choose(self, model_v2, frame_id: int, v_ego: float, action, good_run: int = FULL_FRAMES,
-             eof_ns: int = 0, parked: bool | None = False, blocked: bool = False) -> bool:
-    """Before modeld publishes `model_v2`, which holds the small model's `action`. An answer that comes later is late. No file and no log line here.
-    True: it waited for the answer.
+  def choose(self, small, frame_id: int, v_ego: float, action, good_run: int = FULL_FRAMES,
+             eof_ns: int = 0, parked: bool | None = False, blocked: bool = False) -> tuple:
+    """Before modeld publishes `small`, its message with the small model's modelV2 and `action`. An answer that comes later is late. No file, no log line.
+    The message to publish: `small`, or while the big model drives a new one. And True when it waited for the answer.
     blocked: as in Choice. good_run: the small model's good frames in a row.
     eof_ns: the camera's end of this frame on the monotonic clock, 0 when the big model does not have the frame yet.
     parked: Park and standing still. None: not known."""
@@ -516,11 +520,11 @@ class ModeldSwitch:
     self.parked = parked
     if self.dead or self.failed is not None:
       self.tell_source(frame_id, False)
-      return False
-    rate = None
+      return small, False
+    rate, msg = None, small
     try:
       start = time.monotonic()
-      rate = near_rate(model_v2)
+      rate = near_rate(small.modelV2)
       self.small = float(action.desiredCurvature), float(action.desiredAcceleration), bool(action.shouldStop), *rate
       self.new_frame(frame_id)
       if eof_ns and self.waits and self.choice.ready and not blocked:   # else the small model drives in any case
@@ -531,27 +535,44 @@ class ModeldSwitch:
       curvature, acceleration, stop, *rates = self.choice.out
       if not all(map(math.isfinite, self.choice.out)):
         raise ValueError(f"the choice made {self.choice.out}")
-      z = model_v2.orientationRate.z
+      if self.choice.big:
+        msg = self.big_message(small)
+      z = msg.modelV2.orientationRate.z
       for i, x in enumerate(rates):
         z[i] = x
-      out = model_v2.action
+      out = msg.modelV2.action
       out.desiredCurvature, out.desiredAcceleration, out.shouldStop = curvature, acceleration, stop
       cut_small = self.small[1] if self.choice.braked and not self.choice.reason else math.nan
-      if not self.tell_source(frame_id, self.choice.big and not self.choice.reason, cut_small):   # with a reason it only steers, as for the JL mark
+      # with a reason the small model starts the car, as for the JL mark
+      if not self.tell_source(frame_id, self.choice.big and not self.choice.reason, cut_small, small.modelV2 if self.choice.big else None):
         raise RuntimeError("nobody can be told who drives")   # what cannot say that it drives does not drive
       self.waited = time.monotonic() - start - self.asleep
     except Exception as e:
       self.fail(e)
+      msg = small
       if action is not None:
-        model_v2.action = action
+        small.modelV2.action = action
         for i, s in enumerate(rate or ()):   # half of each model is worse than either
-          model_v2.orientationRate.z[i] = s
+          small.modelV2.orientationRate.z[i] = s
       self.tell_source(frame_id, False)
-    return self.asleep > 0
+    return msg, self.asleep > 0
 
-  def tell_source(self, frame_id: int, big: bool, cut_small: float = math.nan) -> bool:
+  def big_message(self, small):
+    """The big model's whole modelV2 for this frame: what modeld makes of the model that drives, as at comma. Only one thing of the small model stays in
+    it: a hard braking that it predicts, because that warns the driver and either model may."""
+    msg = messaging.log_from_bytes(self.answer.whole).as_builder()
+    msg.valid, msg.logMonoTime = small.valid, small.logMonoTime
+    mine, other = msg.modelV2, small.modelV2
+    for field in FRAME_FIELDS:
+      setattr(mine, field, getattr(other, field))
+    mine.big = True
+    if other.meta.hardBrakePredicted:
+      mine.meta.hardBrakePredicted = True
+    return msg
+
+  def tell_source(self, frame_id: int, big: bool, cut_small: float = math.nan, small=None) -> bool:
     """Before modelV2, so its readers have it with the same frame. Never raises. False: not sent, and it is not tried again in this drive.
-    cut_small: the small model's acceleration, when it brakes harder than the big one."""
+    cut_small: the small model's acceleration, when it brakes harder than the big one. small: its modelV2, when the big one's is published."""
     if self.source_pub is None:
       return False
     try:
@@ -561,12 +582,16 @@ class ModeldSwitch:
       s.frameId, s.big, s.cutSmall = frame_id, big, cut_small
       if self.answer is not None:   # also while the small model drives: who misses the next message must know what may come
         s.confidence, s.pathEnd = self.answer.confidence, self.answer.path_end
+      if small is not None:
+        known = model_confidence(small.meta.disengagePredictions)
+        s.smallConfidence = math.nan if known is None else known
+        s.smallRate, s.smallSpeed, s.smallX = list(small.orientationRate.z), list(small.velocity.x), list(small.position.x)
       self.source_pub.send(msg.to_bytes())
       return True
     except Exception:
       self.source_pub = None
       try:
-        cloudlog.exception(f"jetlink switch: {SOURCE} failed, no more of it in this drive: no big ball, and Set Speed Assist lifts nothing")
+        cloudlog.exception(f"jetlink switch: {SOURCE} failed, no more of it in this drive, and Set Speed Assist lifts nothing")
       except Exception:
         pass   # the log itself is broken, and modeld must live. The missing messages make plannerd log it too
       return False
@@ -615,10 +640,11 @@ class ModeldSwitch:
       r = both.answer
       drop = r.dropReason
       rates = () if drop else tuple(both.path)
-      if not drop and not (len(rates) == PATH_POINTS and all(map(math.isfinite, rates))):
-        rates, drop = (), NOT_WHOLE
+      whole = b"" if drop else both.modelV2
+      if not drop and not (whole and len(rates) == PATH_POINTS and all(map(math.isfinite, rates))):
+        rates, whole, drop = (), b"", NOT_WHOLE
       self.answer = Answer(r.frameId, event.logMonoTime, drop, r.history, r.bigCurvature, r.bigAcceleration, r.bigShouldStop,
-                           r.timestampEof, rates, r.bigConfidence, r.bigAccelerationRaw, both.pathEnd)
+                           r.timestampEof, rates, r.bigConfidence, r.bigAccelerationRaw, both.pathEnd, whole)
       self.fresh.append(self.answer)
 
   def step(self, frame_id: int, v_ego: float, small, blocked: bool, full: bool, eof_ns: int = 0, path: float = math.nan) -> None:

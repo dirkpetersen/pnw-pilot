@@ -441,6 +441,7 @@ CONFIGS = [
       "accelerometer", "gyroscope", "carOutput", "gpsLocationExternal", "gpsLocation", "controlsState",
       "carControl", "driverAssistance", "alertDebug",
       "radarStatePnw",  # radarvision2pnw: radard's debounced vision-only state
+      "customReserved6",  # bigdrive3pnw: the small model's path beside the big one's
       "carStatePnw",  # pscmtakecontrol2pnw: car facts of our own, beside carState
     ],
     subs=["selfdriveState", "onroadEvents", "onroadEventsPnw", "selfdriveStatePnw"],  # pnw: the last two
@@ -485,7 +486,7 @@ CONFIGS = [
   ProcessConfig(
     proc_name="plannerd",
     pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters",
-          "selfdriveStatePnw", "mapdOut", "carStatePnw", "customReserved6", "customReserved7"],  # port0113: ours
+          "selfdriveStatePnw", "mapdOut", "carStatePnw", "customReserved6"],  # port0113: ours
     subs=["longitudinalPlan", "driverAssistance"],
     ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.solverExecutionTime"],
     init_callback=get_car_params_callback,

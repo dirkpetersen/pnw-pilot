@@ -770,29 +770,6 @@ def curve_file_sig():
     return ("err", e.errno)
 
 
-BIG_PATH_MODES = ("off", "shadow", "act")
-
-
-def load_vtsc_big_path() -> str:
-  """bigcurve3pnw: curve.json's top-level vtsc_big_path, for every car: may VTSC use the big driving model's path ("act"), only log it ("shadow", the default),
-  or neither ("off")? No file or no key = shadow. Anything that cannot be read = shadow too, logged. Never raises."""
-  path = CURVE_CONFIG_PATH
-  try:
-    st = os.stat(path)
-    if not stat.S_ISREG(st.st_mode) or st.st_size > _CURVE_CONFIG_MAX_BYTES:
-      raise ValueError(f"not a regular file, or {st.st_size} B")
-    with open(path) as f:
-      mode = json.load(f).get("vtsc_big_path", "shadow")
-    if mode not in BIG_PATH_MODES:
-      raise ValueError(f"vtsc_big_path {mode!r:.24} is none of {BIG_PATH_MODES}")
-    return mode
-  except FileNotFoundError:
-    return "shadow"
-  except Exception as e:
-    cloudlog.error(f"pnw_vehicle: {path}: vtsc_big_path not readable ({type(e).__name__}: {e}) -> shadow, the big model's path changes no speed")
-    return "shadow"
-
-
 def _tesla_cfg_is_honored(cfg: dict) -> bool:
   """True when the tesla section was read as written (or is the documented default), False for an unreadable file, a
   section that is not an object, or a key that was not honoured -- the cases a hot reload must not act on."""

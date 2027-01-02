@@ -11,7 +11,8 @@ see [The big model drives](#the-big-model-drives).
 The dry run with practice faults (`JetlinkSwitchTest`) and the toggle `JetlinkDrive` were removed on 2026-12-27 (`jltoggle2pnw`). The measurements below that say
 "dry run" or "practice fault" were made with them; the choice and its numbers are the same.
 
-**Since 2027-01-01 (`bigdrive3pnw`, owner): the big model decides whenever it is available, as with comma, BluePilot and zoompilot. The small model may only brake harder.** The rails around the
+**Since 2027-01-01 (`bigdrive3pnw`, owner): the big model decides whenever it is available, as with comma, BluePilot and zoompilot. The small model may only brake harder.** That is the whole `modelV2`: leads, lane lines, path, lane
+change probability, confidence. The rails around the
 small model, "too far", the quick way back after it and the excuse of the turn signal are gone. Measurements below from before that day were made with them.
 
 ## How it works
@@ -29,8 +30,7 @@ small model, "too far", the quick way back after it and the excuse of the turn s
    modeld reads **every** answer, in order, not only the newest. While the big model does not drive, each one is checked with the speed of its own frame. One that is late or missing takes 4 off the count, and the third in a row all:
    with 10 % late it takes about 4 s, with 18 % about 20 s, with much more it never comes. That is only for an answer with nothing wrong but its time: one
    outside the limits, dropped, too old to be compared, or with a wrong clock starts from zero, also when it is late, and so does a `carState` that is not valid; one outside the plain limits is a loss while the big model drives, also when a good one came right after it.
-5. From the big model come only the action and the first 10 points (0.79 s) of `orientationRate.z`. All the rest of `modelV2` is always the small model's:
-   [Which parts](#which-parts-come-from-the-big-model).
+5. While the big model drives, `modelV2` is its own, all of it: [Which parts](#which-parts-come-from-the-big-model).
 6. "This frame" is the frame number. An answer to a later frame, or to one more than 4 frames before, is refused with its own `reason`. The age counts from the camera's end of the
    answer's own frame (`timestampEof`, it goes with the frame to `jetlink_shadowd` and back; camerad's clock also counts the time that
    the comma slept, so `tap.py` changes it to the monotonic clock first): under 100 ms, and 50 more for each frame that it is held. When the frame number goes back,
@@ -304,26 +304,34 @@ Panda, controls and all limits are unchanged.
 
 ### Which parts come from the big model
 
-`jetlink_shadowd` sends the 10 points with the answer in one message (`customReserved7`, not logged), so the parts cannot come from two frames.
+`jetlink_shadowd` makes the whole `modelV2` of the big model with modeld's own code (`fill_model_msg`) and sends it in one message (`customReserved7`, about 8 kB, not logged). modeld publishes it instead of the
+small model's. All or nothing: no answer, or one that is refused, is the small model's message, to the last byte.
 
-| Big model | Small model, always |
+| Part of the published messages | While the big model drives |
 |---|---|
-| `action` (curvature, acceleration, stop), with the fade; the small model may brake harder | everything else in `modelV2`: `leadsV3`, `position`, `velocity`, `acceleration`, `orientation`, lane lines, road edges, `meta`, `confidence`, frame numbers and times |
-| `orientationRate.z` at the first 10 points (to 0.79 s), with the same fade | `orientationRate.x` and `.y`, and `.z` from point 11 on |
-| | `cameraOdometry`, driver monitoring, the desire and the lane change |
+| `modelV2`: leads, lane lines, road edges, path, speed, turn rates, `meta` (gas and brake predictions, lane change probability, desire), `confidence` | the big model |
+| `modelV2.action` | the big model, with the fade, and the small one may brake harder ([How they decide](#how-they-decide-together-bigdrive3pnw)) |
+| the first 10 points (0.79 s) of `orientationRate.z` | the big model, with the fade: the Ford steering reads them |
+| `meta.hardBrakePredicted` | **either model** |
+| frame numbers, times, drops, `valid` | modeld's own frame |
+| `meta.laneChangeState`, `laneChangeDirection` | `DesireHelper`, with the lane change probability of the big model |
+| `drivingModelData` | a copy of parts of `modelV2`, so the big model |
+| `cameraOdometry` (calibration, `locationd`), driver monitoring | the small model and the driver camera's model. There is one pose for the calibration, and it must not change with the cable |
+| `modelV2.big` | true. In a start by the small model too; there `customReserved6.big` is false, because that one sets the speed |
 
-**We deviate here from comma, BluePilot and zoompilot.** They use the whole message of the big model, with its own leads: they have one model at a time, so its parts fit together. Here the small model always runs beside
-it and is the source of the leads. The parts of one message belong together: `radard` subtracts `velocity.x[0]` from the speed of the model's leads, so the big model's `velocity`
-with the small model's leads would give a wrong lead speed. So leads, lane
-centering, road edges, VTSC speed, `allow_throttle` and the planner get exactly what they get without Jetlink. The price: less of the big model arrives (see [How much](#how-much-of-its-steering-arrives)).
-Read on 2026-12-26 after a fetch: `commaai` master (`modeld` last changed in `be1122d0cb`), BluePilot `bp-dev` `ee70bc08a8`, zoompilot `10c075371`: nothing newer speaks against this.
+- This is what comma, BluePilot and zoompilot do (`fill_model_msg` with the output of the model that drives; read on 2027-01-01 after a fetch: `commaai` `df68acc52d`, `bp-dev` `a6a0a57b1e`,
+  zoompilot `794133263`). Our difference: the small model runs beside it and may brake.
+- An answer that is held (at most 4 frames old) is the whole old message: its leads are up to 0.2 s old then. The small model's braking is always of this frame.
+- **A car that only the small model sees.** It is not a lead: the leads are the big model's. The small model's own braking for it still counts, through the action, but **only in Experimental mode**. In Chill the planner
+  does not read the action, so then only the big model's leads and the radar brake. That is as at comma, where the small model does not run at all. The Tesla's radar needs the model's lead too, but for near cars at low speed. Ford's own emergency
+  braking is not changed.
+- An answer is refused when a number of it is not finite, when its path is not possible (`possible()` in `shadowd.py`: over 2 rad/s, slower than -10 or faster than 70 m/s, nearer than -50 or farther than 700 m), or when the action
+  is outside the limits above. A model whose outputs do not have the expected form can not drive at all.
+- The log: `modelV2` has the big model's values and the same size. The small model's path and leads are not in the log while the big one drives; its action is (`customReserved8`).
 
-There is a joint in `orientationRate.z` after the 10th point. Nothing limits its step since 2027-01-01; while the truck was engaged the two curvatures were at most 0.3 to 0.65 m/s2 apart in 99 % of the frames. The Ford steering reads 0.33 s ahead at most (0.7 s for a log value), so never over the joint.
-VTSC, CES and the set speed logic take `|z|` x speed or the curvature over the whole length: they take it point by point, so the step gives no false value, only one of the two models' values. Sending all 33 points would switch VTSC to the big path, which is in shadow (`CURVEBIG3PNW.md`). The sharp turn alert (3 to 15 m/s) can
-begin or end by it at the lowest speeds; it only shows something. Set Speed Assist only makes its lift shorter by it.
-
-Every number must be finite and there must be exactly 10 points, else there is no answer: the small model drives. Without the big model, `modelV2` is the small model's to the last byte. An error while writing gives
-the small model's values back. The choice before `modelV2` takes 0.08 to 0.09 ms on the laptop (50 %, driving and dry run; 99 % 0.2 to 0.3); on the comma it is **not measured**, the limit is 1 ms.
+**Time.** The choice before `modelV2`, with the small model's path for the curves, takes 0.035 ms on the laptop while the big model drives (50 %; 99 % 0.09), where the code before took 0.046 (99 % 0.13). On the comma the choice before took
+0.26 ms (50 %), 0.35 (99 %), 0.70 (largest). So about 0.2 to 0.3 ms is expected there; **not measured**. The limit is 1 ms: more than 5 frames in one minute over it, and the small model drives for the rest of the
+drive, with the orange mark, the sign and a line in the log. It never waits longer. `jetlink_shadowd` needs 0.03 ms more on the laptop for the whole message, about 0.1 to 0.2 ms on the comma.
 
 ### How they decide together (bigdrive3pnw)
 
@@ -403,7 +411,7 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
 ### Lane changes
 
 - comma (`8acf04083f`), BluePilot `bp-dev` (`e689f92af1`) and zoompilot (`10c075371`) give the desire to the model that drives and keep it for the whole lane change. Ours gets it too: `desire_pulse`
-  goes with each frame to `jetlink_shadowd`, from the one `DesireHelper` in modeld, which still reads the small model. So the small model says when a lane change is over.
+  goes with each frame to `jetlink_shadowd`, from the one `DesireHelper` in modeld. Since 2027-01-01 it reads the lane change probability and the road edges of the model that drives, so that model says when its lane change is over.
 - **Known limit 1:** when `DesireHelper` drops the desire for only one frame between two lane changes to the same side, and `jetlink_shadowd` misses exactly that frame, the big model does not see the second one and
   stays in its lane. Before 2027-01-01 the small model took over then. Signal again.
 - **Known limit 2:** when 10 or more frames in a row are missed in a lane change, the big model's history starts again, and a desire that is still on gives no new pulse. It cannot drive for the next 5 s (history), so the small model ends that lane change.
@@ -436,14 +444,15 @@ Nobody else has two models at once: commaai `8acf04083f`, BluePilot `9397a34e58`
 | `controlsd` (curvature), `longitudinal_planner` (acceleration, stop) | what drives, then lane centering and all car limits as always. Without experimental mode the planner does not take the acceleration. With the truck's own cruise control (no Alpha Long) openpilot sends no acceleration at all: then the big model only steers |
 | `selfdrived` | the steering limit alert compares with the published value, which is right |
 | Ford steering | the action and the near path of the model that drives, both with the fade |
-| lane centering, lane departure warning, road edges | the small model's, always |
-| VTSC, CES, sharp turn, set speed logic | speed and the far path of the small model. In the first 0.79 s `orientationRate.z` of the model that drives |
-| VTSC also | bigcurve3pnw: the big model's whole path from `customReserved7`. Shadow: only logged, until `curve.json` says `act` (`CURVEBIG3PNW.md`) |
-| CES, set speed logic | read `shouldStop` |
+| lane centering, lane departure warning, road edges, sharp turn alert, lane change | the model that drives, lanes and path of the same one. A jump of the lanes at a change is limited by lane centering's own filter and rate limit |
+| VTSC, CES, ICBM, the curve speed of the other cars (`CurveSpeed`) | **both models, the slower speed counts.** The small model's path comes beside the big `modelV2` in `customReserved6` (`CURVEBIG3PNW.md`) |
+| auto start, near stop | both models must see the way open, or the stop behind the car. In a start by the small model only its own path |
 | modeld itself | its smoothing goes on with the small model's own action, so the small model stays as if it drove. Only `lagd` sees what really drove, as with any model |
-| collision warning, leads | the small model's, always. No restart of it is needed |
-| confidence ball | jlball2pnw: while the JL mark is bright green it shows the big model's confidence (`customReserved6`, from its own `meta`) and is bigger, 30 px and not 24. A value that is missing, not finite or older than 0.5 s: the small model's, at the old size, with one log line. `modelV2.meta` stays the small model's |
-| Set Speed Assist | jlball2pnw: its confidence is that of the model whose speed is in this `modelV2` (same message, same frame number; `src` and the count `miss` in the `ssa` log). Up to 3 frames in a row without that message use the lowest of all known values (small model, last value of the big one, value in the newest message), because nobody knows then who drives; after that, or when a value of the big model that counts is not a number from 0 to 1: no lift. After a change it starts from the lower of the two values. In a start by the small model the small model counts. All its other brakes stay the small model's |
+| `radard` (leads) | the model that drives. At a change both lead probability filters start at 0, so the new model's own probability counts at once: a car that only the other model saw does not stay for some frames at a wrong place |
+| collision warning | from the leads and the planner, so the model that drives. `hardBrakePredicted`: **either model** |
+| driver monitoring | its own model and camera, as before. The policy reads `brakeDisengageProbs` of `modelV2`, so now of the model that drives, as at comma |
+| confidence ball | the value of `modelV2.meta`, so of the model that drives. While the JL mark is bright green it is bigger, 30 px and not 24 |
+| Set Speed Assist | jlball2pnw: its confidence is that of the model whose speed is in this `modelV2` (the small model's comes in `customReserved6.smallConfidence` then; same frame number; `src` and the count `miss` in the `ssa` log). Up to 3 frames in a row without that message use the lowest of all known values (small model, last value of the big one, value in the newest message), because nobody knows then who drives; after that, or when a value of the big model that counts is not a number from 0 to 1: no lift. After a change it starts from the lower of the two values. In a start by the small model the small model counts |
 
 ### How much of its steering arrives
 

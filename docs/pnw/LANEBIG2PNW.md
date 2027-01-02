@@ -9,6 +9,8 @@ status: the Lightning's own values and the tuning file per car are in use. The n
 
 ## Not in use: the new error for the big model (2026-12-28)
 
+**Since 2027-01-01 (`bigdrive3pnw`) it is not needed:** lane lines and path in `modelV2` are both of the model that steers, so cause 2 below is gone.
+
 `controlsd` does not pass `other_model`, so lane centering uses the same error for both models, as before: the path of the small model against the lane centre.
 Only the values and the file per car are new. The code and its unit tests stay in `lane_centering.py`. The review before the push found, and none of it is fixed:
 
@@ -25,7 +27,7 @@ To use it again: fix these three, then bring back the `customReserved6` part of 
 1. **The model's veto was strongest where the truck was farthest from the centre.** `e2e_authority` 1.0 takes the error out from 0.15 m on, and fully at 0.50 m. So the
    largest error that got through was 0.126 m, a correction of about 0.08 m/s2. In a 20 s long right curve at 58 mph the truck stood 0.7 to 0.8 m right of the centre and
    lane centering did nothing (`lcErr` = -0.0, a cancelled error).
-2. **It looked at the wrong model.** `modelV2.position` and the lane lines are the small model's, also while the big model steers (JLSWITCH2PNW.md). So the error did not
+2. **It looked at the wrong model** (until 2027-01-01). `modelV2.position` and the lane lines were the small model's, also while the big model steered. So the error did not
    say where the truck really goes.
 3. **Narrow lines switched it off.** The small model reads this truck's highway lanes as 2.5 to 2.9 m (10 to 90 %, 2026-12-27) and 2.97 to 3.28 m (older drives). The limit was 2.6 m.
    A usual US highway lane is 3.66 m, so the model probably reads too narrow in the truck. The real width of these roads is not known to us, and there is no comparison with the Tesla.

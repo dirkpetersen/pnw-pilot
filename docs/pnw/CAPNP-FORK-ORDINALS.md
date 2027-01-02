@@ -107,12 +107,14 @@ disjoint key space (below), and only the wire changes.
     modeld to it. Both keep the reserved names, so `log.capnp` is not touched. jlswitch2pnw added @17 to @19 to
     `CustomReserved15` and @9 and @10 to `CustomReserved16`. jlball2pnw added @20 `bigConfidence` to `CustomReserved15`,
     jlswitch2pnw @21 `bigAccelerationRaw`, bigcurve3pnw @22 `bigRate`.
-  - `CustomReserved6` (service `customReserved6`, not logged, jlball2pnw) = @0 to @3: modeld says right before each `modelV2` whose
-    action is in it, and the big model's confidence and (@3, stopnear2pnw) path end. Not with `DisableJetlink`.
+  - `CustomReserved6` (service `customReserved6`, not logged, jlball2pnw) = @0 to @8: modeld says right before each `modelV2` whose
+    action is in it, and the big model's confidence and (@3, stopnear2pnw) path end. @5 to @8 (bigdrive3pnw): the small model's confidence and path while
+    `modelV2` is the big model's. Not with `DisableJetlink`.
   - `CustomReserved8` (service `customReserved8`, jlswitch2pnw) = @0 to @41: modeld's log of the choice between the two models.
-    `CustomReserved7` (service `customReserved7`, not logged) = @0 to @5: each answer with the near path and (@2, stopnear2pnw) path end of the big model, from
-    `jetlink_shadowd` to modeld. See `JLSWITCH2PNW.md`. @3 to @5 (bigcurve3pnw): its whole path, for plannerd.
-  - `VtscState` (was CustomReserved9) @10 to @15, bigcurve3pnw: the curve speeds of both models. See `CURVEBIG3PNW.md`.
+    `CustomReserved7` (service `customReserved7`, not logged) = @0 to @3: each answer with the near path and (@2, stopnear2pnw) path end of the big model, from
+    `jetlink_shadowd` to modeld. See `JLSWITCH2PNW.md`. @3 (bigdrive3pnw): its whole `modelV2`. For one day (bigcurve3pnw, 2027-01-01) @3 to @5 was its
+    path; the message was never logged, so no log needs it.
+  - `VtscState` (was CustomReserved9) @10 to @15, bigcurve3pnw: the curve speeds of both models. @15 `bigAge` is not written any more. See `CURVEBIG3PNW.md`.
 - `log.capnp`
   - `EventName` is **exactly** the upstream base's 99 enumerants (the block is byte-identical to upstream).
   - `PandaState`: `controlsAllowedLateral @38 :Bool` (unchanged), **`healthPacketMismatch @39 :Bool`**

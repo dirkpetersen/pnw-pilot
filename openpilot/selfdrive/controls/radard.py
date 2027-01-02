@@ -285,6 +285,7 @@ class RadarD:
     # radarless2pnw: one persistent vision-lead filter per lead slot (one/two)
     self.vision_lead_filters = [VisionLeadFilter(self.kalman_params) for _ in range(2)]
     self.bad_lead_n = [0, 0]   # bad model leads in a row
+    self.big = False   # bigdrive3pnw: modelV2 is the big model's
 
     self.v_ego = 0.0
     self.v_ego_ok, self.v_ego_seen = True, False   # the newest carState.vEgo is finite; there was a finite one in a valid carState
@@ -383,6 +384,12 @@ class RadarD:
       log_bad_lead("speed of the model: the speed of the car is used")
       model_v_ego = self.v_ego
     leads_v3 = sm['modelV2'].leadsV3
+    if sm['modelV2'].big != self.big:
+      # The other model fills modelV2 now. Its own probability counts at once: a lead that only the one before saw would stay for some frames, at the
+      # place where this one puts a car that it does not see
+      self.big = sm['modelV2'].big
+      for prob_filter in self.lead_prob_filters:
+        prob_filter.x = 0.0
     if len(leads_v3) > 1:
       leads = []
       for i in range(2):

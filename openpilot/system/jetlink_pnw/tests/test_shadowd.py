@@ -179,8 +179,9 @@ def test_a_model_without_an_action_has_no_raw_wish():
 
 
 @pytest.mark.parametrize("width", [None, 2, 32, 43, 55])
-def test_a_meta_of_another_form_has_no_confidence_and_the_answer_stays_good(monkeypatch, width):
-  """Carbon 2: 32 values fill the two slices of the ball and still are another model's. One log line per link, not per frame."""
+def test_a_model_with_a_meta_of_another_form_cannot_drive(monkeypatch, width):
+  """Carbon 2: 32 values fill the two slices of the ball and still are another model's. Its meta is in modelV2, so it is all or nothing (bigdrive3pnw).
+  One log line per link, not per frame."""
   lines = []
   monkeypatch.setattr(shadowd.cloudlog, "error", lines.append)
   at = SPEC.output_slices["meta"].start
@@ -191,19 +192,20 @@ def test_a_meta_of_another_form_has_no_confidence_and_the_answer_stays_good(monk
   shadow = shadowd.Shadow(Client(), dataclasses.replace(SPEC, output_slices=slices), face)
   for i in range(1, 4):
     got = shadow.run(frame(i)).customReserved15
-    assert got.dropReason == "" and got.history == i and np.isnan(got.bigConfidence) == (width != 55)
+    fits = width == 55
+    assert got.dropReason == ("" if fits else shadowd.NOT_AS_EXPECTED) and got.history == i * fits and np.isnan(got.bigConfidence) != fits
   assert len(lines) == (width != 55)
 
 
 @pytest.mark.parametrize("start, stop", [(18430, 18485), (None, 55), (18397, None), (-55, 0)])
-def test_a_meta_outside_the_output_has_no_confidence(monkeypatch, start, stop):
+def test_a_model_with_a_meta_outside_the_output_cannot_drive(monkeypatch, start, stop):
   """55 values wide on paper, or without an end: numpy gives fewer or others, without an error."""
   lines = []
   monkeypatch.setattr(shadowd.cloudlog, "error", lines.append)
   assert SPEC.output_nelem == 18452
   spec = dataclasses.replace(SPEC, output_slices=SPEC.output_slices | {"meta": slice(start, stop)})
   shadow = shadowd.Shadow(Client(), spec, J.adapter().model_face())
-  assert not shadow.knows_confidence and len(lines) == 1
+  assert not shadow.as_expected and len(lines) == 1
 
 
 def test_no_answer_has_no_confidence():

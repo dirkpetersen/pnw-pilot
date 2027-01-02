@@ -1036,7 +1036,7 @@ def test_modelv2_is_the_same_bytes_while_the_big_model_may_not_drive(monkeypatch
 
 @pytest.mark.parametrize("fault", ["none", "close", "nan"])
 def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, real_clock, fault):
-  """The action and the first 10 points of orientationRate.z, and nothing else."""
+  """bigdrive3pnw: all of it, and drivingModelData is its copy. Never a part of each, but for the fades. cameraOdometry stays the small model's."""
   for name, value in dict(HISTORY=20, GOOD_FRAMES=5, MAX_LAT_ACCEL=1e9, MAX_AGE_NS=10**9, HOLDS=20, HOLDS_MAX=1000, PROVING_FRAMES=0,
                           WAIT_UNTIL_S=1., WAIT_LATE_S=1.).items():
     monkeypatch.setattr(S, name, value)
@@ -1047,40 +1047,39 @@ def test_modelv2_is_the_big_models_when_it_drives(monkeypatch, tmp_path, gpu, re
   server = Server(fault=lambda frame_id, s: fault if s.frames in (80, 81) and fault != "none" else None)
   with RealPub(monkeypatch, server, tmp_path):
     on = Drive(monkeypatch, frames=200, on_frame=blink, small=gpu.model, pace=.012).run()
-  changed = 0
-  for (_, service, a), (_, _, b) in zip(off.sent, on.sent, strict=True):
-    assert a.valid == b.valid
-    if service != "cameraOdometry":
-      changed += str(getattr(a, service).action) != str(getattr(b, service).action)
-  assert changed > 20 and changed % 2 == 0, "in modelV2 and in its copy drivingModelData"
-  assert without_the_big_model(on) == without_the_big_model(off)
-  rates = [list(m.orientationRate.z) for _, m, _ in on.of("modelV2")]
-  assert {round(x, 3) for z in rates for x in z[S.PATH_POINTS:]} == {SMALL} and all(len(z) == 33 for z in rates)
-  near = [z[:S.PATH_POINTS] for z in rates]
+  assert [b.valid for *_, b in on.sent] == [b.valid for *_, b in off.sent]
+  assert str(quiet(on, "cameraOdometry")) == str(quiet(off, "cameraOdometry"))
+  whose = {True: BIG, False: SMALL}
+  small = {m.frameId: m for _, m, _ in off.of("modelV2")}
+  for _, m, _ in on.of("modelV2"):
+    plans = {m.position.x[32], m.velocity.x[0], m.orientationRate.z[S.PATH_POINTS], m.laneLines[1].y[5], m.leadsV3[0].x[0]}
+    assert plans == {whose[m.big]}, "never a part of each"
+    assert model_confidence(m.meta.disengagePredictions) == pytest.approx((1 - 1 / (1 + math.exp(-whose[m.big]))) ** 2)
+    assert all(getattr(m, f) == getattr(small[m.frameId], f) for f in S.FRAME_FIELDS if f != "modelExecutionTime")
+  for (_, m, _), (_, d, _) in zip(on.of("modelV2"), on.of("drivingModelData"), strict=True):
+    assert d.big == m.big and str(d.action) == str(m.action) and d.frameId == m.frameId and d.laneLineMeta.leftY == m.laneLines[1].y[0]
+  assert {m.big for _, m, _ in on.of("modelV2")} == {True, False}
+  near = [list(m.orientationRate.z)[:S.PATH_POINTS] for _, m, _ in on.of("modelV2")]
   assert all(max(z) - min(z) < 1e-6 for z in near) and {SMALL, BIG} <= {round(z[0], 3) for z in near}, "and the values of the fades"
   assert all(m.drives for m in seen) and any(m.big for m in seen)
-  # jlball2pnw: the meta is the small model's (without_the_big_model), and the big one's confidence goes beside each modelV2, before it
+  # jlball2pnw: the big model's confidence goes beside each modelV2, before it
   models = on.of("modelV2")
   assert [s.frameId for _, s in said] == [m.frameId for _, m, _ in models] and all(a[0] < b[0] for a, b in zip(said, models, strict=True))
   conf = {plan: (1 - 1 / (1 + math.exp(-plan))) ** 2 for plan in (SMALL, BIG)}
   assert any(s.big for _, s in said) and {round(s.confidence, 5) for _, s in said if s.big} == {round(conf[BIG], 5)}
   waits = [s.confidence for _, s in said if not s.big]   # its own value also then, or not known
   assert math.isnan(waits[0]) and {round(x, 5) for x in waits if not math.isnan(x)} == {round(conf[BIG], 5)}
-  assert {round(model_confidence(m.meta.disengagePredictions), 5) for _, m, _ in models} == {round(conf[SMALL], 5)}
+  assert {round(s.smallConfidence, 5) for (_, s), (_, m, _) in zip(said, models, strict=True) if m.big} == {round(conf[SMALL], 5)}
 
 
-def without_the_big_model(d):
-  """All that modeld sent, as text (all fields), less the clock readings and what the big model may write."""
+def quiet(d, service):
+  """All of that service's messages as text, less the stamp."""
   out = []
-  for _, service, msg in d.sent:
-    b = msg.as_builder()
-    b.logMonoTime = 0
-    if service != "cameraOdometry":
-      getattr(b, service).modelExecutionTime = 0
-      getattr(b, service).init("action")
-    if service == "modelV2":
-      b.modelV2.orientationRate.z = [0.] * S.PATH_POINTS + list(b.modelV2.orientationRate.z)[S.PATH_POINTS:]
-    out.append(str(b))
+  for _, name, msg in d.sent:
+    if name == service:
+      b = msg.as_builder()
+      b.logMonoTime = 0
+      out.append(str(b))
   return out
 
 
@@ -1144,14 +1143,26 @@ def v2(frame_id=0, plan=0., rate=0.):
 
 
 def small_v2():
-  return v2().modelV2
+  """modeld's message with the small model's modelV2."""
+  m = v2()
+  m.valid, m.modelV2.action = True, ACTION
+  return m
+
+
+@functools.cache
+def whole_v2(path):
+  """What jetlink_shadowd sends of the big model: another plan than the small one's at every point, and its own near path."""
+  m = v2(plan=BIG)
+  for i, rate in enumerate(path[:33]):
+    m.modelV2.orientationRate.z[i] = rate
+  return m.to_bytes()
 
 
 def one(t, frame_id, action=ACTION, v=20., lane="off", good_run=S.FULL_FRAMES):
   """What tap.py does with one frame of modeld's. The message as it is published."""
   m = small_v2()
-  m.action, m.meta.laneChangeState = ACTION, lane
-  t.choose(m, frame_id, v, action, good_run)
+  m.modelV2.meta.laneChangeState = lane
+  m = t.choose(m, frame_id, v, action, good_run)[0].modelV2
   out = m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop
   t.report(frame_id, None)
   return out
@@ -1176,7 +1187,8 @@ def big_answer(frame_id, history=500, path=None, eof_ns=None, path_end=math.nan,
   kw["timestampEof"] = eof_of(frame_id) if eof_ns is None else eof_ns
   kw = {"bigAcceleration": .2} | kw
   msg.customReserved7.answer = {"frameId": frame_id, "history": history, "bigCurvature": .001, "bigAccelerationRaw": kw["bigAcceleration"], **kw}
-  msg.customReserved7.path, msg.customReserved7.pathEnd = [0.] * S.PATH_POINTS if path is None else path, path_end
+  path = [0.] * S.PATH_POINTS if path is None else path
+  msg.customReserved7.path, msg.customReserved7.pathEnd, msg.customReserved7.modelV2 = path, path_end, whole_v2(tuple(path))
   return msg
 
 
@@ -1256,11 +1268,7 @@ def test_the_choice_is_cheap_and_leaves_no_garbage():
   t, queue, took = S.ModeldSwitch(), [], []
   t.sock = SimpleNamespace(receive=lambda non_blocking: queue.pop(0) if queue else None)
   dats = [big_answer(i, path=[.01] * S.PATH_POINTS).to_bytes() for i in range(1, 601)]
-  small = small_v2()
-  small.action = ACTION
-  messages = [log.Event.new_message() for _ in dats]
-  for m in messages:
-    m.modelV2 = small
+  messages = [small_v2() for _ in dats]
   gc.collect()
   gc.disable()
   try:
@@ -1268,9 +1276,8 @@ def test_the_choice_is_cheap_and_leaves_no_garbage():
       if i == 101:
         gc.collect()   # from here on it drives
       queue.append(dat)
-      v = m.modelV2
       start = time.thread_time()   # not the time in which other programs had the core
-      t.choose(v, i, 20., ACTION, eof_ns=eof_of(i))
+      v = t.choose(m, i, 20., ACTION, eof_ns=eof_of(i))[0].modelV2
       took.append(time.thread_time() - start)
       t.report(i, None)
       assert t.choice.big is (i >= S.GOOD_FRAMES) and (i < S.GOOD_FRAMES + 30 or v.orientationRate.z[0] == pytest.approx(.01))
@@ -1288,23 +1295,69 @@ def test_the_choice_is_cheap_and_leaves_no_garbage():
 
 def with_frame(t, frame_id, v=20.):
   m = small_v2()
-  m.frameId, m.action, m.meta.laneChangeState = frame_id, ACTION, "off"
-  t.choose(m, frame_id, v, ACTION)
+  m.modelV2.frameId, m.modelV2.meta.laneChangeState = frame_id, "off"
+  m = t.choose(m, frame_id, v, ACTION)[0].modelV2
   t.report(frame_id, None)
   return m
 
 
 def test_which_parts_come_from_which_model():
-  """radard takes velocity.x[0] off the small model's leads, so velocity must be the small model's too."""
+  """bigdrive3pnw: all of modelV2 is the big model's, as comma does it. Only what belongs to the frame is modeld's."""
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 80, bigCurvature=.0015, path=[.01] * S.PATH_POINTS)
   assert t.choice.big and not t.choice.fading
-  answer(pm, 81, bigCurvature=.0015, path=[.001 * i for i in range(S.PATH_POINTS)])
-  got, want = with_frame(t, 81), small_v2()
-  want.frameId, want.action = 81, {"desiredCurvature": .0015, "desiredAcceleration": got.action.desiredAcceleration}
-  assert got.action.desiredAcceleration != ACTION.desiredAcceleration
-  want.orientationRate.z = [.001 * i for i in range(S.PATH_POINTS)] + [0.] * (33 - S.PATH_POINTS)
+  path = [.001 * i for i in range(S.PATH_POINTS)]
+  answer(pm, 81, bigCurvature=.0015, path=path)
+  small = small_v2()
+  for n, field in enumerate(S.FRAME_FIELDS, 1):
+    setattr(small.modelV2, field, n)
+  small.logMonoTime = 77
+  before = str(small)
+  got, waited = t.choose(small, 81, 20., ACTION)
+  assert got is not small and str(small) == before and not waited, "nothing of it is written into the small model's message"
+  want = messaging.log_from_bytes(whole_v2(tuple(path))).as_builder()
+  want.valid, want.logMonoTime, want.modelV2.big = True, 77, True
+  for n, field in enumerate(S.FRAME_FIELDS, 1):
+    setattr(want.modelV2, field, n)
+  want.modelV2.action = {"desiredCurvature": .0015, "desiredAcceleration": got.modelV2.action.desiredAcceleration}
+  assert got.modelV2.action.desiredAcceleration == pytest.approx(.2)
   assert str(got.as_reader()) == str(want.as_reader())
+  for part in ("position", "velocity", "laneLines", "leadsV3", "meta"):
+    assert str(getattr(got.modelV2, part)) != str(getattr(small.modelV2, part)), part
+
+
+@pytest.mark.parametrize("big, small", [(False, True), (True, False), (True, True), (False, False)])
+def test_either_model_may_predict_a_hard_braking(big, small):
+  """It is the collision warning in selfdrived, and ends the steady following and Set Speed Assist's lift."""
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
+  frames(t, pm, 60)
+  a, m = big_answer(61), small_v2()
+  w = messaging.log_from_bytes(a.customReserved7.modelV2).as_builder()
+  w.modelV2.meta.hardBrakePredicted, m.modelV2.meta.hardBrakePredicted = big, small
+  a.customReserved7.modelV2 = w.to_bytes()
+  pm.send(S.ANSWERS, a)
+  got = t.choose(m, 61, 20., ACTION)[0].modelV2
+  assert got.big and got.meta.hardBrakePredicted is (big or small)
+
+
+def test_what_the_small_model_sees_goes_beside_the_big_models_message(monkeypatch):
+  """For the decisions that brake: the curve speed, the path that is not open, Set Speed Assist. Only while modelV2 is the big model's."""
+  said = sources(monkeypatch)
+  pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
+  sent = {}
+  for i in range(1, 80):
+    if i < 65:
+      answer(pm, i)
+    sent[i] = with_frame(t, i)
+  small = small_v2().modelV2
+  assert {m.big for m in sent.values()} == {True, False}
+  for _, s in said:
+    got = [list(x) for x in (s.smallRate, s.smallSpeed, s.smallX)]
+    if sent[s.frameId].big:
+      assert got == [list(x) for x in (small.orientationRate.z, small.velocity.x, small.position.x)]
+      assert s.smallConfidence == pytest.approx(model_confidence(small.meta.disengagePredictions))
+    else:
+      assert got == [[], [], []] and math.isnan(s.smallConfidence)
 
 
 def test_a_held_frame_uses_the_last_path_again():
@@ -1483,32 +1536,32 @@ def test_far_apart_at_low_speed_the_mark_stays(monkeypatch):
   assert got[-1].big and got[-1].held == "" and J.drives() and J.lost() is None and t.choice.changes == 0
 
 
-@pytest.mark.parametrize("where", ["action", "path"])
-def test_an_error_in_the_middle_gives_the_small_values_back(where):
-  """tap.choose(): half of each model is worse than either."""
+@pytest.mark.parametrize("big", [True, False])
+@pytest.mark.parametrize("where", ["tell_source", "near_rate", "big_message"])
+def test_an_error_in_the_middle_gives_the_small_values_back(monkeypatch, where, big):
+  """Half of each model is worse than either. big False: in the fade back, where the small model's message is written into."""
   pm, t = messaging.PubMaster([S.ANSWERS]), S.ModeldSwitch()
   frames(t, pm, 60, path=[.01] * S.PATH_POINTS)
-  answer(pm, 61, path=[.01] * S.PATH_POINTS)
-  writes = []
-
-  class Rates(list):
-    def __setitem__(self, i, x):
-      writes.append(i)
-      if where == "path" and len(writes) == 5:
-        raise OSError("in the middle")
-      super().__setitem__(i, x)
-
-  class Half(SimpleNamespace):
-    def __setattr__(self, name, x):
-      if where == "action" and name == "desiredAcceleration":
-        raise OSError("in the middle")
-      super().__setattr__(name, x)
-  small = [.002 + .0001 * i for i in range(33)]
-  z = Rates(small)
-  m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=Half(), meta=SimpleNamespace(laneChangeState="off"))
-  t.choose(m, 61, 20., ACTION)
-  assert writes and isinstance(t.failed, OSError) and m.action is ACTION and list(z) == small
-  t.report(61, None)
+  if big:
+    answer(pm, 61, path=[.01] * S.PATH_POINTS)
+  else:
+    frames(t, None, 5, 61)
+    if where == "big_message":
+      pytest.skip("it is not called")
+    assert not t.choice.big and t.choice.fading
+  m = small_v2()
+  before = str(m)
+  real, calls = getattr(t, where, None) or getattr(S, where), []
+  def fails(*a, **kw):
+    calls.append(1)
+    if len(calls) == 1:
+      raise OSError("in the middle")
+    return real(*a, **kw)
+  monkeypatch.setattr(t if hasattr(t, where) else S, where, fails)
+  frame = 61 if big else 66
+  got, _ = t.choose(m, frame, 20., ACTION)
+  assert got is m and str(m) == before and isinstance(t.failed, OSError)
+  t.report(frame, None)
   assert t.dead
 
 
@@ -1528,7 +1581,7 @@ def test_the_answer_and_its_path_go_together(monkeypatch, tmp_path):
     assert str(a) == str(logged_one.customReserved15) and both.logMonoTime == logged_one.logMonoTime
     if a.dropReason:
       assert len(both.customReserved7.path) == 0 and np.isnan(both.customReserved7.pathEnd)
-      assert not len(both.customReserved7.rate) and not len(both.customReserved7.speed) and not len(both.customReserved7.x)
+      assert not both.customReserved7.modelV2
       continue
     assert list(both.customReserved7.path) == pytest.approx([BIG] * S.PATH_POINTS) and np.isfinite(a.bigCurvature)
     assert np.isfinite(both.customReserved7.pathEnd)
@@ -1546,20 +1599,48 @@ def test_the_path_is_the_turn_rate_of_the_first_points(monkeypatch):
   fill_model_msg(m, outputs, ACTION, PublishState(), 0, 0, 0, 0., 0, 0., True)
   assert shadow.rates == pytest.approx(S.near_rate(m.modelV2)), "as modeld's own code fills orientationRate.z"
   assert shadow.path_end == pytest.approx(m.modelV2.position.x[-1]) and shadow.path_end > 0
-  assert [pytest.approx(p) for p in shadow.whole] == [list(m.modelV2.orientationRate.z), list(m.modelV2.velocity.x), list(m.modelV2.position.x)]
 
 
-def test_plannerd_gets_the_whole_path_and_the_log_has_its_turn_rate(monkeypatch):
-  """bigcurve3pnw: rate, speed and x in the answer; the rate in the log with bigX, so that a drive can be replayed."""
+def test_the_answer_has_the_whole_modelv2_as_modeld_makes_it(monkeypatch):
+  """bigdrive3pnw. And the log has the turn rate with bigX, so that a drive can be replayed."""
   shadow, sent = shadowd.Shadow(Client(), SPEC, J.adapter().model_face()), []
   for i in (1, 2):
     shadow.path = i == 1   # serve() sets it for every 4th
     shadowd.send(shadow, SimpleNamespace(send=lambda service, msg: sent.append(msg.as_reader())), shadow.run(message(i).customReserved16))
   both, logged, _, second = sent
   a = both.customReserved7
-  assert len(a.rate) == len(a.speed) == len(a.x) == 33 and [list(a.rate), list(a.speed), list(a.x)] == shadow.whole
-  assert list(a.rate)[:S.PATH_POINTS] == list(a.path) and a.x[-1] == a.pathEnd
-  assert list(logged.customReserved15.bigRate) == list(a.rate) and not len(second.customReserved15.bigRate)
+  got = messaging.log_from_bytes(a.modelV2).modelV2
+  want = messaging.log_from_bytes(_v2(BIG)).as_builder().modelV2
+  want.action, want.frameId, want.frameIdExtra, want.timestampEof = got.action, 1, 1, got.timestampEof
+  want.confidence = got.confidence   # it is from a buffer that fills in 10 s
+  assert str(got) == str(want.as_reader()) and len(a.modelV2) < 16_000
+  assert got.action.desiredAcceleration == a.answer.bigAcceleration
+  assert list(got.orientationRate.z)[:S.PATH_POINTS] == list(a.path) and got.position.x[-1] == a.pathEnd
+  assert list(logged.customReserved15.bigRate) == list(got.orientationRate.z) and not len(second.customReserved15.bigRate)
+
+
+def test_a_lost_history_starts_the_big_models_own_buffers_again():
+  """The hard braking that it predicted before a gap says nothing about now."""
+  shadow = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())
+  states = []
+  for i in (1, 2, 3, 30, 31):
+    shadow.run(message(i).customReserved16)
+    states.append(shadow.publish_state)
+  assert states[0] is states[1] is states[2] and states[3] is states[4] is not states[0]
+
+
+@pytest.mark.parametrize("part, value, fits", [(0, 701., False), (0, -51., False), (3, 71., False), (3, -11., False), (14, 2.1, False), (14, -2.1, False),
+                                               (0, 690., True), (3, -2., True), (14, -1.9, True)])
+def test_a_path_that_is_not_possible_is_no_answer(monkeypatch, part, value, fits):
+  shadow = shadowd.Shadow(Client(), SPEC, J.adapter().model_face())
+  real = shadow.parser.parse_outputs
+  def parse(outs):
+    out = real(outs)
+    out["plan"][0, 20, part] = value
+    return out
+  monkeypatch.setattr(shadow.parser, "parse_outputs", parse)
+  a = shadow.run(message(1).customReserved16).customReserved15
+  assert a.dropReason == ("" if fits else shadowd.IMPLAUSIBLE) and a.history == fits
 
 
 def test_one_point_that_is_not_finite_is_no_answer(monkeypatch):
@@ -1937,10 +2018,10 @@ def test_the_stamp_of_modelv2_is_the_time_it_goes_out(monkeypatch, waited):
   Params().put_bool("DisableJetlink", False, block=True)
   ends = []
 
-  def choose(self, *args):
+  def choose(self, small, *args):
     time.sleep(.002)
     ends.append(time.monotonic_ns())
-    return waited
+    return small, waited
   monkeypatch.setattr(tap.FrameTap, "choose", choose)
   d = Drive(monkeypatch, frames=30).run()
   stamps = {}
@@ -2405,7 +2486,7 @@ def test_an_error_of_the_choice_and_each_frame_after_it_say_the_small_model(monk
 def test_an_error_before_the_choice_says_the_small_model(monkeypatch):
   said, t = sources(monkeypatch), tap.FrameTap()
   t.switch = S.ModeldSwitch()
-  assert t.choose(small_v2(), 7, 20., ACTION, {}, S.FULL_FRAMES) is False   # no carState: KeyError
+  assert t.choose(small_v2(), 7, 20., ACTION, {}, S.FULL_FRAMES)[1] is False   # no carState: KeyError
   assert isinstance(t.switch.failed, KeyError) and [(s.frameId, s.big) for _, s in said] == [(7, False)]
 
 
@@ -2812,7 +2893,7 @@ def test_the_way_back_of_choose_cannot_raise():
     meta = SimpleNamespace(laneChangeState="off")
   Params().put_bool("DisableJetlink", False, block=True)
   t = tap.FrameTap()
-  assert t.choose(Message(), 1, 20., ACTION, Car(), 100) is False
+  assert t.choose(Message(), 1, 20., ACTION, Car(), 100)[1] is False
   t.send(None, None, 1, 20., ACTION)
   assert t.switch.dead
 
@@ -2891,12 +2972,12 @@ class Waiting:
         self.queue.append((eof + ms * 1e-3, m.to_bytes()))
       self.now, self.naps = max(self.now, eof + .038), []
       m = small_v2()
-      m.action.desiredCurvature, m.orientationRate.z = self.curvature, [self.rate] * 33
+      m.modelV2.action.desiredCurvature, m.modelV2.orientationRate.z = self.curvature, [self.rate] * 33
       self.tap.arrived(round(eof * 1e9) + round(self.boot * 1e9))
       self.tap.early.done = self.frame if early else None
       small = log.ModelDataV2.Action(desiredCurvature=self.curvature, desiredAcceleration=self.brakes, shouldStop=False)
-      self.took = self.tap.choose(m, self.frame, self.v, small, self.cs, 100)
-      self.sent = m
+      out, self.took = self.tap.choose(m, self.frame, self.v, small, self.cs, 100)
+      self.sent = out.modelV2
       self.end = (self.now - eof) * 1e3
       self.tap.send(None, None, self.frame, 20., None)
     return self
@@ -3081,7 +3162,7 @@ class Drives:
     r = a.answer
     r.frameId, r.history, r.timestampEof, r.bigCurvature, r.bigAcceleration, r.bigShouldStop = frame, 500, round(eof * 1e9), big[0], big[1], big[2]
     r.bigAccelerationRaw = raw
-    a.path = big[3:]
+    a.path, a.modelV2 = big[3:], whole_v2(())   # the near path of it is written over
     if fault == "history":
       r.history = 5
     elif fault == "not finite":
@@ -3140,7 +3221,7 @@ class Drives:
       else:
         small_a = min(max(small_a + (rng.uniform(-3, 3) if rng.random() < .05 else rng.gauss(0, .05)), -3.4), 1.8)
         big_a = small_a + rng.uniform(-4., 1.1) if rng.random() < .3 else big_a
-      small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(a / kv for a in lat[1:]))
+      small = (lat[0] / kv ** 2, small_a, rng.random() < .02, *(float(np.float32(a / kv)) for a in lat[1:]))   # the path comes out of a message
       raw = big_a + rng.gauss(0, .05) if rng.random() < .99 else rng.choice((math.nan, -1.))
       big = ((lat[0] + apart[0]) / kv ** 2, big_a, v < .3 and raw < .1, *((a + b) / kv for a, b in zip(lat[1:], apart[1:], strict=True)))
       gap = gap - 1 if gap else rng.randint(1, 12) if rng.random() < .04 else 0
@@ -3162,10 +3243,11 @@ class Drives:
       good_run += 1
       no_speed = rng.random() < .004
       known = 0 if no_speed else known + 1
-      z = [*small[3:], *(7.,) * 23]
       action = SimpleNamespace(desiredCurvature=small[0], desiredAcceleration=small[1], shouldStop=small[2])
-      m = SimpleNamespace(orientationRate=SimpleNamespace(z=z), action=SimpleNamespace(**vars(action)), meta=SimpleNamespace(laneChangeState="off"))
-      t.choose(m, frame, math.nan if no_speed else v, action, good_run, round(eof * 1e9), blocked=blocked > 0)
+      m = small_v2()
+      m.modelV2.action = vars(action)
+      m.modelV2.orientationRate.z = [*small[3:], *(7.,) * 23]
+      m, _ = t.choose(m, frame, math.nan if no_speed else v, action, good_run, round(eof * 1e9), blocked=blocked > 0)
       seen["blocked"] += blocked > 0
       assert not (blocked and t.choice.big)
       t.report(frame, None)
@@ -3178,8 +3260,10 @@ class Drives:
       self.got.clear()
       fair = 0 if blocked or good_run < S.FULL_FRAMES else fair
       assert was or not t.choice.big or fair >= S.GOOD_FRAMES - 1, "an answer that is bad or not testable costs all, also a late one"
-      assert not t.dead and t.failed is None and z[10:] == [7.] * 23
-      out = (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10])
+      z = list(m.modelV2.orientationRate.z)
+      assert not t.dead and t.failed is None and z[10:] == [0. if t.choice.big else 7.] * 23, "all of it is of one model"
+      m, out = m.modelV2, t.choice.out if t.choice.source is not None else small
+      assert (m.action.desiredCurvature, m.action.desiredAcceleration, m.action.shouldStop, *z[:10]) == pytest.approx(tuple(out), rel=1e-6)
       is_big, seen["frames"], seen["starts"] = t.choice.big, seen["frames"] + 1, seen["starts"] + t.choice.starting
       assert not t.choice.starting or is_big and v <= S.STOP_SPEED and not out[2] and out[1] <= small[1] + 1e-6
       seen["turned round"] += is_big != was and 0 < count < self.FADE
@@ -3681,14 +3765,13 @@ def test_jetlink_shadowd_sends_each_answer(monkeypatch, tmp_path):
 
 
 def test_who_reads_the_source():
-  """jlball2pnw: the ball, and plannerd for Set Speed Assist. A new reader in a control process needs its own thought.
-  The planner reads pathEnd (stopnear2pnw), only of the same frame: not known or not the same frame = no near stop.
-  VTSC (bigcurve3pnw) takes the big model's path only when it drives the same frame."""
+  """plannerd, for Set Speed Assist, the path ends and the curve speed, and selfdrived, for the curves in CES: what the small model sees beside the big
+  one. All of them only for the same frame. A new reader in a control process needs its own thought."""
   found = subprocess.run(["git", "grep", "-E", r"^[^#]*customReserved6\b", "--", "*.py", "*.cc", "*.h"], cwd=BASEDIR,
                          capture_output=True, text=True, check=True)
   assert {f for line in found.stdout.splitlines() if "/tests/" not in (f := line.split(":")[0])} == {   # process_replay: plannerd's ignore list
     f"openpilot/{f}" for f in ("cereal/services.py", "selfdrive/test/process_replay/process_replay.py",
-                               "system/jetlink_pnw/switch.py", "selfdrive/ui/ui_state.py", "selfdrive/ui/onroad/confidence_ball.py",
+                               "system/jetlink_pnw/switch.py", "selfdrive/selfdrived/selfdrived.py",
                                "selfdrive/controls/plannerd.py", "selfdrive/controls/lib/setspeed_shadow_pnw.py",
                                "selfdrive/controls/lib/longitudinal_planner.py", "selfdrive/controls/lib/vtsc_pnw/vtsc_pnw.py")}
 

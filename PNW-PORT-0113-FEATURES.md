@@ -2081,7 +2081,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Last change 2026-12-26. Commits 67626306 a1d3669c 414fc232 7c46b53e a9cfe296 87f5189b. Code `jetlink_lost.py:JetlinkLostRenderer`, `soundd.py:LOST_FILE`. Tags jlswitch2pnw.
 
 - **F25 Jetlink: the big model drives** (ported, Lightning, Driving model and Jetlink)  
-  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
+  While the big model drives, all of the model message is its own: path, leads, lane lines, lane change, confidence, steering and gas. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
   Last change 2026-12-26. Commits 8d4eab3c 414fc232 7c46b53e 374f644e 84b50fa0 149581d9 b39a3c15 0de99f61 b57e6935 00df808d 94ce2960 1c1b0ad7 d228fd07 adf1218c 1c418e07 09ce895e. Code `switch.py:ModeldSwitch`. Tags jlswitch2pnw.
 
 - **F27 Jetlink: the comma takes no power from the computer** (ported, Lightning, Driving model and Jetlink)  
@@ -2115,7 +2115,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits 84b50fa0 b39a3c15 d7535bba 09ce895e. Code `switch.py:MINUTE`. Tags jlswitch2pnw.
 
 - **F16 Jetlink safety limits and soft change between the models** (ported, Lightning, Driving model and Jetlink)  
-  The big model decides steering and gas alone when it is available. When the small model slows down, the harder braking of the two wins, and either one can stop the car. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
+  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, and in a curve the slower speed of the two counts. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
   Commits 84b50fa0 b39a3c15 0de99f61 b57e6935 2e2ac45e. Code `switch.py:harder_brake`. Tags jlswitch2pnw.
 
 - **F20 Jetlink uses its own processor core** (ported, Lightning, Driving model and Jetlink)  
@@ -2435,7 +2435,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25. Code `process_config.py:JetlinkProcess`.
 
 - <a id="f16"></a>**F16 Jetlink safety limits and soft change between the models** (ported, Lightning)  
-  The big model decides steering and gas alone when it is available. When the small model slows down, the harder braking of the two wins, and either one can stop the car. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
+  The big model decides everything when it is available. Only for braking the small model has a say: the harder braking of the two wins, either one can stop the car or warn of hard braking, and in a curve the slower speed of the two counts. Answers that are late, not finite or outside plain limits are not used. A change takes 0.5 s or longer and has a jerk limit of 3 m/s3. *Note:* Until 2027-01-01 the big model had to stay near the small one (0.5 m/s2 in a turn, 0.3 of gas, 1.5 of brake).  
   2026-12-26. Code `switch.py:harder_brake`.
 
 - <a id="f17"></a>**F17 Jetlink start lock and USB port owner** (ported, Lightning)  
@@ -2471,7 +2471,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-25 to 2026-12-26. Code `jetlink_lost.py:JetlinkLostRenderer`, `soundd.py:LOST_FILE`.
 
 - <a id="f25"></a>**F25 Jetlink: the big model drives** (ported, Lightning)  
-  The big model sets the curvature, the acceleration and the first 10 points of the path. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
+  While the big model drives, all of the model message is its own: path, leads, lane lines, lane change, confidence, steering and gas. It starts after 40 good frames (2 s). An answer that is not there 46 ms after the frame is replaced by an older one of at most 4 frames before, else the small model drives again. *Note:* A late answer is judged by its age (own entry).  
   2026-12-25 to 2026-12-26. Code `switch.py:ModeldSwitch`.
 
 - <a id="f528"></a>**F528 Jetlink in the Tesla over a network cable** (changed, Raven)  

@@ -829,13 +829,18 @@ def test_unknown_confidence_is_an_invalid_input(probs, field):
 
 # ---------------------------------------------------------------- jlball2pnw: the big model drives
 
-def big_sm(big=True, big_conf=1., small_conf=1., frame_id=7, sent_for=7, valid=True, cut=math.nan, **kw):
-  sm = build_sm(conf=small_conf, **kw)
-  sm['modelV2'].frameId = frame_id
+def big_sm(big=True, big_conf=1., small_conf=1., frame_id=7, sent_for=7, valid=True, cut=math.nan, whole=None, **kw):
+  """whole: modelV2 is the big model's (bigdrive3pnw), also in a start by the small one, where `big` is False."""
+  whole = big if whole is None else whole
+  known = big_conf is not None and 0. <= big_conf <= 1.   # else only the message says so
+  sm = build_sm(conf=big_conf if whole and known else small_conf, **kw)
+  sm['modelV2'].frameId, sm['modelV2'].big = frame_id, whole
   s = messaging.new_message(c.SOURCE).customReserved6
   s.frameId, s.big, s.cutSmall = sent_for, big, cut
   if big_conf is not None:
     s.confidence = big_conf
+  if whole:
+    s.smallConfidence = small_conf
   sm[c.SOURCE] = s
   sm.seen, sm.valid = SM.seen | {c.SOURCE: True}, SM.valid | {c.SOURCE: valid}
   return sm
@@ -849,10 +854,11 @@ def said(monkeypatch):
 
 @pytest.mark.parametrize("big, big_conf, small_conf, lifts", [(True, 1., 0., True), (True, 0., 1., False), (False, 1., 0., False), (False, 0., 1., True),
                                                               (True, .3, 0., True), (True, .2, 1., False), (False, 0., .3, True), (False, 1., .2, False)])
-def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, big, big_conf, small_conf, lifts):
-  """big = False with a seen message is also a start by the small model."""
+@pytest.mark.parametrize("start", [False, True])
+def test_the_confidence_is_that_of_the_model_that_sets_the_speed(monkeypatch, big, big_conf, small_conf, lifts, start):
+  """start: by the small model, in the big one's modelV2."""
   lines, s = said(monkeypatch), SetSpeedShadow(DT)
-  got = drive(s, 200, big_sm(big, big_conf, small_conf))
+  got = drive(s, 200, big_sm(big, big_conf, small_conf, whole=big or start))
   assert bool(got[-1] > 0.4) is lifts and got.any() == lifts and s.status()["src"] == ("big" if big else "small") and lines == []
 
 

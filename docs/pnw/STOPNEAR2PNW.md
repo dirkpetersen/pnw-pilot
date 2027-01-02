@@ -140,7 +140,7 @@ From 3.0 down to 0.3 m/s (6.7 to 0.7 mph). All of this must be true for 0.5 s:
   over 1.5 m.
 - **Ford's camera sees it too:** its own lead object (`fordLeadDist`) is there, not more than 1 m nearer and not more than 3 m farther (recorded: 0.6 nearer to 2.1
   farther). No object, no message or an object farther away = no near stop.
-- **The model stops for this car:** its path ends 1 to 7 m before the car at the start, 1 to 9.5 m while it runs. **With the big model driving, both paths must** (`pathEnd` in
+- **The model stops for this car:** its path ends 1 to 7 m before the car at the start, 1 to 9.5 m while it runs. **With the big model driving, both paths must** (`smallX` in
   `CustomReserved6`; not known = no near stop).
 - openpilot fully enabled, no pedal, no turn signal, no lane change, steering wheel within 45 degrees, no forced slow-down, all messages good.
 

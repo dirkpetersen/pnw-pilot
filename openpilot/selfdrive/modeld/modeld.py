@@ -550,6 +550,10 @@ def main(demo=False):
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
       modelv2_send.modelV2.big = model.chestnut
 
+      waited = False
+      if tap is not None:  # jlswitch2pnw: while the big model drives this is its modelV2. prev_action and cameraOdometry stay the small model's own
+        modelv2_send, waited = tap.choose(modelv2_send, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
+
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
@@ -559,9 +563,6 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 
-      waited = False
-      if tap is not None:  # jlswitch2pnw: the big model's values may come in here. prev_action stays the small model's own
-        waited = tap.choose(modelv2_send.modelV2, meta_main.frame_id, v_ego, action, sm, model.nonfinite.good_run)
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
       if waited:  # the stamp is the time they go out

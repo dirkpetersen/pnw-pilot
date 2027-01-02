@@ -104,6 +104,7 @@ class SetSpeedShadow:
     self.red = True   # the ball is red, with CONF_RED_END
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
     self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
+    self.small_conf = math.nan  # the small model's in it, only while modelV2 is the big one's
     self.cut_small = math.nan   # m/s^2, the small model's in this frame, when it brakes harder than the big one
     self.missed = 0    # frames in a row without the message of this modelV2
     self.misses = 0    # count: all of them, for the log
@@ -138,7 +139,7 @@ class SetSpeedShadow:
 
   def _confidence(self, sm, md) -> float | None:
     """Of the model whose acceleration is in this modelV2, as the ball. None: not known, so no lift."""
-    conf = model_confidence(md.meta.disengagePredictions)   # the small model's. Not a probability: modelV2 is bad, whoever drives
+    conf = model_confidence(md.meta.disengagePredictions)   # of the model that fills modelV2. Not a probability: modelV2 is bad, whoever drives
     if conf is None:
       return None
     source, values, same, was_cut, self.cut_small = "small", [conf], True, not math.isnan(self.cut_small), math.nan
@@ -146,17 +147,19 @@ class SetSpeedShadow:
       s = sm[SOURCE]
       same = s.frameId == md.frameId
       if same:
-        self.missed, self.big_conf = 0, s.confidence
+        small = s.smallConfidence if md.big else conf   # bigdrive3pnw: md.big without s.big is a start by the small model
+        self.missed, self.big_conf, self.small_conf, values = 0, s.confidence, s.smallConfidence, [small]
         if s.big:
           self.cut_small = s.cutSmall
           # the small model brakes harder: that is its decision, so its red counts too
-          source, values = "big", [s.confidence] if math.isnan(s.cutSmall) else [s.confidence, conf]
+          source, values = "big", [s.confidence] if math.isnan(s.cutSmall) else [s.confidence, small]
       else:   # missed or shifted: who drives is not known, so the lowest of all values counts
         self.missed, self.misses = self.missed + 1, self.misses + 1
         source = self.source
         # nan while the small model drives: no good answer of the big one, so it cannot take over in these few frames.
         # shortcut: a big model whose meta does not fit also says nan. A missed take over then has 3 frames of the small one's value. Before such a model drives
         values += [x for x in (self.big_conf, s.confidence) if s.big or source == "big" or not math.isnan(x)]
+        values += [x for x in (self.small_conf, s.smallConfidence) if not math.isnan(x)]
       if not sm.valid[SOURCE] or self.missed > SOURCE_HOLD or not all(0. <= x <= 1. for x in values):
         source = "unknown"
     if source != self.source and "unknown" in (source, self.source):

@@ -739,14 +739,19 @@ def _run(p, seq, ford=lambda d: d, stop=True, x=5., active=True, dead=None, obst
   out = []
   for d, v in seq:
     s = _sm(lead(d=d, vl=v, radar=not p.CP.radarUnavailable if radar is None else radar, mp=mp, status=d == d))
-    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., x]), frameId=7)
+    # x: the end of the small model's path. big: Jetlink's message, and pathEnd in it the end of the big model's. bigdrive3pnw: modelV2 is that of the
+    # big one while it drives, also in a start by the small model ("start"), and then the message has the small one's path
+    jl = {"frameId": 7, "big": True, "pathEnd": 56., "start": False} | (big or {})
+    whole = big is not None and (jl["big"] or jl.pop("start"))
+    s["modelV2"] = SimpleNamespace(action=SimpleNamespace(shouldStop=stop), position=SimpleNamespace(x=[0., jl["pathEnd"] if whole else x]), frameId=7,
+                                   big=whole)
     s["carStatePnw"] = SimpleNamespace(fordLeadDist=ford(d), fordObstacle=obstacle)
     s.alive |= dict.fromkeys(LIVE, True)
     s.valid |= dict.fromkeys(LIVE, True)
     s.updated = dict.fromkeys(LIVE, True)
     s.seen = {"customReserved6": big is not None}
     if big is not None:   # Jetlink's message
-      s["customReserved6"] = SimpleNamespace(**{"frameId": 7, "big": True, "pathEnd": 56.} | big)
+      s["customReserved6"] = SimpleNamespace(**jl, smallX=[0., x] if whole else [])
       s.valid["customReserved6"] = True
     if dead:
       getattr(s, dead[0])[dead[1]] = False
@@ -778,9 +783,10 @@ def test_the_planner_starts_on_the_path_while_the_model_says_stop(lp, monkeypatc
 @pytest.mark.parametrize("big,dead,goes", [
   (None, None, True), ({}, None, True), ({"big": False, "pathEnd": 12.}, None, True), ({"big": False, "pathEnd": math.nan}, None, True),
   ({"pathEnd": 12.}, None, False), ({"pathEnd": math.nan}, None, False), ({"frameId": 6}, None, False), ({}, ("valid", "customReserved6"), False),
-  ({"big": False, "frameId": 6}, None, False)])
+  ({"big": False, "frameId": 6}, None, True),   # bigdrive3pnw: modelV2 itself says that it is the small model's
+  ({"big": False, "start": True, "pathEnd": 12.}, None, True), ({"big": False, "start": True, "frameId": 6}, None, False)])
 def test_the_model_that_drives_must_see_the_way_too(lp, monkeypatch, tmp_path, big, dead, goes):  # noqa: F811
-  """modelV2's path is the small model's, also when the big one drives and says stop: it may see the red light that the small one misses."""
+  """Either of the two may see the red light that the other one misses. A start by the small model is its own decision."""
   p = _planner(lp, monkeypatch, tmp_path)
   _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big=big, dead=dead)
   assert any(_run(p, [(d, 2.) for d in R], x=56., big=big, dead=dead)) is goes and p.autostart.last == ("fordRoll" if goes else None)
@@ -828,11 +834,12 @@ def test_lost_messages_of_the_same_model_only_delay_the_start(lp, monkeypatch, t
   assert out.index(au.GO_ACCEL) + 1 == round(wait / DT), "all of the open time counts after the lost ones"
 
 
-def test_a_red_light_that_only_the_big_model_sees_ends_a_roll_start(lp, monkeypatch, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("x, big", [(56., {"pathEnd": 15.}), (15., {})])
+def test_a_red_light_that_only_one_of_the_models_sees_ends_a_roll_start(lp, monkeypatch, tmp_path, x, big):  # noqa: F811
   p = _planner(lp, monkeypatch, tmp_path)
   _run(p, [(9., 1.)] * 20, x=56., v_ego=2., big={})
   out = _run(p, [(d, 2.) for d in R[:20]], x=56., big={})
-  assert out[-1] and not _run(p, [(d, 2.) for d in R[20:]], x=56., big={"pathEnd": 15.})[-1] and p.autostart.end == "pathShut"
+  assert out[-1] and not _run(p, [(d, 2.) for d in R[20:]], x=x, big=big)[-1] and p.autostart.end == "pathShut"
 
 
 @pytest.mark.parametrize("toggle,on", [(b"1", False), (b"", None), (b"x", None), (b"1\n", None), (None, None)])

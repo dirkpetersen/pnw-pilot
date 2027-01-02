@@ -21,8 +21,9 @@ class Feed:
     self.t = 1.0
 
   def tick(self, rd, v_rel=0.0, bad=None, next_lane=False, v_ego=20.0, model_v=20.0, near=False,
-           missing=(), cs_valid=True, n_leads=2, bad_slots=(0, 1), **errors):
+           missing=(), cs_valid=True, n_leads=2, bad_slots=(0, 1), big=False, **errors):
     model = messaging.new_message('modelV2', valid=True)
+    model.modelV2.big = big
     model.modelV2.velocity.x = [model_v] * 33
     for i, ld in enumerate(model.modelV2.init('leadsV3', n_leads)):
       ld.prob = 0.9
@@ -303,3 +304,27 @@ def test_a_short_lead_list_is_no_bad_lead(rd, said, n_leads):
   run(rd, feed, 5)
   run(rd, feed, 2 * radard.BAD_LEAD_RESET_N, n_leads=n_leads)
   assert rd.radar_state_valid and said == []
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_the_leads_follow_the_model_that_fills_modelv2(first):
+  """bigdrive3pnw. At a change a car that the new model does not see is gone at once: its numbers are only a place where it would put one. And a car that
+  only the new one sees is there at once. Without a change the filter is as before."""
+  feed, rd, gone = Feed(), RadarD(), {"prob": 0., "x": 4.}
+  assert run(rd, feed, 5, big=first).present
+  assert run(rd, feed, big=first, bad=gone).present, "the filter of one model holds its lead for some frames"
+  feed, rd = Feed(), RadarD()
+  run(rd, feed, 5, big=first)
+  assert not run(rd, feed, big=not first, bad=gone).present
+  assert run(rd, feed, big=first).present, "back"
+  feed, rd = Feed(), RadarD()
+  run(rd, feed, 40, big=first, bad=gone)
+  assert run(rd, feed, big=not first).present
+
+
+def test_the_same_car_at_a_change_gives_no_jump():
+  feed, rd = Feed(), RadarD()
+  for i in range(60):
+    lead = run(rd, feed, radarFault=True, big=i % 7 > 2, bad={"x": 30. + (.5 if i % 7 > 2 else 0.)})
+    if i > 20:
+      assert lead.present and abs(lead.vRel) < 1.5 and lead.aLeadK > -1., i

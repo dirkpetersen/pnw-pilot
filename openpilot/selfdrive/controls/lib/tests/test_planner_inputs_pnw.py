@@ -9,7 +9,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import N
 from openpilot.selfdrive.controls.lib.tests.test_setspeed_shadow_pnw import _planner, _truck, build_sm
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
-OURS = {'selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6', 'customReserved7'}
+OURS = {'selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6'}
 
 
 def test_a_missing_service_of_ours_never_makes_the_plan_invalid(monkeypatch):
@@ -141,13 +141,17 @@ def test_the_turn_limit_on_a_straight_road_is_the_table():
 
 
 def test_vtscstate_has_the_curve_speeds_of_both_models():
-  """bigcurve3pnw: the log of the shadow. Every field that VTSC gives arrives, through the real message."""
+  """bigcurve3pnw. Every field that VTSC gives arrives, through the real message."""
   p, sent = _planner(), {}
   sm = build_sm()
   p.update(sm)
-  values = {"visionActs": True, "visionSource": "hold", "visionWhy": "late", "capSmall": 21., "capBig": 20., "bigAge": .25}
+  values = {"visionActs": True, "visionSource": "hold", "visionWhy": "short", "capSmall": 21., "capBig": 20.}
   assert set(p.vtsc.vision) == set(values)
   p.vtsc.vision, sm.all_checks, sm.logMonoTime = values, lambda: True, {"modelV2": 0}
   p.publish(sm, type("Pm", (), {"send": lambda self, service, msg: sent.update({service: msg.as_reader()})})())
   got = sent["vtscState"].vtscState
   assert {k: getattr(got, k) for k in values} == values
+
+  p.vtsc.vision = {"visionSource": 3.}   # only for the log: an error there may not end plannerd
+  p.publish(sm, type("Pm", (), {"send": lambda self, service, msg: sent.update({service: msg.as_reader()})})())
+  assert sent["vtscState"].vtscState.vCruise == pytest.approx(p.vtsc.msg["vCruise"])

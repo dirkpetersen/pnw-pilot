@@ -176,7 +176,8 @@ class SelfdriveD:
 
     # radarvision2pnw: radarStatePnw is display/alert state only; vision_only_state() falls back (logged) when it is dead
     # carStatePnw: its readers check it themselves (_steer_limit_step, _fsd_guard_step, the set speed unit)
-    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan', 'radarStatePnw', 'carStatePnw']
+    # customReserved6: bigdrive3pnw, the small model's path for the curves in ces_pnw. Never sent without Jetlink
+    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan', 'radarStatePnw', 'carStatePnw', 'customReserved6']
     if SIMULATION:
       ignore += ['cabinCameraState', 'managerState']
     if REPLAY:
@@ -186,7 +187,7 @@ class SelfdriveD:
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'deviceMotion', 'lateralDelay',
                                    'managerState', 'vehicleParameters', 'radarState', 'lateralTorqueParameters',
                                    'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark',
-                                   'lateralManeuverPlan', 'radarStatePnw', 'carStatePnw'] + \
+                                   'lateralManeuverPlan', 'radarStatePnw', 'carStatePnw', 'customReserved6'] + \
                                    self.camera_packets + self.sensor_packets + self.gps_packets,
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))

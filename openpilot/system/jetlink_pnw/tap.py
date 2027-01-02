@@ -98,11 +98,12 @@ class FrameTap:
     if self.early is not None:
       self.early.before(model, inputs, frame_id, v_ego)
 
-  def choose(self, model_v2, frame_id: int, v_ego: float, action, sm, good_run: int) -> bool:
-    """Right before modeld publishes the frame. Never raises. It may put the big model's values into model_v2, and nothing else ever.
-    good_run: the small model's good frames in a row. True: it waited for the big model, so the messages need a new stamp."""
+  def choose(self, small, frame_id: int, v_ego: float, action, sm, good_run: int) -> tuple:
+    """Right before modeld publishes `small`, the message with the small model's modelV2. Never raises. The message to publish: while the big model drives
+    one with its modelV2, else `small`. good_run: the small model's good frames in a row. True: it waited for the big model, so the messages need a
+    new stamp."""
     if self.switch is None:
-      return False
+      return small, False
     try:
       cs = sm["carState"]
       known = sm.alive["carState"] and sm.valid["carState"]
@@ -112,12 +113,12 @@ class FrameTap:
         parked = None   # not possible
       # measure_early.py's own changes are no losses. Only in Park: while driving each one counts
       blocked = not known or cs.leftBlinker and cs.rightBlinker or self.early.off and parked is True   # both: the hazard lights
-      return self.switch.choose(model_v2, frame_id, v_ego, action, good_run,
+      return self.switch.choose(small, frame_id, v_ego, action, good_run,
                                 self.eof_ns if self.early.done == frame_id else 0, parked, blocked)
     except Exception as e:
-      self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written: model_v2 is still the small model's
+      self.switch.fail(e)   # send() ends the choice and tells it. Nothing was written into `small`
       self.switch.tell_source(frame_id, False)
-      return False
+      return small, False
 
   def bad_frame(self, frame_id: int, v_ego: float) -> None:
     """After modeld has sent its last messages again, because the small model's frame is bad or not settled. Never raises."""

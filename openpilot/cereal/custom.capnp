@@ -31,14 +31,20 @@ struct CustomReserved4 @0x80ae746ee2596b11 {
 struct CustomReserved5 @0xa5cd762cd951a455 {
 }
 
-# jlswitch2pnw: modeld -> UI (confidence ball) and plannerd (Set Speed Assist), never logged: which model's values are in the modelV2 of this frame.
+# jlswitch2pnw: modeld -> plannerd and selfdrived, never logged: whose speed is in the modelV2 of this frame, and while the big model fills modelV2
+# (modelV2.big) what the small one sees, for the decisions that brake: there the more careful of the two counts (bigdrive3pnw).
 # Sent right before it, at every frame, only on a car with Jetlink, and not when it is disabled
 struct CustomReserved6 @0xf98d843bfd7004a3 {
   frameId @0 :UInt32;               # modelV2.frameId of that frame
-  big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
+  big @1 :Bool;                     # the big model steers and sets the speed. false also in a start by the small model, where modelV2.big is true
   confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
   pathEnd @3 :Float32 = nan;        # stopnear2pnw: m, the end of the big model's path (T_IDXS[-1]) in that answer. NaN: no answer
   cutSmall @4 :Float32 = nan;       # m/s2, the small model's acceleration when it brakes harder than the big model. NaN: it does not
+  # bigdrive3pnw: only with modelV2.big, else empty and NaN (then modelV2 is the small model's itself)
+  smallConfidence @5 :Float32 = nan;   # as `confidence`, of the small model
+  smallRate @6 :List(Float32);      # the small model's orientationRate.z, velocity.x and position.x at all 33 T_IDXS
+  smallSpeed @7 :List(Float32);
+  smallX @8 :List(Float32);
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
@@ -46,14 +52,13 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
   answer @0 :CustomReserved15;
   path @1 :List(Float32);           # the big model's orientationRate.z at the first switch.PATH_POINTS of T_IDXS. Empty with a dropReason
   pathEnd @2 :Float32 = nan;        # stopnear2pnw: m, the end of its path. NaN with a dropReason
-  rate @3 :List(Float32);           # bigcurve3pnw, for VTSC in plannerd: orientationRate.z, velocity.x and position.x of the big model at all 33 T_IDXS.
-  speed @4 :List(Float32);          # Empty with a dropReason
-  x @5 :List(Float32);
+  modelV2 @3 :Data;                 # bigdrive3pnw: a serialized Event with the big model's whole modelV2, as its bytes: log.capnp cannot be imported here.
+                                    # Empty with a dropReason. Until 2027-01-01 @3 to @5 were its path for VTSC; this message is never logged
 }
 
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
-# DRY RUN (only in logs before 2026-12-27), the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and the
-# first 0.8 s of modelV2.orientationRate.z are the big model's too. All the rest of modelV2 is always the small model's.
+# DRY RUN (only in logs before 2026-12-27), the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and
+# while the big model drives (modelV2.big) all of modelV2 is its own. In logs before 2027-01-01 only the first 0.8 s of modelV2.orientationRate.z were.
 # At every change of source, reason or `held`, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
 # Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
 struct CustomReserved8 @0xf416ec09499d9d19 {
@@ -114,13 +119,14 @@ struct VtscState @0xa1680744031fdb2d {
   apexCurvature @7 :Float32; # 1/m at that point (0 if straight)
   vCurveSafe @8 :Float32;    # m/s, sqrt(A_LAT_TARGET / curvature) target through the curve
   timeToApex @9 :Float32;    # s, apexDist / vEgo (-1 if none)
-  # bigcurve3pnw: the curve that the two driving models see. In shadow (visionActs false) vTarget comes from the small model, whatever these say
-  visionActs @10 :Bool;             # curve.json vtsc_big_path is "act"
-  visionSource @11 :Text;           # whose curve counts, or would count: "small" | "big" | "hold" (the last one of the big model, lost before the apex); "" = off
-  visionWhy @12 :Text;              # why the big model's path is not used: noJetlink, smallDrives, late, short, ...; "" = it is, or off
+  # bigcurve3pnw: the curves that the two driving models see; the lower speed counts (bigdrive3pnw). Logs of 2027-01-01 and before have a shadow
+  # (visionActs false): there vTarget came from the small model, whatever these say
+  visionActs @10 :Bool;             # the big model's curve takes part
+  visionSource @11 :Text;           # whose curve counts: "small" | "big" | "hold" (the last one of a model that is out, before its apex); "" = off
+  visionWhy @12 :Text;              # why the small model's path is not beside the big one's: smallDrives (it is modelV2's), noSmall, sourceUnknown, short, error; "" = it is, or off
   capSmall @13 :Float32 = nan;      # m/s, the speed that the small model's curve allows now, before penalties, limits and rates. NaN: no curve
   capBig @14 :Float32 = nan;        # the same for the big model's curve (also a held one)
-  bigAge @15 :Float32 = nan;        # s, the age of the big model's answer against modelV2
+  bigAge @15 :Float32 = nan;        # s, not written since 2027-01-01: customReserved8.answerAge
 }
 
 # mads2pnw / madsop2pnw: the openpilot-side view of the panda's parallel lateral authority

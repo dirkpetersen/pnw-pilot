@@ -18,8 +18,9 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDX
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import get_T_FOLLOW  # tightfollow2pnw v2
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_controller import VISION_FIELDS, VTSCController  # vtsc
+from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_pnw import small_path  # bigdrive3pnw
 from openpilot.selfdrive.controls.lib.speedadjust_pnw.speedadjust_controller import SpeedAdjustController  # speedadjust2pnw
-from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S  # standstillsoft2pnw
+from openpilot.selfdrive.controls.lib.pnw_vehicle import PnwVehicle, TruckGap, _TRUCK_GAP_LOST_S, note_fail  # standstillsoft2pnw
 from openpilot.selfdrive.controls.lib.leadloss_pnw import LeadLossHoldShadow  # leadloss2pnw (shadow)
 from openpilot.selfdrive.controls.lib.stopgo_pnw import MIN_MODEL_PROB, StopGoHandoff, WouldStart, combine_stop_plan  # stopgo2pnw
 from openpilot.selfdrive.controls.lib.autostart_pnw import AutoStart, go_plan  # autostart2pnw
@@ -325,13 +326,17 @@ class LongitudinalPlanner:
 
   @staticmethod
   def _path_ends(sm) -> list[float]:
-    """m, the path ends of the models that must agree: the small one's, and with Jetlink the big one's while it drives. NaN = not known, also who drives."""
-    x = sm['modelV2'].position.x   # always the small model's
-    ends = [float(x[-1]) if len(x) else math.nan]
-    if sm.seen['customReserved6']:
-      s = sm['customReserved6']
-      ends += [math.nan] if s.frameId != sm['modelV2'].frameId or not sm.valid['customReserved6'] else [s.pathEnd] if s.big else []
-    return ends
+    """m, the path ends of the models that must agree: modelV2's, and the small one's while modelV2 is the big one's: either of them can hold a stop.
+    In a start by the small model only its own. NaN = not known."""
+    model = sm['modelV2']
+    end = float(model.position.x[-1]) if len(model.position.x) else math.nan
+    if not (model.big and sm.seen['customReserved6']):
+      return [end]
+    s = sm['customReserved6']
+    if s.frameId != model.frameId or not sm.valid['customReserved6']:
+      return [end, math.nan]
+    small = float(s.smallX[-1]) if len(s.smallX) else math.nan
+    return [end, small] if s.big else [small]
 
   def _autostart_step(self, sm, v_ego, active, force_slow_decel, a_model, a_mpc, stop_mpc, near=False) -> float | None:
     """autostart2pnw, the least accel of a running GO, None = no GO (always without openpilot longitudinal). Any exception is logged and means None.
@@ -767,7 +772,7 @@ class LongitudinalPlanner:
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration
     a_e2e_curve = output_a_target_e2e
     if not self.veh.own_curve_speed:
-      a_e2e_curve += self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
+      a_e2e_curve += self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll, small_path(sm)[0])
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
 
     # stopgo2pnw: while a lead is demonstrably pulling away from a standstill the MPC's stop decision replaces the e2e veto (stopgo_pnw);
@@ -887,6 +892,9 @@ class LongitudinalPlanner:
     vs.apexCurvature = float(m.get("apexCurvature", 0.0))
     vs.vCurveSafe = float(m.get("vCurveSafe", 0.0))
     vs.timeToApex = float(m.get("timeToApex", -1.0))
-    for field in VISION_FIELDS:   # bigcurve3pnw
-      setattr(vs, field, self.vtsc.vision[field])
+    try:
+      for field in VISION_FIELDS:   # bigcurve3pnw
+        setattr(vs, field, self.vtsc.vision[field])
+    except Exception:   # only for the log: it may not end plannerd
+      note_fail("vtsc", "the two models' curve speeds for vtscState")
     pm.send('vtscState', vtsc_send)

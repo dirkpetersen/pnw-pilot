@@ -16,10 +16,8 @@ While OVERRIDE the ball goes white; disengaged it parks dim at the bottom. Our f
 MADS lat/long-only states, so those sunnypilot branches are dropped. Attribution: concept
 comma.ai (comma 4 UI), C3X port sunnypilot, tuning/placement cues alan-polk (BluePilot).
 
-jlball2pnw: while the JL mark is filled (the big model drives) the value is the big model's, from customReserved6, and the ball is bigger.
+jlball2pnw: the ball is bigger while the JL mark is filled (the big model drives). modelV2 is the big model's then, so the value is too (bigdrive3pnw).
 """
-import time
-
 import raylib_nb as rl
 
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -30,7 +28,6 @@ from openpilot.system.ui.widgets import Widget
 
 BALL_RADIUS = 24
 BIG_RADIUS = 30            # the big model's
-MAX_AGE_NS = 500_000_000   # an older value of the big model is not shown
 TRACK_MARGIN_X = 14        # gap from the right content edge
 TRACK_TOP_PAD = 220        # keep clear of the experimental-mode button (top-right)
 TRACK_BOTTOM_PAD = 60      # CES debug text draws OVER the ball (we render behind it)
@@ -43,33 +40,17 @@ class ConfidenceBallRenderer(Widget):
     self.big_drives = False   # set by augmented_road_view: the JL mark is filled
     self._radius = BALL_RADIUS
     self._read_failed = False
-    self._no_value = ""   # why the big model's value is not shown while it drives, as logged
-
-  def _big_confidence(self) -> float | None:
-    """None: show the small model's."""
-    if not self.big_drives:
-      return None
-    source = ui_state.sm['customReserved6']
-    age = time.monotonic_ns() - ui_state.sm.logMonoTime['customReserved6']
-    fresh = 0 <= age < MAX_AGE_NS
-    if fresh and not source.big:
-      return None   # it has just handed over, the mark follows within 0.2 s
-    why = "" if fresh and 0. <= source.confidence <= 1. else "it is not a number from 0 to 1" if fresh else "missing or old"
-    if why != self._no_value:
-      self._no_value = why
-      cloudlog.warning(f"jlball2pnw: the big model drives, its confidence: {why}. The ball shows the small model's" if why else
-                       "jlball2pnw: the big model's confidence is back")
-    return None if why else source.confidence
 
   def _update_state(self):
     self._radius = BALL_RADIUS
-    if not self.big_drives:   # also while disengaged
-      self._no_value = ""   # the next time it drives is a new case, with its own log line
     if ui_state.status == UIStatus.DISENGAGED:
       self._filter.update(-0.5)
       return
     try:
-      dp = ui_state.sm['modelV2'].meta.disengagePredictions
+      model = ui_state.sm['modelV2']
+      if self.big_drives and model.big:   # the mark follows modelV2 within 0.2 s
+        self._radius = BIG_RADIUS
+      dp = model.meta.disengagePredictions
       conf = (1 - max(list(dp.brakeDisengageProbs) or [1.0])) * \
              (1 - max(list(dp.steerOverrideProbs) or [1.0]))
       self._read_failed = False
@@ -78,8 +59,6 @@ class ConfidenceBallRenderer(Widget):
         cloudlog.exception("confidence ball: the model's prediction is not readable, it shows 0")
       self._read_failed = True
       conf = 0.0
-    if (big := self._big_confidence()) is not None:
-      conf, self._radius = big, BIG_RADIUS
     self._filter.update(conf)
 
   def _render(self, rect):

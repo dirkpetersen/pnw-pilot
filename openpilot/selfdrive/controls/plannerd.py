@@ -24,9 +24,9 @@ def main():
   #   mapdOut: mapd's suggested speed. Missing = no cap from it
   #   carStatePnw: Ford's own lead object, the camera's speed limit and the Tesla's distance dial. Missing = no auto start in the
   #     Lightning, no camera limit, and the dial's last position stays; logged
-  #   customReserved6: jlball2pnw, does the big model drive, and its confidence. Never sent = the small model drives; lost = no Set Speed Assist, logged
-  #   customReserved7: bigcurve3pnw, the big model's path for the curve speed. Missing or old = the small model's (modelV2), logged
-  pnw = ['selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6', 'customReserved7']
+  #   customReserved6: jlball2pnw, whose speed is in modelV2, and what the small model sees while modelV2 is the big one's. Never sent = the small model
+  #     drives; lost = no Set Speed Assist and no open path for a start, and the last curve of the small model stays; logged
+  pnw = ['selfdriveStatePnw', 'mapdOut', 'carStatePnw', 'customReserved6']
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance', 'vtscState'])  # vtsc: + vtscState
   sm = messaging.SubMaster(['carControl', 'carState', 'controlsState', 'radarState', 'modelV2', 'selfdriveState', 'vehicleParameters'] + pnw,
                            poll='modelV2', ignore_alive=pnw, ignore_avg_freq=pnw, ignore_valid=pnw)

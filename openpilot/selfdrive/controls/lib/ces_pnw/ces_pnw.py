@@ -65,7 +65,7 @@ from openpilot.selfdrive.controls.lib.wheel_buttons_pnw import WHEEL_ROCKER_PARA
 # descentcurve2pnw: MAP_SOURCE_HORIZON_M is mapd's hard 500 m path cap — ICBM's full-horizon map scan
 # uses the same constant family as VTSC/MTSC so both scan exactly what mapd publishes.
 # icbmcurv2pnw: the SAME pure measurement VTSC uses, run on the ICBM path too (see below).
-from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_pnw import polyline_curvature, polyline_curvature_at
+from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_pnw import polyline_curvature, polyline_curvature_at, small_path
 from openpilot.selfdrive.controls.lib.vtsc_pnw.vtsc_constants import (A_LAT_TARGET as VTSC_A_LAT,
                                                                       MAP_SOURCE_HORIZON_M,
                                                                       MAP_SCALE_MIN)
@@ -100,10 +100,11 @@ VTSC_TELE_KEYS = ("mapRaw", "mapEff", "mapD", "mapFlr", "mapRef", "visK", "visD"
                   "mapSrc", "mapCov", "mapCap15",
                   # noaccelcurve2pnw: the no-acceleration-toward-a-curve hold (ncOn = state off/noInput/clear/hold/err, ncHold = its cap m/s)
                   "ncOn", "ncHold",
-                  # bigcurve3pnw: the curve speed of the two driving models. bigMode = off / shadow / act; bigSrc = whose curve counts (shadow: would count):
-                  # small / big / hold; bigWhy = why not the big model ("" = it is used); bigAge = s; capSmall / capBig = m/s, null = no curve;
-                  # bigK / bigD / bigV = the big model's curve (1/m, m, m/s)
-                  "bigMode", "bigSrc", "bigWhy", "bigAge", "capSmall", "capBig", "bigK", "bigD", "bigV")
+                  # bigcurve3pnw: the curve speed of the two driving models, the lower one counts. bigSrc = whose curve that is (visK / visD / visV):
+                  # small / big / hold (the last one of a model that is out); bigWhy = why the small model's path does not stand beside the big one's ("" = it
+                  # does, smallDrives = the big one is out); capSmall / capBig = m/s, null = no curve; bigK / bigD / bigV = the big model's curve (1/m, m, m/s).
+                  # Until 2027-01-01 there were bigMode and bigAge too, and the small model decided
+                  "bigSrc", "bigWhy", "capSmall", "capBig", "bigK", "bigD", "bigV")
 
 CES_EVENT_LOG = "/data/pnw/ces_events.jsonl"
 CES_EVENT_LOG_MAX_BYTES = 20 * 1024 * 1024   # rotate at 20 MB per generation
@@ -4481,10 +4482,11 @@ def _toggles_from_params(params) -> dict:
 
 
 def _signals_from(car_state, lead, model, toggles: dict, map_target_v: float, map_target_dist: float,
-                  spd_lim: float = 0.0) -> dict:
+                  spd_lim: float = 0.0, small=None) -> dict:
   """Build the decision primitives from STOCK messages (carState, radarState.leadOne, modelV2)
   plus the map-curve result (map_target_v/dist) and the OSM speed limit (spd_lim, m/s, for the
-  lowSpeed highway gate). Defensive: missing/odd data falls back to 'nothing happening' (stay Chill)."""
+  lowSpeed highway gate). Defensive: missing/odd data falls back to 'nothing happening' (stay Chill).
+  small: bigdrive3pnw, the small model's path while modelV2 is the big one's: the sharper curve of the two counts."""
   v_ego = float(car_state.vEgo)
 
   has_lead = bool(lead.present)
@@ -4502,6 +4504,9 @@ def _signals_from(car_state, lead, model, toggles: dict, map_target_v: float, ma
       note_fail("ces_pnw", "modelV2.position")
       mdl_end_x = 0.0
     vis_acc, ttc = vision_curve_lat_accel(orz, vx, tb, v_ego)
+    if small is not None:
+      vis_acc, ttc = max((vis_acc, ttc), vision_curve_lat_accel(small.orientationRate.z, small.velocity.x, small.orientationRate.t, v_ego),
+                         key=lambda curve: abs(curve[0]))
     # icbmmapfirst2pnw: lateral accel AT t~0 (yaw_rate*speed at the first model point) — the
     # "currently loaded in a curve" signal for the ICBM start/restore gates (icbm_in_curve).
     lat_now = float(orz[0]) * float(vx[0]) if (orz and vx) else 0.0
@@ -4729,6 +4734,7 @@ class CESController:
     self._steer_event_raw_last = None  # steerevent2pnw B1: last raw SteerEvent bytes seen -- skip
                                         #   json.loads entirely when unchanged since the last GET
     self._last_decide_t = None      # monotonic stamp of last state-machine step (for real dt)
+    self._small_path, self._small_frame = None, -1   # bigdrive3pnw: small_path() of the modelV2 with this frame number
     self._bs_l = False              # bsm2pnw: last-seen blind-spot booleans (telemetry only —
     self._bs_r = False              #   proves BSM liveness in ces_events; never gates control here)
     # parkgate2pnw: the gear, sampled once per cycle in experimental_request(), used for TWO things:
@@ -5397,7 +5403,11 @@ class CESController:
       # gentle profile: VTSC handles curve speed (smooth, decel-limited), so CES does NOT trip
       # Experimental for curves on the truck — removes the chill<->experimental planner-mode flapping.
       toggles = {**self._toggles, "curves": False} if self._gentle else self._toggles
-      sig = _signals_from(car_state, lead, model, toggles, mtv, mtd, self._speed_limit)
+      frame = getattr(model, 'frameId', None)
+      if frame != self._small_frame:   # once for each modelV2. Its message comes before it, so this loop can see the next one already
+        self._small_path, self._small_frame = small_path(sm)[0], frame
+      small = self._small_path
+      sig = _signals_from(car_state, lead, model, toggles, mtv, mtd, self._speed_limit, small)
       # curvelead2pnw: the model's tightest predicted curvature + horizon reach, for ICBM's lead pacing. Only
       # where ICBM runs (ces_shadow) -- no other car computes or reads it. Own try: a model hiccup must cost
       # lead pacing (None -> refused as "noVis"), not the whole signals dict.
@@ -5405,6 +5415,10 @@ class CESController:
         try:
           sig["vis_k_max"], sig["vis_reach"] = icbm_vision_curvature(
             model.orientationRate.z, model.velocity.x, model.position.x)
+          if small is not None and sig["vis_k_max"] is not None:   # bigdrive3pnw: the more careful of the two
+            k_small, reach_small = icbm_vision_curvature(small.orientationRate.z, small.velocity.x, small.position.x)
+            sig["vis_k_max"] = None if k_small is None else max(sig["vis_k_max"], k_small)
+            sig["vis_reach"] = min(sig["vis_reach"], reach_small)
         except Exception:
           note_fail("ces_pnw", "modelV2 curvature for ICBM lead pacing")
           sig["vis_k_max"], sig["vis_reach"] = None, 0.0

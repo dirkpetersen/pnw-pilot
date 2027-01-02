@@ -82,9 +82,9 @@ CUE_HEADING_RAD = 5.0 * 3.141592653589793 / 180.0  # 5 degrees, in radians
 CUE_OVER_M      = 200.0                             # ...measured over the upcoming ~200 m of path
 CUE_MIN_CURVATURE = CUE_HEADING_RAD / CUE_OVER_M    # ~4.36e-4 1/m  (radius ~2292 m)
 LOOKAHEAD_MAX_S = 8.0   # s; only trust the model's predicted path out to here
-# The big model's path (bigcurve3pnw) has the same limit. 9.5 s gave nothing in the recordings but the 0.5 m/s cut up to 1.2 s earlier (CURVEBIG3PNW.md).
-# An answer may be so many frames older than modelV2 (0.2 s, 7 m at 80 mph): switch.py lets the big model drive on one that old too. An older one is a loss.
-BIG_AGE_FRAMES = 4
+# bigdrive3pnw: a curve that one of the two models saw and that is not known any more (that model is out) stays so long at the most, and never past its
+# apex. A curve is seen up to LOOKAHEAD_MAX_S ahead, and the car slows down for it
+CURVE_HELD_S = 10.0
 CURVE_MIN_POINTS = 3    # debounce: require the curve sustained over >= this many cycles before braking
 
 # --- map curve speed (MTSC) — added on ces-i90-2pnw from the Snoqualmie Pass drive ----------

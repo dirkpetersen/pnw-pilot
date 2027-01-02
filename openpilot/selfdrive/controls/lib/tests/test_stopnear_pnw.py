@@ -334,8 +334,11 @@ def drive(v0=2.9, d0=13., gap=1, old=False, exp=True, big=False, secs=9., v_lead
       # the end of the path as recorded: 5 m at 2.5 m/s, 2.5 at 1.5, 1.5 at 1
       end = float(40. if c.m > -.05 else c.v**2 / (2 * max(-c.m, .3)) + .8 * c.v)
       sm['modelV2'].position.x, sm['modelV2'].position.y = np.linspace(0., end, 33).tolist(), [0.] * 33
-      if big:
-        sm['customReserved6'] = custom.CustomReserved6.new_message(big=True, pathEnd=end if big_end is None else big_end)
+      if big:   # bigdrive3pnw: modelV2 is the big model's, and the small one's path comes beside it
+        sm['modelV2'].big = True
+        sm['customReserved6'] = custom.CustomReserved6.new_message(big=True, smallX=sm['modelV2'].position.x)
+        if big_end is not None:
+          sm['modelV2'].position.x = np.linspace(0., big_end, 33).tolist()
       sm['carState'].aEgo, sm['selfdriveState'].enabled, sm['selfdriveState'].state = float(c.a), True, 'enabled'
       sm['carStatePnw'] = custom.CarStatePnw.new_message(fordLeadDist=float(c.d + ford))
       sm['controlsState'].longControlState = lc.long_control_state if c.t else LongCtrlState.pid
@@ -452,13 +455,14 @@ def meta(field, value):
 
 def jetlink(**k):
   def f(sm, t):
+    sm['modelV2'].big = k.get('big', False)
     sm['customReserved6'] = custom.CustomReserved6.new_message(**k)
     return sm
   return f
 
 
 def jetlink_not_valid(sm, t):
-  sm = Sm(jetlink()(sm, t), "valid", "customReserved6")
+  sm = Sm(jetlink(big=True, smallX=[0., 3.])(sm, t), "valid", "customReserved6")
   sm.seen = sm.valid | {"customReserved6": True}
   return sm
 
@@ -469,7 +473,7 @@ def jetlink_not_valid(sm, t):
   change('controlsState', 'longControlState', 'off'), change('selfdriveState', 'state', 'softDisabling'), meta('laneChangeState', 'preLaneChange'),
   change('carState', 'stockAeb', True), change('carState', 'stockFcw', True), meta('hardBrakePredicted', True), change('carStatePnw', 'fordObstacle', True),
   change('carStatePnw', 'fordLeadDist', 2.),
-  jetlink(big=True), jetlink(big=True, pathEnd=.1), jetlink(frameId=7, pathEnd=3.),
+  jetlink(big=True), jetlink(big=True, smallX=[0., .1]), jetlink(big=True, frameId=7, smallX=[0., 3.]),
   jetlink_not_valid,
   *(lambda sm, t, k=k, x=x: Sm(sm, k, x) for k in ("alive", "valid") for x in (
     "radarState", "carState", "modelV2", "controlsState", "selfdriveState", "selfdriveStatePnw", "carStatePnw"))])
