@@ -45,8 +45,6 @@ LOADS = ("connect", "download", "upload", "patch", "parse", "convert", "compile"
 # the reasons of switch.py that the mark must know
 LATE, OLD_FRAME, TOO_MANY_HELD = "no answer in time", "answer to a frame too long ago", "too many late answers"
 NOT_FULL, GAVE_UP = "its history is not full", "gave up: too many changes"
-TOO_FAR = "too far from the small model"
-SLOW_FAR = "too far from the small model at low speed"   # under RAIL_SPEED, often a stop, where the two often differ: no loss, like a lane change
 LINK_LOST = "link lost"   # the start of the reason, from jetlink_shadowd
 BY_LATE = (LATE, OLD_FRAME, TOO_MANY_HELD, NOT_FULL)   # what a slow computer causes, and what goes away when it is fast again
 DRAW_CUT = Path("/dev/shm/pnw_jetlink_draw_cut")   # there while the USB-C port's current limit is 0. tmpfs, so gone at a reboot, like the limit
@@ -571,7 +569,7 @@ def ui_mark(params) -> str | None:
   why = refused()
   if why is None:   # nobody knows if it may drive. But at the start of a drive the computer may load before modeld has said anything
     return state if not live and not REFUSED.exists() else "dropped"
-  passes = why in ("", TOO_FAR, SLOW_FAR) or state in ("ready", "slow") and why in BY_LATE or \
+  passes = why == "" or state in ("ready", "slow") and why in BY_LATE or \
            state == "slow" and why == GAVE_UP or state == "ready" and why.startswith(LINK_LOST)
   return state if passes else "dropped"
 

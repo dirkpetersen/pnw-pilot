@@ -125,7 +125,7 @@ A "JL", 88 x 60 px, at the bottom right (comma 3X layout), read 5 times a second
 | orange outline, steady | something is wrong: port protection ("unplug it"), ADB is on and something is in the port, `jetlinkd` is dead, Jetlink does not load, something is in the port but the link failed (also when USB never came up, so also a USB PD charger; a plain charger, `real_type` USB_DCP or USB_HVDCP, stays grey), no frames or no finite answers, the big model refuses to drive, or the state cannot be read (then one line in the log) | read the Status line |
 | orange outline, **blinking** | the link is up and the computer answers, but too late too often. The big model does not drive now | read the Status line: it says if the computer or the comma and the link need the time |
 | green outline, **blinking** | the big model gets ready: the computer loads it, or its history is not full (5 s). Not full for 300 frames (15 s): steady orange | nothing |
-| **dark green, filled**, white letters | connected and ready, but the small model drives for the moment: the two models differ, a lane change, the first 10 s after a drop. Also when the big model only steers | nothing |
+| **dark green, filled**, white letters | connected and ready, but the small model drives for the moment: the hazard lights, the first 10 s after a drop. Also when the big model only steers | nothing |
 | **bright green, filled**, dark letters | the big model drives. Never blinks, also with a slow computer | |
 
 The dark green has about a seventh of the brightness of the bright one (owner, 2026-12-28: not grey, that reads as "not available"). The confidence ball follows only the bright one.

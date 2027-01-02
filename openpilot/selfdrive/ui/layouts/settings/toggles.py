@@ -201,8 +201,8 @@ DESCRIPTIONS = {
   ),
   # jltoggle2pnw: opt-OUT, all of Jetlink. The live status line is appended in TogglesLayout._jetlink_text().
   "DisableJetlink": tr_noop(
-    "By default a big driving model on a computer at the comma's USB-C port steers and brakes when it is ready, within narrow limits around the " +
-    "model on the comma. When its answers do not come or are too far off, the model on the comma drives again at once, and a sign and a tone say " +
+    "By default a big driving model on a computer at the comma's USB-C port steers, accelerates and brakes when it is ready. The model on the " +
+    "comma can then only brake harder. When the big model's answers do not come, the model on the comma drives again at once, and a sign and a tone say " +
     "BIG MODEL LOST. Without a computer the model on the comma drives. The JL mark at the bottom right is bright green while the big model drives, " +
     "and dark green when it is ready but the model on the comma drives for the moment: keep your hands on the wheel and your eyes on the road. " +
     "In the truck the computer is connected with a USB cable: plug it in only when the status below says so, never before the car is started, or " +

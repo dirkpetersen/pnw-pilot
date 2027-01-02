@@ -98,12 +98,12 @@ def main():
         earlier.append(newest)   # the one of the frame before is known, step() leaves it out
       newest = a
     v, small = speed(now), (m[1], m[2], m[9])
-    was, rail = choice.big, choice.held
+    was, braked = choice.big, choice.held
     start = now if start is None else start
     choice.step(newest, f, int(now * 1e9), v, small, False, True, int(eof * 1e9) if args.same_frame is not None else 0, earlier=earlier)
     why[choice.reason or "BIG"] += 1
     ages[f - newest.frame_id if choice.big else None] += 1
-    source = choice.source   # inside the rails
+    source = choice.source
     if newest is not None and not S.unfit(newest, v) and (choice.big or not choice.gap):
       far.append((abs(newest.curvature - small[0]) * v * v, newest.acceleration - small[1], v))
     held[choice.held if choice.big else ""] += choice.big
@@ -112,10 +112,10 @@ def main():
     late_stop += choice.out[2] != source[2]
     if choice.changes != real:
       real = choice.changes
-      falls.append(f"  {now - start:5.0f} s, {v * 2.237:4.1f} mph: {choice.reason}; rail before: {rail or 'none'}; " + ("" if not far else
+      falls.append(f"  {now - start:5.0f} s, {v * 2.237:4.1f} mph: {choice.reason}; before: {braked or 'the big model alone'}; " + ("" if not far else
                    f"lateral {far[-1][0]:.2f}, acceleration {far[-1][1]:+.2f}"))
       if choice.reason == S.GAVE_UP:
-        falls[-1] += f"; what it was: {S.refuse(newest, f, choice.gap > 0, v) or 'a rail or too many gaps'}"
+        falls[-1] += f"; what it was: {S.refuse(newest, f, choice.gap > 0, v) or 'too many gaps'}"
     if choice.big != was:
       jumps.append((*np.abs(choice.jump), choice.big, choice.since_good_ms))
     if last is not None and v > 3:
@@ -140,9 +140,7 @@ def main():
   far, beside = np.array(far), np.array(beside)
   print(f"big against small, all usable answers: lateral 50/99/max {np.percentile(far[:, 0], (50, 99, 100)).round(3)}, acceleration " +
         f"1/50/99 % {np.percentile(far[:, 1], (1, 50, 99)).round(3)}, min {far[:, 1].min():.2f}, max {far[:, 1].max():.2f}")
-  print(f"outside, all usable answers, %: lateral over {S.RAIL_LAT}: {(far[:, 0] > S.RAIL_LAT).mean() * 100:.2f}, gas over {S.RAIL_GAS}: " +
-        f"{(far[:, 1] > S.RAIL_GAS).mean() * 100:.2f}, brake over {S.RAIL_BRAKE}: {(far[:, 1] < -S.RAIL_BRAKE).mean() * 100:.2f}")
-  print("frames of the big model by rail:", dict(held), "| published against small, big drives: lateral max " +
+  print("frames of the big model, by `held`:", dict(held), "| published against small, big drives: lateral max " +
         f"{beside[beside[:, 2] == 1, 0].max():.3f}, acceleration {beside[beside[:, 2] == 1, 1].min():.2f} to {beside[beside[:, 2] == 1, 1].max():.2f}")
   print(f"braking later than the source: {late_brake} frames; shouldStop not the source's: {late_stop} frames")
   print(f"lateral step frame to frame, over 3 m/s: 99 % {np.percentile(st, 99, 0)[:2].round(3)}, max {st.max(0)[:2].round(3)} (blended, small alone)")

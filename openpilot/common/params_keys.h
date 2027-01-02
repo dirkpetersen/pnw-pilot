@@ -320,8 +320,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // lanechgui2pnw: opt-OUT. Default 0 = openpilot shows its lane change on the cluster's own lane-change display (0x4D6). Becomes
     // Ford safety-param bit 0x4000 (opendbc ford/interface.py) at car init, so it takes effect at the next drive start. CAN FD Fords only.
     {"DisableFordLaneChangeDisplay", {PERSISTENT, BOOL, "0"}},
-    // jltoggle2pnw: opt-OUT, the one toggle of Jetlink. OFF = with a computer on the USB-C port the big model drives when it is ready, inside the
-    // rails of system/jetlink_pnw/switch.py. Stored across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. Read only
+    // jltoggle2pnw: opt-OUT, the one toggle of Jetlink. OFF = with a computer on the USB-C port the big model drives when it is ready, by the
+    // rules of system/jetlink_pnw/switch.py. Stored across cars; the start lock there keeps it off on any car without PnwVehicle.jetlink. Read only
     // through enabled() in system/jetlink_pnw/adapter.py. The other two are Jetlink's records.
     {"DisableJetlink", {PERSISTENT, BOOL, "0"}},
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},

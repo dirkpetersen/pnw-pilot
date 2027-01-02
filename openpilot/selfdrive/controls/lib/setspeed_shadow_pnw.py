@@ -104,7 +104,7 @@ class SetSpeedShadow:
     self.red = True   # the ball is red, with CONF_RED_END
     self.source = "small"   # the model that `conf` is of: "small", "big", or "unknown" (then there is no lift)
     self.big_conf = math.nan  # the big model's value in the last message of the same frame, also while the small one drives
-    self.cut_small = math.nan   # m/s^2, the small model's in this frame, when the big one's is cut at the rail over it (jlmerge2pnw)
+    self.cut_small = math.nan   # m/s^2, the small model's in this frame, when it brakes harder than the big one
     self.missed = 0    # frames in a row without the message of this modelV2
     self.misses = 0    # count: all of them, for the log
     self.t = 0.
@@ -149,7 +149,7 @@ class SetSpeedShadow:
         self.missed, self.big_conf = 0, s.confidence
         if s.big:
           self.cut_small = s.cutSmall
-          # cut at the rail: that is as much the small model's decision, so its red counts too
+          # the small model brakes harder: that is its decision, so its red counts too
           source, values = "big", [s.confidence] if math.isnan(s.cutSmall) else [s.confidence, conf]
       else:   # missed or shifted: who drives is not known, so the lowest of all values counts
         self.missed, self.misses = self.missed + 1, self.misses + 1
@@ -258,7 +258,7 @@ class SetSpeedShadow:
     if has_lead and lead.vRel < 0.:
       lead_drop = -lead.vRel * float(np.interp(max(lead.dRel, 0.) / -lead.vRel, LEAD_TTC_BP, [1., 0.]))
     at_speed = float(np.interp(v_ego, [MIN_SPEED, FULL_SPEED], [0., 1.]))
-    # an acceleration that the rail has cut is not what a model decided: then the small model's counts, or a slowdown would get a lift on top of the rail.
+    # the small model brakes harder than the big one: its braking counts also while the fade is not there yet.
     # It can only take from the lift. min() keeps a_model when cut_small is NaN
     g_model = float(np.interp(min(a_model, self.cut_small), GAIN_BP, [0., 1.]))
     g_plan = float(np.interp((float(np.min(vel[HORIZON_MASK])) - v_ego) / HORIZON, GAIN_BP, [0., 1.]))

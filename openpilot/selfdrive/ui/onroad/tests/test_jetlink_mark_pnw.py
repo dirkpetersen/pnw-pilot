@@ -346,8 +346,6 @@ def flashes(looks):
 
 STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
   "in time, lane change, coming back": (RUNS, "", None, "dark green filled", False),
-  "too far": (RUNS, J.TOO_FAR, None, "dark green filled", False),
-  "too far, slowly": (RUNS, J.SLOW_FAR, None, "dark green filled", False),
   "it only steers": (RUNS, "", "start by the small model", "dark green filled", False),
   "drives": (RUNS, "", "", "green filled", False),
   "drives with a slow computer": (SLOW, "", "", "green filled", False),
@@ -358,7 +356,6 @@ STATES = {   # heartbeat, refusal, tell_drives(): what is seen, does it blink
   "late, a fast computer, for long": (COME_LATE, J.LATE, None, "orange", True),
   "slow for long": (SLOW, J.LATE, None, "orange", True),
   "slow, many changes": (SLOW, J.GAVE_UP, None, "orange", True),
-  "slow and too far": (SLOW, J.TOO_FAR, None, "orange", True),
   "late, but not by the computer": (RUNS, J.LATE, None, "orange", False),
   "link lost, but answers": (RUNS, "link lost: pulled", None, "orange", False),
   "many changes": (RUNS, J.GAVE_UP, None, "orange", False),

@@ -38,7 +38,7 @@ struct CustomReserved6 @0xf98d843bfd7004a3 {
   big @1 :Bool;                     # modelV2.action is the big model's: it steers and sets the speed. false also in a start by the small model
   confidence @2 :Float32 = nan;     # CustomReserved15.bigConfidence of the newest answer, also when big is false. NaN: no answer, or not known
   pathEnd @3 :Float32 = nan;        # stopnear2pnw: m, the end of the big model's path (T_IDXS[-1]) in that answer. NaN: no answer
-  cutSmall @4 :Float32 = nan;       # jlmerge2pnw: m/s2, the small model's acceleration when the big model wants more than the rail over it. NaN: not cut
+  cutSmall @4 :Float32 = nan;       # m/s2, the small model's acceleration when it brakes harder than the big model. NaN: it does not
 }
 
 # jlswitch2pnw: jetlink_shadowd -> modeld, never logged: one answer of the big model
@@ -54,14 +54,14 @@ struct CustomReserved7 @0xb86e6369214c01c8 {
 # jlswitch2pnw: modeld's log of the choice between the big model (Jetlink) and the small one. NOTHING may read it to drive. drives = false: a
 # DRY RUN (only in logs before 2026-12-27), the small model drives, modelV2 holds only its values. drives = true: modelV2.action holds the values of @4 to @6, and the
 # first 0.8 s of modelV2.orientationRate.z are the big model's too. All the rest of modelV2 is always the small model's.
-# At every change of source, reason or rail, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
+# At every change of source, reason or `held`, else at 5 Hz. docs/pnw/JLSWITCH2PNW.md.
 # Its own message, not fields in CustomReserved15: that one comes from jetlink_shadowd, and msgq allows one publisher for each message
 struct CustomReserved8 @0xf416ec09499d9d19 {
   frameId @0 :UInt32;               # modelV2.frameId of the frame this choice is for
   big @1 :Bool;                     # the source that drives (with drives = false: that WOULD drive)
   reason @2 :Text;                  # why not the big model; empty = big, or "start by ..." = big, but it only steers. "gave up: ...": it is over, or for 10 min. The last message always says it
   practice @3 :Text;                # not written since 2026-12-27. Not empty: a practice fault of the dry run
-  curvature @4 :Float32;            # the result: inside the rails and with the fade
+  curvature @4 :Float32;            # the result: after the braking of the small model and the fade
   acceleration @5 :Float32;
   shouldStop @6 :Bool;
   smallCurvature @7 :Float32;       # the small model's own
@@ -87,7 +87,7 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
   earlyStopped @27 :Bool;           # the early hand-over ended for this drive, the log says why
   drives @28 :Bool;                 # the result was published: always true since 2026-12-27. false: a dry run
   drove @29 :UInt32;                # one bit for each of the last 32 frames, this frame is bit 0: big. So each frame's source is known between two messages
-  held @30 :Text;                   # the rail that held the big model at this frame: "lateral", "acceleration", or both
+  held @30 :Text;                   # "the small model brakes harder": its braking is in the result. Before 2027-01-01 the rail that held the big model: "lateral", "acceleration", or both
   waitMs @31 :Float32;              # the longest time the choice took before modelV2, since the message before. A part of @20, without @32
   answerWaitMs @32 :Float32;        # the longest time modelV2 waited for the big model's answer to its own frame, since the message before
   waitEndMs @33 :Float32;           # and the latest end of such a wait, after the camera's end of frame
