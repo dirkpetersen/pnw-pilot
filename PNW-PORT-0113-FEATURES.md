@@ -2147,7 +2147,7 @@ Oldest first, by the day of the first own commit. Entries that the port itself m
   Commits ae536e3b e3e6923a 97474314 5c70b404 188ab03d 685403c1 a0918e6a 62a8f5fb 2364ccf7 b3e853b2 56425fad e805829f e302402f 3f92e90a. Code `ford/carcontroller.py:motor_first_brake_bit`. Tags brakelamp2pnw brakelampdefault2pnw.
 
 - **F246 Brake lights: stock rule with a full or cold battery** (ported, Lightning, Ford F-150 Lightning)  
-  A full or cold battery cannot take motor braking. Above 95 % charge (until 93 %) or below 8 C (until 10 C), the stock brake rule applies. It also applies when the battery message is older than 5 s.  
+  A full or very cold battery may not take motor braking. Above 95 % charge (until 93 %), below 3.5 C (until over 4 C), or below 8 C with more than 55 % charge, the stock brake rule applies. It also applies when the battery message is older than 5 s.  
   Commits 4e7e6cd5 260bdb71 ce318e28 a0918e6a f8f58b3a 8df7bf13 06139b23 79f24499. Code `ford/carstate.py:_read_batt_limit`. Tags brakelamplimits2pnw.
 
 - **F325 Dialogs close when you start to drive** (ported, both cars, Screen and alerts)  
@@ -3333,7 +3333,7 @@ The same entries, by group and then by name. Commits and tags are in view 1 only
   2026-12-26. Code `ford/carcontroller.py:motor_first_brake_bit`.
 
 - <a id="f246"></a>**F246 Brake lights: stock rule with a full or cold battery** (ported, Lightning)  
-  A full or cold battery cannot take motor braking. Above 95 % charge (until 93 %) or below 8 C (until 10 C), the stock brake rule applies. It also applies when the battery message is older than 5 s.  
+  A full or very cold battery may not take motor braking. Above 95 % charge (until 93 %), below 3.5 C (until over 4 C), or below 8 C with more than 55 % charge, the stock brake rule applies. It also applies when the battery message is older than 5 s.  
   2026-12-26. Code `ford/carstate.py:_read_batt_limit`.
 
 - <a id="f247"></a>**F247 Brake module refuses to brake: the driver is told** (ported, Lightning)  

@@ -166,8 +166,9 @@ DESCRIPTIONS = {
     "By default openpilot slows gently with the motor alone and uses the brakes only when it really brakes or when the motor is too " +
     "weak. The brake lights then flash less: they stay off in light slowing, so the cars behind do not see it, and the brakes are not " +
     "already on before a stronger braking: be ready to brake. Turn this ON to disable it on snow or ice, and with a trailer or a heavy " +
-    "load: it is not tested there. Above 95 % charge or with a battery colder than 46 F (8 C) it goes off by itself. It changes within " +
-    "about a second, also while driving; during a slowdown it can wait until the brakes are not affected. F-150 Lightning with Alpha Long only."
+    "load: it is not tested there. Above 95 % charge or with a battery colder than 38 F (3.5 C), or 46 F (8 C) above 55 % charge, it " +
+    "goes off by itself. It changes within about a second, also while driving; during a slowdown it can wait until " +
+    "the brakes are not affected. F-150 Lightning with Alpha Long only."
   ),
   # autostart2pnw: runs by default, read by plannerd; this is the opt-OUT toggle.
   "DisableAutoStart": tr_noop(
